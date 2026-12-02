@@ -58,8 +58,10 @@ impl ChildGroup {
     /// result of `killpg`: 0 for success, -1 for failure.
     ///
     /// The group holds the child, and the `sh` and the `sleep` of the shim.
-    /// Killing only the child lets the orphaned shim run `git rebase` into the
-    /// leftover one second later, and that races the sweep. A terminal sends
+    /// A kill of only the child leaves that `sh` and that `sleep` alive for up
+    /// to `HOLD`. Then the orphaned shim runs `git rebase` in the leftover,
+    /// which the sweep removed or is about to remove, and it can outlive the
+    /// test. The kill of the group stops them with the child. A terminal sends
     /// Ctrl-C and SIGHUP to the whole foreground group in the same way.
     fn kill_group(&self) -> i32 {
         let pgid = i32::try_from(self.child.id()).expect("a PID fits in an i32");
