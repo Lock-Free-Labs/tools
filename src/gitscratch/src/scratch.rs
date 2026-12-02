@@ -183,11 +183,18 @@ impl Scratch {
     /// that arrives here is one [`Repo::open`](crate::Repo::open) has already
     /// checked.
     ///
+    /// Before it adds its own worktree, it removes each scratch worktree of
+    /// `repo` whose owner marker names a process that is proven dead. The
+    /// section "A replay that a signal stopped" of the README of this crate
+    /// gives the rule.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the temporary directory cannot be created, if its
-    /// path cannot be spelled for git as UTF-8, or if git refuses to add the
-    /// worktree - most commonly because `at` does not name a commit.
+    /// Returns an error if the temporary directory cannot be created, if the
+    /// owner marker cannot be written into it, if its path cannot be spelled
+    /// for git as UTF-8, or if git refuses to add the worktree - most commonly
+    /// because `at` does not name a commit. A failure of the removal of a dead
+    /// scratch worktree is not among them.
     pub(crate) fn create(
         repo: &Path,
         at: &str,

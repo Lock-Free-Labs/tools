@@ -126,11 +126,18 @@ impl Repo {
     /// deliberately so: the path this type validated never leaves it, so the
     /// pre-flight cannot be walked around. See the module documentation.
     ///
+    /// Before it adds its own worktree, the call removes each scratch worktree
+    /// of this repository whose owner marker names a process that is proven
+    /// dead. A signal leaves such a worktree behind. The section "A replay that
+    /// a signal stopped" of the README of this crate gives the rule.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the temporary directory cannot be created, if its
-    /// path cannot be spelled for git as UTF-8, or if git refuses to add the
-    /// worktree — most commonly because `at` does not name a commit. "This is
+    /// Returns an error if the temporary directory cannot be created, if the
+    /// owner marker cannot be written into it, if its path cannot be spelled
+    /// for git as UTF-8, or if git refuses to add the worktree — most commonly
+    /// because `at` does not name a commit. A failure of the removal of a dead
+    /// scratch worktree is not among them. "This is
     /// not a repository" is not among them: [`Repo::open`] has already settled
     /// that, which is the whole point of arriving here through it.
     pub fn scratch(&self, at: &str) -> Result<Scratch> {
