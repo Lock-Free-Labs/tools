@@ -813,10 +813,10 @@ mod tests {
             elapsed: FIVE_SECONDS,
         };
 
-        let line = watch_line(&check, "16:02:31");
+        let line = watch_line(&check, "4:02:31 PM");
 
         for expected in [
-            "16:02:31",
+            "4:02:31 PM",
             "MEMORY CHURN",
             "system  58%",
             "212,384/s",
@@ -825,5 +825,21 @@ mod tests {
             assert!(line.contains(expected), "{expected:?} is not in: {line}");
         }
         assert!(!line.contains('\n'), "the line is one line: {line:?}");
+    }
+
+    #[test]
+    fn a_watch_line_keeps_the_verdict_at_the_same_column_for_each_clock() {
+        let check = Check {
+            reading: reading(58.0, 212_384.0),
+            verdict: Verdict::MemoryChurn,
+            elapsed: FIVE_SECONDS,
+        };
+
+        let short = watch_line(&check, "1:05:09 PM");
+        let long = watch_line(&check, "12:45:12 PM");
+
+        assert!(short.starts_with("1:05:09 PM   MEMORY CHURN"), "{short}");
+        assert!(long.starts_with("12:45:12 PM  MEMORY CHURN"), "{long}");
+        assert_eq!(short.find("MEMORY CHURN"), long.find("MEMORY CHURN"));
     }
 }
