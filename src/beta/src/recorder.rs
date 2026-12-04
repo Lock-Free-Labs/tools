@@ -140,6 +140,10 @@ pub async fn record(
     }
 
     let output_path = output.unwrap_or_else(|| {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the text is a part of a file name"
+        )]
         let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
         PathBuf::from(format!("beta_{}.json", timestamp))
     });

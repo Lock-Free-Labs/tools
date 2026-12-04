@@ -302,6 +302,10 @@ pub async fn format_results(
 /// `--start` duration so multiple runs produce distinct files.
 pub fn generate_auto_filename(args: &Args) -> PathBuf {
     let now = Local::now();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the text is a part of a file name"
+    )]
     let timestamp = now.format("%Y-%m-%d-%H%M%S");
     let duration_str = args.start.replace([' ', ':'], "");
 

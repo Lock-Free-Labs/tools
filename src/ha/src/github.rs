@@ -1188,6 +1188,7 @@ const MAX_PAGES: u32 = 10;
 ///
 /// The text stays the same for one hour. The path of a request thus stays the
 /// same between refreshes, and the `ETag` of GitHub can match.
+#[expect(clippy::disallowed_methods, reason = "the GitHub API reads the text")]
 fn hour_start(time: DateTime<Utc>) -> String {
     let seconds = time.timestamp().div_euclid(3600) * 3600;
     DateTime::<Utc>::from_timestamp(seconds, 0)
@@ -4555,6 +4556,10 @@ mod tests {
     /// `last_id - count + 1`. Each event is one minute older than the one
     /// before it, from `newest`.
     fn label_page(last_id: u64, count: u64, newest: DateTime<Utc>) -> String {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the text is the time of an event as the GitHub API writes it"
+        )]
         let rows: Vec<(u64, String)> = (0..count)
             .map(|index| {
                 let minutes = i64::try_from(index).expect("a small index");

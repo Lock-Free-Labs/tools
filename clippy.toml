@@ -107,6 +107,20 @@ disallowed-methods = [
     # an `#[expect]` and a reason at its sites. The matching type ban is in
     # `disallowed-types` below.
     { path = "arboard::Clipboard::new", reason = "open the clipboard through sysclip::Clipboard::open, or sysclip::Clipboard::open_native for a poll; sysclip keeps the mosh-rs shims and the order rule" },
+    # A time that a person reads is in the time zone of that person and in the
+    # 12-hour format. Each tool had its own format string, and the strings did
+    # not agree: most of them gave the 24-hour format, and `ufa` gave UTC.
+    # `clocktext` holds the four formats, and the caller gives it the time zone.
+    #
+    # `chrono::NaiveDate::format` stays open, because a date has no clock. Thus a
+    # date with no clock goes through `date_naive()`.
+    #
+    # A format that a program reads stays as it is: a file name, an API parameter,
+    # a signature, or the prompt of a model. Such a call says so at its site with an
+    # `#[expect]` and a reason.
+    { path = "chrono::DateTime::format", reason = "write a time that a person reads with clocktext; write a date with no clock with date_naive().format(); a format that a program reads says so with an #[expect]" },
+    { path = "chrono::NaiveDateTime::format", reason = "write a time that a person reads with clocktext; write a date with no clock with date().format(); a format that a program reads says so with an #[expect]" },
+    { path = "chrono::NaiveTime::format", reason = "write a time that a person reads with clocktext; a format that a program reads says so with an #[expect]" },
 ]
 
 # A full-screen tool enters the alternate screen so that the shell screen comes

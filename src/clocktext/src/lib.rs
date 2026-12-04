@@ -108,6 +108,10 @@ where
 }
 
 /// Gives `at` in `zone`, as the chrono format `format` writes it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this function is the one entrance that the ban points to"
+)]
 fn text<Tz>(at: &DateTime<impl TimeZone>, zone: &Tz, format: &str) -> String
 where
     Tz: TimeZone,
