@@ -327,7 +327,7 @@ fn run_stats_process(bin: &str, timeout: Duration) -> Result<String> {
 fn render_oneshot(config: &config::Config, stats: &stats::Stats, width: usize) -> String {
     let languages_label = watch::languages_label(config);
     let rows = watch::build_rows(config, stats);
-    let clock = chrono::Local::now().format("%H:%M:%S").to_string();
+    let clock = clocktext::clock_seconds(&chrono::Local::now(), &chrono::Local);
     render::build_human(&languages_label, &clock, width, &rows)
 }
 

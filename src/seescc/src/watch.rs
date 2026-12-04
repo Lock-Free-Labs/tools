@@ -182,7 +182,7 @@ impl WatchState {
 ///   poll, apply, render, and repaint **only if the frame differs** from what's
 ///   displayed. Byte-identical suppression skips repaints for ticks landing
 ///   within the same clock second (sub-second intervals only, since the render
-///   closure embeds a live `%H:%M:%S` header that advances each second).
+///   closure embeds a live 12-hour clock header that advances each second).
 /// - **Resize ⇒ forced repaint.** A resize re-renders from the *current* state
 ///   (no poll — the numbers haven't changed) and paints **unconditionally**,
 ///   even when the bytes match `displayed`, because the on-screen layout is
@@ -595,7 +595,7 @@ pub(crate) fn run(
         // sparklines bucket history up to "now".
         |state| {
             let width = current_watch_width();
-            let clock = chrono::Local::now().format("%H:%M:%S").to_string();
+            let clock = clocktext::clock_seconds(&chrono::Local::now(), &chrono::Local);
             compose_watch_frame(state, config, width, &clock, Instant::now())
         },
         paint_output,
