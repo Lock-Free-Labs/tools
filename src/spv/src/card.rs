@@ -405,7 +405,7 @@ where
     let time = chrono::DateTime::from_timestamp(seconds, 0)?.with_timezone(zone);
     Some(format!(
         "{} ({} ago)",
-        time.format("%Y-%m-%d %H:%M:%S"),
+        clocktext::date_clock_seconds(&time, zone),
         format_elapsed(run_seconds)
     ))
 }
