@@ -10507,6 +10507,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "termsize",
+ "testcolor",
  "thiserror 2.0.21",
  "toml 0.8.23",
  "unicode-width",

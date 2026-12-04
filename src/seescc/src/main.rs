@@ -514,6 +514,22 @@ mod tests {
         stats::parse(FIXTURE).expect("fixture should parse")
     }
 
+    #[test]
+    fn oneshot_header_clock_is_a_12_hour_clock_that_fits_the_width() {
+        const WIDTH: usize = 40;
+        let out = render_oneshot(&config::Config::default(), &fixture_stats(), WIDTH);
+        let header = testcolor::strip_ansi(out.lines().next().expect("a header line"));
+        assert!(
+            header.ends_with(" AM") || header.ends_with(" PM"),
+            "the header must end in a 12-hour clock, got: {header}"
+        );
+        assert_eq!(
+            header.chars().count(),
+            WIDTH,
+            "the header must fill the width, got: {header}"
+        );
+    }
+
     /// Render the one-shot JSON and parse it back into a [`serde_json::Value`].
     fn json_value(config: &config::Config) -> serde_json::Value {
         let out = render_oneshot_json(config, &fixture_stats());
