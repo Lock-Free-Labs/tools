@@ -349,7 +349,12 @@ mod tests {
     fn format_recorded_in_writes_the_date_in_the_zone() {
         assert_eq!(
             format_recorded_in(1_700_000_000.0, &chrono::Utc),
-            "2023-11-14 22:13:20"
+            "2023-11-14 10:13:20 PM"
+        );
+        let east = chrono::FixedOffset::east_opt(3 * 3600).expect("a valid offset");
+        assert_eq!(
+            format_recorded_in(1_700_000_000.0, &east),
+            "2023-11-15 1:13:20 AM"
         );
     }
 
