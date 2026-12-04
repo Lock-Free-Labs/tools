@@ -1645,6 +1645,7 @@ dependencies = [
  "chrono",
  "clap",
  "claude-transcript",
+ "clocktext",
  "crossterm",
  "dirs",
  "gitscratch",

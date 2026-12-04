@@ -214,14 +214,16 @@ fn a_row_shows_date_directory_and_title() {
 
 #[test]
 fn the_directory_starts_at_the_same_column_in_each_row() {
-    let app = app_with(vec![
-        session(ID_A, &["w"], 13),
-        session(ID_B, &["w"], 12),
-    ]);
+    let app = app_with(vec![session(ID_A, &["w"], 13), session(ID_B, &["w"], 12)]);
     let rows = screen(&app, 80, 20);
     assert!(rows[2].contains("2026-11-01 1:00 PM"), "{}", rows[2]);
     assert!(rows[3].contains("2026-11-01 12:00 PM"), "{}", rows[3]);
-    let column = |row: &str| row.find("~/code/x").map(|byte| row[..byte].chars().count());
+    let column = |row: &str| {
+        row.split("~/code/x")
+            .next()
+            .filter(|before| before.len() < row.len())
+            .map(|before| before.chars().count())
+    };
     assert!(column(&rows[2]).is_some(), "{}", rows[2]);
     assert_eq!(column(&rows[2]), column(&rows[3]));
 }
@@ -269,7 +271,7 @@ fn a_label_wider_than_the_column_is_cut_and_the_row_keeps_its_width() {
         let (buffer, _) = render_to(&app, 60, 20);
         let row = lines(&buffer)[2].clone();
         let start: String = label.chars().take(4).collect();
-        let after_date = row.split_once("10:00").unwrap().1.trim_start();
+        let after_date = row.split_once("10:00 AM").unwrap().1.trim_start();
         assert!(after_date.starts_with(&start), "{row}");
         assert!(
             unicode_width::UnicodeWidthStr::width(row.as_str()) <= 60,
