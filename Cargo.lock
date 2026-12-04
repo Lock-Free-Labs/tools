@@ -10162,6 +10162,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "crossterm",
  "ratatui",
 ]

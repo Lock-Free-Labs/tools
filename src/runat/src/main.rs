@@ -174,15 +174,21 @@ fn ui(f: &mut Frame, app: &App) {
     let seconds = remaining.num_seconds() % 60;
 
     // Current time
-    let current_time = Paragraph::new(format!("Current time: {}", format_time(now)))
-        .block(Block::default().borders(Borders::NONE))
-        .style(Style::default());
+    let current_time = Paragraph::new(format!(
+        "Current time: {}",
+        clocktext::date_clock_seconds(&now, &Local)
+    ))
+    .block(Block::default().borders(Borders::NONE))
+    .style(Style::default());
     f.render_widget(current_time, chunks[0]);
 
     // Target time
-    let target_time = Paragraph::new(format!("Target time:  {}", format_time(app.target_time)))
-        .block(Block::default().borders(Borders::NONE))
-        .style(Style::default());
+    let target_time = Paragraph::new(format!(
+        "Target time:  {}",
+        clocktext::date_clock_seconds(&app.target_time, &Local)
+    ))
+    .block(Block::default().borders(Borders::NONE))
+    .style(Style::default());
     f.render_widget(target_time, chunks[1]);
 
     // Time remaining
@@ -210,10 +216,6 @@ fn ui(f: &mut Frame, app: &App) {
         .style(Style::default())
         .alignment(Alignment::Center);
     f.render_widget(instructions, chunks[4]);
-}
-
-fn format_time(time: DateTime<Local>) -> String {
-    time.format("%Y-%m-%dT%H:%M:%S%z").to_string()
 }
 
 fn parse_time_string(time_str: &str) -> Result<DateTime<Local>, Box<dyn Error>> {
