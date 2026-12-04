@@ -10,9 +10,6 @@ const UNKNOWN: &str = "Unknown";
 /// Shown in place of a value the API left out entirely.
 const NO_DATA: &str = "N/A";
 
-/// How a host's last state change is spelled in the listing.
-const LAST_SEEN_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
-
 /// The note for an account that holds no hosts.
 const NO_HOSTS: &str = "No cloud-managed hosts found.";
 
@@ -89,7 +86,7 @@ impl HostRow {
 ///
 /// # Returns
 ///
-/// The time in `zone`, in [`LAST_SEEN_FORMAT`], when it is RFC 3339. [`NO_DATA`]
+/// The time in `zone`, as a date and a 12-hour clock, when it is RFC 3339. [`NO_DATA`]
 /// when it is absent or empty. The text as the API sent it otherwise.
 fn last_seen<Tz>(changed: Option<&str>, zone: &Tz) -> String
 where
@@ -100,11 +97,7 @@ where
         None | Some("") => NO_DATA.to_string(),
         Some(text) => chrono::DateTime::parse_from_rfc3339(text).map_or_else(
             |_| text.to_string(),
-            |time| {
-                time.with_timezone(zone)
-                    .format(LAST_SEEN_FORMAT)
-                    .to_string()
-            },
+            |time| clocktext::date_clock_seconds(&time, zone),
         ),
     }
 }

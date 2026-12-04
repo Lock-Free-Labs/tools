@@ -8,6 +8,7 @@ edition = "2021"
 # workspace's own feature list, for the features only ufa needs.
 anyhow.workspace = true
 buildinfo.workspace = true
+clocktext.workspace = true
 chrono.workspace = true
 clap = { workspace = true, features = ["env"] }
 dialoguer.workspace = true

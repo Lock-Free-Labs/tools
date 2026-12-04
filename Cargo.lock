@@ -13012,6 +13012,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "dialoguer",
  "dirs",
  "dotenvy",
