@@ -38,6 +38,19 @@ use std::fmt::Display;
 
 use chrono::{DateTime, TimeZone};
 
+/// The chrono format of [`clock`]. `%-I` is the hour of the 12-hour clock with no
+/// padding.
+const CLOCK_FORMAT: &str = "%-I:%M %p";
+
+/// The chrono format of [`clock_seconds`].
+const CLOCK_SECONDS_FORMAT: &str = "%-I:%M:%S %p";
+
+/// The chrono format of [`date_clock`].
+const DATE_CLOCK_FORMAT: &str = "%Y-%m-%d %-I:%M %p";
+
+/// The chrono format of [`date_clock_seconds`].
+const DATE_CLOCK_SECONDS_FORMAT: &str = "%Y-%m-%d %-I:%M:%S %p";
+
 /// The columns of the longest text that [`clock`] gives, `12:45 PM`.
 pub const CLOCK_WIDTH: usize = 8;
 
@@ -59,7 +72,7 @@ where
     Tz: TimeZone,
     Tz::Offset: Display,
 {
-    text(at, zone, "")
+    text(at, zone, CLOCK_FORMAT)
 }
 
 /// Gives the clock of `at` in `zone` with the seconds, for example `3:45:12 PM`.
@@ -69,7 +82,7 @@ where
     Tz: TimeZone,
     Tz::Offset: Display,
 {
-    text(at, zone, "")
+    text(at, zone, CLOCK_SECONDS_FORMAT)
 }
 
 /// Gives the date and the clock of `at` in `zone`, for example
@@ -80,7 +93,7 @@ where
     Tz: TimeZone,
     Tz::Offset: Display,
 {
-    text(at, zone, "")
+    text(at, zone, DATE_CLOCK_FORMAT)
 }
 
 /// Gives the date and the clock of `at` in `zone` with the seconds, for example
@@ -91,7 +104,7 @@ where
     Tz: TimeZone,
     Tz::Offset: Display,
 {
-    text(at, zone, "")
+    text(at, zone, DATE_CLOCK_SECONDS_FORMAT)
 }
 
 /// Gives `at` in `zone`, as the chrono format `format` writes it.
