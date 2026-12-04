@@ -13,8 +13,7 @@
   its GitHub state. Each row shows the start time in the local time zone and the elapsed time,
   which increases each second. Each time on the screen uses the 12-hour format, for example
   `11:45:30 AM`. A row of an earlier day shows the date and the clock, for example
-  `10-13 11:59 PM`, and the started column is 14 columns wide for this text. A run that is active for too long is
-  often a stuck runner.
+  `10-13 11:59 PM`. A run that is active for too long is often a stuck runner.
   "Running" does not show a run that waits (`⏳`) for more than 8 hours. The wait starts at the end
   of the newest finished job of the run, or at the start of the run when no job finished. A
   GitHub outage left many runs queued that never start, and they pushed the live runs below the

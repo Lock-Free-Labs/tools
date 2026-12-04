@@ -2369,7 +2369,7 @@ mod tests {
     /// percent, thus the repository has 21 columns, the text of a job row has
     /// 30, and the title has 37.
     #[test]
-    fn a_frame_of_120_columns_has_the_target_layout_of_issue_571() {
+    fn a_frame_of_123_columns_has_the_target_layout_of_issue_571() {
         let mut board = Board::new(Duration::from_hours(8));
         board.replace(
             repo("timmattison/tools"),
@@ -2427,7 +2427,7 @@ mod tests {
             ],
         );
         let text = lines(&render_with(123, 10, &mut board, &loaded()));
-        // The started column starts at column 81 of 120, thus the text gets 80.
+        // The started column starts at column 81 of 123, thus the text gets 80.
         let recent = format!(
             "{:<80} FINISHED",
             "Last 8h · 1 passed · 0 failed · 0 cancelled"
@@ -4972,11 +4972,9 @@ mod tests {
         unicode_width::UnicodeWidthStr::width(text)
     }
 
-    /// The columns that the started column gained in issue #905, when the clock
-    /// changed to the 12-hour format. The tables below hold the widths of the
-    /// frames before it, thus each width has the entry that the frame this many
-    /// columns narrower had.
-    const STARTED_GROWTH: u16 = 3;
+    /// The width of the started column before issue #905, when the clock had the
+    /// 24-hour format.
+    const OLD_STARTED_WIDTH: usize = 11;
 
     /// The (branch, title) widths that the board gave before issue #571, at
     /// each width from 80 to 200 columns. The entry for width `w` is at index
@@ -4984,7 +4982,7 @@ mod tests {
     /// except that the branch gets at most 12 columns (issue #577). The right
     /// marker cell of issue #590 takes `MARKER_WIDTH + 1` columns from the text
     /// columns, thus a width keeps the floor of the frame that many columns
-    /// narrower. The tables start at `80 + STARTED_GROWTH` columns.
+    /// narrower.
     const TODAY_BRANCH_AND_TITLE: [(usize, usize); 121] = [
         (7, 15),
         (7, 16),
@@ -5111,7 +5109,7 @@ mod tests {
 
     #[test]
     fn the_title_keeps_its_old_width_and_the_branch_keeps_it_up_to_twelve_columns() {
-        for w in 80 + STARTED_GROWTH..=200 + STARTED_GROWTH {
+        for w in 80..=200 {
             let mut board = Board::new(Duration::from_hours(8));
             board.replace(
                 repo("o/r"),
@@ -5145,12 +5143,12 @@ mod tests {
             );
             // The right marker cell takes `MARKER_WIDTH + 1` columns, the
             // job-sum cell takes `JOB_SUM_WIDTH + 1` columns, and the cost cell
-            // takes `COST_WIDTH + 1` columns, thus the floor is the one of the
-            // frame that many columns narrower.
-            let narrower = MARKER_WIDTH + 1 + JOB_SUM_WIDTH + 1 + COST_WIDTH + 1;
-            if let Some(index) =
-                usize::from(w).checked_sub(80 + usize::from(STARTED_GROWTH) + narrower)
-            {
+            // takes `COST_WIDTH + 1` columns. The started cell grew from
+            // `OLD_STARTED_WIDTH`. Thus the floor is the one of the frame that
+            // many columns narrower.
+            let narrower = MARKER_WIDTH + 1 + JOB_SUM_WIDTH + 1 + COST_WIDTH + 1 + STARTED_WIDTH
+                - OLD_STARTED_WIDTH;
+            if let Some(index) = usize::from(w).checked_sub(80 + narrower) {
                 let (old_branch, old_title) = TODAY_BRANCH_AND_TITLE[index];
                 assert!(
                     branch >= old_branch.min(12),
@@ -5184,10 +5182,13 @@ mod tests {
     /// its space take 8 columns, thus each width has the entry that the frame
     /// eight columns narrower had before. Since issue #639 the cost cell and its
     /// space take 9 columns, thus each width has the entry that the frame nine
-    /// columns narrower had before. Since issue #905 the started column is
-    /// [`STARTED_GROWTH`] columns wider, thus each width has the entry that the
-    /// frame that many columns narrower had before.
+    /// columns narrower had before. Since issue #905 the started column is three
+    /// columns wider, thus each width has the entry that the frame three columns
+    /// narrower had before.
     const TEXT_WIDTHS: [(usize, usize, usize, usize); 121] = [
+        (5, 3, 3, 7),
+        (5, 3, 3, 8),
+        (5, 3, 4, 8),
         (5, 3, 4, 9),
         (6, 4, 4, 8),
         (6, 4, 4, 9),
@@ -5306,14 +5307,11 @@ mod tests {
         (38, 8, 12, 78),
         (38, 8, 12, 79),
         (38, 8, 12, 80),
-        (38, 8, 12, 81),
-        (39, 8, 12, 81),
-        (39, 8, 12, 82),
     ];
 
     #[test]
     fn the_workflow_and_the_branch_are_capped_and_the_title_gets_the_rest() {
-        for w in 80 + STARTED_GROWTH..=200 + STARTED_GROWTH {
+        for w in 80..=200 {
             let repo_text = format!("{}/Q", "Q".repeat(400));
             let mut board = Board::new(Duration::from_hours(8));
             board.replace(
@@ -5346,11 +5344,7 @@ mod tests {
                 letters('B') + 1,
                 letters('T') + 1,
             );
-            assert_eq!(
-                widths,
-                TEXT_WIDTHS[usize::from(w - STARTED_GROWTH) - 80],
-                "width {w}"
-            );
+            assert_eq!(widths, TEXT_WIDTHS[usize::from(w) - 80], "width {w}");
         }
     }
 
