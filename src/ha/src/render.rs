@@ -39,8 +39,12 @@ const MARKER_WIDTH: usize = 2;
 /// The width of the ID part. It fits an ID of 12 digits. On 2026-10-18, run
 /// IDs have 11 digits and job IDs have 12 digits.
 const ID_WIDTH: usize = 12;
-/// The width of the started column.
-const STARTED_WIDTH: usize = 11;
+/// The width of the date part of an earlier-day text in the started column,
+/// `12-03`.
+const STARTED_DATE_WIDTH: usize = 5;
+/// The width of the started column. It fits the longest text, the date, one
+/// space, and the longest clock, for example `12-03 12:45 PM`.
+const STARTED_WIDTH: usize = STARTED_DATE_WIDTH + 1 + clocktext::CLOCK_WIDTH;
 /// The width of the time column.
 const TIME_WIDTH: usize = 7;
 /// The header word of the job-sum column.
@@ -541,18 +545,32 @@ fn pull_text(pull: PullNumber) -> String {
     format!("#{}", pull.0)
 }
 
-/// The text of one instant in the started column: the clock (`HH:MM:SS`) for
-/// an instant of today, and the date and the clock (`MM-DD HH:MM`) for an
-/// earlier day. A day starts and ends at midnight in the time zone `tz`.
+/// The text of an instant of an earlier day: the date and the clock, for
+/// example `10-21 11:42 AM`. The date has no year.
+fn earlier_day_text<Tz: TimeZone>(local: &DateTime<Tz>, tz: &Tz) -> String
+where
+    Tz::Offset: Display,
+{
+    format!(
+        "{} {}",
+        local.date_naive().format("%m-%d"),
+        clocktext::clock(local, tz)
+    )
+}
+
+/// The text of one instant in the started column: the clock with the seconds
+/// (`11:45:30 AM`) for an instant of today, and the date and the clock
+/// (`10-13 11:59 PM`) for an earlier day. A day starts and ends at midnight in
+/// the time zone `tz`.
 fn format_clock<Tz: TimeZone>(started: DateTime<Utc>, now: DateTime<Utc>, tz: &Tz) -> String
 where
     Tz::Offset: Display,
 {
     let local = started.with_timezone(tz);
     if local.date_naive() == now.with_timezone(tz).date_naive() {
-        local.format("%H:%M:%S").to_string()
+        clocktext::clock_seconds(&local, tz)
     } else {
-        local.format("%m-%d %H:%M").to_string()
+        earlier_day_text(&local, tz)
     }
 }
 
@@ -1184,19 +1202,19 @@ fn counted(count: usize, (one, many): (&str, &str)) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// The time of the stale part: the clock for today, the date and the clock
-/// before. A day starts and ends at midnight in the time zone `tz`.
+/// The time of the stale part: the clock (`11:42 AM`) for today, the date and
+/// the clock (`10-21 11:42 AM`) before. A day starts and ends at midnight in
+/// the time zone `tz`.
 fn format_stale_since<Tz: TimeZone>(since: DateTime<Utc>, now: DateTime<Utc>, tz: &Tz) -> String
 where
     Tz::Offset: Display,
 {
     let local = since.with_timezone(tz);
-    let format = if local.date_naive() == now.with_timezone(tz).date_naive() {
-        "%H:%M"
+    if local.date_naive() == now.with_timezone(tz).date_naive() {
+        clocktext::clock(&local, tz)
     } else {
-        "%m-%d %H:%M"
-    };
-    local.format(format).to_string()
+        earlier_day_text(&local, tz)
+    }
 }
 
 /// The stale part of the status line, or `None` when no target is stale.
@@ -1283,7 +1301,7 @@ where
                 "API low {}/{}, next refresh {}",
                 rate.remaining,
                 rate.limit,
-                until.with_timezone(tz).format("%H:%M")
+                clocktext::clock(&until, tz)
             ),
             None => format!("API {}/{}", rate.remaining, rate.limit),
         });

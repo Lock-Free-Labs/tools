@@ -5622,6 +5622,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "crossterm",
  "dirs",
  "ghrest",
