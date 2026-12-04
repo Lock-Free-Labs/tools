@@ -97,10 +97,6 @@ const LEAVING_SIGNALS: [libc::c_int; 3] = [libc::SIGTERM, libc::SIGHUP, libc::SI
 #[cfg(target_os = "macos")]
 const EXIT_PROBLEM: u8 = 1;
 
-/// The format of the time at the start of each line of a watch.
-#[cfg(target_os = "macos")]
-const CLOCK_FORMAT: &str = "%H:%M:%S";
-
 /// The name that each message on the error output starts with.
 #[cfg(target_os = "macos")]
 const TOOL: &str = "faulte";
@@ -359,7 +355,7 @@ fn check_watch(sampler: &mut check::Sampler<Mac>, interval: Duration) -> ExitCod
             Ok(result) => result,
             Err(error) => return failed(&error),
         };
-        let clock = chrono::Local::now().format(CLOCK_FORMAT).to_string();
+        let clock = clocktext::clock_seconds(&chrono::Local::now(), &chrono::Local);
         match deliver(&mut output, &[check::watch_line(&result, &clock)]) {
             Delivery::Written => {}
             Delivery::ReaderLeft => return ExitCode::SUCCESS,

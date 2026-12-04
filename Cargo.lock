@@ -3701,6 +3701,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "comfy-table",
  "crossterm",
  "libc",

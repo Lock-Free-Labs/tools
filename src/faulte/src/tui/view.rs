@@ -47,9 +47,6 @@ const END_RETURNS: &str = "End returns to the live view";
 /// What the banner of the live view says before the reason of a failed read.
 const LAST_READ_FAILED: &str = " · the last read failed: ";
 
-/// The format of a clock time.
-const CLOCK_FORMAT: &str = "%H:%M:%S";
-
 /// The lines of the timeline: the faults, the swap, and the marker.
 const TIMELINE_HEIGHT: u16 = 3;
 
@@ -112,15 +109,12 @@ const KEYS_LINE: &str =
     "←/→ frame  [ ] minute  Home oldest  End live  w span  ↑/↓ row  Enter detail  q quit";
 
 /// Gives the clock time of `at` in the time zone `tz`, for example
-/// `14:23:05`.
+/// `2:23:05 PM`.
 fn clock<Tz: TimeZone>(at: SystemTime, tz: &Tz) -> String
 where
     Tz::Offset: Display,
 {
-    DateTime::<Utc>::from(at)
-        .with_timezone(tz)
-        .format(CLOCK_FORMAT)
-        .to_string()
+    clocktext::clock_seconds(&DateTime::<Utc>::from(at), tz)
 }
 
 /// Gives the time from `at` to `now`, for example `20m 0s`. A time after

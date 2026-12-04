@@ -95,6 +95,9 @@ const REPORT_PREFIX: &str = "faulte check: ";
 /// The width of the verdict column of a watch: the longest name.
 const NAME_WIDTH: usize = OTHER_NAME.len();
 
+/// The columns of the clock at the start of a watch line.
+const CLOCK_WIDTH: usize = clocktext::CLOCK_SECONDS_WIDTH;
+
 /// What a person reads after [`Verdict::Healthy`].
 const HEALTHY_ADVICE: &str = "The system time is below its limit.";
 
@@ -364,12 +367,14 @@ pub fn report(check: &Check) -> Vec<String> {
     ]
 }
 
-/// Gives the one line of a run with `--watch`. `clock` is the time of the line.
+/// Gives the one line of a run with `--watch`. `clock` is the time of the line,
+/// for example `3:45:12 PM`. The line pads it to the width of the longest
+/// clock, so the columns after it stay aligned.
 #[must_use]
 pub fn watch_line(check: &Check, clock: &str) -> String {
     let reading = &check.reading;
     format!(
-        "{clock}  {:<NAME_WIDTH$}  system {:>3.0}%  user {:>3.0}%  idle {:>3.0}%  compress {}/s  decompress {}/s  new {}/s",
+        "{clock:<CLOCK_WIDTH$}  {:<NAME_WIDTH$}  system {:>3.0}%  user {:>3.0}%  idle {:>3.0}%  compress {}/s  decompress {}/s  new {}/s",
         check.verdict.name(),
         reading.system_percent,
         reading.user_percent,
