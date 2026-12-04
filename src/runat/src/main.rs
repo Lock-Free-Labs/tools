@@ -287,3 +287,47 @@ fn parse_time_string(time_str: &str) -> Result<DateTime<Local>, Box<dyn Error>> 
 
     Err(format!("Could not parse time: {}", time_str).into())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+
+    /// Width of the test screen, wide enough for each line of the view.
+    const SCREEN_WIDTH: u16 = 60;
+
+    /// Height of the test screen, tall enough for each block of the view.
+    const SCREEN_HEIGHT: u16 = 16;
+
+    /// Draws the view of `app` and gives each row of the screen as text.
+    fn screen_rows(app: &App) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(SCREEN_WIDTH, SCREEN_HEIGHT))
+            .expect("a test terminal opens");
+        terminal.draw(|f| ui(f, app)).expect("the view draws");
+        let buffer = terminal.backend().buffer();
+        (0..SCREEN_HEIGHT)
+            .map(|y| {
+                (0..SCREEN_WIDTH)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_target_time_shows_in_the_12_hour_format() {
+        let target = Local
+            .with_ymd_and_hms(2026, 12, 3, 15, 45, 12)
+            .single()
+            .expect("a local time that exists in each zone");
+        let rows = screen_rows(&App::new(target, vec!["true".to_string()]));
+        assert!(
+            rows.iter()
+                .any(|row| row.trim() == "Target time:  2026-12-03 3:45:12 PM"),
+            "the view must show the target time, got:\n{}",
+            rows.join("\n")
+        );
+    }
+}
