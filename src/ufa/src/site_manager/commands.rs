@@ -40,8 +40,18 @@ pub struct HostRow {
     last_seen: String,
 }
 
-impl From<&Host> for HostRow {
-    fn from(host: &Host) -> Self {
+impl HostRow {
+    /// Build the row of one host.
+    ///
+    /// # Arguments
+    ///
+    /// * `host` - The host to show.
+    /// * `zone` - The time zone of the reader, for the Last Seen cell.
+    fn new<Tz>(host: &Host, zone: &Tz) -> Self
+    where
+        Tz: chrono::TimeZone,
+        Tz::Offset: std::fmt::Display,
+    {
         let reported = host.reported_state.as_ref();
 
         Self {
@@ -65,7 +75,7 @@ impl From<&Host> for HostRow {
                 .unwrap_or_else(|| NO_DATA.to_string()),
             host_type: host.host_type.clone(),
             owner: host.owner.to_string(),
-            last_seen: last_seen(host.last_connection_state_change.as_deref()),
+            last_seen: last_seen(host.last_connection_state_change.as_deref(), zone),
         }
     }
 }
@@ -75,18 +85,23 @@ impl From<&Host> for HostRow {
 /// # Arguments
 ///
 /// * `changed` - The time as the API sent it.
+/// * `zone` - The time zone of the reader.
 ///
 /// # Returns
 ///
-/// The time in UTC in [`LAST_SEEN_FORMAT`] when it is RFC 3339. [`NO_DATA`]
+/// The time in `zone`, in [`LAST_SEEN_FORMAT`], when it is RFC 3339. [`NO_DATA`]
 /// when it is absent or empty. The text as the API sent it otherwise.
-fn last_seen(changed: Option<&str>) -> String {
+fn last_seen<Tz>(changed: Option<&str>, zone: &Tz) -> String
+where
+    Tz: chrono::TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
     match changed {
         None | Some("") => NO_DATA.to_string(),
         Some(text) => chrono::DateTime::parse_from_rfc3339(text).map_or_else(
             |_| text.to_string(),
             |time| {
-                time.with_timezone(&chrono::Utc)
+                time.with_timezone(zone)
                     .format(LAST_SEEN_FORMAT)
                     .to_string()
             },
@@ -104,6 +119,8 @@ fn last_seen(changed: Option<&str>) -> String {
 ///
 /// * `hosts` - The hosts to render.
 /// * `format` - The output format the user asked for.
+/// * `zone` - The time zone of the reader. The table shows times in it. The
+///   JSON keeps the times as the API sent them.
 ///
 /// # Returns
 ///
@@ -112,11 +129,15 @@ fn last_seen(changed: Option<&str>) -> String {
 /// # Errors
 ///
 /// Returns an error if the hosts cannot be serialized.
-fn render_hosts(hosts: &[Host], format: OutputFormat) -> Result<String> {
+fn render_hosts<Tz>(hosts: &[Host], format: OutputFormat, zone: &Tz) -> Result<String>
+where
+    Tz: chrono::TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
     match format {
         OutputFormat::Json => render_output(hosts, format),
         OutputFormat::Table => {
-            let rows: Vec<HostRow> = hosts.iter().map(HostRow::from).collect();
+            let rows: Vec<HostRow> = hosts.iter().map(|host| HostRow::new(host, zone)).collect();
             render_vec_table(&rows, format)
         }
     }
@@ -173,7 +194,7 @@ fn hosts_report(hosts: &[Host], format: OutputFormat) -> Result<Report> {
         return Ok(Report::of_empty_collection(format).with_note(NO_HOSTS));
     }
 
-    let report = Report::of_document(render_hosts(hosts, format)?);
+    let report = Report::of_document(render_hosts(hosts, format, &chrono::Local)?);
 
     // The count and the hint are for a person who reads the table. A program
     // that reads `--output json` has the array, and the array holds the count.
@@ -232,6 +253,12 @@ mod tests {
         "Last Seen",
     ];
 
+    /// A time zone that is not UTC, so a test proves that the zone of the
+    /// reader reaches the Last Seen cell. It is two hours east of UTC.
+    fn reader_zone() -> chrono::FixedOffset {
+        chrono::FixedOffset::east_opt(2 * 3600).expect("a valid offset")
+    }
+
     /// A host carrying a value in every column.
     fn test_host(name: &str) -> Host {
         Host {
@@ -262,7 +289,7 @@ mod tests {
     /// inconsistency and the reason its columns can come apart.
     #[test]
     fn the_host_listing_is_drawn_by_the_shared_table_renderer() {
-        let rendered = render_hosts(&[test_host("udm-pro")], OutputFormat::Table)
+        let rendered = render_hosts(&[test_host("udm-pro")], OutputFormat::Table, &reader_zone())
             .expect("rendering the host listing must succeed");
 
         assert!(
@@ -283,13 +310,26 @@ mod tests {
             "192.168.1.1",
             "console",
             "true",
-            "2026-04-20 13:45:06",
+            "2026-04-20 3:45:06 PM",
         ] {
             assert!(
                 rendered.contains(value),
                 "missing the value {value}, got:\n{rendered}"
             );
         }
+    }
+
+    /// `--output json` keeps the hosts as the API sent them, so the zone of
+    /// the reader does not change a time there.
+    #[test]
+    fn the_json_listing_keeps_the_time_as_the_api_sent_it() {
+        let rendered = render_hosts(&[test_host("udm-pro")], OutputFormat::Json, &reader_zone())
+            .expect("rendering the host listing must succeed");
+
+        assert!(
+            rendered.contains("2026-04-20T13:45:06Z"),
+            "the JSON must keep the time of the API, got:\n{rendered}"
+        );
     }
 
     /// The spec sends an empty string for a time that it does not know. The
@@ -301,7 +341,7 @@ mod tests {
             let mut host = test_host("edge");
             host.last_connection_state_change = Some(changed.to_string());
 
-            let rendered = render_hosts(&[host], OutputFormat::Table)
+            let rendered = render_hosts(&[host], OutputFormat::Table, &reader_zone())
                 .expect("rendering the host listing must succeed");
 
             let row = rendered
@@ -324,7 +364,7 @@ mod tests {
     fn a_long_host_name_cannot_break_the_column_alignment() {
         let hosts = vec![test_host("edge"), test_host(&"n".repeat(120))];
 
-        let rendered = render_hosts(&hosts, OutputFormat::Table)
+        let rendered = render_hosts(&hosts, OutputFormat::Table, &reader_zone())
             .expect("rendering the host listing must succeed");
 
         let widths: Vec<usize> = rendered.lines().map(|line| line.chars().count()).collect();
@@ -352,7 +392,7 @@ mod tests {
         let mut host = test_host("edge");
         host.id = REALISTIC_HOST_ID.to_string();
 
-        let rendered = render_hosts(&[host], OutputFormat::Table)
+        let rendered = render_hosts(&[host], OutputFormat::Table, &reader_zone())
             .expect("rendering the host listing must succeed");
 
         let row = rendered
@@ -377,7 +417,7 @@ mod tests {
     /// than with the handful of fields the table happens to show.
     #[test]
     fn the_json_listing_stays_the_raw_hosts() {
-        let rendered = render_hosts(&[test_host("udm-pro")], OutputFormat::Json)
+        let rendered = render_hosts(&[test_host("udm-pro")], OutputFormat::Json, &reader_zone())
             .expect("rendering the host listing must succeed");
 
         let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap_or_else(|error| {
@@ -466,7 +506,7 @@ mod tests {
             let hosts: Vec<Host> = serde_json::from_value(sent.clone())
                 .unwrap_or_else(|error| panic!("{example} must parse as hosts: {error}"));
 
-            let rendered = render_hosts(&hosts, OutputFormat::Json)
+            let rendered = render_hosts(&hosts, OutputFormat::Json, &reader_zone())
                 .expect("rendering the host listing must succeed");
             let written: serde_json::Value =
                 serde_json::from_str(&rendered).expect("--output json must produce JSON");
@@ -504,7 +544,7 @@ mod tests {
             state.insert(CAMEL_FIRMWARE_KEY.to_string(), serde_json::json!("4.0.6"));
         });
 
-        assert_eq!(HostRow::from(&host).firmware, "4.0.6");
+        assert_eq!(HostRow::new(&host, &reader_zone()).firmware, "4.0.6");
     }
 
     /// The `network-server` example of the spec spells the key
@@ -516,7 +556,7 @@ mod tests {
             state.insert(SNAKE_FIRMWARE_KEY.to_string(), serde_json::json!("8.3.0"));
         });
 
-        assert_eq!(HostRow::from(&host).firmware, "8.3.0");
+        assert_eq!(HostRow::new(&host, &reader_zone()).firmware, "8.3.0");
     }
 
     /// A host that sets no firmware version, with a null or with no key,
@@ -531,7 +571,7 @@ mod tests {
 
         for (case, host) in [("null", null), ("absent", absent)] {
             assert_eq!(
-                HostRow::from(&host).firmware,
+                HostRow::new(&host, &reader_zone()).firmware,
                 NETWORK_SERVER_VERSION,
                 "a host with a {case} firmware version must show its version"
             );
@@ -554,7 +594,7 @@ mod tests {
                 state.insert(SNAKE_FIRMWARE_KEY.to_string(), snake);
             });
 
-            assert_eq!(HostRow::from(&host).firmware, shown);
+            assert_eq!(HostRow::new(&host, &reader_zone()).firmware, shown);
         }
     }
 
