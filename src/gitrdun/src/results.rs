@@ -66,13 +66,10 @@ pub async fn format_results(
         write_output("🔍 Found commits\n");
         write_output(&format!(
             "📅 Start date: {}\n",
-            result.threshold.format("%A, %B %d, %Y at %l:%M %p")
+            date::long_date_clock(&result.threshold)
         ));
         if let Some(end) = result.end_time {
-            write_output(&format!(
-                "📅 End date: {}\n",
-                end.format("%A, %B %d, %Y at %l:%M %p")
-            ));
+            write_output(&format!("📅 End date: {}\n", date::long_date_clock(&end)));
         }
         write_output(&format!(
             "📂 Search paths: {}\n",
@@ -250,13 +247,10 @@ pub async fn format_results(
         write_output(&format!("{}\n", NO_COMMITS_MESSAGE));
         write_output(&format!(
             "   • Start date: {}\n",
-            result.threshold.format("%A, %B %d, %Y at %l:%M %p")
+            date::long_date_clock(&result.threshold)
         ));
         if let Some(end) = result.end_time {
-            write_output(&format!(
-                "   • End date: {}\n",
-                end.format("%A, %B %d, %Y at %l:%M %p")
-            ));
+            write_output(&format!("   • End date: {}\n", date::long_date_clock(&end)));
         }
         write_output(&format!(
             "   • Search paths: {}\n",

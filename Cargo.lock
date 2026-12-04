@@ -4336,6 +4336,7 @@ dependencies = [
  "chrono",
  "chrono-english",
  "clap",
+ "clocktext",
  "crossterm",
  "git2",
  "parking_lot",

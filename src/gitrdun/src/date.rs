@@ -6,7 +6,11 @@ use chrono_english::{parse_date_string, Dialect};
 /// `Thursday, December 03, 2026 at 3:45 PM`.
 #[must_use]
 pub fn long_date_clock(at: &DateTime<Local>) -> String {
-    at.format("%A, %B %d, %Y at %l:%M %p").to_string()
+    format!(
+        "{} at {}",
+        at.date_naive().format("%A, %B %d, %Y"),
+        clocktext::clock(at, &Local)
+    )
 }
 
 /// Parse a duration string with support for days (d) and weeks (w)
