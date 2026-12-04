@@ -8954,6 +8954,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "dirs",
  "gitscratch",
  "libc",

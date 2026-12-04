@@ -54,14 +54,11 @@ pub fn stop_command(state_dir: Option<&Path>) -> String {
 }
 
 /// Gives the start time of a copy as a local date and time, for example
-/// `2026-09-18 10:00:00`.
+/// `2026-09-18 10:00:00 AM`.
 #[must_use]
 pub fn start_time_text(start: StartTime) -> String {
     start_time_text_in(start, &Local)
 }
-
-/// The format of a start time: the date and the time to the second.
-const START_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// Gives the start time of a copy as a date and time in `zone`.
 ///
@@ -79,11 +76,7 @@ where
         .and_then(DateTime::from_timestamp_micros)
         .map_or_else(
             || format!("{micros} microseconds after the Unix epoch"),
-            |utc| {
-                utc.with_timezone(zone)
-                    .format(START_TIME_FORMAT)
-                    .to_string()
-            },
+            |utc| clocktext::date_clock_seconds(&utc, zone),
         )
 }
 
