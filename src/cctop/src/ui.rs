@@ -370,12 +370,32 @@ mod tests {
     #[test]
     fn clock_time_shows_the_time_of_day_in_the_zone() {
         let at = EpochMillis::new(1_794_824_265_058);
-        let expected = chrono::DateTime::from_timestamp_millis(1_794_824_265_058)
-            .expect("the instant is valid")
-            .format("%H:%M:%S")
-            .to_string();
-        assert_eq!(clock_time(at, &chrono::Utc), expected);
-        assert_eq!(expected.len(), 8);
+        assert_eq!(clock_time(at, &chrono::Utc), "10:17:45 AM");
+        let east = chrono::FixedOffset::east_opt(5 * 3600).expect("the offset is valid");
+        assert_eq!(clock_time(at, &east), "3:17:45 PM");
+    }
+
+    /// The change of one session at `at`.
+    fn change_at(at: u64) -> Change {
+        Change {
+            at: EpochMillis::new(at),
+            pid: proctree::Pid::new(1),
+            label: "tools".to_string(),
+            old: None,
+            new: None,
+        }
+    }
+
+    #[test]
+    fn change_lines_start_their_label_at_the_same_column() {
+        // 13:05:09 and 12:45:12 in UTC.
+        let one_digit = change_at((13 * 3600 + 5 * 60 + 9) * 1000);
+        let two_digits = change_at((12 * 3600 + 45 * 60 + 12) * 1000);
+        let first = line_text(&change_line(&one_digit, &chrono::Utc));
+        let second = line_text(&change_line(&two_digits, &chrono::Utc));
+        assert!(first.starts_with("1:05:09 PM "), "{first}");
+        assert!(second.starts_with("12:45:12 PM "), "{second}");
+        assert_eq!(first.find("tools"), second.find("tools"));
     }
 
     const WIDTH: u16 = 100;
