@@ -86,15 +86,18 @@ fn draw_log(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Paragraph::new(lines).block(block), area);
 }
 
-/// The line of the log for one change: `HH:MM:SS  <label>  <old> → <new>`.
+/// The line of the log for one change: the clock padded to its width, two
+/// spaces, then `<label>  <old> → <new>`.
 fn change_line<Tz: TimeZone>(change: &Change, zone: &Tz) -> Line<'static>
 where
     Tz::Offset: std::fmt::Display,
 {
-    let mut spans = vec![
-        Span::raw(clock_time(change.at, zone)),
-        Span::raw(format!("  {}  ", change.label)),
-    ];
+    let mut spans = vec![Span::raw(format!(
+        "{:<width$}  {}  ",
+        clock_time(change.at, zone),
+        change.label,
+        width = clocktext::CLOCK_SECONDS_WIDTH
+    ))];
     spans.extend(state_spans(change.old));
     spans.push(Span::raw(" → "));
     spans.extend(state_spans(change.new));
@@ -283,7 +286,7 @@ pub fn format_elapsed(ms: u64) -> String {
     }
 }
 
-/// Format a time of day as `HH:MM:SS` in the time zone `zone`.
+/// Format a time of day as `3:45:12 PM` in the time zone `zone`.
 #[must_use]
 pub fn clock_time<Tz: TimeZone>(at: EpochMillis, zone: &Tz) -> String
 where
@@ -292,7 +295,7 @@ where
     let millis = i64::try_from(at.as_u64()).unwrap_or(i64::MAX);
     zone.timestamp_millis_opt(millis)
         .single()
-        .map_or_else(String::new, |time| time.format("%H:%M:%S").to_string())
+        .map_or_else(String::new, |time| clocktext::clock_seconds(&time, zone))
 }
 
 #[cfg(test)]

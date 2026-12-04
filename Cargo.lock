@@ -1502,6 +1502,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "crossterm",
  "notify",
  "proctree",
