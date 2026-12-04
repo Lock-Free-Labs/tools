@@ -5445,6 +5445,7 @@ dependencies = [
  "buildinfo",
  "childenv",
  "chrono",
+ "clocktext",
  "comfy-table",
  "gitscratch",
  "serde",
