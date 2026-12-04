@@ -7663,6 +7663,7 @@ dependencies = [
  "buildinfo",
  "childenv",
  "chrono",
+ "clocktext",
  "dioxus",
  "dioxus-ssr",
  "flate2",

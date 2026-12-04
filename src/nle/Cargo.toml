@@ -10,6 +10,7 @@ description = "Non-linear editor for terminal recordings"
 name = "nle_lib"
 
 [dependencies]
+clocktext.workspace = true
 dioxus = { version = "0.7", features = ["desktop"] }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }

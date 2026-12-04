@@ -11,8 +11,6 @@ const TENTHS_PER_HOUR: u64 = 36_000;
 const MAX_TENTHS: f64 = 1e15;
 /// The text for a timestamp that cannot be shown.
 const UNKNOWN: &str = "unknown";
-/// The `chrono` format of a record time.
-const RECORDED_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 /// The largest count of milliseconds that an `f64` holds as a whole number.
 const MAX_MILLISECONDS: f64 = 9e15;
 
@@ -154,7 +152,8 @@ pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// Formats a Unix timestamp in seconds as `%Y-%m-%d %H:%M:%S` in `zone`.
+/// Formats a Unix timestamp in seconds as a date and a 12-hour clock in `zone`, for example
+/// `2023-11-14 10:13:20 PM`.
 ///
 /// Returns `unknown` for a timestamp that is not finite or that chrono cannot
 /// represent.
@@ -179,7 +178,7 @@ where
         .single()
         .map_or_else(
             || UNKNOWN.to_owned(),
-            |time| time.format(RECORDED_FORMAT).to_string(),
+            |time| clocktext::date_clock_seconds(&time, zone),
         )
 }
 
