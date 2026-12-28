@@ -21,7 +21,7 @@ use symfix::remap::Roots;
 use symfix::{Fix, Options, Summary};
 use tempfile::TempDir;
 
-use crate::support::{broken_line, dir_at, link_at, options, run_with, NOTHING_FIXED};
+use crate::support::{broken_line, dir_at, link_at, options, run_with, Run, NOTHING_FIXED};
 
 /// The name of the directory that held the tree. The fixtures do not make it,
 /// because a tree that moved leaves no old root behind.
@@ -29,6 +29,19 @@ const OLD: &str = "old";
 
 /// The name of the directory that holds the tree now.
 const NEW: &str = "new";
+
+/// How many directories a test tries before it gives up on an order of the walk.
+const ORDER_ATTEMPTS: usize = 64;
+
+/// Two broken links, in a directory of their own, in the order of the walk.
+struct Ordered {
+    /// The directory that holds the two links and nothing else.
+    dir: PathBuf,
+    /// The link that the walk comes to first.
+    first: PathBuf,
+    /// The link that the walk comes to after `first`.
+    second: PathBuf,
+}
 
 /// A tree that moved from `old` to `new`, and a directory of links beside it.
 struct Moved {
@@ -58,6 +71,47 @@ impl Moved {
             new,
             base,
         }
+    }
+
+    /// Two broken links that hold `first` and `second`, such that the walk of
+    /// their directory comes to the link with `first` before the other one.
+    ///
+    /// The order of a walk is not defined. A file system orders a directory by
+    /// name, by hash, or by age. Thus each attempt uses a new directory, and
+    /// swaps the names and the order of creation. One of the four combinations
+    /// fits each of those rules.
+    fn walked_in_order(&self, first: &Path, second: &Path) -> Ordered {
+        for attempt in 0..ORDER_ATTEMPTS {
+            let dir = dir_at(&self.links, &attempt.to_string());
+            let (first_name, second_name) = if attempt & 1 == 0 {
+                ("a", "b")
+            } else {
+                ("b", "a")
+            };
+            let mut links = [(first_name, first), (second_name, second)];
+            if attempt & 2 != 0 {
+                links.reverse();
+            }
+            for (name, target) in links {
+                link_at(&dir, name, target);
+            }
+
+            let ordered = Ordered {
+                first: dir.join(first_name),
+                second: dir.join(second_name),
+                dir,
+            };
+            let report = run_with(&options(&ordered.dir)).out;
+            let position = |link: &Path, target: &Path| {
+                report
+                    .find(&broken_line(link, &target.display().to_string()))
+                    .unwrap()
+            };
+            if position(&ordered.first, first) < position(&ordered.second, second) {
+                return ordered;
+            }
+        }
+        panic!("no directory of {ORDER_ATTEMPTS} attempts is walked in the order of the test");
     }
 
     /// The options of a run that scans everything and remaps `old` to `new`.
@@ -896,4 +950,191 @@ fn a_new_target_in_a_closed_directory_is_not_replaced_by_a_file_with_its_name() 
             assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
         }
     }
+}
+
+/// Runs `options` as a dry run, and then for real on the same tree.
+fn dry_then_real(options: &Options) -> (Run, Run) {
+    let planned = run_with(&Options {
+        dry_run: true,
+        ..options.clone()
+    });
+    let made = run_with(options);
+    (planned, made)
+}
+
+/// The real run, after a dry run that reported each thing that it did.
+fn run_that_was_planned(options: &Options) -> Run {
+    let (planned, made) = dry_then_real(options);
+    assert_eq!(planned.out.replace("Would fix", "Fixed"), made.out);
+    assert_eq!(planned.summary, made.summary, "{}", planned.out);
+    made
+}
+
+#[test]
+fn a_dry_run_sees_the_link_that_an_earlier_repair_makes_work() {
+    let tree = Moved::with_files(&["real.txt"]);
+    let links = tree.walked_in_order(&tree.old.join("real.txt"), &tree.old.join("hop.txt"));
+    link_at(&tree.new, "hop.txt", &links.first);
+
+    let run = run_that_was_planned(&Options {
+        root: links.dir.clone(),
+        ..tree.options()
+    });
+
+    assert_eq!(
+        run.summary,
+        Summary {
+            broken: 2,
+            fixed: 2,
+            ..Summary::default()
+        },
+        "{}",
+        run.out
+    );
+}
+
+#[test]
+fn a_dry_run_goes_through_a_planned_link_that_is_a_directory_on_the_way() {
+    let tree = Moved::with_files(&["dir/inner.txt"]);
+    let links = tree.walked_in_order(&tree.old.join("dir"), &tree.old.join("hop/inner.txt"));
+    link_at(&tree.new, "hop", &links.first);
+
+    let run = run_that_was_planned(&Options {
+        root: links.dir.clone(),
+        ..tree.options()
+    });
+
+    assert_eq!(
+        run.summary,
+        Summary {
+            broken: 2,
+            fixed: 2,
+            ..Summary::default()
+        },
+        "{}",
+        run.out
+    );
+}
+
+#[test]
+fn a_dry_run_does_not_report_a_link_that_an_earlier_repair_makes_work() {
+    let tree = Moved::with_files(&["real.txt"]);
+    let hop = tree.base.path().join("hop");
+    let links = tree.walked_in_order(&tree.old.join("real.txt"), &hop);
+    link_at(tree.base.path(), "hop", &links.first);
+
+    let run = run_that_was_planned(&Options {
+        root: links.dir.clone(),
+        ..tree.options()
+    });
+
+    assert_eq!(
+        run.summary,
+        Summary {
+            broken: 1,
+            fixed: 1,
+            ..Summary::default()
+        },
+        "{}",
+        run.out
+    );
+}
+
+#[test]
+fn a_dry_run_finds_the_broken_link_that_is_behind_a_planned_one() {
+    let tree = Moved::with_files(&["other/foo.txt"]);
+    let second = tree.old.join("hop/foo.txt");
+    let links = tree.walked_in_order(&tree.old.join("dir"), &second);
+    link_at(&tree.new, "hop", &links.first);
+    link_at(&dir_at(&tree.new, "dir"), "foo.txt", "nowhere");
+
+    let run = run_that_was_planned(&Options {
+        root: links.dir.clone(),
+        ..tree.options_with_basename()
+    });
+
+    assert_eq!(
+        run.summary,
+        Summary {
+            broken: 2,
+            fixed: 1,
+            unfixable: 1,
+            ..Summary::default()
+        },
+        "{}",
+        run.out
+    );
+    assert_eq!(fs::read_link(&links.second).unwrap(), second);
+}
+
+#[test]
+fn a_dry_run_keeps_the_separator_at_the_end_of_a_target_behind_a_planned_link() {
+    let tree = Moved::with_files(&["real.txt"]);
+    let links = tree.walked_in_order(&tree.old.join("real.txt"), &tree.old.join("hop.txt/"));
+    link_at(&tree.new, "hop.txt", &links.first);
+
+    let run = run_that_was_planned(&Options {
+        root: links.dir.clone(),
+        ..tree.options()
+    });
+
+    assert_eq!(
+        run.summary,
+        Summary {
+            broken: 2,
+            fixed: 1,
+            unfixable: 1,
+            ..Summary::default()
+        },
+        "{}",
+        run.out
+    );
+}
+
+#[test]
+fn a_dry_run_ends_on_a_loop_that_a_planned_repair_closes() {
+    let tree = Moved::with_files(&[]);
+    let new_dir = dir_at(&tree.new, "dir");
+    let links = tree.walked_in_order(&tree.old.join("dir"), &tree.old.join("dir/back"));
+    link_at(&new_dir, "back", links.first.join("back"));
+
+    let (planned, made) = dry_then_real(&Options {
+        root: links.dir.clone(),
+        ..tree.options()
+    });
+
+    // The two reports are not compared, because the text of the error that the
+    // system gives for a loop ends in a number of its own.
+    assert_eq!(planned.summary, made.summary, "{}", planned.out);
+    assert_eq!(
+        made.summary,
+        Summary {
+            broken: 2,
+            fixed: 1,
+            unfixable: 1,
+            ..Summary::default()
+        },
+        "{}",
+        made.out
+    );
+}
+
+#[test]
+fn a_broken_link_at_a_new_path_that_ends_in_a_separator_is_reported_as_such() {
+    let tree = Moved::with_files(&[]);
+    let link = link_at(&tree.links, "link", tree.old.join("dir/"));
+    link_at(&tree.new, "dir", "nowhere");
+
+    let run = run_with(&Options {
+        root: tree.links.clone(),
+        ..tree.options()
+    });
+
+    let line = format!(
+        "Cannot fix, the new target is a broken link too. Repair that link, then run symfix \
+         again: {} -> {}\n",
+        link.display(),
+        tree.new.join("dir/").display()
+    );
+    assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
 }
