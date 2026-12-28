@@ -78,9 +78,16 @@ impl TerminalWidth {
         Self::stated_or_measured(Self::stated(), termsize::controlling_columns)
     }
 
-    /// The width that the environment states, or `None` when it states none.
-    fn stated() -> Option<u16> {
-        Self::stated_of(std::env::var(WIDTH_VARIABLE).ok().as_deref())
+    /// Get the width that the environment states, and never read the terminal.
+    ///
+    /// Returns the number that [`WIDTH_VARIABLE`] holds, or `None` when the
+    /// variable holds no number from 1 to 65535. A tool that writes to a pipe
+    /// calls this function, because the width of the terminal does not limit a
+    /// pipe.
+    #[must_use]
+    pub fn stated() -> Option<u16> {
+        let value = std::env::var(WIDTH_VARIABLE).ok();
+        Self::columns_of(Self::stated_of(value.as_deref()))
     }
 
     /// The width that a value of [`WIDTH_VARIABLE`] states.
