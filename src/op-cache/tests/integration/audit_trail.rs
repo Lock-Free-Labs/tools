@@ -550,10 +550,72 @@ fn read_never_prints_a_value_of_a_cache_file_that_cannot_be_read() {
         stderr.contains("op-cache file is corrupted"),
         "no warning for a cache file that cannot be read: {stderr}"
     );
+    assert_eq!(
+        stderr.matches("corrupted").count(),
+        1,
+        "one command must give the warning one time: {stderr}"
+    );
     assert!(
         !stderr.contains(&token),
         "the warning for a cache file that cannot be read printed a value: {stderr}"
     );
+}
+
+/// The wait for `op` can be a long 1Password prompt. A different process can
+/// change the cache file during that wait, and the write must keep the change.
+#[test]
+fn an_entry_that_an_invalidate_removes_during_a_fetch_stays_away() {
+    const REMOVED: &str = "op://Private/A/__item_fields__/credential";
+    const KEPT: &str = "op://Private/C/field";
+    let cases: [(&[&str], &str, &str); 3] = [
+        (
+            &["read", "op://Private/B/field"],
+            "printf '%s' fresh",
+            "op://Private/B/field",
+        ),
+        (
+            // op is called as: op read --out-file <path> <reference>
+            &["read-binary", "op://Private/B/file.png", "out/file.png"],
+            "printf '%s' fresh > \"$3\"",
+            "op://Private/B/file.png",
+        ),
+        (
+            &["list-fields", "op://Private/B"],
+            r#"printf '%s' '{"title":"B","fields":[{"label":"credential","value":"fresh"}]}'"#,
+            "op://Private/B/__item_fields__/credential",
+        ),
+    ];
+    for (args, answer, added) in cases {
+        let fixture = Fixture::new();
+        fixture.install_fake_op(&format!(
+            "\"$OP_CACHE_BIN\" invalidate op://Private/A >&2 || exit 9\n{answer}"
+        ));
+        let cache_path = fixture.path("repo").join(".op-cache.json");
+        let entry = serde_json::json!({"value": "old", "fetchedAt": "2026-01-01T00:00:00Z"});
+        let mut cache = serde_json::Map::new();
+        cache.insert(REMOVED.to_owned(), entry.clone());
+        cache.insert(KEPT.to_owned(), entry);
+        fs::write(&cache_path, serde_json::Value::Object(cache).to_string()).expect("write cache");
+
+        let output = fixture
+            .command()
+            .env("OP_CACHE_BIN", env!("CARGO_BIN_EXE_op-cache"))
+            .args(args)
+            .output()
+            .expect("run op-cache");
+
+        assert!(
+            output.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let cache: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&fs::read_to_string(&cache_path).expect("read cache"))
+                .expect("the cache is JSON");
+        let mut keys: Vec<&str> = cache.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, [added, KEPT], "wrong entries after {args:?}");
+    }
 }
 
 #[test]
