@@ -15,6 +15,7 @@ mod git_runner;
 mod hostile_git_environment;
 mod interrupt;
 mod list;
+mod lock_wait;
 mod merge;
 mod parent_lock;
 mod parent_lock_release_all;

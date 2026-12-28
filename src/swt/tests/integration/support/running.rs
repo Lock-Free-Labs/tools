@@ -278,6 +278,26 @@ impl RunningSwt {
         }
     }
 
+    /// Polls until the stderr of the run holds `text`, failing fast if the run
+    /// ends first.
+    pub fn wait_for_stderr(&mut self, text: &str) {
+        let deadline = Instant::now() + DEADLINE;
+        while !self.stderr_text().contains(text) {
+            if let Some(status) = self.child.try_wait().expect("poll swt") {
+                panic!(
+                    "swt exited ({status:?}) with no {text:?} on stderr:\n{}",
+                    self.stderr_text()
+                );
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out after {DEADLINE:?} waiting for {text:?} on stderr:\n{}",
+                self.stderr_text()
+            );
+            thread::sleep(POLL);
+        }
+    }
+
     /// Polls until `condition` is true or the run ends, whichever comes first.
     ///
     /// Unlike [`Self::wait_for`], an end of the run is an answer here and not a
