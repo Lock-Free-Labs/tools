@@ -194,6 +194,9 @@ run — and copying anything else throws the plan away, which is what makes a pl
 rebuild. CAUTION: THE RUN \
 OVERWRITES WHAT IS ON THE CLIPBOARD. It happens only when every other input was empty, and the \
 tool says so on the line under the answer.\n\n\
+When `wn` cannot read what the run of claude answered, it prints the full answer on standard \
+error and exits 2. The clipboard does not change. If the answer holds a plan, write that plan to \
+a file, correct it, and run `wn < FILE`.\n\n\
 `wn --refresh` runs claude whatever the other inputs hold, and it replaces the clipboard with \
 what comes back. It is the one way past a plan that is still on the clipboard and no longer \
 true. A plan older than a day says its age under the answer, because a plan is a claim about a \
@@ -582,6 +585,7 @@ fn reading_of(text: &str) -> Result<Reading, ReadError> {
 ///
 /// [`input::Chain::keep`] holds the two rules of what is kept: nothing is kept
 /// but a plan this run built, and a text no reader could read is never kept.
+/// [`refuse`] prints the full text of such a plan instead.
 ///
 /// `write` is `None` when [`input::NO_CLIPBOARD_ENV`] turns the clipboard off.
 fn read_and_keep(
