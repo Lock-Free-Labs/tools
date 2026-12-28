@@ -1091,12 +1091,10 @@ fn is_workspace_test_call(args: &str) -> bool {
     words.next() == Some("test") && words.any(|word| word == "--workspace")
 }
 
-/// A commit that stages a Rust file and a file of `plugins/ic-inline` runs the
-/// workspace tests, which hold the integration tests of `ic`. The block of the
-/// plugin must then not run that target a second time.
-#[test]
-fn staged_ic_inline_file_with_rust_runs_the_integration_tests_of_ic_once() {
-    let staged = IC_INLINE_FILES[0];
+/// Stage `staged` with a Rust file, run the real hook, and assert that it ran
+/// the workspace tests and did not run `block_call`. The workspace tests hold
+/// the tests that `block_call` runs.
+fn assert_workspace_tests_replace_the_block(staged: &str, block_call: &str) {
     let dir = unique_fixture_dir();
     write_fixture_package(&dir);
     write_files(&dir, &[staged]);
@@ -1116,13 +1114,18 @@ fn staged_ic_inline_file_with_rust_runs_the_integration_tests_of_ic_once() {
         calls.arguments
     );
     assert!(
-        !calls
-            .arguments
-            .iter()
-            .any(|args| args == IC_INLINE_CARGO_CALL),
-        "the workspace tests hold the integration tests, so they must not run again: {:?}",
+        !calls.arguments.iter().any(|args| args == block_call),
+        "the workspace tests hold these tests, so they must not run again: {:?}",
         calls.arguments
     );
+}
+
+/// A commit that stages a Rust file and a file of `plugins/ic-inline` runs the
+/// workspace tests, which hold the integration tests of `ic`. The block of the
+/// plugin must then not run that target a second time.
+#[test]
+fn staged_ic_inline_file_with_rust_runs_the_integration_tests_of_ic_once() {
+    assert_workspace_tests_replace_the_block(IC_INLINE_FILES[0], IC_INLINE_CARGO_CALL);
 }
 
 /// The three ways that a commit takes a committed regular file away from its
@@ -1272,14 +1275,14 @@ fn removed_ic_inline_file_runs_the_integration_tests_of_ic() {
 /// the tests of one module of this binary.
 const INDEX_GUARD_CARGO_CALL: &str = "test -p repo-guards --test integration tool_index_coverage::";
 
-/// The filter of the tool-index block must take the audit of the real index.
+/// Assert that the filter at the end of `cargo_call` takes `test`.
 ///
 /// A run whose filter matches no test passes. After a rename of the module, the
-/// block then checks nothing, and it says nothing. The list comes from this
-/// binary itself, because cargo builds the target `integration` from it.
-#[test]
-fn the_filter_of_the_index_block_takes_the_audit_of_the_real_index() {
-    let (_, filter) = INDEX_GUARD_CARGO_CALL
+/// block of the hook then checks nothing, and it says nothing. The list comes
+/// from this binary itself, because cargo builds the target `integration` from
+/// it.
+fn assert_filter_takes(cargo_call: &str, test: &str) {
+    let (_, filter) = cargo_call
         .rsplit_once(' ')
         .expect("the call ends in a filter");
     let program = std::env::current_exe().expect("the path of this test binary");
@@ -1289,18 +1292,25 @@ fn the_filter_of_the_index_block_takes_the_audit_of_the_real_index() {
         .expect("list the tests of this binary");
     let listed = String::from_utf8_lossy(&output.stdout);
     assert!(
-        listed.contains(
-            "tool_index_coverage::every_binary_of_this_repository_has_one_entry_in_the_index: test"
-        ),
-        "the filter `{filter}` does not take the audit of the real index:\n{listed}"
+        listed.contains(&format!("{test}: test")),
+        "the filter `{filter}` does not take the test {test}:\n{listed}"
+    );
+}
+
+/// The filter of the tool-index block must take the audit of the real index.
+#[test]
+fn the_filter_of_the_index_block_takes_the_audit_of_the_real_index() {
+    assert_filter_takes(
+        INDEX_GUARD_CARGO_CALL,
+        "tool_index_coverage::every_binary_of_this_repository_has_one_entry_in_the_index",
     );
 }
 
 /// Run the real hook in `dir` with a fake `cargo` and the planted `GIT_`
-/// variables, remove `dir`, and assert that the hook passed and ran the
-/// tool-index guard and nothing else. `case` names the staged change in each
-/// failure message.
-fn assert_index_guard_ran(dir: &Path, case: &str) {
+/// variables, remove `dir`, and assert three things: the hook passed, the only
+/// cargo call was `expected`, and no cargo call saw a `GIT_` variable. `case`
+/// names the staged change in each failure message.
+fn assert_one_cargo_call_ran(dir: &Path, expected: &str, case: &str) {
     let cargo = install_fake_cargo(dir);
 
     let HookRun { passed, output } = run_hook_with_planted_git_variables(dir, &cargo);
@@ -1313,8 +1323,13 @@ fn assert_index_guard_ran(dir: &Path, case: &str) {
     );
     assert_eq!(
         calls.arguments,
-        [INDEX_GUARD_CARGO_CALL],
-        "{case} must run the tool-index guard: {output}"
+        [expected],
+        "{case} must run `cargo {expected}`: {output}"
+    );
+    assert!(
+        calls.git_lines.is_empty(),
+        "a cargo command saw GIT_ variables ({case}): {:?}",
+        calls.git_lines
     );
 }
 
@@ -1334,7 +1349,8 @@ fn removed_tool_index_runs_the_index_guard() {
             write_files(&dir, &[committed]);
             commit_then_stage_removal(&dir, committed, removal);
 
-            assert_index_guard_ran(&dir, &format!("{removal:?} of {committed}"));
+            let case = format!("{removal:?} of {committed}");
+            assert_one_cargo_call_ran(&dir, INDEX_GUARD_CARGO_CALL, &case);
         }
     }
 }
@@ -1349,8 +1365,69 @@ fn edited_tool_index_runs_the_index_guard() {
         let dir = unique_fixture_dir();
         stage_in_place(&dir, index, InPlace::Edit);
 
-        assert_index_guard_ran(&dir, &format!("an edit of {index}"));
+        assert_one_cargo_call_ran(&dir, INDEX_GUARD_CARGO_CALL, &format!("an edit of {index}"));
     }
+}
+
+/// The files of `zellij-install` that the fixtures stage: the tool and its two
+/// test files.
+const ZELLIJ_INSTALL_FILES: [&str; 3] = [
+    "zellij-install/zellij-install.ts",
+    "zellij-install/zellij-install.test.ts",
+    "zellij-install/zellij-install-cli.test.ts",
+];
+
+/// The cargo call that runs the TypeScript tests of `zellij-install`. Its last
+/// word is a filter that takes the tests of one module of this binary.
+const ZELLIJ_INSTALL_CARGO_CALL: &str = "test -p repo-guards --test integration zellij_install::";
+
+/// The filter of the zellij-install block must take the test that starts the
+/// TypeScript tests.
+#[test]
+fn the_filter_of_the_zellij_install_block_takes_its_test() {
+    assert_filter_takes(
+        ZELLIJ_INSTALL_CARGO_CALL,
+        "zellij_install::the_tests_of_zellij_install_pass",
+    );
+}
+
+/// An edit of a file of `zellij-install` must run its tests, with no `GIT_`
+/// variable. No Rust file changes, so the Rust gate does not run them. Without
+/// this block, a broken tool passes the commit and fails the next commit that
+/// stages a Rust file.
+#[test]
+fn edited_zellij_install_file_runs_its_tests() {
+    for staged in ZELLIJ_INSTALL_FILES {
+        let dir = unique_fixture_dir();
+        stage_in_place(&dir, staged, InPlace::Edit);
+
+        let case = format!("an edit of {staged}");
+        assert_one_cargo_call_ran(&dir, ZELLIJ_INSTALL_CARGO_CALL, &case);
+    }
+}
+
+/// A move of a file of `zellij-install` out of its folder, a deletion of it,
+/// and a symbolic link in its place must each run its tests. Each one takes the
+/// file away from the path that the tests read.
+#[test]
+fn removed_zellij_install_file_runs_its_tests() {
+    let committed = ZELLIJ_INSTALL_FILES[0];
+    for removal in each_removal("docs/zellij-install.ts") {
+        let dir = unique_fixture_dir();
+        write_files(&dir, &[committed]);
+        commit_then_stage_removal(&dir, committed, removal);
+
+        let case = format!("{removal:?} of {committed}");
+        assert_one_cargo_call_ran(&dir, ZELLIJ_INSTALL_CARGO_CALL, &case);
+    }
+}
+
+/// A commit that stages a Rust file and a file of `zellij-install` runs the
+/// workspace tests, which hold the tests of `zellij-install`. The block must
+/// then not run them a second time.
+#[test]
+fn staged_zellij_install_file_with_rust_runs_its_tests_once() {
+    assert_workspace_tests_replace_the_block(ZELLIJ_INSTALL_FILES[0], ZELLIJ_INSTALL_CARGO_CALL);
 }
 
 /// A file of the fixture plugin that no fixture stages. It keeps the directory
