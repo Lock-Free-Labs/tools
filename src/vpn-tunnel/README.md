@@ -84,5 +84,10 @@ that key, and it prints one line that tells you what to do. Run `vpn-tunnel gene
 directory again, with the same options, to remove the key.
 
 The older version also kept the credentials in `.op-cache.json` at the root of the git repository
-where `generate` ran. To remove that copy, run `op-cache invalidate 'op://vault/item'` in that
-repository.
+where `generate` ran. The first versions kept one key there under the path of its field. To remove
+each copy, run these two commands in that repository:
+
+```bash
+op-cache invalidate 'op://vault/item'
+op-cache invalidate 'op://vault/item/credential'   # the field that --op-path named
+```
