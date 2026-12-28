@@ -707,6 +707,42 @@ fn one_match_in_a_tree_that_was_not_read_whole_repairs_nothing() {
 }
 
 #[test]
+fn no_match_in_a_tree_that_was_not_read_whole_does_not_say_that_there_is_none() {
+    // The closed directory holds the one file with the name, so the run cannot
+    // know that no file has it.
+    let tree = Moved::with_files(&["closed/foo.txt", "open/other.txt"]);
+    let target = tree.old.join("sub/foo.txt");
+    let link = link_at(&tree.links, "link", &target);
+    let closed = tree.new.join("closed");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    // A process that runs as root reads such a directory, so the assertions only
+    // run when the mode took effect.
+    let still_readable = fs::read_dir(&closed).is_ok();
+
+    let run = run_with(&Options {
+        root: tree.links.clone(),
+        ..tree.options_with_basename()
+    });
+
+    // The mode goes back before any assertion, else a failing assertion would
+    // leave a directory the temporary directory cannot delete.
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+
+    if !still_readable {
+        assert_eq!(run.summary.unfixable, 1, "{}", run.out);
+        assert_eq!(fs::read_link(&link).unwrap(), target);
+        let line = format!(
+            "Cannot fix, the new target does not exist, and a directory under --to that was not \
+             read can hold a file with its name. Make it readable, then run symfix again: \
+             {} -> {}\n",
+            link.display(),
+            tree.new.join("sub/foo.txt").display()
+        );
+        assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
+    }
+}
+
+#[test]
 fn a_broken_link_at_the_new_path_is_not_replaced_by_a_file_with_its_name() {
     // `new/sub/chain.txt` is the right target, and it is a broken link itself
     // until a run repairs it. `backup/chain.txt` only has the same name.
