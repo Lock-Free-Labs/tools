@@ -55,6 +55,8 @@ interface Fixture {
   readonly commit: (content: string) => string;
   /** Puts a fake command in front of the real one on the PATH of the tool. */
   readonly fake: (name: string, script: string) => void;
+  /** Takes a command off the PATH of the tool, which then holds the other fakes only. */
+  readonly uninstall: (name: string) => void;
   /** Runs the tool with exactly these arguments. */
   readonly runRaw: (...args: string[]) => Outcome;
   /** Runs the tool on the checkout and the destination of the fixture. */
@@ -131,10 +133,15 @@ function makeFixture(t: TestContext): Fixture {
   fake("ps", "exit 0");
   fake("lsof", "exit 1");
 
+  let toolPath = env.PATH;
+  const uninstall = (name: string): void => {
+    rmSync(join(bin, name), { force: true });
+    toolPath = bin;
+  };
   const runRaw = (...args: string[]): Outcome => {
     const { status, stdout, stderr } = spawnSync(process.execPath, [SCRIPT, ...args], {
       cwd: root,
-      env,
+      env: { ...env, PATH: toolPath },
       encoding: "utf8",
       timeout: HANG_LIMIT_MS,
     });
@@ -149,6 +156,7 @@ function makeFixture(t: TestContext): Fixture {
     git: (...args) => gitIn(repo, ...args),
     commit: (content) => commitIn(repo, content),
     fake,
+    uninstall,
     runRaw,
     run: (...args) => runRaw("--repo", repo, "--dest", dest, ...args),
   };
@@ -311,6 +319,17 @@ describe("a guard whose git command writes to stderr or fails", () => {
     const { stderr } = assertRefused(fixture, () => fixture.run());
     assert.match(stderr, /git status/);
   });
+});
+
+describe("a program that is not on the PATH", () => {
+  for (const [program, ...args] of [["git"], ["cargo", "--no-fetch"]] as const) {
+    it(`stops, and gives the reason why ${program} did not start`, (t) => {
+      const fixture = makeFixture(t);
+      fixture.uninstall(program);
+      const { stderr } = assertRefused(fixture, () => fixture.run(...args));
+      assert.ok(stderr.includes(`spawnSync ${program} ENOENT`), stderr);
+    });
+  }
 });
 
 describe("a command line that the tool cannot read", () => {
