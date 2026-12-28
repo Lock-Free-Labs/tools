@@ -7317,6 +7317,28 @@ mod tests {
     }
 
     #[test]
+    fn resolve_status_report_of_a_live_session_ignores_an_unreadable_transcript() {
+        let projects = tempdir().unwrap();
+        let sessions = tempdir().unwrap();
+        let proj = projects.path().join("proj");
+        fs::create_dir_all(&proj).unwrap();
+        // Bytes that are not UTF-8 make the read fail on each platform.
+        fs::write(proj.join(format!("{LIVE_ID}.jsonl")), b"\xff\xfe\n").unwrap();
+        fs::write(sessions.path().join("17041.json"), SESSION_JSON).unwrap();
+
+        let report = resolve_status_report(
+            &self_root(projects.path()),
+            sessions.path(),
+            LIVE_ID,
+            |pid| pid == 17041,
+        )
+        .unwrap();
+        assert_eq!(report.state, "busy (live, pid 17041)");
+        assert_eq!(report.started, None);
+        assert_eq!(report.last, None);
+    }
+
+    #[test]
     fn resolve_status_report_rejects_invalid_id() {
         let dir = tempdir().unwrap();
         assert!(matches!(

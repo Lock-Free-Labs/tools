@@ -387,3 +387,123 @@ fn user_with_an_unknown_id_names_the_account_and_the_next_step() {
         )
     );
 }
+
+/// Plants the transcript of [`ID`] in `projects` with the bytes `contents`.
+/// Returns the path of the file.
+fn plant_transcript(projects: &Path, contents: &[u8]) -> PathBuf {
+    let folder = projects.join(FOLDER);
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join(format!("{ID}.jsonl"));
+    fs::write(&file, contents).unwrap();
+    file
+}
+
+/// One transcript line that records `cwd`.
+fn cwd_line(cwd: &Path) -> String {
+    format!("{{\"cwd\":\"{}\"}}\n", cwd.display())
+}
+
+/// Asserts that `stderr` starts with the headline for a transcript that `crap`
+/// found and cannot read.
+fn assert_unreadable_headline(stderr: &str) {
+    assert!(
+        stderr.starts_with(&format!("Error: could not read the transcript of '{ID}': ")),
+        "{stderr}"
+    );
+}
+
+/// Plants in the account [`OTHER`] the metadata directory of [`ID`] and, beside
+/// it, a transcript. Returns the path of the transcript.
+#[cfg(unix)]
+fn plant_beside_metadata(root: &Path) -> PathBuf {
+    let projects = projects_of(root, OTHER);
+    plant_metadata(&projects);
+    plant_transcript(&projects, cwd_line(root).as_bytes())
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_transcript_is_not_reported_as_absent() {
+    let tmp = unique_root("unreadable-claim");
+    let root = tmp.path();
+    let transcript = plant_beside_metadata(root);
+    let Some(seal) = common::Sealed::new(std::slice::from_ref(&transcript)) else {
+        return;
+    };
+
+    // `--forks` finds the transcript, thus it is not a miss.
+    for options in MISS_FORMS.iter().filter(|form| !form.contains(&"--forks")) {
+        assert_no_flat_claim(root, options, None);
+    }
+    drop(seal);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sealed_transcript_of_another_account_gives_the_copy_commands() {
+    let tmp = unique_root("unreadable-other");
+    let root = tmp.path();
+    let transcript = plant_beside_metadata(root);
+    let Some(seal) = common::Sealed::new(std::slice::from_ref(&transcript)) else {
+        return;
+    };
+
+    let forms: [&[&str]; 2] = [&["--status", ID], &[ID]];
+    for args in forms {
+        let stderr = miss_stderr(root, args);
+        assert_unreadable_headline(&stderr);
+        assert!(
+            stderr.contains(&transcript.display().to_string()),
+            "{stderr}"
+        );
+        assert!(stderr.contains("sudo -u other find"), "{stderr}");
+        assert!(stderr.contains("sudo -u other cat"), "{stderr}");
+        assert!(stderr.contains(&format!("crap --here {ID}")), "{stderr}");
+        assert!(!stderr.contains("metadata directory"), "{stderr}");
+        assert!(!stderr.contains("owner-only"), "{stderr}");
+    }
+    drop(seal);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_sealed_transcript_in_your_own_tree_asks_for_read_permission() {
+    let tmp = unique_root("unreadable-own");
+    let root = tmp.path();
+    let transcript = plant_transcript(&projects_of(root, "home"), cwd_line(root).as_bytes());
+    let Some(seal) = common::Sealed::new(std::slice::from_ref(&transcript)) else {
+        return;
+    };
+
+    let stderr = miss_stderr(root, &[ID]);
+    drop(seal);
+
+    assert_unreadable_headline(&stderr);
+    assert!(
+        stderr.contains("give your account read permission for this file"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("sudo"), "{stderr}");
+}
+
+#[test]
+fn a_transcript_that_is_not_utf8_has_no_known_fix() {
+    let tmp = unique_root("not-utf8");
+    let root = tmp.path();
+    let transcript = plant_transcript(&projects_of(root, "home"), b"\xff\xfe\n");
+
+    let forms: [&[&str]; 2] = [&[ID], &["--status", ID]];
+    for args in forms {
+        let stderr = miss_stderr(root, args);
+        assert_unreadable_headline(&stderr);
+        assert!(
+            stderr.contains(&transcript.display().to_string()),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("no fix is known for this read error."),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("permission"), "{stderr}");
+    }
+}
