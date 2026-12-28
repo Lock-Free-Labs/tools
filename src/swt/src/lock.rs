@@ -311,6 +311,15 @@ fn waiting_message(name: &str, lock_path: &Path, wait_at_most: Duration) -> Stri
     )
 }
 
+/// Writes a [`waiting_message`] to stderr, and drops the error of the write.
+///
+/// `name`, `lock_path`, and `wait_at_most` are those of the message.
+fn print_waiting_notice(name: &str, lock_path: &Path, wait_at_most: Duration) {
+    let message = waiting_message(name, lock_path, wait_at_most);
+    // Not `eprint!`: it panics on a closed stderr, and that stops a removal.
+    let _ = io::stderr().write_all(message.as_bytes());
+}
+
 /// Why a locked region never ran.
 ///
 /// Reported as a value rather than acted on, so the *caller* decides what it
@@ -637,8 +646,7 @@ fn locked_if_free_in_time<T>(
 ) -> T {
     let _guard = lock_path.and_then(|path| {
         let notify = || {
-            let name = RepoLock::WORKTREES.name;
-            eprint!("{}", waiting_message(name, path, timings.wait_at_most));
+            print_waiting_notice(RepoLock::WORKTREES.name, path, timings.wait_at_most);
         };
         acquire(path, timings, notify).ok()
     });
@@ -651,10 +659,7 @@ fn locked_if_free_in_time<T>(
 /// the lock cannot be taken, after it wrote the reason to stderr.
 fn with_repo_lock<T>(lock: &RepoLock, repo_root: &Path, f: impl FnOnce() -> T) -> T {
     let lock_path = lock_path_or_exit(repo_root, lock);
-    let notify = || {
-        let wait_at_most = lock.timings.wait_at_most;
-        eprint!("{}", waiting_message(lock.name, &lock_path, wait_at_most));
-    };
+    let notify = || print_waiting_notice(lock.name, &lock_path, lock.timings.wait_at_most);
     match acquire(&lock_path, lock.timings, notify) {
         Ok(_guard) => f(),
         // Reported by `acquire` rather than acted on there, so this exit happens
