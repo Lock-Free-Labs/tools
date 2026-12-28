@@ -19,13 +19,13 @@
 
 use std::path::Path;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result};
 
 use crate::diffs::HaltDiffs;
 use crate::metrics::Uncommitted;
 use crate::progress::ReplayObserver;
 use crate::repo::Repo;
-use crate::scratch::{Capture, Conflicts};
+use crate::scratch::{Capture, Conflicts, Scratch};
 
 /// An operation that a [`Measurement`] replays, and the words that belong to it.
 ///
@@ -173,28 +173,65 @@ impl Measurement {
 
     /// Replay `operation` in a scratch worktree of HEAD, and count its conflicts.
     ///
+    /// The scratch worktree is gone when this method returns, also after an
+    /// error. So a caller that replays two times never holds two of them.
+    ///
+    /// This entrance reports no progress, and it starts no git process for a
+    /// report.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the replay gives no answer.
+    /// Returns an error if the new base of [`Operation::RebaseOnto`] does not
+    /// name a commit, if the scratch worktree cannot be made, or if the replay
+    /// fails and leaves no conflict to measure. A new base that names no commit
+    /// is refused before a scratch worktree exists.
     pub fn replay(&self, operation: Operation<'_>) -> Result<Conflicts> {
-        let _ = operation;
-        bail!("Measurement::replay replays nothing yet")
+        self.replay_in(operation, Capture::Nothing, |repo| repo.scratch("HEAD"))
+            .map(|(conflicts, _)| conflicts)
     }
 
-    /// Replay `operation` as [`Measurement::replay`] does, and report the
-    /// progress to `observer`.
+    /// Replay `operation` as [`Measurement::replay`] does, report the progress
+    /// to `observer`, and capture the halt diffs that `capture` asks for.
+    ///
+    /// With [`Capture::Nothing`], the [`HaltDiffs`] are empty, and
+    /// [`Report::render_diffs`](crate::Report::render_diffs) gives no text for
+    /// them. So a tool with a `--diff` flag has one path for a run with the flag
+    /// and for a run without it. Neither argument changes the counts.
+    ///
+    /// The report of [`Phase::Replay`](crate::Phase::Replay) arrives when the
+    /// scratch worktree exists and the operation has not started. The quit test
+    /// of `gsw` holds a run at that point.
     ///
     /// # Errors
     ///
-    /// Returns an error in each case [`Measurement::replay`] does.
+    /// Returns an error in each case [`Measurement::replay`] does, and in no
+    /// other.
     pub fn replay_with_progress(
         &self,
         operation: Operation<'_>,
         capture: Capture,
         observer: impl ReplayObserver + 'static,
     ) -> Result<(Conflicts, HaltDiffs)> {
-        let _ = (operation, capture, observer);
-        bail!("Measurement::replay_with_progress replays nothing yet")
+        self.replay_in(operation, capture, |repo| {
+            repo.scratch_with_progress("HEAD", observer)
+        })
+    }
+
+    /// The one replay behind the two entrances.
+    ///
+    /// The new base is the last revision of a run, and it resolves before
+    /// `build` makes the scratch worktree, as the other two did in
+    /// [`Measurement::prepare`].
+    fn replay_in(
+        &self,
+        operation: Operation<'_>,
+        capture: Capture,
+        build: impl FnOnce(&Repo) -> Result<Scratch>,
+    ) -> Result<(Conflicts, HaltDiffs)> {
+        if let Operation::RebaseOnto(new_base) = operation {
+            self.repo.resolve(new_base)?;
+        }
+        build(&self.repo)?.replay(operation, &self.branch, capture)
     }
 }
 

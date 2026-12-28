@@ -53,6 +53,7 @@ use tempfile::TempDir;
 
 use crate::diffs::{HaltDiff, HaltDiffs};
 use crate::git::Git;
+use crate::measurement::Operation;
 use crate::metrics::{Files, Hunks, Stops};
 use crate::progress::{Phase, RebaseWatch, ReplayObserver, ReplayProgress};
 
@@ -642,6 +643,34 @@ impl Scratch {
             MAX_RESOLUTION_ROUNDS,
             Capture::Diffs,
         )
+    }
+
+    /// Replay `operation` against `branch`, with the capture that the caller
+    /// asks for.
+    ///
+    /// The one place that maps an [`Operation`] onto a replay. Crate-private,
+    /// because [`Measurement`](crate::Measurement) is the entrance for a caller
+    /// that names its operation this way, and it asks the questions that come
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error in each case the replay of that operation does.
+    pub(crate) fn replay(
+        &self,
+        operation: Operation<'_>,
+        branch: &str,
+        capture: Capture,
+    ) -> Result<(Conflicts, HaltDiffs)> {
+        match operation {
+            Operation::Rebase => {
+                self.replay_rebase_within(None, branch, MAX_RESOLUTION_ROUNDS, capture)
+            }
+            Operation::RebaseOnto(new_base) => {
+                self.replay_rebase_within(Some(new_base), branch, MAX_RESOLUTION_ROUNDS, capture)
+            }
+            Operation::Merge => self.replay_merge_capturing(branch, capture),
+        }
     }
 
     /// [`Scratch::replay_rebase`] with the round budget named rather than baked
