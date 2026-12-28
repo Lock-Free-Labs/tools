@@ -2805,7 +2805,7 @@ mod tests {
     fn each_empty_section_says_loading_before_the_first_refresh_ends() {
         let mut board = Board::new(Duration::from_hours(8));
         let text = lines(&render_with(63, 8, &mut board, &Status::default()));
-        // The started column starts at column 21 of 60, thus the text gets 20.
+        // The started column starts at column 21 of 63, thus the text gets 20.
         let recent = format!("{:<20} FINISHED", "Last 8h");
         assert_eq!(
             text[1..5],
@@ -5366,7 +5366,7 @@ mod tests {
             now(),
         );
         let text = lines(&render_with(88, 6, &mut board, &Status::default()));
-        // 85 - 59 = 26 columns for the text: 7, 4, 5, and 10.
+        // 88 - 62 = 26 columns for the text: 7, 4, 5, and 10.
         assert_eq!(
             text[2],
             "🏃 …/tools Con…            1 feat… A very lo… 11:55:00 AM    5m 00s  🏃"
@@ -8253,7 +8253,7 @@ mod tests {
             ["Merge queue · 0", "   No pull requests in the merge queue."]
         );
         let history = line_starting_with(&text, "Merge history");
-        // The started column starts at column 50 of 89, thus the text gets 49.
+        // The started column starts at column 50 of 92, thus the text gets 49.
         let header = "Merge history · Last 8h · 0 merged · 0 failed · … FINISHED";
         assert_eq!(
             text[history..history + 2],
