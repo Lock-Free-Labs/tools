@@ -2086,3 +2086,198 @@ fn a_reorder_after_an_undo_goes_from_the_place_that_the_project_holds() {
     );
     assert_eq!(drag.drop_edit(&undone).expect("no error"), expected);
 }
+
+/// An editor of `three_in_a_row` after one reorder of clip 1 to index 1. Clip 2
+/// is from 0 s to 4 s, clip 1 is from 4 s to 14 s, and clip 3 is from 14 s to
+/// 30 s. One undo gives `three_in_a_row` again.
+fn after_a_reorder() -> crate::editor::Editor {
+    let mut editor =
+        crate::editor::Editor::new(three_in_a_row(), Arc::new(crate::filters::registry()))
+            .expect("an editor");
+    editor
+        .apply(Edit::ReorderClip {
+            id: ClipId(1),
+            index: 1,
+        })
+        .expect("the edit applies");
+    editor
+}
+
+/// The time of the insertion mark of `drag` on `project`, in seconds, and the
+/// index of its place, or `None` for no mark.
+fn mark(drag: ClipDrag, project: &EditProject) -> Option<(f64, usize)> {
+    drag.insertion(project)
+        .map(|place| (place.time, place.index))
+}
+
+/// Presses on clip 1 of `after_a_reorder` at 9 s for a reorder, starts the drag,
+/// and moves the pointer to `time` seconds. The mark must then be `shown`. After
+/// an undo with the button held, the mark must be `after` with no new move of
+/// the pointer. The release at the same place must give the reorder to the index
+/// of `after`, or no edit for no mark. The undo must stay possible to redo.
+fn assert_a_reorder_after_an_undo(
+    time: f64,
+    shown: Option<(f64, usize)>,
+    after: Option<(f64, usize)>,
+) {
+    let mut editor = after_a_reorder();
+    let pressed = editor.project().clone();
+    let away = moved_to(reorder_press(&pressed, 1, 9.0), &pressed, 10.0);
+    let drag = moved_to(away, &pressed, time);
+    assert_eq!(mark(drag, &pressed), shown, "{time} s, before the undo");
+
+    assert!(editor.undo(), "one undo");
+
+    let undone = editor.project();
+    assert_eq!(mark(drag, undone), after, "{time} s, after the undo");
+    let released = moved_to(drag, undone, time);
+    assert_eq!(mark(released, undone), after, "{time} s, at the release");
+    assert_eq!(
+        released.drop_edit(undone).expect("no error"),
+        after.map(|(_, index)| Edit::ReorderClip {
+            id: ClipId(1),
+            index
+        }),
+        "{time} s"
+    );
+    assert!(editor.can_redo(), "{time} s");
+}
+
+#[test]
+fn the_mark_of_a_reorder_after_an_undo_is_a_place_on_the_project_of_the_undo() {
+    // The end of the clip is at 19.5 s. Before the undo, clip 1 is already after
+    // clip 2. After the undo, the end is past the middle of clip 2 at 12 s.
+    assert_a_reorder_after_an_undo(14.5, None, Some((14.0, 1)));
+    // The start of the clip is at 1.5 s. Before the undo, it is before the middle
+    // of clip 2 at 2 s. After the undo, the clip is the first one, and its end at
+    // 11.5 s is before the middle of clip 2.
+    assert_a_reorder_after_an_undo(6.5, Some((0.0, 0)), None);
+}
+
+/// The ids of the clips of the first track of `project`, in the play order.
+fn play_order(project: &EditProject) -> Vec<ClipId> {
+    let track = project.timeline.first().expect("a track");
+    project
+        .track_order(track)
+        .iter()
+        .map(|clip| clip.id)
+        .collect()
+}
+
+/// The play order that a mark at `time` seconds shows for clip 1 on the first
+/// track of `project`: clip 1 is before the first other clip that does not start
+/// before the mark. No two clips of the track overlap.
+fn order_at_mark(project: &EditProject, time: f64) -> Vec<ClipId> {
+    let track = project.timeline.first().expect("a track");
+    let (mut order, after): (Vec<_>, Vec<_>) = project
+        .track_order(track)
+        .into_iter()
+        .filter(|clip| clip.id != ClipId(1))
+        .partition(|clip| clip.timeline_offset.get() < time - TOLERANCE);
+    let moved = project.clips.iter().find(|clip| clip.id == ClipId(1));
+    order.extend(moved);
+    order.extend(after);
+    order.iter().map(|clip| clip.id).collect()
+}
+
+/// Drags clip 1 of `pressed` for a reorder to `time` seconds and `rows` tracks
+/// down. Then an undo gives the project `undone`, and the release moves the
+/// pointer to the same place again. The answer tells whether a mark shows after
+/// the undo. It is the failure text when the drop is refused, or when the drop
+/// does not put the clip at the mark that shows before the release.
+fn reorder_after_undo(
+    pressed: &EditProject,
+    undone: &EditProject,
+    time: f64,
+    rows: f64,
+) -> Result<bool, String> {
+    let [_, start, _] = held_block(pressed);
+    let (x, y) = (frame().x_of(time), PRESS_Y + rows * TRACK_HEIGHT);
+    let away = moved_to(reorder_press(pressed, 1, start), pressed, start + 8.0);
+    let before = moved(away, pressed, x, y);
+    let shown = before.insertion(undone).map(|place| place.time);
+    let released = moved(before, undone, x, y);
+    let mut editor =
+        crate::editor::Editor::new(undone.clone(), Arc::new(crate::filters::registry()))
+            .expect("an editor");
+    released
+        .drop_edit(undone)
+        .and_then(|edit| edit.map_or(Ok(()), |edit| editor.apply(edit).map(drop)))
+        .map_err(|error| format!("the drop is refused: {error}"))?;
+    let agrees = match shown {
+        Some(time) => {
+            play_order(editor.project()) == order_at_mark(undone, time)
+                && play_order(undone) != order_at_mark(undone, time)
+        }
+        None => editor.project() == undone,
+    };
+    if agrees {
+        Ok(shown.is_some())
+    } else {
+        Err(format!(
+            "the mark before the release is at {shown:?}, and the drop gives the order {:?}",
+            play_order(editor.project())
+        ))
+    }
+}
+
+#[test]
+fn the_drop_after_an_undo_puts_the_clip_at_the_mark_that_the_reorder_shows() {
+    let undone = three_in_a_row();
+    // The name of each undo, and the project of the press.
+    let undos = [
+        ("a reorder", after_a_reorder().project().clone()),
+        (
+            "a move in time",
+            arranged(vec![
+                vec![clip(1, 32.0, 10.0), clip(2, 10.0, 4.0), clip(3, 14.0, 16.0)],
+                Vec::new(),
+            ]),
+        ),
+        (
+            "a move to another track",
+            arranged(vec![
+                vec![clip(2, 10.0, 4.0), clip(3, 14.0, 16.0)],
+                vec![clip(1, 5.0, 10.0)],
+            ]),
+        ),
+        (
+            "a trim of the clip",
+            arranged(vec![
+                vec![clip(1, 0.0, 3.0), clip(2, 10.0, 4.0), clip(3, 14.0, 16.0)],
+                Vec::new(),
+            ]),
+        ),
+        (
+            "a move of another clip",
+            arranged(vec![
+                vec![clip(1, 0.0, 10.0), clip(2, 40.0, 4.0), clip(3, 14.0, 16.0)],
+                Vec::new(),
+            ]),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, pressed) in &undos {
+        let mut marks = 0;
+        for rows in [-1.0, 0.0, 1.0] {
+            // Each half second from 0 s to 50 s.
+            for time in (0..=100_u32).map(|half| f64::from(half) / 2.0) {
+                match reorder_after_undo(pressed, &undone, time, rows) {
+                    Ok(shown) => marks += usize::from(shown),
+                    Err(failure) => {
+                        failures.push(format!("{name}, {time} s, {rows} rows: {failure}"));
+                    }
+                }
+            }
+        }
+        if marks == 0 {
+            failures.push(format!("{name}: no mark shows after the undo"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "the mark and its drop do not agree in {} cases, first:\n{}",
+        failures.len(),
+        failures.into_iter().take(10).collect::<Vec<_>>().join("\n")
+    );
+}
