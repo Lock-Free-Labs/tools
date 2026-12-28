@@ -108,7 +108,7 @@ fn run(cli: &Cli) -> ExitCode {
     if cli.background_child {
         // The copy sends a failure to the start, into its log, or to both.
         // Thus nothing is left to write here.
-        return ExitCode::from(popstop::background::run_child(&settings));
+        return popstop::background::run_child(&settings);
     }
     if cli.stop {
         return report(control::stop(&settings));
@@ -121,7 +121,7 @@ fn run(cli: &Cli) -> ExitCode {
         Err(failure) => {
             // A write to stderr that fails has no other place to report.
             let _ = writeln!(std::io::stderr(), "{}", failure.message());
-            ExitCode::from(failure.status())
+            failure.end_the_copy()
         }
     }
 }

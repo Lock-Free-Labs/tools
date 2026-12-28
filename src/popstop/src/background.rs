@@ -26,7 +26,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsFd;
-use std::process::{Child, Stdio};
+use std::process::{Child, ExitCode, Stdio};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -173,7 +173,8 @@ pub fn start(settings: &Settings) -> Result<Report, Failure> {
 }
 
 /// Runs the life cycle as the copy that a background start made, and gives
-/// the exit status of the copy.
+/// the exit code of the copy for `main` to return (see
+/// [`Failure::end_the_copy`]).
 ///
 /// The copy reports through its stdout, which is the pipe to the start. After
 /// the report it sends its stdout to the log, so its later output goes there
@@ -188,7 +189,7 @@ pub fn start(settings: &Settings) -> Result<Report, Failure> {
 /// [`exit_status::ANOTHER_COPY_RUNS`] when another copy holds the lock, and
 /// [`exit_status::ERROR`] for every other problem.
 #[must_use]
-pub fn run_child(settings: &Settings) -> u8 {
+pub fn run_child(settings: &Settings) -> ExitCode {
     let mut start = PipeToTheStart::new(io::stdout());
     let outcome = start_a_session().and_then(|()| {
         life_cycle::run(Mode::Background, settings, empty_the_log, |ready| {
@@ -197,10 +198,10 @@ pub fn run_child(settings: &Settings) -> u8 {
         .map(|_stopped| ())
     });
     match outcome {
-        Ok(()) => exit_status::SUCCESS,
+        Ok(()) => ExitCode::from(exit_status::SUCCESS),
         Err(failure) => {
             send_the_failure(&failure, &mut start, &mut io::stderr());
-            failure.status()
+            failure.end_the_copy()
         }
     }
 }
@@ -466,14 +467,10 @@ fn read_the_report(copy: &mut Child, bound: Duration) -> Result<Answer, Failure>
 /// It sends `SIGTERM`, which is the signal that stops a copy of popstop, and
 /// never `SIGKILL`. A copy that already plays then ramps its signal down.
 ///
-/// Such a copy can still hold the lock, because it takes the lock before it
-/// opens the device. That open can last longer than the bound of the start. The
-/// copy registered the stop signals before it took the lock, thus the
-/// `SIGTERM` waits in the copy, and the open continues. When the device opens
-/// while the start runs, the copy reports, stops on the `SIGTERM`, and
-/// releases the lock. When the device opens after the start ended, the report
-/// meets a closed pipe. The copy then fails, releases the lock, and writes the
-/// reason into its log.
+/// The open of the device can last longer than the bound of the start. The copy
+/// makes that call on a thread of its own, thus the `SIGTERM` ends the copy also
+/// while the open runs. The copy then releases the lock and writes the reason
+/// into its log.
 fn end_the_copy(copy: &mut Child) {
     if let Ok(pid) = libc::pid_t::try_from(copy.id()) {
         // SAFETY: `kill` takes two numbers by value. The PID is the PID of a
@@ -489,8 +486,9 @@ fn end_the_copy(copy: &mut Child) {
 ///
 /// A copy that stays gets no more attention: the start reports and ends. A
 /// copy that reported a failure holds no lock: it released the lock before it
-/// reported, or it never took it. A copy that reported nothing can still hold
-/// the lock when the start ends (see [`end_the_copy`]).
+/// reported, or it never took it. A copy that reported nothing got a `SIGTERM`
+/// (see [`end_the_copy`]), and a machine with a heavy load can need more than
+/// this bound to end it.
 fn wait_for_the_end(copy: &mut Child) {
     let deadline = Instant::now() + END_BOUND;
     loop {

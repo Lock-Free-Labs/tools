@@ -44,6 +44,13 @@ use tempfile::TempDir;
 /// the waits of one test together, thus no copy ends by itself in a wait.
 const EXIT_AFTER_SECONDS: &str = "600";
 
+/// The time limit of a copy that must open its device before the limit passes,
+/// as `--exit-after` takes it.
+///
+/// The limit starts before the open. A copy opens a double in some
+/// milliseconds, thus a machine with a heavy load reaches the open in time.
+const LIMIT_AFTER_THE_OPEN_SECONDS: &str = "10";
+
 /// The flag that gives a background start the longest time that it waits for
 /// the report of its copy.
 const HANDSHAKE_BOUND_FLAG: &str = "--handshake-bound";
@@ -1927,7 +1934,7 @@ fn the_version_names_the_build_that_runs() {
 fn a_copy_with_a_time_limit_stops_by_itself() {
     let temp = TestDir::new();
     let dir = temp.path().join("state");
-    let mut copy = Copy::start(&dir, &["--exit-after", "1"]);
+    let mut copy = Copy::start(&dir, &["--exit-after", LIMIT_AFTER_THE_OPEN_SECONDS]);
 
     read_the_ready_lines(&mut copy);
     let (status, stderr) = copy.finish();

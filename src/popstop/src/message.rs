@@ -198,6 +198,32 @@ pub fn did_not_report_within(bound: Duration, log_path: &Path) -> String {
     )
 }
 
+/// Gives the text of a copy that a stop ended before its audio device opened.
+/// `cause` says what stopped the copy, for example "SIGINT arrived".
+///
+/// The text has no newline at its end.
+#[must_use]
+pub fn stopped_before_the_device_opened(cause: &dyn fmt::Display) -> String {
+    format!(
+        "{PREFIX}{cause} before the audio device opened, so this copy stopped and kept no device \
+         awake\n\
+         {PREFIX}start popstop again. A Mac with a heavy load opens the device slowly"
+    )
+}
+
+/// Gives the text of a copy whose thread with the name `thread` ended before the
+/// copy did.
+///
+/// The text has no newline at its end.
+#[must_use]
+pub fn thread_ended(thread: &str) -> String {
+    format!(
+        "{PREFIX}the thread {thread} ended before this copy did, so this copy stopped\n\
+         {PREFIX}this is a bug in popstop. No fix is recommended, because the cause needs a debug \
+         session"
+    )
+}
+
 /// Gives a span of time as a count of whole seconds.
 ///
 /// The text is "1 second" for a span of one second. It is "{n} seconds" for
@@ -368,6 +394,7 @@ mod tests {
         problem_line, ready_lines, refusal_in, start_time_text_in, stop_command, WayToStop,
     };
     use super::{status_lines_in, status_lines_without_device_name_in, warning_line, PREFIX};
+    use super::{stopped_before_the_device_opened, thread_ended};
     use crate::lock::{HolderRecord, Mode, StartTime};
     use chrono::{FixedOffset, Utc};
     use std::path::Path;
@@ -378,6 +405,26 @@ mod tests {
 
     /// The number of seconds in one hour.
     const HOUR: i32 = 60 * 60;
+
+    #[test]
+    fn a_copy_that_stopped_before_its_device_opened_says_why_and_what_to_do() {
+        assert_eq!(
+            stopped_before_the_device_opened(&"SIGINT arrived"),
+            "popstop: SIGINT arrived before the audio device opened, so this copy stopped and kept \
+             no device awake\n\
+             popstop: start popstop again. A Mac with a heavy load opens the device slowly"
+        );
+    }
+
+    #[test]
+    fn a_thread_that_ended_is_a_bug_with_no_recommended_fix() {
+        assert_eq!(
+            thread_ended("popstop-signals"),
+            "popstop: the thread popstop-signals ended before this copy did, so this copy stopped\n\
+             popstop: this is a bug in popstop. No fix is recommended, because the cause needs a \
+             debug session"
+        );
+    }
 
     #[test]
     fn the_stop_command_names_a_state_directory_quoted_for_a_shell() {
