@@ -12,6 +12,11 @@
 //!   of such a copy. It compiles on macOS only.
 //! - `control` holds the commands that act on the copy that runs, for
 //!   `--status` and `--stop`. It compiles on macOS only.
+//! - `device` is the audio device of a copy, or a double of it. It compiles on
+//!   macOS only.
+//! - `device_thread` opens and closes that device on a thread of its own. It
+//!   compiles on macOS only.
+//! - [`device_double`] names the doubles of the audio device, for the tests.
 //! - [`exit_status`] names the exit statuses and lists them for `--help`.
 //! - [`handshake`] holds the report that a background copy sends to the
 //!   parent that started it.
@@ -33,6 +38,11 @@
 pub mod background;
 #[cfg(target_os = "macos")]
 pub mod control;
+#[cfg(target_os = "macos")]
+pub mod device;
+pub mod device_double;
+#[cfg(target_os = "macos")]
+mod device_thread;
 pub mod exit_status;
 pub mod handshake;
 #[cfg(target_os = "macos")]
@@ -47,8 +57,8 @@ pub mod output;
 pub mod process;
 pub mod signal;
 
-/// The turn at the audio device, which the unit tests share with the test
-/// modules in `tests/integration/`, so one test at a time opens the device.
+/// The turn at the audio device, which the opt-in unit tests share with the
+/// test modules in `tests/integration/`, so one test at a time opens the device.
 #[cfg(all(test, target_os = "macos"))]
 #[path = "../tests/integration/shared/device_turn.rs"]
 mod device_turn;
