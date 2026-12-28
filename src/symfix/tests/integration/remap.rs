@@ -199,3 +199,156 @@ fn the_closing_lines_account_for_every_broken_link() {
         run.out
     );
 }
+
+#[test]
+fn a_relative_target_stays_relative() {
+    let tree = Moved::with_files(&["sub/foo.txt"]);
+    let link = link_at(&tree.links, "link", "../old/sub/foo.txt");
+
+    let run = run_with(&tree.options());
+
+    assert_eq!(run.summary.fixed, 1, "{}", run.out);
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        Path::new("../new/sub/foo.txt")
+    );
+    assert!(fs::metadata(&link).is_ok(), "the repaired link resolves");
+}
+
+#[test]
+fn a_relative_target_in_the_new_tree_does_not_leave_that_tree() {
+    // The link moved with the tree, and its target names the old root. The new
+    // target stays inside the tree, so the tree can move again.
+    let tree = Moved::with_files(&["sub/foo.txt"]);
+    let link = link_at(
+        &dir_at(&tree.new, "a/b"),
+        "link",
+        "../../../old/sub/foo.txt",
+    );
+
+    let run = run_with(&tree.options());
+
+    assert_eq!(run.summary.fixed, 1, "{}", run.out);
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        Path::new("../../sub/foo.txt")
+    );
+    assert!(fs::metadata(&link).is_ok(), "the repaired link resolves");
+}
+
+#[test]
+fn a_relative_target_climbs_from_the_real_directory_of_its_link() {
+    // The run names the links through an alias at a different depth. The
+    // operating system resolves `..` from the real directory, so a target that
+    // was built from the name of the alias climbs from the wrong place.
+    let tree = Moved::with_files(&["foo.txt"]);
+    let deep = dir_at(&tree.links, "a/b");
+    let link = link_at(&deep, "link", "../../../old/foo.txt");
+    let alias = link_at(tree.base.path(), "alias", &deep);
+
+    let run = run_with(&Options {
+        root: alias,
+        ..tree.options()
+    });
+
+    assert_eq!(run.summary.fixed, 1, "{}", run.out);
+    assert_eq!(
+        fs::read_link(&link).unwrap(),
+        Path::new("../../../new/foo.txt")
+    );
+}
+
+#[test]
+fn a_target_that_climbs_out_of_the_old_root_is_outside_it() {
+    // The text of this target starts with the old root, and the file that it
+    // names does not sit there. `escaped.txt` is beside the new root, so a run
+    // that only read the start of the text repairs the link.
+    let tree = Moved::with_files(&["sub/foo.txt"]);
+    fs::write(tree.base.path().join("escaped.txt"), b"contents").unwrap();
+    let target = tree.old.join("sub/../../escaped.txt");
+    let link = link_at(&tree.links, "link", &target);
+
+    let run = run_with(&tree.options());
+
+    assert_eq!(run.summary.outside, 1, "{}", run.out);
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+}
+
+#[test]
+fn a_target_that_spells_the_old_root_in_another_way_is_under_it() {
+    // An alias of the directory above the old root, and a step down and up
+    // again, both name the same place. On macOS, `/tmp` and `/private/tmp` are
+    // such a pair.
+    let tree = Moved::with_files(&["foo.txt"]);
+    let alias = link_at(tree.base.path(), "alias", tree.base.path());
+    let through_alias = link_at(&tree.links, "a", alias.join("old/foo.txt"));
+    let down_and_up = link_at(&tree.links, "b", tree.links.join("..").join("old/foo.txt"));
+
+    let run = run_with(&tree.options());
+
+    assert_eq!(run.summary.fixed, 2, "{}", run.out);
+    for link in [through_alias, down_and_up] {
+        assert_eq!(fs::read_link(&link).unwrap(), tree.new.join("foo.txt"));
+    }
+}
+
+#[test]
+fn a_target_that_is_the_old_root_becomes_the_new_root() {
+    let tree = Moved::with_files(&["foo.txt"]);
+    let absolute = link_at(&tree.links, "absolute", &tree.old);
+    let relative = link_at(&tree.links, "relative", "../old");
+    let in_the_root = link_at(&tree.new, "in-the-root", "../old");
+
+    let run = run_with(&tree.options());
+
+    assert_eq!(run.summary.fixed, 3, "{}", run.out);
+    // `Path` ignores a separator at the end, so these compare the text.
+    let text = |link: &Path| fs::read_link(link).unwrap().into_os_string();
+    assert_eq!(text(&absolute), tree.new);
+    assert_eq!(text(&absolute).len(), tree.new.as_os_str().len());
+    assert_eq!(text(&relative), "../new");
+    assert_eq!(text(&in_the_root), ".");
+}
+
+#[test]
+fn a_separator_at_the_end_of_a_target_stays() {
+    // Such a target names a directory, and a file does not answer for it.
+    let tree = Moved::with_files(&["dir/foo.txt", "file"]);
+    let mut directory = tree.old.join("dir").into_os_string();
+    directory.push("/");
+    let repairable = link_at(&tree.links, "repairable", &directory);
+    let mut file = tree.old.join("file").into_os_string();
+    file.push("/");
+    let hopeless = link_at(&tree.links, "hopeless", &file);
+
+    let run = run_with(&tree.options());
+
+    assert_eq!(run.summary.fixed, 1, "{}", run.out);
+    assert_eq!(run.summary.unfixable, 1, "{}", run.out);
+    let mut expected = tree.new.join("dir").into_os_string();
+    expected.push("/");
+    assert_eq!(
+        fs::read_link(&repairable).unwrap().into_os_string(),
+        expected
+    );
+    assert_eq!(fs::read_link(&hopeless).unwrap().into_os_string(), file);
+}
+
+#[test]
+fn a_target_of_multibyte_characters_moves_whole() {
+    let tree = Moved::with_files(&["日本語/café/🎉.txt"]);
+    let absolute = link_at(&tree.links, "absolute", tree.old.join("日本語/café/🎉.txt"));
+    let relative = link_at(&tree.links, "🔗", "../old/日本語/café/🎉.txt");
+
+    let run = run_with(&tree.options());
+
+    assert_eq!(run.summary.fixed, 2, "{}", run.out);
+    assert_eq!(
+        fs::read_link(&absolute).unwrap(),
+        tree.new.join("日本語/café/🎉.txt")
+    );
+    assert_eq!(
+        fs::read_link(&relative).unwrap(),
+        Path::new("../new/日本語/café/🎉.txt")
+    );
+}
