@@ -126,6 +126,10 @@ pub enum Refusal {
     /// The new target, which this holds, does not exist, and no file below the
     /// new root has its name.
     NoSuchName(OsString),
+    /// The new target, which this holds, does not exist, and the run did not
+    /// read the whole tree below the new root, so it does not know if a file
+    /// there has its name.
+    Unsearched(OsString),
     /// These files below the new root all have the name of the target. A name is
     /// not an identity, so the run does not choose between them.
     Tie(Vec<PathBuf>),
@@ -246,6 +250,7 @@ impl<'a> Planner<'a> {
             .get_or_init(|| Files::below(new_root, self.options, err));
         match files.named(name) {
             Named::Nothing => Err(Refusal::NoSuchName(missing)),
+            Named::Unread => Err(Refusal::Unsearched(missing)),
             Named::One(file) => Repair::check(self.options, link, target, stale.matched(file), err)
                 .map_err(Refusal::from),
             Named::Unproven(file) => Err(Refusal::Unproven(new_root.join(file))),

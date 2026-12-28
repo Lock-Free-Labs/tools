@@ -24,8 +24,11 @@ pub(crate) struct Files {
 /// What the index knows about one name.
 #[derive(Debug)]
 pub(crate) enum Named<'a> {
-    /// No file has the name.
+    /// No file has the name, and the walk read the whole tree.
     Nothing,
+    /// No file that the walk read has the name, and a directory that it did not
+    /// read can hold one.
+    Unread,
     /// One file has the name, and the walk read the whole tree.
     One(&'a Path),
     /// One file has the name, and a directory that the walk did not read can
@@ -68,7 +71,8 @@ impl Files {
     /// What the index knows about `name`. Each path is relative to the directory.
     pub(crate) fn named(&self, name: &OsStr) -> Named<'_> {
         match self.by_name.get(name).map(Vec::as_slice) {
-            None | Some([]) => Named::Nothing,
+            None | Some([]) if self.complete => Named::Nothing,
+            None | Some([]) => Named::Unread,
             Some([file]) if self.complete => Named::One(file),
             Some([file]) => Named::Unproven(file),
             Some(files) => Named::Many(files),

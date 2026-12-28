@@ -263,6 +263,13 @@ fn report_refusal(out: &mut dyn Write, link: &Path, target: &Path, refusal: &Ref
             Path::new(new_target),
             &[],
         ),
+        Refusal::Unsearched(new_target) => (
+            "Cannot fix, the new target does not exist, and a directory under --to that was not \
+             read can hold a file with its name. Make it readable, then run symfix again"
+                .into(),
+            Path::new(new_target),
+            &[],
+        ),
         Refusal::Tie(files) => (
             format!(
                 "Cannot fix, {} files under --to have this name. Choose one by hand",

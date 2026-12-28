@@ -143,8 +143,8 @@ Cannot fix, 2 files under --to have this name. Choose one by hand: /srv/links/in
 ```
 
 The search looks at regular files only. A directory or a symlink with the name is not a candidate. If `symfix` cannot
-read a directory under `--to`, that directory can hold a second file with the name, so one match repairs nothing. Make
-the directory readable, or leave it out with `--skip`.
+read a directory under `--to`, that directory can hold a file with the name. Thus one match repairs nothing, and with no
+match the report says that the search is not complete. Make the directory readable, or leave it out with `--skip`.
 
 ### The closing lines
 
