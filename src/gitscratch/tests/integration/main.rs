@@ -17,6 +17,7 @@ mod executable;
 mod halts;
 mod hook_environment;
 mod isolation;
+mod measurement;
 mod merges;
 mod pty;
 mod pty_descriptors;

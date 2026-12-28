@@ -121,6 +121,7 @@ pub mod diffs;
 /// need are re-exported at the crate root below, so the only public paths into
 /// this module are the two that can do no harm.
 mod git;
+pub mod measurement;
 pub mod metrics;
 pub mod progress;
 pub mod repo;
@@ -144,6 +145,7 @@ pub use console::Console;
 #[cfg(feature = "progress")]
 pub use console::Progress;
 pub use diffs::{HaltDiff, HaltDiffs};
+pub use measurement::{Measurement, Operation};
 pub use metrics::{BranchName, Files, Hunks, Stops, Uncommitted};
 pub use progress::{Phase, ReplayObserver, ReplayProgress};
 pub use repo::{Repo, DEFAULT_BRANCHES};
