@@ -241,6 +241,12 @@ impl Report {
     }
 }
 
+impl fmt::Display for Report {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} violations", self.violations.len())
+    }
+}
+
 /// Compare each list of the workspace at `repo_root` with cargo.
 ///
 /// # Errors

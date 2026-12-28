@@ -563,3 +563,37 @@ fn a_manifest_that_cargo_cannot_read_is_a_refusal() {
     let error = library_users::audit(workspace.path()).expect_err("a broken manifest is a refusal");
     assert!(matches!(&error, LibraryUsersError::Metadata(_)), "{error}");
 }
+
+// ---------------------------------------------------------------------------
+// The report.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn the_report_gives_the_place_the_fact_and_the_repair_of_each_violation() {
+    let both = format!("{}{}", normal(WIRE), dev(ROPE));
+    let claude = format!("{CLAUDE_PREFIX}{KITE_ITEM}\n- `gone` - an old tool\n");
+    let readme = format!("{README_PREFIX}Used by `kite` and `lamp`.\n");
+    let workspace = workspace(&[("lamp", &both)], &claude, &readme);
+    let report = library_users::audit(workspace.path()).expect("the audit reaches a verdict");
+    assert_eq!(
+        report.to_string(),
+        "3 names in the lists of the users of the shared libraries do not agree with cargo:\n\
+         - CLAUDE.md:5: `lamp` depends on `wire`, and the list of `wire` does not name it. \
+         Add `lamp` to the list.\n\
+         - CLAUDE.md:8: the list of `wire` names `gone`, and `gone` is not a crate of this \
+         workspace that depends on `wire`. Remove `gone` from the list.\n\
+         - README.md:8: the list of `rope` names `lamp`, and `lamp` is not a crate of this \
+         workspace that depends on `rope`. A dev-dependency does not count in this document. \
+         Remove `lamp` from the list."
+    );
+}
+
+#[test]
+fn a_clean_report_gives_the_number_of_the_lists() {
+    let workspace = workspace(&[], &good_claude(), &good_readme());
+    let report = library_users::audit(workspace.path()).expect("the audit reaches a verdict");
+    assert_eq!(
+        report.to_string(),
+        "each of the 2 lists of the users of a shared library agrees with cargo"
+    );
+}
