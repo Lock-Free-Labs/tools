@@ -593,6 +593,27 @@ mod tests {
         );
     }
 
+    /// A menu question ends in a question mark. The refusal names the question
+    /// inside a sentence, so the question mark does not go into that sentence.
+    #[test]
+    fn a_pipe_is_refused_a_menu_without_the_question_mark() {
+        let mut console = Scripted::not_a_terminal();
+
+        let error = select_or_skip(&mut console, "Which key do you want?", &[("This one", 1)])
+            .expect_err("a pipe cannot answer a menu");
+
+        assert_eq!(
+            format!("{error:#}"),
+            "Which key do you want needs an answer, but stdin is not a terminal. \
+             Run the command at a terminal to answer it.",
+            "the refusal must name the question without its question mark"
+        );
+        assert!(
+            !console.was_asked(),
+            "nothing can be asked when there is no terminal"
+        );
+    }
+
     /// A person at a terminal answers a free-text question, and the answer
     /// arrives without the newline the terminal put on the end of it.
     #[test]
