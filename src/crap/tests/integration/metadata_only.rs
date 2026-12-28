@@ -92,7 +92,9 @@ fn assert_metadata_message(tag: &str, args: &[&str]) {
             "Error: session '{ID}' has no transcript to resume\n\
              \x20      found a metadata directory (usually of a subagent or a non-interactive session) but no {ID}.jsonl:\n\
              \x20        {}\n\
-             \x20      looked under {}\n",
+             \x20      looked under {}\n\
+             \x20      no fix is known, because there is no transcript of this id.\n\
+             \x20      'crap --status' lists the sessions of the current directory.\n",
             metadata.display(),
             own.display()
         )
@@ -192,4 +194,6 @@ fn a_metadata_directory_and_a_sealed_folder_give_a_hedged_headline() {
         "{stderr}"
     );
     assert!(stderr.contains("sudo -u other find"), "{stderr}");
+    // The guidance for the skipped folder is the next step.
+    assert!(!stderr.contains("no fix is known"), "{stderr}");
 }
