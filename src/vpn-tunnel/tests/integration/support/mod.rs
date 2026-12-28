@@ -23,6 +23,10 @@ pub const KEY_2: &str = "fake-wireguard-key-2=";
 /// The 1Password item that `vpn-tunnel` reads when no `--op-path` names one.
 pub const ITEM: &str = "op://Private/ProtonVPN WireGuard key";
 
+/// The separator between the parts of one line of the call log. It ends each
+/// part, thus an empty argument stays an empty argument.
+const SEPARATOR: char = '\u{1f}';
+
 /// The fake `op`. It answers `op item get --vault <vault> --format json --
 /// <item>` from the file `op/<vault>/<item>.json`, and it refuses each other
 /// call. It writes one line for each call to `op-calls.log`.
@@ -141,6 +145,17 @@ case "$1 $2" in
     ;;
 esac
 "#;
+
+/// One call that the fake `docker` got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DockerCall {
+    /// The working directory of the call.
+    pub cwd: PathBuf,
+    /// The value of `WIREGUARD_PRIVATE_KEY` in the environment of the call.
+    pub key: Option<String>,
+    /// The arguments of the call.
+    pub args: Vec<String>,
+}
 
 /// The result of one run of `vpn-tunnel` or of a generated script.
 #[derive(Debug)]
@@ -264,6 +279,45 @@ impl Fixture {
         let log = self.root.path().join("op-calls.log");
         let text = std::fs::read_to_string(log).unwrap_or_default();
         text.lines().map(str::to_owned).collect()
+    }
+
+    /// Each call that the fake `docker` got, in order.
+    pub fn docker_calls(&self) -> Vec<DockerCall> {
+        let log = self.root.path().join("docker-calls.log");
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        text.lines()
+            .map(|line| {
+                let line = line.strip_suffix(SEPARATOR).expect("a complete line");
+                let mut parts = line.split(SEPARATOR);
+                let cwd = parts.next().expect("the working directory").into();
+                let key = parts.next().expect("the key");
+                DockerCall {
+                    cwd,
+                    key: key.strip_prefix("set:").map(str::to_owned),
+                    args: parts.map(str::to_owned).collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// Each `docker compose <command>` call, in order.
+    pub fn compose_calls(&self, command: &str) -> Vec<DockerCall> {
+        self.docker_calls()
+            .into_iter()
+            .filter(|call| {
+                call.args.first().is_some_and(|first| first == "compose")
+                    && call.args.get(1).is_some_and(|second| second == command)
+            })
+            .collect()
+    }
+
+    /// The key that each `docker compose up` call got through its environment,
+    /// in order.
+    pub fn started_keys(&self) -> Vec<Option<String>> {
+        self.compose_calls("up")
+            .into_iter()
+            .map(|call| call.key)
+            .collect()
     }
 
     /// The command that starts `program` with `args` in `cwd`, in an empty

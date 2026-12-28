@@ -8,3 +8,4 @@
 mod cache;
 mod generate;
 mod support;
+mod up;
