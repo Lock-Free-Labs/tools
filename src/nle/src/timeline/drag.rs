@@ -340,25 +340,18 @@ pub struct ClipDrag {
     change: Option<Change>,
     /// What a drag of the body does with the clip.
     kind: DragKind,
-    /// The new place that a reorder drag marks, or `None`.
-    insertion: Option<Insertion>,
 }
 
-/// What a started drag holds about its clip. It holds no result of a snap or
-/// of a stop for a move or a trim, because `ClipDrag` calculates each one from
-/// the project at each use.
+/// What a started drag holds about its clip: where the pointer puts the gripped
+/// edge. It holds no result of a snap or of a stop, and no insertion, because
+/// `ClipDrag` calculates each one from the project at each use.
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum Change {
-    /// A move or a trim: where the pointer puts the gripped edge.
-    To {
-        /// The time that the pointer gives the edge, and what the snap needs.
-        pointed: Pointed,
-        /// The vertical move of the pointer from the press, in whole tracks. A
-        /// trim does not read it.
-        rows: i64,
-    },
-    /// A reorder: the place of the block.
-    Reorder(Placement),
+struct Change {
+    /// The time that the pointer gives the edge, and what the snap needs.
+    pointed: Pointed,
+    /// The vertical move of the pointer from the press, in whole tracks. A trim
+    /// does not read it.
+    rows: i64,
 }
 
 impl ClipDrag {
@@ -393,7 +386,6 @@ impl ClipDrag {
             press: Press::new(pointer, frame, gripped),
             change: None,
             kind,
-            insertion: None,
         })
     }
 
@@ -440,9 +432,7 @@ impl ClipDrag {
         if self.grip == Grip::Body {
             return None;
         }
-        let Change::To { pointed, .. } = self.change? else {
-            return None;
-        };
+        let Change { pointed, .. } = self.change?;
         let held = Held::find(project, self.clip)?;
         Some(self.trim_at(pointed, held, project))
     }
@@ -510,17 +500,28 @@ impl ClipDrag {
     }
 
     /// Where the drag puts the clip of `project`, or `None` while the press is
-    /// a click, for a trim, and for a move of a clip that the project does not
-    /// have. A reorder gives the place of its block.
+    /// a click, for a trim, and for a clip that the project does not have. A
+    /// reorder gives the place of its block.
     #[must_use]
     pub fn placement(&self, project: &EditProject) -> Option<Placement> {
-        match self.change? {
-            Change::Reorder(placement) => Some(placement),
-            Change::To { pointed, rows } if self.grip == Grip::Body => {
-                let held = Held::find(project, self.clip)?;
-                Some(self.move_at(pointed, rows, held, project))
-            }
-            Change::To { .. } => None,
+        let Change { pointed, rows } = self.change?;
+        if self.grip != Grip::Body {
+            return None;
+        }
+        let held = Held::find(project, self.clip)?;
+        Some(match self.kind {
+            DragKind::Move => self.move_at(pointed, rows, held, project),
+            DragKind::Reorder => self.reorder_at(pointed, rows, project),
+        })
+    }
+
+    /// The place of the block during a reorder of a pointer at `pointed`,
+    /// `rows` tracks down: one of the tracks of `project`, and a start on a
+    /// whole millisecond that stops at zero. It does not snap.
+    fn reorder_at(&self, pointed: Pointed, rows: i64, project: &EditProject) -> Placement {
+        Placement {
+            track: self.track_at(rows, project.timeline.len()),
+            start: whole_millisecond(pointed.time.max(0.0)),
         }
     }
 
@@ -530,11 +531,22 @@ impl ClipDrag {
         self.kind
     }
 
-    /// The new place that a reorder drag marks, or `None` while the press is
-    /// a click, for a move drag or a trim, and when the drop gives no reorder.
+    /// The new place that a reorder drag marks for the clip as `project` holds
+    /// it now, or `None` while the press is a click, for a move drag or a trim,
+    /// for a clip that the project does not have, and when the drop gives no
+    /// reorder.
     #[must_use]
-    pub fn insertion(&self, _project: &EditProject) -> Option<Insertion> {
-        self.insertion
+    pub fn insertion(&self, project: &EditProject) -> Option<Insertion> {
+        if self.kind != DragKind::Reorder {
+            return None;
+        }
+        let Change { pointed, rows } = self.change?;
+        let held = Held::find(project, self.clip)?;
+        let block = self.reorder_at(pointed, rows, project);
+        if block.track != held.place.track {
+            return None;
+        }
+        self.new_place(project, held, block.start)
     }
 
     /// The drag after a move of the pointer to `pointer`, in the window of
@@ -547,9 +559,9 @@ impl ClipDrag {
     /// first and the last track hold it. A place that is not finite changes
     /// nothing, and so does a move for a clip that the project does not have.
     ///
-    /// For a move and a trim, the drag holds only where the pointer puts the
-    /// gripped edge. `placement`, `trim` and `drop_edit` calculate the snap from
-    /// the project that they get.
+    /// The drag holds only where the pointer puts the gripped edge. `placement`,
+    /// `trim`, `insertion` and `drop_edit` calculate the snap and the insertion
+    /// from the project that they get.
     ///
     /// A move drag snaps an edge of the clip to the nearest target within
     /// `SNAP_DISTANCE` pixels: time zero, the playhead, or the start or the
@@ -586,32 +598,14 @@ impl ClipDrag {
         let Some(pointed) = self.press.gripped_at(pointer, frame, playhead) else {
             return self;
         };
-        let Some(held) = Held::find(project, self.clip) else {
+        if Held::find(project, self.clip).is_none() {
             return self;
-        };
+        }
         let rows =
             whole_number(((pointer.y - self.press.at.y) / TRACK_HEIGHT).round()).unwrap_or(0);
-        match self.kind {
-            DragKind::Move => Self {
-                change: Some(Change::To { pointed, rows }),
-                ..self
-            },
-            DragKind::Reorder => {
-                let placement = Placement {
-                    track: self.track_at(rows, project.timeline.len()),
-                    start: whole_millisecond(pointed.time.max(0.0)),
-                };
-                let insertion = if placement.track == held.place.track {
-                    self.new_place(project, held, placement.start)
-                } else {
-                    None
-                };
-                Self {
-                    change: Some(Change::Reorder(placement)),
-                    insertion,
-                    ..self
-                }
-            }
+        Self {
+            change: Some(Change { pointed, rows }),
+            ..self
         }
     }
 
@@ -736,12 +730,12 @@ impl ClipDrag {
     /// the trim is not a valid time.
     pub fn drop_edit(&self, project: &EditProject) -> Result<Option<Edit>, NleError> {
         if self.kind == DragKind::Reorder {
-            return Ok(self.insertion.map(|place| Edit::ReorderClip {
+            return Ok(self.insertion(project).map(|place| Edit::ReorderClip {
                 id: self.clip,
                 index: place.index,
             }));
         }
-        let Some(Change::To { pointed, rows }) = self.change else {
+        let Some(Change { pointed, rows }) = self.change else {
             return Ok(None);
         };
         let held = Held::find(project, self.clip).ok_or_else(|| missing_clip(self.clip))?;

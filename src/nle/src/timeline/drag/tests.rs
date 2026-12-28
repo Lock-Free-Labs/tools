@@ -1775,7 +1775,7 @@ fn a_drop_of_a_trim_is_one_undo() {
 fn a_drop_of_a_move_that_is_not_a_valid_time_is_refused() {
     let project = one_clip();
     let mut drag = moved(grab_one_clip(&project), &project, 658.0, PRESS_Y);
-    drag.change = Some(Change::To {
+    drag.change = Some(Change {
         pointed: Pointed {
             time: f64::INFINITY,
             playhead: 0.0,
