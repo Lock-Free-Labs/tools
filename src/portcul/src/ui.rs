@@ -116,12 +116,16 @@ impl AppState {
         !self.filter.is_empty()
     }
 
-    /// Changes the text of the filter through `edit`, and selects the first
-    /// visible row.
+    /// Changes the text of the filter through `edit`, and keeps the selection on
+    /// the same row. When the filter hides that row, the function selects the
+    /// first visible row.
     fn edit_filter(&mut self, edit: impl FnOnce(&mut String)) {
+        let row = self.selected_row();
         edit(&mut self.filter);
-        let has_rows = self.visible_listeners().next().is_some();
-        self.table_state.select(has_rows.then_some(0));
+        self.select_row(row, 0);
+        // The table never scrolls back to fill the screen. With the old offset,
+        // it hides the matching rows above the selected one.
+        *self.table_state.offset_mut() = 0;
     }
 
     /// Moves the selection up by one row.
@@ -230,26 +234,37 @@ impl AppState {
 
     /// Refreshes the listener list, and keeps the selection on the same row.
     ///
-    /// A row is the same row when it has the same PID and port, because one
-    /// process can listen on more than one port. When the selected row is
-    /// gone, the selection stays at the same index, or moves to the last row
-    /// when the list is now shorter.
+    /// When the selected row is gone, the selection stays at the same index, or
+    /// moves to the last row when the table is now shorter.
     pub fn refresh(&mut self, new_listeners: Vec<ListeningProcess>) {
-        let old_index = self.table_state.selected();
-        let selected_row = self.selected_listener().map(|l| (l.pid, l.port));
+        let old_index = self.table_state.selected().unwrap_or(0);
+        let row = self.selected_row();
         self.listeners = new_listeners;
+        self.select_row(row, old_index);
+    }
 
-        let Some(last) = self.visible_listeners().count().checked_sub(1) else {
-            self.table_state.select(None);
-            return;
-        };
-        let new_index = selected_row
-            .and_then(|(pid, port)| {
+    /// Returns the PID and the port of the selected row.
+    ///
+    /// The two together name a row, because one process can listen on more than
+    /// one port.
+    fn selected_row(&self) -> Option<(Pid, u16)> {
+        self.selected_listener().map(|l| (l.pid, l.port))
+    }
+
+    /// Selects the visible row with the PID and the port of `row`.
+    ///
+    /// When no visible row has them, the function selects the row at `fallback`,
+    /// or the last row when the table is shorter. A table with no row gets no
+    /// selection.
+    fn select_row(&mut self, row: Option<(Pid, u16)>, fallback: usize) {
+        let index = self.visible_listeners().count().checked_sub(1).map(|last| {
+            row.and_then(|(pid, port)| {
                 self.visible_listeners()
                     .position(|l| l.pid == pid && l.port == port)
             })
-            .unwrap_or_else(|| old_index.unwrap_or(0).min(last));
-        self.table_state.select(Some(new_index));
+            .unwrap_or(fallback.min(last))
+        });
+        self.table_state.select(index);
     }
 }
 
