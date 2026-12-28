@@ -2353,8 +2353,8 @@ enum AddLeftover {
     Worktree,
     /// Something is at the path, and git did not confirm that it is the new
     /// worktree. Git gave no listing, or it does not list the path, or git
-    /// refused the add and the path does not have the branch of the run
-    /// checked out.
+    /// refused the add and the path never had the branch of the run checked
+    /// out.
     Unconfirmed,
 }
 
@@ -2409,6 +2409,7 @@ const SHOW_REF_MISSING_STATUS: i32 = 1;
 /// [`try_create_worktree`] asks before the add of a sparse `-c` run. Its
 /// cleanup deletes the branch of the checkout DWIM only after a known absence.
 /// [`new_branch_start`] asks before it looks for a remote branch.
+/// [`had_checked_out`] asks after a failed add.
 ///
 /// [`branch_exists`] takes each failure as "not there".
 fn branch_known_absent(repo_root: &Path, branch: &str) -> bool {
@@ -2904,14 +2905,15 @@ const GIT_DIE_EXIT_CODE: i32 = 128;
 /// when the checkout fails. So a listed worktree after a different code, or
 /// after a signal, is a worktree of this run. A hook can have moved its `HEAD`.
 ///
-/// Two names such as `a/b` and `a-b` give one directory, so after a refusal a
-/// worktree at the path can belong to another run. When the run made a branch,
-/// `made_branch` names it, and the kept worktree must then also have that
-/// branch checked out. A `-c <ref>` run makes no such branch, and the listing
-/// alone gives the answer.
+/// A hook can also exit with that code. Two names such as `a/b` and `a-b` give
+/// one directory, so then a worktree at the path can belong to another run.
+/// When the run made a branch, `made_branch` names it, and `HEAD` of the kept
+/// worktree must then have had that branch ([`had_checked_out`]). A `-c <ref>`
+/// run makes no such branch, and the listing alone gives the answer.
 ///
-/// A git that does not give the listing, or the branch after a refusal, makes
-/// the answer [`AddLeftover::Unconfirmed`] when something is at the path.
+/// A git that does not give the listing, or one of those facts after a
+/// refusal, makes the answer [`AddLeftover::Unconfirmed`] when something is at
+/// the path.
 fn what_a_failed_add_left(
     repo_root: &Path,
     worktree_path: &Path,
@@ -2931,7 +2933,8 @@ fn what_a_failed_add_left(
     });
 
     let refused = status.code() == Some(GIT_DIE_EXIT_CODE);
-    let of_this_run = || made_branch.is_none_or(|branch| has_checked_out(worktree_path, branch));
+    let of_this_run =
+        || made_branch.is_none_or(|branch| had_checked_out(repo_root, worktree_path, branch));
 
     if listed && (!refused || of_this_run()) {
         AddLeftover::Worktree
@@ -2940,17 +2943,24 @@ fn what_a_failed_add_left(
     }
 }
 
-/// True when git answers that `HEAD` of the worktree at `worktree` is the
-/// branch `branch`.
-fn has_checked_out(worktree: &Path, branch: &str) -> bool {
-    let mut symbolic_ref = production_git_command(worktree);
-    symbolic_ref
-        .args(["symbolic-ref", "--quiet", "HEAD"])
-        .stderr(Stdio::null());
+/// True when git answers that `HEAD` of the worktree at `worktree` had the
+/// branch `branch` of the repository at `repo_root`.
+///
+/// One of three facts is sufficient. `HEAD` is the branch. The branch before it,
+/// from the reflog of `HEAD`, was the branch. Or the branch is not there any
+/// more, because a hook renamed it.
+fn had_checked_out(repo_root: &Path, worktree: &Path, branch: &str) -> bool {
+    let branch_ref = format!("refs/heads/{branch}");
+    let names_the_branch = |args: &[&str]| {
+        let mut git = production_git_command(worktree);
+        git.args(args).stderr(Stdio::null());
+        git.output()
+            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim_end() == branch_ref)
+    };
 
-    symbolic_ref.output().is_ok_and(|output| {
-        String::from_utf8_lossy(&output.stdout).trim_end() == format!("refs/heads/{branch}")
-    })
+    names_the_branch(&["symbolic-ref", "--quiet", "HEAD"])
+        || names_the_branch(&["rev-parse", "--symbolic-full-name", "@{-1}"])
+        || branch_known_absent(repo_root, branch)
 }
 
 /// Attempts to create a git worktree at the given path.
