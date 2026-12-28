@@ -17,6 +17,12 @@ Tim made these decisions on issue #846 on 2026-12-22:
 | D-846-3: dim or blur | Dim only, with one fixed strength. |
 | D-846-4: the editor | A panel in the properties sidebar and a bar on the timeline. The preview shows no zoom. |
 
+Tim made this decision on issue #1017:
+
+| Decision | Answer |
+|---|---|
+| D-1017-1: the grid of a renderer plugin in a zoom | The grid moves with the zoom: `left`, `top`, the cell size, and `text-size` are those of the zoomed view. The caption bar of `src/nle-example-renderer` stays correct in a zoom. |
+
 ## The path of a zoom
 
 A zoom is data beside the events, as a chapter and an annotation are. No escape
@@ -84,7 +90,8 @@ The rules are the rules of an annotation (rule 8 of `FilterRegistry::render`):
 ## The view at a time
 
 Each player uses these rules. The web page has them in its JavaScript
-(`zoomProgress`, `zoomTarget`, and `ZoomLayer` in `src/beta/src/export/web.rs`).
+(`zoomProgress`, `zoomTarget`, and `ZoomLayer` in `src/beta/src/export/web.rs`). A
+video has them in Rust (`ZoomTrack` in `src/termvideo/src/zoom.rs`).
 
 **Progress.** For a zoom at time `t`, with `end = start + duration`:
 
@@ -153,23 +160,39 @@ screen.
   the last event until the last zoom ends, but not after the duration.
 - The page of a recording with no zoom holds no zoom code.
 
-## The follow-up issues
+## The video exports
 
-**`beta export video`, and the video export of `nle`.** `termvideo` gets the
-zooms in its `Source`. It draws each frame as now. Then it scales the area of the
-terminal by the rules above, and cuts the result to the size of that area. Each
-hook of a renderer plugin gets the frame after the zoom. The function that gives
-the view at a time goes into `termvideo::zoom`. Then the report line of
-`beta export video` and the notice of the export bar go away.
+Issue #1017 added the zooms to `beta export video` and to the video export of `nle`.
+`termvideo` gets the zooms in its `Source`, and `src/termvideo/src/zoom_layer.rs`
+draws them.
 
-**`beta play`.** The player has no scale (D-846-2). It draws the cells through
+- **Order.** A frame gets the cells, the dim, the highlights, and the texts over the
+  terminal. Then the area of the terminal gets the scale and the move of the view,
+  and the result is cut to that area. The texts in the bands come last, thus the
+  scale does not change them. With a scale of 1, the order of the draw is the order
+  of a frame with no zoom, plus the dim.
+- **Scale.** The color of a pixel is a mix of the four nearest pixels before the
+  scale (bilinear). The fonts are not drawn again at the larger size, thus a text
+  is softer at a high level.
+- **Margin.** The margin gets the background of the theme while the view is scaled.
+  A part of a mark that goes into the margin at the full screen is thus cut.
+- **`--resolution`.** A resolution can cut the terminal, and a zoom can show the
+  cells that it cuts. An export with a zoom above the level 1 thus draws the full
+  terminal, and it cuts the frame at the end. The export refuses a terminal whose
+  picture is larger than the largest frame of FFmpeg, before FFmpeg starts.
+- **Renderer plugins.** The hook gets the frame after the zoom, and the grid of the
+  zoomed view (D-1017-1). `left` and `top` can be below 0, and a cell can be outside
+  the area that shows. A renderer that needs a fixed place takes it from the size of
+  the frame, as the caption bar does.
+
+## The follow-up issue
+
+**`beta play` (issue #1018).** The player has no scale (D-846-2). It draws the cells through
 the emulator, as for a text annotation. Each cell outside the region gets its two
 colors mixed with black at `0.6 * weight`. The weight comes from
 `termvideo::zoom` too.
 
-Until then, a video and `beta play` leave the zooms out. The report of
-`beta export video` gives their count, and the export bar of `nle` shows a notice,
-as for the highlights.
+Until then, `beta play` leaves the zooms out.
 
 ## The editor
 

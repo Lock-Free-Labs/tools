@@ -607,6 +607,10 @@ interface renderer {
     /// `top + row * cell-height`. Each value can have a fraction, because a small
     /// resolution can make the cells smaller. The editor rounds each edge of a
     /// cell to a whole pixel.
+    ///
+    /// The grid moves with a zoom, thus it can be different in each frame. Then
+    /// `left` and `top` can be below 0, and a cell can be outside the part of the
+    /// terminal that shows. For a fixed place, use the size of the frame.
     record grid {
         left: f64,
         top: f64,
@@ -663,7 +667,9 @@ font of their own.
 **The grid tells where the terminal is.** A frame has a margin around the
 terminal, and it can have a band for an annotation. A small resolution can make
 the cells smaller. Thus the size of a cell does not give the place of a cell in
-the frame, and the grid holds the two.
+the frame, and the grid holds the two. The grid moves with a zoom (decision D-1017-1
+in `specs/2026-12-24-nle-zoom-design.md`). A renderer that marks a cell thus draws on
+that cell, and a renderer that needs a fixed place uses the size of the frame.
 
 **The host does the work of a function outside the fuel of the plugin.** Thus
 `text-style` and `draw-text` have limits, and `write-pixels` refuses a wrong

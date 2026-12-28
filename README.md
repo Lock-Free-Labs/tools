@@ -85,8 +85,8 @@ See [src/modtree/README.md](src/modtree/README.md) for the rules.
 
 ### termvideo
 A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
-- One entry point, `export_video()`, which hides the fonts, the draw of each frame, the annotations, the chapters, and
-  the pipe to FFmpeg
+- One entry point, `export_video()`, which hides the fonts, the draw of each frame, the annotations, the zooms, the
+  chapters, and the pipe to FFmpeg
 - A hook that gets each frame after its draw and before FFmpeg gets it, and that can draw on it
 - The steps of the export as values, so that each tool writes its own report
 - No FFmpeg process that stays after an export that fails
