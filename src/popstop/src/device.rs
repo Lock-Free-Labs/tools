@@ -4,6 +4,8 @@
 //! `popstop --status`. It is the default output device of the Mac, or a double
 //! of it that calls no function of Core Audio.
 
+use std::thread;
+
 use crate::device_double::{self, DeviceDouble};
 use crate::keepalive::Keepalive;
 use crate::output::{self, AudioError};
@@ -27,7 +29,8 @@ impl Device {
     pub fn open(self) -> Result<OpenDevice, AudioError> {
         match self {
             Self::DefaultOutput => Keepalive::start().map(OpenDevice::Playing),
-            Self::Double(double) => Ok(OpenDevice::Double(double)),
+            Self::Double(DeviceDouble::NeverOpens) => a_call_that_never_returns(),
+            Self::Double(DeviceDouble::Plays) => Ok(OpenDevice::Double),
         }
     }
 
@@ -49,7 +52,7 @@ pub enum OpenDevice {
     /// The keepalive signal plays on the default output device.
     Playing(Keepalive),
     /// A double, which plays nothing.
-    Double(DeviceDouble),
+    Double,
 }
 
 impl OpenDevice {
@@ -58,7 +61,7 @@ impl OpenDevice {
     pub fn name(&self) -> &str {
         match self {
             Self::Playing(keepalive) => keepalive.device_name(),
-            Self::Double(_) => device_double::NAME,
+            Self::Double => device_double::NAME,
         }
     }
 
@@ -70,7 +73,27 @@ impl OpenDevice {
     pub fn stop(self) -> Result<(), AudioError> {
         match self {
             Self::Playing(keepalive) => keepalive.stop(),
-            Self::Double(DeviceDouble::Plays) => Ok(()),
+            Self::Double => Ok(()),
         }
+    }
+}
+
+/// Models a call of Core Audio that does not return.
+///
+/// Such a call can hold a lock of a library, and an exit handler of that
+/// library then waits for the lock. The handler of this function models that,
+/// thus a process that runs its exit handlers during this call does not end.
+fn a_call_that_never_returns() -> ! {
+    // SAFETY: `atexit` keeps the address of a function that lives as long as
+    // the process does.
+    let _ = unsafe { libc::atexit(wait_for_ever) };
+    wait_for_ever();
+    unreachable!("a wait for ever does not end")
+}
+
+/// Waits for ever.
+extern "C" fn wait_for_ever() {
+    loop {
+        thread::park();
     }
 }

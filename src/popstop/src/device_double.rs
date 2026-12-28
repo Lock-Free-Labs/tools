@@ -24,6 +24,11 @@ pub const NAME: &str = "a double of the audio device";
 pub enum DeviceDouble {
     /// It opens at once, plays nothing, and stops at once.
     Plays,
+    /// Its open does not return, as a call of Core Audio on a Mac with a heavy
+    /// load does not. While the open runs, an exit of the process that runs
+    /// the exit handlers does not return either, because a handler of a library
+    /// can wait for a lock that the open holds.
+    NeverOpens,
 }
 
 impl DeviceDouble {
@@ -32,13 +37,14 @@ impl DeviceDouble {
     pub const fn flag_value(self) -> &'static str {
         match self {
             Self::Plays => "plays",
+            Self::NeverOpens => "never-opens",
         }
     }
 }
 
 impl ValueEnum for DeviceDouble {
     fn value_variants<'a>() -> &'a [Self] {
-        &[Self::Plays]
+        &[Self::Plays, Self::NeverOpens]
     }
 
     fn to_possible_value(&self) -> Option<PossibleValue> {

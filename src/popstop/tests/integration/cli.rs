@@ -58,7 +58,7 @@ const HANDSHAKE_BOUND_FLAG: &str = "--handshake-bound";
 /// bound too.
 const HANDSHAKE_BOUND_OF_THE_TESTS: Duration = LINE_TIMEOUT;
 
-/// A bound for the report of a copy that a late copy always passes.
+/// A bound for the report of a copy whose device never opens.
 const SHORT_HANDSHAKE_BOUND: Duration = Duration::from_secs(1);
 
 /// The time by which a late copy passes the bound of a user.
@@ -91,11 +91,11 @@ const QUIET_WITHOUT_A_SIGNAL: Duration = Duration::from_secs(1);
 /// The longest time that a test waits for a state that another process makes.
 const STATE_BOUND: Duration = testwait::EVENT_BOUND;
 
-/// The exit status of a `pkill` that sent a signal to a process.
-const PKILL_SENT_A_SIGNAL: i32 = 0;
+/// The exit status of a `pgrep` or a `pkill` that found a process.
+const FOUND_A_PROCESS: i32 = 0;
 
-/// The exit status of a `pkill` that found no process.
-const PKILL_FOUND_NOTHING: i32 = 1;
+/// The exit status of a `pgrep` or a `pkill` that found no process.
+const FOUND_NO_PROCESS: i32 = 1;
 
 /// The process ID of the process that adopts a process whose parent ended.
 const ADOPTS_THE_ORPHANS: u32 = 1;
@@ -132,6 +132,16 @@ command: trap '' TERM
 /// a process holds a directory on it, and the root directory is on no volume
 /// that a user unmounts.
 const ROOT_DIRECTORY: &str = "/";
+
+/// What a copy says when a stop came before the audio device opened. `cause` is
+/// what stopped the copy.
+fn stopped_before_the_device_opened(cause: &str) -> String {
+    format!(
+        "popstop: {cause} before the audio device opened, so this copy stopped and kept no device \
+         awake\n\
+         popstop: start popstop again. A Mac with a heavy load opens the device slowly\n"
+    )
+}
 
 /// The path of the built popstop.
 const PROGRAM: &str = env!("CARGO_BIN_EXE_popstop");
@@ -191,26 +201,37 @@ impl TestDir {
         self.0.path()
     }
 
+    /// Tells whether a process runs whose command line names this directory.
+    fn has_a_process(&self) -> io::Result<bool> {
+        self.find_the_processes(&mut childenv::fixture_command("pgrep"))
+    }
+
     /// Kills each process whose command line names this directory, and tells
-    /// whether it found none.
+    /// whether it found one.
+    fn kill_the_processes(&self) -> io::Result<bool> {
+        self.find_the_processes(childenv::fixture_command("pkill").arg("-KILL"))
+    }
+
+    /// Runs `finder`, which is `pgrep` or `pkill`, for each process whose
+    /// command line names this directory. Tells whether it found one.
     ///
     /// The pattern is the name of the directory, which is random, thus it names
     /// no process that another test or a person started.
-    fn kill_the_processes(&self) -> io::Result<bool> {
+    fn find_the_processes(&self, finder: &mut Command) -> io::Result<bool> {
         let name = self
             .path()
             .file_name()
             .ok_or_else(|| io::Error::other("the temporary directory has no name"))?;
-        let ended = childenv::fixture_command("pkill")
-            .args(["-KILL", "-f", "--"])
+        let ended = finder
+            .args(["-f", "--"])
             .arg(name)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .status()?;
         match ended.code() {
-            Some(PKILL_SENT_A_SIGNAL) => Ok(false),
-            Some(PKILL_FOUND_NOTHING) => Ok(true),
-            _ => Err(io::Error::other(format!("pkill failed: {ended}"))),
+            Some(FOUND_A_PROCESS) => Ok(true),
+            Some(FOUND_NO_PROCESS) => Ok(false),
+            _ => Err(io::Error::other(format!("{finder:?} failed: {ended}"))),
         }
     }
 }
@@ -221,16 +242,16 @@ impl Drop for TestDir {
     ///
     /// The doubles play nothing, thus no process needs a quiet stop.
     fn drop(&mut self) {
-        let mut outcome = Ok(false);
-        let looked = wait_until(|| {
-            outcome = self.kill_the_processes();
-            !matches!(outcome, Ok(false))
+        let mut found = Ok(true);
+        wait_until(|| {
+            found = self.kill_the_processes();
+            !matches!(found, Ok(true))
         });
         // A second panic during the unwinding of a failed test aborts the
         // whole run, thus only a test that passed reports the problem here.
         if !thread::panicking() {
-            let ended = outcome.expect("end the processes of the test");
-            assert!(looked && ended, "a process of the test does not end");
+            let found = found.expect("end the processes of the test");
+            assert!(!found, "a process of the test does not end");
         }
     }
 }
@@ -405,7 +426,11 @@ impl BackgroundStart {
     /// log. Thus the wait for the output of the command ends when the command
     /// ends, and not when the copy ends.
     fn make(dir: &Path) -> Self {
-        Self::finish(Self::spawn(&mut popstop(), dir, None))
+        Self::finish(Self::spawn(
+            &mut popstop(),
+            dir,
+            HANDSHAKE_BOUND_OF_THE_TESTS,
+        ))
     }
 
     /// Runs `popstop --background` in the working directory `working_dir`,
@@ -415,19 +440,19 @@ impl BackgroundStart {
     fn make_in(working_dir: &Path, state_dir: &Path) -> Self {
         let mut command = popstop();
         command.current_dir(working_dir);
-        Self::finish(Self::spawn(&mut command, state_dir, None))
+        Self::finish(Self::spawn(
+            &mut command,
+            state_dir,
+            HANDSHAKE_BOUND_OF_THE_TESTS,
+        ))
     }
 
     /// Runs `popstop --background` from the program of `late`, with the state
     /// directory of `late`, and waits for that command to end. The copy that
     /// the command makes reports after the bound of a user passed.
-    ///
-    /// The command waits for the report for `handshake_bound` when it is
-    /// given. When it is not given, the command gets what each other
-    /// background start of this file gets.
-    fn make_with_a_late_copy(late: &mut LateCopy, handshake_bound: Option<Duration>) -> Self {
+    fn make_with_a_late_copy(late: &mut LateCopy) -> Self {
         let mut command = with_a_double(start_of(&late.program, &[]), DeviceDouble::Plays);
-        let start = Self::spawn(&mut command, &late.dir, handshake_bound);
+        let start = Self::spawn(&mut command, &late.dir, HANDSHAKE_BOUND_OF_THE_TESTS);
         late.make_the_copy_late();
         Self::finish(start)
     }
@@ -435,15 +460,12 @@ impl BackgroundStart {
     /// Starts `popstop --background` from `command`, with `state_dir` as the
     /// value of `--state-dir`, and returns at once.
     ///
-    /// The start waits for the report of its copy for `handshake_bound` when
-    /// it is given, and for [`HANDSHAKE_BOUND_OF_THE_TESTS`] when it is not.
-    fn spawn(command: &mut Command, state_dir: &Path, handshake_bound: Option<Duration>) -> Child {
+    /// The start waits for the report of its copy for `handshake_bound`.
+    fn spawn(command: &mut Command, state_dir: &Path, handshake_bound: Duration) -> Child {
         command
             .arg("--state-dir")
             .arg(state_dir)
-            .args(background_start(
-                handshake_bound.unwrap_or(HANDSHAKE_BOUND_OF_THE_TESTS),
-            ))
+            .args(background_start(handshake_bound))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -929,7 +951,7 @@ fn a_background_start_of_the_tests_waits_for_a_copy_that_passes_the_bound_of_a_u
     let mut late = LateCopy::prepare(temp.path());
 
     // A machine that runs many tests together can start a copy this slowly.
-    let start = BackgroundStart::make_with_a_late_copy(&mut late, None);
+    let start = BackgroundStart::make_with_a_late_copy(&mut late);
 
     assert_eq!(
         start.status.code(),
@@ -944,11 +966,16 @@ fn a_background_start_of_the_tests_waits_for_a_copy_that_passes_the_bound_of_a_u
 }
 
 #[test]
-fn a_background_start_gives_up_after_the_handshake_bound_that_it_got() {
+fn a_background_start_that_gives_up_names_its_bound_and_leaves_no_copy() {
     let temp = TestDir::new();
-    let mut late = LateCopy::prepare(temp.path());
+    let dir = temp.path().join("state");
+    let log = StateDir::new(dir.clone()).log_path();
 
-    let start = BackgroundStart::make_with_a_late_copy(&mut late, Some(SHORT_HANDSHAKE_BOUND));
+    let start = BackgroundStart::finish(BackgroundStart::spawn(
+        &mut popstop_that_never_opens_its_device(),
+        &dir,
+        SHORT_HANDSHAKE_BOUND,
+    ));
 
     assert_eq!(
         start.status.code(),
@@ -957,7 +984,6 @@ fn a_background_start_gives_up_after_the_handshake_bound_that_it_got() {
         start.status,
         start.errors
     );
-    let log = StateDir::new(late.dir.clone()).log_path();
     assert_eq!(
         start.errors,
         format!("{}\n", did_not_report_within(SHORT_HANDSHAKE_BOUND, &log)),
@@ -966,6 +992,10 @@ fn a_background_start_gives_up_after_the_handshake_bound_that_it_got() {
     assert_eq!(
         start.report, "",
         "a problem goes to stderr, thus a script that reads stdout sees nothing"
+    );
+    assert!(
+        wait_until(|| !temp.has_a_process().expect("look for the copy")),
+        "the start gave up, and its copy still runs"
     );
 }
 
@@ -1909,6 +1939,118 @@ fn a_copy_with_a_time_limit_stops_by_itself() {
     );
     assert_eq!(stderr, "", "a copy that stops says nothing on stderr");
     assert_eq!(holder(&dir), None, "the copy released the lock");
+}
+
+/// Gives the command that starts the built popstop with a device whose open
+/// does not return.
+fn popstop_that_never_opens_its_device() -> Command {
+    with_a_double(start_of(PROGRAM, &[]), DeviceDouble::NeverOpens)
+}
+
+/// Makes sure that `copy` ends before its device opens, because of `cause`.
+fn the_copy_ends_before_its_device_opens(mut copy: Copy, dir: &Path, cause: &str) {
+    let (status, stderr) = copy.finish();
+
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a copy that kept no device awake is an error: {status}. Its stderr:\n{stderr}"
+    );
+    assert_eq!(
+        stderr,
+        stopped_before_the_device_opened(cause),
+        "the copy says what stopped it, and what to do next"
+    );
+    assert_eq!(
+        copy.stdout.recv_timeout(LINE_TIMEOUT),
+        Err(RecvTimeoutError::Disconnected),
+        "a copy whose device did not open does not report that it plays"
+    );
+    assert_eq!(holder(dir), None, "the copy released the lock");
+}
+
+#[test]
+fn a_copy_whose_device_never_opens_does_not_outlive_its_time_limit() {
+    let temp = TestDir::new();
+    let dir = temp.path().join("state");
+
+    let copy = Copy::start_from(
+        popstop_that_never_opens_its_device(),
+        &dir,
+        &["--exit-after", "1"],
+    );
+
+    the_copy_ends_before_its_device_opens(copy, &dir, "the time limit passed");
+}
+
+/// Starts a foreground copy whose device never opens, waits until it holds the
+/// lock, and sends `signal` to it. The copy must end.
+///
+/// A copy registers its signals before it takes the lock, and it opens the
+/// device after it.
+fn a_signal_ends_a_copy_whose_device_never_opens(signal: libc::c_int, name: &str) {
+    let temp = TestDir::new();
+    let dir = temp.path().join("state");
+    let copy = Copy::start_from(
+        popstop_that_never_opens_its_device(),
+        &dir,
+        &["--exit-after", EXIT_AFTER_SECONDS],
+    );
+    assert!(
+        wait_until(|| holder(&dir).is_some()),
+        "the copy did not take the lock"
+    );
+
+    copy.send(signal);
+
+    the_copy_ends_before_its_device_opens(copy, &dir, &format!("{name} arrived"));
+}
+
+#[test]
+fn a_ctrl_c_ends_a_copy_whose_device_never_opens() {
+    a_signal_ends_a_copy_whose_device_never_opens(SIGINT, "SIGINT");
+}
+
+#[test]
+fn a_hangup_ends_a_copy_whose_device_never_opens() {
+    a_signal_ends_a_copy_whose_device_never_opens(SIGHUP, "SIGHUP");
+}
+
+#[test]
+fn a_stop_ends_a_background_copy_whose_device_never_opens() {
+    let temp = TestDir::new();
+    let dir = temp.path().join("state");
+    let start = BackgroundStart::spawn(
+        &mut popstop_that_never_opens_its_device(),
+        &dir,
+        HANDSHAKE_BOUND_OF_THE_TESTS,
+    );
+    assert!(
+        wait_until(|| holder(&dir).is_some()),
+        "the background copy did not take the lock"
+    );
+    let record = holder(&dir).expect("the background copy holds the lock");
+
+    let (stop, report, errors) = ask_in(&dir, &["--stop"]);
+
+    assert_eq!(
+        stop.code(),
+        Some(0),
+        "a stop that ended the copy is a success: {stop}. Its stderr:\n{errors}"
+    );
+    assert_eq!(
+        report,
+        format!("popstop: the copy stopped (pid {})\n", record.pid)
+    );
+    let start = BackgroundStart::finish(start);
+    let reason = stopped_before_the_device_opened("SIGTERM arrived");
+    assert_eq!(
+        (start.status.code(), start.errors.as_str()),
+        (Some(1), reason.as_str()),
+        "the background start says why its copy does not play"
+    );
+    let log = fs::read_to_string(StateDir::new(dir).log_path()).expect("read the log");
+    assert_eq!(log, reason, "the log of the copy holds the reason too");
 }
 
 #[test]
