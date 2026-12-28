@@ -274,7 +274,7 @@ function printReport(verdicts: readonly ServerVerdict[], installPath: string): v
 
 // ─── orchestration ──────────────────────────────────────────────────────────
 
-interface Options {
+export interface Options {
   readonly repo: string;
   readonly dest: string;
   readonly ref: string;
@@ -284,7 +284,7 @@ interface Options {
   readonly force: boolean;
 }
 
-function parseArgs(argv: readonly string[]): Options {
+export function parseOptions(argv: readonly string[]): Options {
   const flag = (name: string): boolean => argv.includes(name);
   const value = (name: string, fallback: string): string => {
     const i = argv.indexOf(name);
@@ -318,7 +318,7 @@ function main(): void {
     process.stdout.write(USAGE);
     return;
   }
-  const opts = parseArgs(argv);
+  const opts = parseOptions(argv);
 
   if (opts.statusOnly) {
     const inode = existsSync(opts.dest) ? asInode(statSync(opts.dest).ino) : asInode(-1);

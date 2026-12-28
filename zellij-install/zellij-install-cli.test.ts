@@ -1,0 +1,246 @@
+// End-to-end tests of the zellij-install command. Each test runs the real
+// script and the real git on a throwaway checkout. `cargo`, `ps` and `lsof` are
+// fakes, so no test builds zellij or reads the processes of this machine.
+//
+//   node --test zellij-install/
+
+import { describe, it, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const SCRIPT = fileURLToPath(new URL("./zellij-install.ts", import.meta.url));
+
+/** Catches a hang and nothing else. A run of the tool takes less than 1 s. */
+const HANG_LIMIT_MS = 120_000;
+
+const REMOTE = "upstream";
+const BRANCH = "main";
+const OLD_TAG = "v0.4.1";
+const TRACKED_FILE = "tracked.txt";
+const BUILD_CONTENT = "a build with no process-table scan";
+const PREVIOUS_CONTENT = "the zellij that was installed before";
+
+interface Outcome {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+interface Fixture {
+  /** The checkout that the tool resets. Its HEAD is one commit behind upstream. */
+  readonly repo: string;
+  /** The install destination. It holds PREVIOUS_CONTENT at the start. */
+  readonly dest: string;
+  /** The destination that the tool takes from HOME when no `--dest` is given. */
+  readonly defaultDest: string;
+  /** The commit at the tip of the branch of the upstream repository. */
+  readonly upstreamTip: string;
+  /** Runs git in the checkout, and gives its standard output. */
+  readonly git: (...args: string[]) => string;
+  /** Adds a commit that changes TRACKED_FILE, and gives its hash. */
+  readonly commit: (content: string) => string;
+  /** Puts a fake command in front of the real one on the PATH of the tool. */
+  readonly fake: (name: string, script: string) => void;
+  /** Runs the tool with exactly these arguments. */
+  readonly runRaw: (...args: string[]) => Outcome;
+  /** Runs the tool on the checkout and the destination of the fixture. */
+  readonly run: (...args: string[]) => Outcome;
+}
+
+/** Runs a program to its end, and fails the test if the program does not succeed. */
+function succeed(program: string, args: readonly string[], cwd: string, env: NodeJS.ProcessEnv): string {
+  const result = spawnSync(program, args, { cwd, env, encoding: "utf8", timeout: HANG_LIMIT_MS });
+  assert.equal(result.status, 0, `${program} ${args.join(" ")} failed: ${result.stderr}`);
+  return result.stdout.trim();
+}
+
+/** Writes a file, and makes each directory above it. */
+function plant(path: string, content: string): void {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, content);
+}
+
+function makeFixture(t: TestContext): Fixture {
+  // realpath, because the temporary directory of macOS is behind a symlink and
+  // git prints the resolved path.
+  const root = realpathSync(mkdtempSync(join(tmpdir(), `zellij-install-cli-${process.pid}-`)));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+
+  const bin = join(root, "bin");
+  const home = join(root, "home");
+  const upstream = join(root, "upstream");
+  const repo = join(root, "repo");
+  const dest = join(root, "installed", "zellij");
+  const defaultDest = join(home, ".local", "bin", "zellij");
+  mkdirSync(bin);
+  mkdirSync(upstream);
+  plant(dest, PREVIOUS_CONTENT);
+  plant(defaultDest, PREVIOUS_CONTENT);
+
+  // The environment holds these names only. Thus no GIT_ variable of a hook can
+  // point a git child at a real repository.
+  const env: NodeJS.ProcessEnv = {
+    PATH: `${bin}:${process.env.PATH ?? ""}`,
+    HOME: home,
+    GIT_CONFIG_GLOBAL: "/dev/null",
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+
+  const gitIn = (cwd: string, ...args: string[]): string =>
+    succeed("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", ...args], cwd, env);
+  const commitIn = (cwd: string, content: string): string => {
+    writeFileSync(join(cwd, TRACKED_FILE), content);
+    gitIn(cwd, "add", "--all");
+    gitIn(cwd, "commit", "--quiet", "--message", content);
+    return gitIn(cwd, "rev-parse", "HEAD");
+  };
+
+  // A file with the name of the tag, so that a shell can expand a glob to it.
+  gitIn(upstream, "init", "--quiet", "--initial-branch", BRANCH);
+  assert.equal(gitIn(upstream, "rev-parse", "--show-toplevel"), upstream);
+  writeFileSync(join(upstream, OLD_TAG), "");
+  commitIn(upstream, "first");
+  gitIn(upstream, "tag", OLD_TAG);
+  commitIn(upstream, "second");
+  gitIn(root, "clone", "--quiet", "--origin", REMOTE, upstream, repo);
+  assert.equal(gitIn(repo, "rev-parse", "--show-toplevel"), repo);
+  const upstreamTip = commitIn(upstream, "third");
+
+  const fake = (name: string, script: string): void => {
+    const path = join(bin, name);
+    writeFileSync(path, `#!/bin/sh\n${script}\n`);
+    chmodSync(path, 0o755);
+  };
+  fake("cargo", `mkdir -p target/release && printf '%s' '${BUILD_CONTENT}' > target/release/zellij`);
+  fake("ps", "exit 0");
+  fake("lsof", "exit 1");
+
+  const runRaw = (...args: string[]): Outcome => {
+    const { status, stdout, stderr } = spawnSync(process.execPath, [SCRIPT, ...args], {
+      cwd: root,
+      env,
+      encoding: "utf8",
+      timeout: HANG_LIMIT_MS,
+    });
+    return { status, stdout, stderr };
+  };
+
+  return {
+    repo,
+    dest,
+    defaultDest,
+    upstreamTip,
+    git: (...args) => gitIn(repo, ...args),
+    commit: (content) => commitIn(repo, content),
+    fake,
+    runRaw,
+    run: (...args) => runRaw("--repo", repo, "--dest", dest, ...args),
+  };
+}
+
+/** Everything that a refused run must not change. */
+function snapshot({ repo, dest, defaultDest, git }: Fixture): unknown {
+  return {
+    head: git("rev-parse", "HEAD"),
+    files: readdirSync(repo).sort(),
+    tracked: readFileSync(join(repo, TRACKED_FILE), "utf8"),
+    installed: readFileSync(dest, "utf8"),
+    installedByDefault: readFileSync(defaultDest, "utf8"),
+  };
+}
+
+/** Runs the tool, and proves that it refused and changed nothing. */
+function assertRefused(fixture: Fixture, run: () => Outcome): Outcome {
+  const before = snapshot(fixture);
+  const outcome = run();
+  assert.equal(outcome.status, 1, outcome.stderr);
+  assert.deepEqual(snapshot(fixture), before, outcome.stderr);
+  return outcome;
+}
+
+describe("a run that the tool permits", () => {
+  it("fetches, resets to the ref, builds, and installs", (t) => {
+    const fixture = makeFixture(t);
+    const outcome = fixture.run();
+    assert.equal(outcome.status, 0, outcome.stderr);
+    assert.equal(fixture.git("rev-parse", "HEAD"), fixture.upstreamTip);
+    assert.equal(readFileSync(fixture.dest, "utf8"), BUILD_CONTENT);
+  });
+
+  it("builds what is checked out with --no-fetch", (t) => {
+    const fixture = makeFixture(t);
+    const head = fixture.git("rev-parse", "HEAD");
+    const outcome = fixture.run("--no-fetch");
+    assert.equal(outcome.status, 0, outcome.stderr);
+    assert.equal(fixture.git("rev-parse", "HEAD"), head);
+    assert.equal(readFileSync(fixture.dest, "utf8"), BUILD_CONTENT);
+  });
+
+  it("changes nothing with --dry-run", (t) => {
+    const fixture = makeFixture(t);
+    const before = snapshot(fixture);
+    const outcome = fixture.run("--dry-run");
+    assert.equal(outcome.status, 0, outcome.stderr);
+    assert.match(outcome.stderr, /would fetch upstream and reset --hard to upstream\/main/);
+    assert.deepEqual(snapshot(fixture), before);
+  });
+
+  it("discards a local commit with --force", (t) => {
+    const fixture = makeFixture(t);
+    fixture.commit("local work");
+    const outcome = fixture.run("--force");
+    assert.equal(outcome.status, 0, outcome.stderr);
+    assert.equal(fixture.git("rev-parse", "HEAD"), fixture.upstreamTip);
+  });
+});
+
+describe("the guards in front of the reset", () => {
+  it("refuses a tree with uncommitted changes, and names the file", (t) => {
+    const fixture = makeFixture(t);
+    writeFileSync(join(fixture.repo, TRACKED_FILE), "work in progress");
+    const { stderr } = assertRefused(fixture, () => fixture.run());
+    assert.match(stderr, /uncommitted changes/);
+    assert.ok(stderr.includes(TRACKED_FILE), stderr);
+  });
+
+  it("refuses to discard a local commit, and names the commit and --force", (t) => {
+    const fixture = makeFixture(t);
+    fixture.commit("local work");
+    const { stderr } = assertRefused(fixture, () => fixture.run());
+    assert.match(stderr, /HEAD has commits not in upstream\/main/);
+    assert.match(stderr, /local work/);
+    assert.match(stderr, /--force/);
+  });
+});
+
+describe("the report of the running servers", () => {
+  // lsof writes warnings to stderr and exits 1 when it cannot read one of the
+  // processes. The records of the other processes are still correct.
+  it("reads the records of lsof when lsof also complains and fails", (t) => {
+    const fixture = makeFixture(t);
+    const inode = statSync(fixture.dest).ino;
+    fixture.fake("ps", `echo '4242 tim ${fixture.dest} --server /tmp/zellij-501/my-session'`);
+    fixture.fake(
+      "lsof",
+      `echo 'lsof: WARNING: cannot stat a file system' >&2\n` +
+        `printf '%s\\n' p4242 ftxt i${inode} 'n${fixture.dest}'\nexit 1`,
+    );
+    const outcome = fixture.run("--status");
+    assert.equal(outcome.status, 0, outcome.stderr);
+    assert.match(outcome.stderr, /my-session\s+pid 4242\s+current/);
+  });
+});
