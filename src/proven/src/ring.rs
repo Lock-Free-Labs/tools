@@ -65,7 +65,13 @@ impl<T: Copy> Ring<T> {
             ring@ == Seq::<T>::empty(),
             ring.spec_capacity() == capacity@,
     {
-        Ring { items: Vec::with_capacity(capacity.get()), capacity: capacity.get(), start: 0 }
+        let ring = Ring {
+            items: Vec::with_capacity(capacity.get()),
+            capacity: capacity.get(),
+            start: 0,
+        };
+        assert(ring@ =~= Seq::empty());
+        ring
     }
 
     /// Adds an item as the newest. A full ring drops its oldest item.
@@ -79,6 +85,9 @@ impl<T: Copy> Ring<T> {
                     old(self).spec_capacity() as int,
                 ),
     {
+        proof {
+            use_type_invariant(&*self);
+        }
         if self.items.len() < self.capacity {
             // Verus lets no call that can unwind hold a `&mut` to a field of a
             // type with an invariant, thus the storage moves out for the push.
@@ -86,9 +95,29 @@ impl<T: Copy> Ring<T> {
             core::mem::swap(&mut items, &mut self.items);
             items.push(item);
             self.items = items;
+            assert(self@ =~= old(self)@.push(item));
         } else {
             self.items[self.start] = item;
             self.start = (self.start + 1) % self.capacity;
+            proof {
+                let after = old(self).start + 1;
+                if after == self.capacity {
+                    vstd::arithmetic::div_mod::lemma_mod_self_0(after);
+                } else {
+                    vstd::arithmetic::div_mod::lemma_small_mod(after as nat, self.capacity as nat);
+                }
+                assert(self@ =~= old(self)@.drop_first().push(item));
+            }
+        }
+        assert forall|pushes: Seq<T>|
+            old(self)@ == #[trigger] last_of(
+                pushes,
+                old(self).spec_capacity() as int,
+            ) implies final(self)@ == last_of(
+            pushes.push(item),
+            old(self).spec_capacity() as int,
+        ) by {
+            assert(self@ =~= last_of(pushes.push(item), old(self).spec_capacity() as int));
         }
     }
 
@@ -108,6 +137,9 @@ impl<T: Copy> Ring<T> {
             parts.0@ + parts.1@ == self@,
             self@.len() <= self.spec_capacity(),
     {
+        proof {
+            use_type_invariant(self);
+        }
         let (newer, older) = self.items.as_slice().split_at(self.start);
         (older, newer)
     }
