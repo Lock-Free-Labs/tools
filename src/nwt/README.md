@@ -257,6 +257,8 @@ git worktree remove --force /Users/me/code/repo-worktrees/issue-42
 git branch -D issue-42
 ```
 
+A run with `--sparse-exclude` obeys these rules of a failed hook too (see [Sparse worktrees](#sparse-worktrees)).
+
 A signal can stop `git worktree add` before it completes, for example when the system has no more memory. nwt then names the signal, and not the hook. It exits 7 and prints no path to stdout:
 
 ```text
@@ -274,8 +276,6 @@ When the run made the branch, nwt also prints this line. It prints the same line
 ```text
 This run made the branch 'issue-42', and the branch stays. Before you run the same command again, delete the branch with: git branch -D 'issue-42'
 ```
-
-A run with `--sparse-exclude` obeys the same rules (see [Sparse worktrees](#sparse-worktrees)).
 
 ## Hook Bootstrap
 
@@ -333,6 +333,7 @@ Skipped: heavy/.env (under excluded heavy/)
 
 - When the hook fails, the worktree stays, and so does a branch that the run made. nwt exits 7, as after a plain add. The error names the exit status of the hook and the path of the worktree.
 - When git cannot start the hook step, they stay too, and nwt exits 6.
+- When a signal stops `git hook run`, the worktree and a branch that the run made stay too, and nwt exits 7. The error names the signal and gives the command that removes the worktree.
 - When `git sparse-checkout set`, `git read-tree -mu HEAD`, or `git rev-parse HEAD` fails, the worktree is broken. nwt removes the worktree, the branch that the run made, and the empty directories that the run made, and exits 7. When nwt cannot remove one of them, it names what is left and the command that removes it.
 
 **Limits.**

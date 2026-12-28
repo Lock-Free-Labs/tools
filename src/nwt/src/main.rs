@@ -1469,7 +1469,8 @@ fn tracking_notice(branch: &RemoteTrackingBranch) -> String {
 ///   ([`WorktreeResult::PostCheckoutHookFailed`]), of a run whose
 ///   `git worktree add` a signal stops and keeps the worktree
 ///   ([`WorktreeResult::AddStoppedBySignal`]), or of a sparse run whose
-///   `git hook run` cannot start
+///   `git hook run` a signal stops
+///   ([`WorktreeResult::HookRunStoppedBySignal`]) or cannot start
 ///   ([`WorktreeResult::PostCheckoutHookNotStarted`]). The worktree, the
 ///   branch, and its upstream stay, and the user must hear which start point
 ///   they have.
@@ -1520,6 +1521,22 @@ fn add_stopped_without_worktree_message(status: ExitStatus) -> String {
     format!(
         "Error: a signal stopped 'git worktree add' ({status}), and no worktree stays. Run the \
          same command again."
+    )
+}
+
+/// The one stderr line after a sparse run whose `git hook run` a signal stops,
+/// with `status`. It names the worktree at `worktree`, which stays, and gives
+/// the command that removes it.
+///
+/// Git holds no lock at that point, so the command has one `--force` option.
+/// `main` prints it for [`WorktreeResult::HookRunStoppedBySignal`].
+fn hook_run_stopped_by_signal_message(status: ExitStatus, worktree: &Path) -> String {
+    let path = worktree.display().to_string();
+    format!(
+        "Error: a signal stopped 'git hook run' ({status}), so the post-checkout hook can be \
+         incomplete. The new worktree stays at '{path}'. Remove it with: git worktree remove \
+         --force {}",
+        shellquote::shell_quote(&path)
     )
 }
 
@@ -1839,6 +1856,8 @@ POST-CHECKOUT HOOK:
 
         git branch -D issue-42
 
+    A run with --sparse-exclude obeys these rules of a failed hook too.
+
     A signal can stop 'git worktree add' before it completes, for example when the system
     has no more memory. nwt then names the signal, and not the hook. It exits 7 and prints
     no path to stdout:
@@ -1855,8 +1874,6 @@ POST-CHECKOUT HOOK:
     each time the run made the branch and git then made no worktree:
 
         This run made the branch 'issue-42', and the branch stays. Before you run the same command again, delete the branch with: git branch -D 'issue-42'
-
-    A run with --sparse-exclude obeys the same rules.
 
 HOOK BOOTSTRAP:
     After creating the worktree, if package.json at the worktree root declares a
@@ -1940,7 +1957,9 @@ SPARSE WORKTREES:
     sparse tree. It also sees GIT_DIR and GIT_WORK_TREE set, and a plain add sets
     neither. When the hook fails, the worktree stays, and so does a branch that the
     run made. nwt exits 7, as after a plain add. When git cannot start the hook step,
-    the worktree stays and nwt exits 6.
+    the worktree stays and nwt exits 6. When a signal stops 'git hook run', the
+    worktree and a branch that the run made stay too, and nwt exits 7. The error names
+    the signal and gives the command that removes the worktree.
 
     --sparse-exclude needs git 2.36.0 or later. nwt runs the post-checkout hook with
     'git hook run', and git 2.36.0 added that command. On an older git, nwt reports
@@ -2278,6 +2297,10 @@ enum WorktreeResult {
     /// itself and exits with the status of the hook, and
     /// [`run_post_checkout_hook`] runs it for a sparse worktree.
     PostCheckoutHookFailed(ExitStatus),
+    /// A signal stopped the `git hook run` of [`run_post_checkout_hook`], with
+    /// this status. The hook can be incomplete. The sparse worktree and the
+    /// branch stay.
+    HookRunStoppedBySignal(ExitStatus),
     /// A signal stopped `git worktree add`, with this status. `worktree_stays`
     /// is the answer of [`failed_add_kept_worktree`]. A worktree that stays can
     /// be incomplete or locked. `made_branch` names the branch that the run
@@ -2904,7 +2927,8 @@ fn has_checked_out(worktree: &Path, branch: &str) -> bool {
 /// made, and the result is [`WorktreeResult::SparseCheckoutFailed`].
 /// [`run_post_checkout_hook`] then runs the hook that the add did not run. A
 /// hook that fails keeps the worktree, and the result is the same as for a
-/// plain add. A `git hook run` that cannot start keeps the worktree too, and the
+/// plain add. A `git hook run` that a signal stops keeps the worktree too, and
+/// the result is [`WorktreeResult::HookRunStoppedBySignal`]. A `git hook run` that cannot start keeps the worktree too, and the
 /// result is [`WorktreeResult::PostCheckoutHookNotStarted`].
 ///
 /// This function displays git's progress output (e.g., "Updating files: X%") in real-time
@@ -3039,6 +3063,7 @@ fn try_create_worktree(
         };
         match run_post_checkout_hook(worktree, &head) {
             Ok(status) if status.success() => WorktreeResult::Success,
+            Ok(status) if status.code().is_none() => WorktreeResult::HookRunStoppedBySignal(status),
             Ok(status) => WorktreeResult::PostCheckoutHookFailed(status),
             Err(e) => WorktreeResult::PostCheckoutHookNotStarted(e),
         }
@@ -4003,6 +4028,16 @@ fn main() {
                     config.quiet,
                     "{}",
                     post_checkout_hook_failed_message(status, &worktree_path)
+                );
+                print_tracking_notice(source, config.quiet);
+                exit(exit_codes::WORKTREE_FAILED);
+            }
+            WorktreeResult::HookRunStoppedBySignal(status) => {
+                // As after a failed hook, but the line names the signal.
+                error!(
+                    config.quiet,
+                    "{}",
+                    hook_run_stopped_by_signal_message(status, &worktree_path)
                 );
                 print_tracking_notice(source, config.quiet);
                 exit(exit_codes::WORKTREE_FAILED);
