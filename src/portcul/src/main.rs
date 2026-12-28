@@ -4,6 +4,7 @@
 //! Navigate with arrow keys, kill with 'd' or Enter, refresh with 'r'.
 
 use std::io::{self, Write};
+use std::ops::ControlFlow;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -17,7 +18,7 @@ mod ui;
 
 use process::{
     collect_listeners, filter_by_port, format_kill_header, format_kill_prompt, format_process_line,
-    kill_after_confirmation, kill_process, kill_targets,
+    kill_after_confirmation, kill_process, kill_targets, ListeningProcess, Pid,
 };
 use ui::{AppState, KillConfirm};
 
@@ -154,7 +155,7 @@ fn cmd_kill(port: u16, yes: bool) -> Result<()> {
 fn cmd_list(port: Option<u16>) -> Result<()> {
     let listeners = collect_listeners()?;
 
-    let to_display: Vec<&process::ListeningProcess> = match port {
+    let to_display: Vec<&ListeningProcess> = match port {
         Some(p) => filter_by_port(&listeners, p),
         None => listeners.iter().collect(),
     };
@@ -184,7 +185,7 @@ fn cmd_list(port: Option<u16>) -> Result<()> {
 fn run_app(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     tick_rate: Duration,
-    initial_listeners: Vec<process::ListeningProcess>,
+    initial_listeners: Vec<ListeningProcess>,
 ) -> Result<()> {
     let mut state = AppState::new(initial_listeners);
 
@@ -193,72 +194,79 @@ fn run_app(
 
         if event::poll(tick_rate)? {
             if let Some(key) = pressed_key(event::read()?) {
-                // Handle kill confirmation mode separately
-                if let KillConfirm::Pending { pid, .. } = &state.kill_confirm {
-                    let pid = *pid;
-                    match key.code {
-                        // Read the list again, so the signal goes only to the
-                        // process that the user confirmed.
-                        KeyCode::Char('y') | KeyCode::Char('Y') => match collect_listeners() {
-                            Ok(fresh) => {
-                                if state.confirm_kill(fresh, kill_process) {
-                                    refresh_listeners(&mut state);
-                                }
-                            }
-                            Err(e) => {
-                                state.kill_confirm = KillConfirm::Result {
-                                    message: format!(
-                                        "Cannot read the listeners, so nothing was sent to PID {pid}: {e}"
-                                    ),
-                                    is_error: true,
-                                };
-                            }
-                        },
-                        // Ctrl+C exits the app even during confirmation
-                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
-                            break
-                        }
-                        // n, Esc, and each other key cancel the dialog.
-                        _ => {
-                            state.kill_confirm = KillConfirm::None;
-                        }
-                    }
-                    continue;
-                }
-
-                // Clear result messages, then fall through to process the key normally
-                if matches!(state.kill_confirm, KillConfirm::Result { .. }) {
-                    state.kill_confirm = KillConfirm::None;
-                }
-
-                match key.code {
-                    KeyCode::Char('q') => break,
-                    KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
-                    KeyCode::Esc => break,
-                    KeyCode::Up | KeyCode::Char('k') => state.select_previous(),
-                    KeyCode::Down | KeyCode::Char('j') => state.select_next(),
-                    KeyCode::Enter | KeyCode::Char('d') | KeyCode::Delete => {
-                        if let Some(listener) = state.selected_listener() {
-                            state.kill_confirm = KillConfirm::Pending {
-                                pid: listener.pid,
-                                name: listener.name.clone(),
-                                port: listener.port,
-                            };
-                        }
-                    }
-                    KeyCode::Char('r') => {
-                        refresh_listeners(&mut state);
-                    }
-                    _ => {}
+                if handle_key(&mut state, key, collect_listeners, kill_process).is_break() {
+                    break;
                 }
             }
         } else {
             // Tick elapsed without input - auto-refresh
-            refresh_listeners(&mut state);
+            refresh_listeners(&mut state, collect_listeners);
         }
     }
 
     Ok(())
+}
+
+/// Changes `state` for one key press, and tells whether the app continues.
+///
+/// While the confirmation dialog is open, `y` confirms it, Ctrl+C exits the
+/// app, and each other key cancels the dialog. After a confirmation, the
+/// function reads the list again through `read_listeners`, so `kill` gets only
+/// the process that the user confirmed (see [`AppState::confirm_kill`]). No
+/// other key reaches `kill`.
+///
+/// Returns [`ControlFlow::Break`] when the key exits the app.
+fn handle_key(
+    state: &mut AppState,
+    key: KeyEvent,
+    read_listeners: impl Fn() -> Result<Vec<ListeningProcess>>,
+    kill: impl FnOnce(Pid) -> Result<()>,
+) -> ControlFlow<()> {
+    // Ctrl+C exits the app, also during a confirmation.
+    if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
+        return ControlFlow::Break(());
+    }
+
+    if let KillConfirm::Pending { pid, .. } = &state.kill_confirm {
+        let pid = *pid;
+        match key.code {
+            // Read the list again, so the signal goes only to the process that
+            // the user confirmed.
+            KeyCode::Char('y') | KeyCode::Char('Y') => match read_listeners() {
+                Ok(fresh) => {
+                    if state.confirm_kill(fresh, kill) {
+                        refresh_listeners(state, read_listeners);
+                    }
+                }
+                Err(e) => {
+                    state.kill_confirm = KillConfirm::Result {
+                        message: format!(
+                            "Cannot read the listeners, so nothing was sent to PID {pid}: {e}"
+                        ),
+                        is_error: true,
+                    };
+                }
+            },
+            // n, Esc, and each other key cancel the dialog.
+            _ => state.kill_confirm = KillConfirm::None,
+        }
+        return ControlFlow::Continue(());
+    }
+
+    // Clear result messages, then fall through to process the key normally
+    if matches!(state.kill_confirm, KillConfirm::Result { .. }) {
+        state.kill_confirm = KillConfirm::None;
+    }
+
+    match key.code {
+        KeyCode::Char('q') | KeyCode::Esc => return ControlFlow::Break(()),
+        KeyCode::Up | KeyCode::Char('k') => state.select_previous(),
+        KeyCode::Down | KeyCode::Char('j') => state.select_next(),
+        KeyCode::Enter | KeyCode::Char('d') | KeyCode::Delete => state.ask_to_kill(),
+        KeyCode::Char('r') => refresh_listeners(state, read_listeners),
+        _ => {}
+    }
+    ControlFlow::Continue(())
 }
 
 /// Returns the key of `event` when the event is a key press.
@@ -273,9 +281,12 @@ fn pressed_key(event: Event) -> Option<KeyEvent> {
     }
 }
 
-/// Refreshes the listener list in the app state.
-fn refresh_listeners(state: &mut AppState) {
-    match collect_listeners() {
+/// Refreshes the listener list in the app state through `read_listeners`.
+fn refresh_listeners(
+    state: &mut AppState,
+    read_listeners: impl FnOnce() -> Result<Vec<ListeningProcess>>,
+) {
+    match read_listeners() {
         Ok(listeners) => {
             state.refresh(listeners);
             state.refresh_error = None;
@@ -289,12 +300,145 @@ fn refresh_listeners(state: &mut AppState) {
 #[cfg(test)]
 mod tests {
     use buildinfo::version_string;
+    use std::cell::RefCell;
+    use std::ops::ControlFlow;
     use std::time::Duration;
 
     use clap::Parser;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-    use super::{pressed_key, Cli};
+    use super::{handle_key, pressed_key, Cli};
+    use crate::process::{ListeningProcess, Pid};
+    use crate::ui::{AppState, KillConfirm};
+
+    /// The one process that [`Keyboard`] shows.
+    fn server() -> ListeningProcess {
+        ListeningProcess {
+            pid: Pid::try_from(100_u32).unwrap(),
+            name: "server".to_string(),
+            port: 8080,
+            addresses: vec!["0.0.0.0".to_string()],
+        }
+    }
+
+    /// Presses keys on a state whose list holds [`server`], and records each
+    /// kill. No kill reaches a real process, and [`server`] always stays in
+    /// the list, as a process does that ignores the signal.
+    struct Keyboard {
+        state: AppState,
+        sent: RefCell<Vec<Pid>>,
+    }
+
+    impl Keyboard {
+        fn new() -> Self {
+            Self {
+                state: AppState::new(vec![server()]),
+                sent: RefCell::new(Vec::new()),
+            }
+        }
+
+        fn press(&mut self, code: KeyCode) -> ControlFlow<()> {
+            self.press_with(code, KeyModifiers::NONE)
+        }
+
+        fn press_with(&mut self, code: KeyCode, modifiers: KeyModifiers) -> ControlFlow<()> {
+            handle_key(
+                &mut self.state,
+                KeyEvent::new(code, modifiers),
+                || Ok(vec![server()]),
+                |pid| {
+                    self.sent.borrow_mut().push(pid);
+                    Ok(())
+                },
+            )
+        }
+
+        fn sent(&self) -> Vec<Pid> {
+            self.sent.borrow().clone()
+        }
+
+        fn asks(&self) -> bool {
+            matches!(self.state.kill_confirm, KillConfirm::Pending { .. })
+        }
+    }
+
+    /// Each key that opens the usual kill dialog.
+    const KILL_KEYS: [KeyCode; 3] = [KeyCode::Char('d'), KeyCode::Enter, KeyCode::Delete];
+
+    #[test]
+    fn test_a_kill_key_sends_nothing_before_the_confirmation() {
+        for key in KILL_KEYS {
+            let mut keyboard = Keyboard::new();
+            assert!(keyboard.press(key).is_continue());
+            assert!(keyboard.asks(), "{key:?} must open the dialog");
+            assert_eq!(keyboard.sent(), []);
+        }
+    }
+
+    #[test]
+    fn test_y_confirms_the_kill() {
+        for confirm in ['y', 'Y'] {
+            let mut keyboard = Keyboard::new();
+            let _ = keyboard.press(KeyCode::Char('d'));
+            assert!(keyboard.press(KeyCode::Char(confirm)).is_continue());
+            assert_eq!(keyboard.sent(), [server().pid]);
+        }
+    }
+
+    #[test]
+    fn test_each_other_key_cancels_the_dialog() {
+        for cancel in [
+            KeyCode::Char('n'),
+            KeyCode::Esc,
+            KeyCode::Char('q'),
+            KeyCode::Char('d'),
+            KeyCode::Enter,
+        ] {
+            let mut keyboard = Keyboard::new();
+            let _ = keyboard.press(KeyCode::Char('d'));
+            assert!(keyboard.press(cancel).is_continue());
+            assert!(!keyboard.asks(), "{cancel:?} must close the dialog");
+            assert_eq!(keyboard.sent(), [], "{cancel:?} must send nothing");
+        }
+    }
+
+    #[test]
+    fn test_ctrl_c_exits_the_app_also_during_a_confirmation() {
+        let mut keyboard = Keyboard::new();
+        let ctrl_c = (KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(keyboard.press_with(ctrl_c.0, ctrl_c.1).is_break());
+
+        let _ = keyboard.press(KeyCode::Char('d'));
+        assert!(keyboard.press_with(ctrl_c.0, ctrl_c.1).is_break());
+        assert_eq!(keyboard.sent(), []);
+    }
+
+    #[test]
+    fn test_q_and_esc_exit_the_app() {
+        for key in [KeyCode::Char('q'), KeyCode::Esc] {
+            assert!(Keyboard::new().press(key).is_break(), "{key:?} must exit");
+        }
+    }
+
+    #[test]
+    fn test_a_failed_read_after_the_confirmation_sends_nothing() {
+        let mut keyboard = Keyboard::new();
+        let _ = keyboard.press(KeyCode::Char('d'));
+        let flow = handle_key(
+            &mut keyboard.state,
+            KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
+            || Err(anyhow::anyhow!("boom")),
+            |_| panic!("no signal may go out after a failed read"),
+        );
+        assert!(flow.is_continue());
+        match &keyboard.state.kill_confirm {
+            KillConfirm::Result { message, is_error } => {
+                assert!(is_error);
+                assert!(message.contains("nothing was sent to PID 100"), "{message}");
+            }
+            other => panic!("expected a result, got {other:?}"),
+        }
+    }
 
     #[test]
     fn test_pressed_key_ignores_a_key_release() {

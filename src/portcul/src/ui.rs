@@ -90,6 +90,19 @@ impl AppState {
         self.table_state.select(Some(i));
     }
 
+    /// Opens the confirmation dialog for the selected process.
+    ///
+    /// An empty list has no selected process, and no dialog opens.
+    pub fn ask_to_kill(&mut self) {
+        if let Some(listener) = self.selected_listener() {
+            self.kill_confirm = KillConfirm::Pending {
+                pid: listener.pid,
+                name: listener.name.clone(),
+                port: listener.port,
+            };
+        }
+    }
+
     /// Sends the kill that the confirmation dialog asked for.
     ///
     /// `fresh` is the list of listeners, read after the user confirmed. The
