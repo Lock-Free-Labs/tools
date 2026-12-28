@@ -292,18 +292,33 @@ impl Copy {
 
     /// Starts a copy of popstop from `command`, with the state directory `dir`,
     /// and with the arguments `arguments` after it.
-    fn start_from(mut command: Command, dir: &Path, arguments: &[&str]) -> Self {
+    fn start_from(command: Command, dir: &Path, arguments: &[&str]) -> Self {
+        Self::start_with_stdout(command, dir, arguments, Stdio::piped())
+    }
+
+    /// Starts a copy as [`Copy::start_from`] does, with `stdout` as its stdout.
+    /// A stdout that is not `Stdio::piped()` gives the test no line.
+    fn start_with_stdout(
+        mut command: Command,
+        dir: &Path,
+        arguments: &[&str],
+        stdout: Stdio,
+    ) -> Self {
         let mut child = command
             .arg("--state-dir")
             .arg(dir)
             .args(arguments)
             .stdin(Stdio::null())
-            .stdout(Stdio::piped())
+            .stdout(stdout)
             .stderr(Stdio::piped())
             .spawn()
             .expect("start popstop");
 
-        let stdout = lines_of(child.stdout.take().expect("the stdout of the copy"));
+        // With no pipe, the sender of the channel is gone already.
+        let stdout = child
+            .stdout
+            .take()
+            .map_or_else(|| mpsc::channel().1, lines_of);
         let stderr = lines_of(child.stderr.take().expect("the stderr of the copy"));
         Self {
             child,
@@ -2090,6 +2105,36 @@ fn a_copy_whose_device_never_closes_ends_and_releases_the_lock() {
         "popstop: the audio device did not close within 3 seconds, so this copy ended without \
          the close\n\
          popstop: there is nothing to do, because macOS closes the device of a process that ended\n"
+    );
+    assert_eq!(holder(&dir), None, "the copy released the lock");
+}
+
+#[test]
+fn a_copy_that_cannot_report_ends_when_its_device_never_closes() {
+    let temp = TestDir::new();
+    let dir = temp.path().join("state");
+    // The reader is gone before the start, thus each write of the status lines
+    // fails.
+    let (reader, writer) = io::pipe().expect("a pipe");
+    drop(reader);
+    let mut copy = Copy::start_with_stdout(
+        with_a_double(start_of(PROGRAM, &[]), DeviceDouble::NeverCloses),
+        &dir,
+        &["--exit-after", EXIT_AFTER_SECONDS],
+        writer.into(),
+    );
+
+    copy.wait_for_the_call_that_does_not_return();
+    let (status, stderr) = copy.finish();
+
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a copy that cannot report is an error: {status}. Its stderr:\n{stderr}"
+    );
+    assert_eq!(
+        stderr,
+        "popstop: the status lines cannot be written: Broken pipe (os error 32)\n"
     );
     assert_eq!(holder(&dir), None, "the copy released the lock");
 }
