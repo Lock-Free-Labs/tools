@@ -45,7 +45,7 @@ pub enum KaniHarnessesError {
     /// A file holds a harness that `cargo kani` does not run.
     #[error(
         "{} holds a Kani harness, and `cargo kani` runs only the harnesses below \
-         `src/<crate>/src`; move the harness next to the code that it proves",
+         `src/<crate>/src`. Move the harness next to the code that it proves.",
         path.display()
     )]
     NeverRuns {
