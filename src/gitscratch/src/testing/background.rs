@@ -6,8 +6,9 @@
 //! SIGTTIN or SIGTTOU to the whole group, and the command of the person stops.
 //! A test of a child that must not do this needs three processes:
 //!
-//! 1. **The test** opens a pseudo-terminal, starts the leader, and reads its
-//!    report.
+//! 1. **The test** opens a pseudo-terminal and starts the leader on it. It reads
+//!    the terminal while the leader runs, and then it reads the report of the
+//!    leader from that text.
 //! 2. **The leader** leads a session whose controlling terminal is that
 //!    pseudo-terminal, and its process group has the foreground. It stands for
 //!    the shell of the person. It starts the body, and it waits for an end or a
@@ -19,6 +20,9 @@
 //! if no member has a parent in a different group of the same session. The leader
 //! is such a parent, thus two processes are not sufficient.
 //!
+//! The standard output and the standard error of the leader and of the body are
+//! the terminal. Thus the output of the run is each text that reached it.
+//!
 //! The leader and the body are the test binary again, on the same one test, as
 //! in [`run_child_half`](super::run_child_half).
 
@@ -26,7 +30,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus};
 use std::time::Duration;
 
 use super::pty::Pty;
@@ -80,7 +84,8 @@ pub struct BackgroundRun {
     /// True if the terminal had the same foreground process group after the
     /// run as before it.
     pub foreground_kept: bool,
-    /// What the processes of the run wrote, for the message of an assertion.
+    /// Each text that reached the terminal of the run, for the message of an
+    /// assertion.
     pub output: String,
 }
 
@@ -124,18 +129,14 @@ pub fn run_in_background(
         return None;
     }
     if part.is_some() {
-        // The body ends at its own limit first, thus the leader reports it.
-        end_after(limit.saturating_mul(2));
         lead(filter);
         return None;
     }
 
-    let terminal = Pty::open(COLUMNS);
-    let mut leader = part_of(filter, LEADER);
-    leader.stdin(Stdio::null());
-    terminal.give_as_controlling_terminal(&mut leader);
-    let output = leader.output().expect("start the leader of the session");
-    let output = String::from_utf8_lossy(&[output.stdout, output.stderr].concat()).into_owned();
+    // The body ends at its own limit first, thus the leader reports it. The
+    // limit of the leader is thus longer.
+    let output = Pty::open(COLUMNS).run_within(limit.saturating_mul(2), part_of(filter, LEADER));
+    let output = String::from_utf8_lossy(&output.stdout).into_owned();
     let (ended, foreground_kept) = read_report(&output)
         .unwrap_or_else(|| panic!("the leader of `{filter}` gave no report:\n{output}"));
     Some(BackgroundRun {
