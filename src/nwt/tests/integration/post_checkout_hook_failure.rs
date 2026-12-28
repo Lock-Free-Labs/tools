@@ -269,8 +269,8 @@ fn assert_the_branch_is_there(repo: &Path, branch: &str) {
 
 /// Demand that `output` is a failed run that does not blame the hook.
 ///
-/// This is the contract of a failed add that kept no worktree. The hook did not
-/// run, so an error line that names it gives the wrong reason.
+/// Such a run exits [`WORKTREE_FAILED`], prints no path, and names the hook in no
+/// line.
 fn assert_the_hook_is_not_blamed(output: &Output) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -283,7 +283,7 @@ fn assert_the_hook_is_not_blamed(output: &Output) {
     assert!(stdout.is_empty(), "a failed run prints no path: {stdout:?}");
     assert!(
         !stderr.contains(HOOK_NAME),
-        "the hook did not run, so no line names it:\n{stderr}"
+        "the hook is not the reason of this failure, so no line names it:\n{stderr}"
     );
 }
 
