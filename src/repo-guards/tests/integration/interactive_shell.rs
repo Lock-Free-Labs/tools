@@ -386,6 +386,19 @@ fn read() { childenv::command(shell).arg("-ic").output() }
     );
 }
 
+/// A copy of the exempt line is the most likely second spawn.
+#[test]
+fn the_exemption_covers_one_spawn() {
+    let source = r#"
+fn exec_on_platform() {
+    childenv::command(shell).arg("-ic").arg(script).exec();
+    childenv::command(shell).arg("-ic").arg(script).output();
+}
+"#;
+    let dir = workspace_at(EXEMPT_FILE, source);
+    assert_eq!(reported_in(&dir), ["exec_on_platform: -ic"]);
+}
+
 #[test]
 fn an_exemption_that_matches_nothing_is_reported() {
     let dir = workspace_at(FIXTURE_FILE, "fn start() {}");
