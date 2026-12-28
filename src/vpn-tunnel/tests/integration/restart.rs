@@ -70,3 +70,21 @@ fn a_restart_that_cannot_select_a_key_stops_no_tunnel() {
     );
     assert_eq!(fixture.starts_and_stops(), Vec::<String>::new());
 }
+
+#[test]
+fn a_restart_whose_stop_fails_keeps_the_label_of_the_running_tunnel() {
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    fixture.run(&["up", "--dir", "a"]).success();
+    // Another tunnel holds the first key now, thus a restart selects the
+    // second credential.
+    fixture.runs("other-gluetun", KEY_1);
+    fixture.compose_fails("down");
+
+    fixture.run(&["restart", "--dir", "a"]).failure();
+
+    assert_eq!(fixture.starts_and_stops(), ["up", "down"]);
+    assert_eq!(fixture.key_of_running("a-gluetun").as_deref(), Some(KEY_1));
+    let run = fixture.run(&["status", "--dir", "a"]).success();
+    assert!(run.stdout.contains("Credential: credential\n"), "{run:?}");
+}
