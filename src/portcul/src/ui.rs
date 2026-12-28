@@ -119,10 +119,15 @@ impl AppState {
 
     /// Changes the text of the filter through `edit`, and keeps the selection on
     /// the same row. When the filter hides that row, the function selects the
-    /// first visible row.
+    /// first visible row. When the table shows the same rows as before, it does
+    /// not scroll.
     fn edit_filter(&mut self, edit: impl FnOnce(&mut String)) {
         let row = self.selected_row();
+        let rows = self.visible_rows();
         edit(&mut self.filter);
+        if self.visible_rows() == rows {
+            return;
+        }
         self.select_row(row, 0);
         // The table never scrolls back to fill the screen. With the old offset,
         // it hides the matching rows above the selected one.
@@ -250,6 +255,11 @@ impl AppState {
     /// one port.
     fn selected_row(&self) -> Option<(Pid, u16)> {
         self.selected_listener().map(|l| (l.pid, l.port))
+    }
+
+    /// Returns the PID and the port of each visible row, from top to bottom.
+    fn visible_rows(&self) -> Vec<(Pid, u16)> {
+        self.visible_listeners().map(|l| (l.pid, l.port)).collect()
     }
 
     /// Selects the visible row with the PID and the port of `row`.
