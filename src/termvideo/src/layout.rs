@@ -1,6 +1,8 @@
 //! The geometry of a video frame: where the terminal, its cells, and the
 //! annotations go.
 
+use std::ops::RangeInclusive;
+
 use ab_glyph::PxScale;
 use termstate::CursorShape;
 
@@ -204,6 +206,19 @@ impl FrameLayout {
             f64::from(CELL_WIDTH),
             f64::from(CELL_HEIGHT),
         )
+    }
+
+    /// The box of the cells in `columns` and `rows`, which hold their two ends. Its
+    /// edges are the edges of [`cell`](Self::cell) for the cells at its corners.
+    pub fn region(&self, columns: RangeInclusive<u16>, rows: RangeInclusive<u16>) -> PixelBox {
+        let first = self.cell(usize::from(*columns.start()), usize::from(*rows.start()));
+        let last = self.cell(usize::from(*columns.end()), usize::from(*rows.end()));
+        PixelBox {
+            left: first.left,
+            top: first.top,
+            right: last.right,
+            bottom: last.bottom,
+        }
     }
 
     /// The box of the underline of the cell at `column` and `row`. It is at

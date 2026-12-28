@@ -18,9 +18,9 @@ pub struct Source<'a> {
     pub events: &'a [Event],
     /// The chapters, in any order.
     pub chapters: &'a [Chapter],
-    /// The annotations. An overlay goes over an annotation above or below the
-    /// terminal. Else a later one goes over an earlier one. A video does not
-    /// draw a highlight.
+    /// The annotations. A text goes over a highlight, and an overlay text goes
+    /// over a text above or below the terminal. Else a later one goes over an
+    /// earlier one.
     pub annotations: &'a [Annotation],
 }
 
