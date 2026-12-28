@@ -26,24 +26,16 @@
 //! to name more than its record says.
 
 use std::fmt;
-use std::fs;
-use std::io;
 use std::path::{Path, PathBuf};
 
-use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::cache_records::{self, CacheRecordsError, RECORD_FILE, RECORD_SECTION};
 use crate::cargo::{array_field, str_field, workspace_members, MetadataError};
-
-/// The file that records each exception, relative to the repository root.
-pub const RECORD_FILE: &str = "docs/build-cache.md";
 
 /// The kind that `cargo metadata` gives to the target of a build script.
 const BUILD_SCRIPT_KIND: &str = "custom-build";
-
-/// The level-2 heading of the section of [`RECORD_FILE`] that holds the records.
-pub const RECORD_SECTION: &str = "Recorded exceptions";
 
 /// A package that can have a build script.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -86,17 +78,9 @@ pub enum BuildScriptsError {
     /// Cargo reported no workspace member.
     #[error("cargo reports no workspace member: the guard read nothing, so it proves nothing")]
     NoMembers,
-    /// [`RECORD_FILE`] could not be read.
-    #[error("cannot read {}: {source}. Each allowed build script needs a record there", path.display())]
-    RecordFile {
-        /// The path of the file.
-        path: PathBuf,
-        /// The error of the operating system.
-        source: io::Error,
-    },
-    /// [`RECORD_FILE`] has no section for the records.
-    #[error("{RECORD_FILE} has no section `## {RECORD_SECTION}`: add it, with one entry for each allowed build script")]
-    NoRecordSection,
+    /// The records could not be read.
+    #[error(transparent)]
+    Records(#[from] CacheRecordsError),
 }
 
 /// A package with a build script that the allow list does not name.
@@ -201,41 +185,6 @@ fn build_script(package: &Value) -> Result<Option<PathBuf>, MetadataError> {
     Ok(None)
 }
 
-/// The text of each level-3 heading in the section [`RECORD_SECTION`] of
-/// `markdown`, without its Markdown marks. `None` when no such section exists.
-fn record_headings(markdown: &str) -> Option<Vec<String>> {
-    let mut records: Option<Vec<String>> = None;
-    let mut in_section = false;
-    let mut heading: Option<String> = None;
-    for event in Parser::new(markdown) {
-        match event {
-            Event::Start(Tag::Heading { .. }) => heading = Some(String::new()),
-            Event::Text(text) | Event::Code(text) => {
-                if let Some(heading) = &mut heading {
-                    heading.push_str(&text);
-                }
-            }
-            Event::End(TagEnd::Heading(level)) => {
-                let text = heading.take().unwrap_or_default();
-                match level {
-                    HeadingLevel::H1 | HeadingLevel::H2 => {
-                        in_section = level == HeadingLevel::H2 && text == RECORD_SECTION;
-                        if in_section {
-                            records.get_or_insert_with(Vec::new);
-                        }
-                    }
-                    HeadingLevel::H3 if in_section => {
-                        records.get_or_insert_with(Vec::new).push(text);
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-    }
-    records
-}
-
 /// Audit the workspace at `repo_root` with [`ALLOWED_BUILD_SCRIPTS`].
 ///
 /// # Errors
@@ -276,10 +225,7 @@ pub fn audit_with(
         return Err(BuildScriptsError::NoMembers);
     }
 
-    let path = repo_root.join(RECORD_FILE);
-    let markdown = fs::read_to_string(&path)
-        .map_err(|source| BuildScriptsError::RecordFile { path, source })?;
-    let records = record_headings(&markdown).ok_or(BuildScriptsError::NoRecordSection)?;
+    let records = cache_records::headings(repo_root)?;
     for entry in allowed {
         if !with_script.iter().any(|name| name == entry.package) {
             report.stale.push(*entry);

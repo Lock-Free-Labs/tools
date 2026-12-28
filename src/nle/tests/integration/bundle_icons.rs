@@ -5,12 +5,9 @@
 //! the config. These tests read the same list, so they fail first and name the
 //! file that is absent.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-/// The directory that holds `Dioxus.toml`, which every icon path is relative to.
-fn crate_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-}
+use crate::support::crate_dir;
 
 /// The entries of `bundle.icon` in `dioxus_toml` that are not a file under
 /// `crate_dir`, in the order the config states them.

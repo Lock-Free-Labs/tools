@@ -26,6 +26,7 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::support::repository_root;
 use gitscratch::testing::executable::write_executable;
 
 /// A deliberately misformatted Rust source file. `cargo fmt --check` rejects it
@@ -34,7 +35,7 @@ const MISFORMATTED_MAIN_RS: &str = "fn main()    {println!(\"hi\" ) ;}\n";
 
 /// Absolute, canonical path to the real hook under test.
 fn hook_path() -> PathBuf {
-    let hook = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.husky/pre-commit");
+    let hook = repository_root().join(".husky/pre-commit");
     fs::canonicalize(&hook)
         .unwrap_or_else(|e| panic!("cannot canonicalize hook path {}: {e}", hook.display()))
 }
@@ -42,7 +43,7 @@ fn hook_path() -> PathBuf {
 /// Absolute, canonical path to the real check script. The hook starts it, and
 /// each fixture holds a copy of it.
 fn rust_checks_path() -> PathBuf {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/rust-checks.sh");
+    let script = repository_root().join("scripts/rust-checks.sh");
     fs::canonicalize(&script).unwrap_or_else(|e| {
         panic!(
             "cannot canonicalize rust-checks path {}: {e}",
@@ -54,7 +55,7 @@ fn rust_checks_path() -> PathBuf {
 /// Absolute, canonical path to the real plugin check script. The hook starts
 /// it, and each plugin fixture holds a copy of it.
 fn plugin_checks_path() -> PathBuf {
-    let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/plugin-checks.sh");
+    let script = repository_root().join("scripts/plugin-checks.sh");
     fs::canonicalize(&script).unwrap_or_else(|e| {
         panic!(
             "cannot canonicalize plugin-checks path {}: {e}",
@@ -66,8 +67,7 @@ fn plugin_checks_path() -> PathBuf {
 /// Absolute, canonical path to the real helper that the check scripts source.
 /// Each fixture holds a copy of it next to the copy of the check script.
 fn without_git_environment_path() -> PathBuf {
-    let helper =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/without-git-environment.sh");
+    let helper = repository_root().join("scripts/without-git-environment.sh");
     fs::canonicalize(&helper).unwrap_or_else(|e| {
         panic!(
             "cannot canonicalize without-git-environment path {}: {e}",
@@ -79,7 +79,7 @@ fn without_git_environment_path() -> PathBuf {
 /// Path to the repo's pinned toolchain file, copied into each fixture so
 /// `cargo fmt` resolves the same rustfmt as the rest of the workspace.
 fn rust_toolchain_path() -> PathBuf {
-    let toolchain = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../rust-toolchain.toml");
+    let toolchain = repository_root().join("rust-toolchain.toml");
     fs::canonicalize(&toolchain).unwrap_or_else(|e| {
         panic!(
             "cannot canonicalize rust-toolchain path {}: {e}",
@@ -797,8 +797,7 @@ fn hook_runs_its_blocks_under_dash() {
 fn test_sh_runs_cargo_without_git_variables() {
     let dir = unique_fixture_dir();
     let cargo = install_fake_cargo(&dir);
-    let script = fs::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test.sh"))
-        .expect("canonicalize test.sh");
+    let script = fs::canonicalize(repository_root().join("test.sh")).expect("canonicalize test.sh");
 
     let mut command = childenv::fixture_command("bash");
     plant_fake_and_git_variables(&mut command, &cargo);
@@ -1723,7 +1722,7 @@ fn ic_inline_file_in_a_large_commit_runs_the_integration_tests_of_ic() {
 /// hook that does not exist must show as a push that no check stopped, as
 /// Husky shows it, and not as an error of the fixture.
 fn pre_push_hook_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.husky/pre-push")
+    repository_root().join(".husky/pre-push")
 }
 
 /// The variable that names the hook which [`HUSKY_SHIM`] starts.

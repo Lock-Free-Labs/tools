@@ -27,6 +27,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::support::repository_root;
 use repo_guards::git_env_sweep::{self, GitEnvSweepError};
 use tempfile::TempDir;
 
@@ -595,15 +596,6 @@ fn a_build_script_is_read() {
 // the wrong reason, with the same silence as one that works.
 // ---------------------------------------------------------------------------
 
-/// Absolute, canonical path to this repository's root, derived from the crate
-/// being compiled rather than the working directory, which `cargo test` does
-/// not pin.
-fn repo_root() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    fs::canonicalize(&root)
-        .unwrap_or_else(|e| panic!("cannot canonicalize {}: {e}", root.display()))
-}
-
 /// The audit of this repository is clean, over a read set no smaller than the
 /// set of target roots `cargo metadata` names.
 ///
@@ -630,7 +622,7 @@ fn repo_root() -> PathBuf {
 ///   this one fails.
 #[test]
 fn this_workspace_removes_no_git_variable_by_name() {
-    let root = repo_root();
+    let root = repository_root();
     let roots = cargo_target_roots(&root).len();
 
     let report = git_env_sweep::audit(&root).expect("the audit reaches a verdict");
@@ -653,7 +645,7 @@ fn this_workspace_removes_no_git_variable_by_name() {
 
 #[test]
 fn the_read_set_holds_every_target_root_cargo_builds() {
-    let root = repo_root();
+    let root = repository_root();
 
     let read: BTreeSet<PathBuf> = git_env_sweep::source_files(&root)
         .expect("the source files are enumerable")

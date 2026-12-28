@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::support::repository_root;
 use repo_guards::trippy_wall::{self, Report, TrippyWallError};
 use tempfile::TempDir;
 
@@ -563,19 +564,11 @@ fn a_directory_with_no_rust_file_refuses() {
 // The real repository
 // ---------------------------------------------------------------------------
 
-/// Absolute, canonical path to this repository's root, derived from the crate
-/// being compiled rather than the working directory (which `cargo test` does
-/// not pin).
-fn repo_root() -> PathBuf {
-    canonical(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-}
-
 /// Resolve a path to its one true spelling, failing loudly when it cannot be.
 ///
 /// Both sides of the file-set comparison go through this. This repository is
-/// reachable as both `/Users/...` and `/Volumes/...`, and `repo_root()` arrives
-/// with a `../..` in it, so two names for one file would otherwise read as two
-/// files.
+/// reachable as both `/Users/...` and `/Volumes/...`, so two names for one file
+/// would otherwise read as two files.
 fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|e| panic!("cannot canonicalize {}: {e}", path.display()))
 }
@@ -662,7 +655,7 @@ fn a_test_named_like_the_tracer_is_still_an_offender() {
 
 #[test]
 fn no_module_of_krt_names_a_trippy_type() {
-    let report = trippy_wall::audit(&repo_root()).expect("the audit reaches a verdict");
+    let report = trippy_wall::audit(&repository_root()).expect("the audit reaches a verdict");
 
     assert!(
         report.files_examined() > 0,
@@ -686,7 +679,7 @@ fn no_module_of_krt_names_a_trippy_type() {
 /// as a set difference rather than as a clean report.
 #[test]
 fn every_target_root_of_krt_is_a_file_the_guard_read() {
-    let root = repo_root();
+    let root = repository_root();
     let report = trippy_wall::audit(&root).expect("the audit reaches a verdict");
 
     let read: BTreeSet<PathBuf> = report.files().iter().map(|file| canonical(file)).collect();
@@ -715,7 +708,7 @@ fn every_target_root_of_krt_is_a_file_the_guard_read() {
 /// from and the guard never opens, are both a difference of these two sets.
 #[test]
 fn the_guard_reads_exactly_the_krt_sources_on_disk() {
-    let root = repo_root();
+    let root = repository_root();
     let report = trippy_wall::audit(&root).expect("the audit reaches a verdict");
 
     let read: BTreeSet<PathBuf> = report.files().iter().map(|file| canonical(file)).collect();

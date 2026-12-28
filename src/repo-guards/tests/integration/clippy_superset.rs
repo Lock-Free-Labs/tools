@@ -31,6 +31,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::support::repository_root;
 use repo_guards::clippy_superset::{self, ClippySupersetError, Report, CONFIG_NAMES};
 use repo_guards::workspace_lints;
 use tempfile::TempDir;
@@ -57,15 +58,6 @@ const REPLACEMENT_CONFIG: &str = r#"disallowed-methods = [
     { path = "clap::Parser::try_parse_from", reason = "parse through the environment lock" },
 ]
 "#;
-
-/// Absolute, canonical path to this repository's root, derived from the crate
-/// being compiled rather than the working directory (which `cargo test` does
-/// not pin).
-fn repo_root() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    fs::canonicalize(&root)
-        .unwrap_or_else(|e| panic!("cannot canonicalize repo root {}: {e}", root.display()))
-}
 
 /// Create a throwaway repository whose root configuration is `root_config`.
 fn synthetic_repo(root_config: &str) -> TempDir {
@@ -123,7 +115,7 @@ fn offending_paths(report: &Report) -> Vec<PathBuf> {
 /// failure mode this whole file exists to prevent.
 #[test]
 fn every_crate_clippy_config_restates_the_workspace_bans() {
-    let report = clippy_superset::audit(&repo_root()).expect("audit the repository");
+    let report = clippy_superset::audit(&repository_root()).expect("audit the repository");
 
     assert!(
         report.files_examined() > 0,
@@ -145,7 +137,7 @@ fn every_crate_clippy_config_restates_the_workspace_bans() {
 /// find less.
 #[test]
 fn the_walk_finds_every_config_beside_a_member_manifest() {
-    let root = repo_root();
+    let root = repository_root();
 
     let walked: BTreeSet<PathBuf> = clippy_superset::configs(&root)
         .expect("walk the repository for clippy configurations")

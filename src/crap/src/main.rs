@@ -7445,7 +7445,11 @@ mod tests {
                 }
             }
         }
-        let source_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let source_dir = PathBuf::from(
+            std::env::var_os("CARGO_MANIFEST_DIR")
+                .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`"),
+        )
+        .join("src");
         let mut files = Vec::new();
         rust_files(&source_dir, &mut files);
         files.sort();

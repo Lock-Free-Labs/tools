@@ -39,7 +39,7 @@ use crate::common::emit::{
     emitted, pattern, rgba_len, run, run_with_input, Run, Scratch, BYTES_PER_PIXEL,
 };
 use crate::common::pty::{run_with_terminal, Window};
-use crate::common::{unreachable_path_dir, TERM_XTERM_256COLOR, TEST_IMAGE};
+use crate::common::{crate_dir, unreachable_path_dir, TERM_XTERM_256COLOR, TEST_IMAGE};
 
 /// The name that this module puts in the unreachable `PATH` of its children.
 const TARGET_NAME: &str = "emit-rgba";
@@ -312,7 +312,7 @@ fn emit_rgba_takes_one_picture() {
 /// argument vector of the plugin, with `--` before the path.
 #[test]
 fn emit_rgba_prints_the_json_that_the_plugin_tests_hold() {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let manifest = crate_dir();
     let fixture = manifest.join(PLUGIN_FIXTURE);
     let plugin_test = manifest.join(PLUGIN_TEST);
 

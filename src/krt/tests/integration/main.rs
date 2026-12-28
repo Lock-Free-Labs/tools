@@ -17,4 +17,5 @@
 
 mod cli;
 mod replay;
+mod support;
 mod terminal;

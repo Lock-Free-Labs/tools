@@ -20,7 +20,7 @@
 //! prevent. So the assertion reads the *source* git names, not just the exit
 //! status, and the host's global and system config is scrubbed out of the run.
 
-use std::path::{Path, PathBuf};
+use crate::support::repository_root;
 use std::process::Output;
 
 /// The per-developer override file `swt` looks for at the parent repo root.
@@ -31,14 +31,6 @@ const OVERRIDE_FILE: &str = ".swt-check";
 /// the repository root.
 const COMMITTED_IGNORE_FILE: &str = ".gitignore";
 
-/// Absolute, canonical path to the repository root, two levels above this
-/// crate's manifest.
-fn repo_root() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    std::fs::canonicalize(&root)
-        .unwrap_or_else(|e| panic!("cannot canonicalize repo root {}: {e}", root.display()))
-}
-
 /// Run `git` at the repository root with the host scrubbed out: no inherited
 /// git location variables, and no global or system config.
 ///
@@ -47,7 +39,7 @@ fn repo_root() -> PathBuf {
 /// one machine only.
 fn git_at_repo_root(args: &[&str]) -> Output {
     let mut command = childenv::fixture_command("git");
-    command.current_dir(repo_root()).args(args);
+    command.current_dir(repository_root()).args(args);
     command.env("GIT_CONFIG_GLOBAL", "/dev/null");
     command.env("GIT_CONFIG_SYSTEM", "/dev/null");
     command

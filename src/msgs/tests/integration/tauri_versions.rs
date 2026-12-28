@@ -158,14 +158,13 @@ fn mismatches(cargo_lock: &str, pnpm_lock: &str) -> Vec<String> {
 
 #[test]
 fn each_tauri_crate_agrees_with_its_npm_package() {
+    let package = std::env::var_os("CARGO_MANIFEST_DIR")
+        .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`");
+    let package = std::path::Path::new(&package);
     let cargo_lock =
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.lock"))
-            .expect("read Cargo.lock");
-    let pnpm_lock = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/frontend/pnpm-lock.yaml"
-    ))
-    .expect("read pnpm-lock.yaml");
+        std::fs::read_to_string(package.join("../../Cargo.lock")).expect("read Cargo.lock");
+    let pnpm_lock = std::fs::read_to_string(package.join("frontend/pnpm-lock.yaml"))
+        .expect("read pnpm-lock.yaml");
     let found = mismatches(&cargo_lock, &pnpm_lock);
     assert!(
         found.is_empty(),

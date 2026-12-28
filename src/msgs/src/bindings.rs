@@ -16,8 +16,12 @@ const BINDINGS_FILE: &str = "frontend/src/bindings.ts";
 const REGENERATE_COMMAND: &str = "cargo test -p msgs -- --ignored regenerate_bindings";
 const HEADER: &str = "// Generated from the Rust types by `cargo test -p msgs -- --ignored regenerate_bindings`.\n// Do not edit by hand.";
 
+/// The path of [`BINDINGS_FILE`]. The read of the variable is at run time, so
+/// that the compiled test does not name the checkout.
 fn bindings_path() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join(BINDINGS_FILE)
+    let package = std::env::var_os("CARGO_MANIFEST_DIR")
+        .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`");
+    Path::new(&package).join(BINDINGS_FILE)
 }
 
 /// The text of `bindings.ts`: the header and each type that crosses the IPC

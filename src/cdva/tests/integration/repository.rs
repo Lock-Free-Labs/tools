@@ -39,6 +39,7 @@
 //! The run reads and never writes, and it names no shared resource, so any
 //! number of copies of it may run at once.
 
+use crate::support::repository_root;
 use cdva::{
     count, resolve_test_modules, walk, Counter, Counts, FileCount, PathRules, Rule, Summary,
     TreeMode, TreeRules, WalkOptions,
@@ -67,21 +68,6 @@ const HOW: WalkOptions = WalkOptions {
     hidden: false,
     no_ignore: true,
 };
-
-/// The root of this repository, found from the manifest directory of this
-/// crate.
-///
-/// `CARGO_MANIFEST_DIR` is `<repository>/src/cdva`, so the root is two levels
-/// above it. Nothing here shells out to `git`: a test that ran `git rev-parse`
-/// would answer for whatever repository the environment of the run pointed it
-/// at, which under a pre-commit hook is not the one the sources are in. An
-/// absolute path written here would name one checkout, and this repository is
-/// worked in worktrees.
-fn repository_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-}
 
 /// Every top-level entry of the repository worth walking.
 ///
