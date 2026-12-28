@@ -444,6 +444,20 @@ impl ControllerCredential {
     }
 }
 
+/// What the user gave when setup asked for the Site Manager (cloud) credential.
+///
+/// The kind of the answer travels with it, so [`Config::set_site_manager`]
+/// never has to find the kind from the text.
+#[derive(Debug, Clone)]
+enum SiteManagerAnswer {
+    /// Keep the credential that is configured now, if there is one.
+    Skip,
+    /// The key is in 1Password, at this reference.
+    Reference(String),
+    /// The key itself. It goes into the config file.
+    Key(Secret),
+}
+
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
 pub struct Config {
     pub url: Option<String>,
@@ -602,22 +616,20 @@ impl Config {
 
     /// Record the Site Manager answer gathered during interactive setup.
     ///
-    /// An `op://` reference is stored as a 1Password path; anything else is
-    /// treated as the key itself. An empty answer means "skip", so the
-    /// currently configured credential — if any — is left untouched.
-    fn set_site_manager(&mut self, answer: &str) {
-        let answer = answer.trim();
-
-        if answer.is_empty() {
-            return;
-        }
-
-        if answer.starts_with(OP_REFERENCE_PREFIX) {
-            self.sm_op_path = Some(answer.to_string());
-            self.site_manager_api_key = None;
-        } else {
-            self.sm_op_path = None;
-            self.site_manager_api_key = Some(Secret::from(answer));
+    /// A reference and a key replace each other, so the config file names one
+    /// source. A skip leaves the currently configured credential, if any,
+    /// untouched.
+    fn set_site_manager(&mut self, answer: SiteManagerAnswer) {
+        match answer {
+            SiteManagerAnswer::Skip => {}
+            SiteManagerAnswer::Reference(reference) => {
+                self.sm_op_path = Some(reference);
+                self.site_manager_api_key = None;
+            }
+            SiteManagerAnswer::Key(key) => {
+                self.sm_op_path = None;
+                self.site_manager_api_key = Some(key);
+            }
         }
     }
 
@@ -872,7 +884,7 @@ impl Config {
         // Save configuration
         let config = Self::edit(|config| {
             config.set_controller(controller_url, &credential, insecure);
-            config.set_site_manager(&sm_answer);
+            config.set_site_manager(sm_answer);
         })?;
 
         println!("\n🎉 Configuration complete!");
@@ -906,7 +918,7 @@ impl Config {
         println!("Setting up UniFi Site Manager (Cloud) API credentials...\n");
 
         let answer = prompt_for_site_manager_key(&mut Stdio)?;
-        let config = Self::edit(|config| config.set_site_manager(&answer))?;
+        let config = Self::edit(|config| config.set_site_manager(answer))?;
 
         if config.has_site_manager_key() {
             println!("\nCloud commands are available: try 'ufa cloud hosts'");
@@ -1086,12 +1098,20 @@ const API_KEY_QUESTION: &str = "\nPaste your API key here: ";
     clippy::print_stdout,
     reason = "the setup wizard is a conversation at a terminal, and it has no --output format"
 )]
-fn prompt_for_site_manager_key(console: &mut impl Console) -> Result<String> {
+fn prompt_for_site_manager_key(console: &mut impl Console) -> Result<SiteManagerAnswer> {
     println!(
         "Paste the key from the unifi.ui.com API section, or a 1Password reference \
          ({OP_REFERENCE_PREFIX}Private/ufa/site manager key) to keep it out of the config file."
     );
-    prompt::ask_hidden_line(console, SITE_MANAGER_KEY_QUESTION)
+    let answer = prompt::ask_hidden_line(console, SITE_MANAGER_KEY_QUESTION)?;
+
+    Ok(if answer.is_empty() {
+        SiteManagerAnswer::Skip
+    } else if answer.starts_with(OP_REFERENCE_PREFIX) {
+        SiteManagerAnswer::Reference(answer)
+    } else {
+        SiteManagerAnswer::Key(Secret::from(answer))
+    })
 }
 
 /// The mode of a file that only its owner can read and write.
@@ -2245,7 +2265,9 @@ mod tests {
             .expect("saving the existing config must succeed");
 
         Config::edit_at(&temp.config_file(), |config| {
-            config.set_site_manager("op://Private/ufa/site manager key");
+            config.set_site_manager(SiteManagerAnswer::Reference(
+                "op://Private/ufa/site manager key".to_string(),
+            ));
         })
         .expect("configuring the cloud key must succeed");
 
@@ -2282,8 +2304,10 @@ mod tests {
             .save_to(&temp.config_file())
             .expect("saving the existing config must succeed");
 
-        Config::edit_at(&temp.config_file(), |config| config.set_site_manager(""))
-            .expect("skipping the prompt must succeed");
+        Config::edit_at(&temp.config_file(), |config| {
+            config.set_site_manager(SiteManagerAnswer::Skip);
+        })
+        .expect("skipping the prompt must succeed");
 
         let loaded = Config::load_from(&temp.config_file())
             .expect("loading the config must succeed")
@@ -2439,7 +2463,9 @@ later_setting = \"kept\"
         write_file(&temp.config_file(), HAND_WRITTEN_CONFIG);
 
         Config::edit_at(&temp.config_file(), |config| {
-            config.set_site_manager("op://Private/ufa/site manager key");
+            config.set_site_manager(SiteManagerAnswer::Reference(
+                "op://Private/ufa/site manager key".to_string(),
+            ));
         })
         .expect("configuring the cloud key must succeed");
 
@@ -3583,6 +3609,46 @@ mod key_prompt_tests {
         );
     }
 
+    /// The two Site Manager fields of a config file, after a save.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Saved {
+        /// The field `sm_op_path`.
+        reference: Option<String>,
+        /// The field `site_manager_api_key`.
+        key: Option<String>,
+    }
+
+    impl Saved {
+        /// A config file that names the key by its 1Password reference.
+        fn reference(reference: &str) -> Self {
+            Self {
+                reference: Some(reference.to_string()),
+                key: None,
+            }
+        }
+
+        /// A config file that holds the key itself.
+        fn key(key: &str) -> Self {
+            Self {
+                reference: None,
+                key: Some(key.to_string()),
+            }
+        }
+    }
+
+    /// The Site Manager fields of a config with no Site Manager credential,
+    /// after setup records `answer` in it.
+    fn saved_over_nothing(answer: SiteManagerAnswer) -> Saved {
+        let mut config = Config::default();
+        config.set_site_manager(answer);
+        Saved {
+            reference: config.sm_op_path,
+            key: config
+                .site_manager_api_key
+                .map(|key| key.expose().to_string()),
+        }
+    }
+
     /// The Site Manager answer does not show on the screen, whether it is the
     /// key itself, a 1Password reference, or an empty line that skips.
     #[test]
@@ -3590,20 +3656,24 @@ mod key_prompt_tests {
         for (typed, answer) in [
             (
                 "  sm-key-from-the-clipboard  \n",
-                "sm-key-from-the-clipboard",
+                Saved::key("sm-key-from-the-clipboard"),
             ),
             (
                 "op://Private/ufa/site manager key\n",
-                "op://Private/ufa/site manager key",
+                Saved::reference("op://Private/ufa/site manager key"),
             ),
-            ("\n", ""),
+            ("\n", Saved::default()),
         ] {
             let mut console = Scripted::terminal(&[typed]);
 
             let read = prompt_for_site_manager_key(&mut console)
                 .expect("a scripted answer must be readable");
 
-            assert_eq!(read, answer, "{typed:?} must arrive as {answer:?}");
+            assert_eq!(
+                saved_over_nothing(read),
+                answer,
+                "{typed:?} must be saved as {answer:?}"
+            );
             assert_eq!(
                 console.asked(),
                 "",
