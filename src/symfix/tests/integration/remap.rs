@@ -172,11 +172,19 @@ fn missing_line(link: &Path, target: &Path) -> String {
     )
 }
 
-/// The line the tool writes for a link whose new target is a broken link.
-fn also_broken_line(link: &Path, target: &Path) -> String {
+/// The line the tool writes for a link whose new target goes through the broken
+/// link at `broken`.
+///
+/// The tool names the place of that link. On macOS the temporary directory has
+/// two spellings, thus this resolves the directory that holds the link.
+fn through_broken_link_line(link: &Path, target: &Path, broken: &Path) -> String {
+    let place = fs::canonicalize(broken.parent().unwrap())
+        .unwrap()
+        .join(broken.file_name().unwrap());
     format!(
-        "Cannot fix, the new target is a broken link too. Repair that link, then run symfix \
-         again: {} -> {}\n",
+        "Cannot fix, the new target goes through the broken link {}. Repair that link, then run \
+         symfix again: {} -> {}\n",
+        place.display(),
         link.display(),
         target.display()
     )
@@ -849,7 +857,7 @@ fn a_broken_link_at_the_new_path_is_not_replaced_by_a_file_with_its_name() {
 
     assert_eq!(run.summary.unfixable, 1, "{}", run.out);
     assert_eq!(fs::read_link(&link).unwrap(), stale);
-    let line = also_broken_line(&link, &chain);
+    let line = through_broken_link_line(&link, &chain, &chain);
     assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
 
     // After the second link works, the first one gets the right target.
@@ -1018,7 +1026,11 @@ fn a_new_target_that_ends_in_a_separator_after_a_file_is_reported_as_absent() {
         let line = missing_line(link, new_target);
         assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
     }
-    assert!(!run.out.contains("is a broken link too"), "{}", run.out);
+    assert!(
+        !run.out.contains("goes through the broken link"),
+        "{}",
+        run.out
+    );
 }
 
 #[test]
@@ -1037,8 +1049,121 @@ fn a_link_at_the_new_path_that_goes_through_a_file_is_not_replaced() {
 
     assert_eq!(run.summary.unfixable, 1, "{}", run.out);
     assert_eq!(fs::read_link(&link).unwrap(), stale);
-    let line = also_broken_line(&link, &chain);
+    let line = through_broken_link_line(&link, &chain, &chain);
     assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
+}
+
+#[test]
+fn a_broken_link_on_the_way_that_leads_out_of_the_new_root_is_not_replaced() {
+    // `new/hop/foo.txt` is the right target after `new/hop` works.
+    // `other/foo.txt` only has the same name.
+    let tree = Moved::with_files(&["other/foo.txt"]);
+    let gone = tree.base.path().join("gone");
+    let hop = link_at(&tree.new, "hop", &gone);
+    let stale = tree.old.join("hop/foo.txt");
+    let link = link_at(&tree.links, "link", &stale);
+    let new_target = tree.new.join("hop/foo.txt");
+    let line = through_broken_link_line(&link, &new_target, &hop);
+
+    for options in [tree.options(), tree.options_with_basename()] {
+        let run = run_that_was_planned(&Options {
+            root: tree.links.clone(),
+            ..options
+        });
+
+        assert_eq!(run.summary.unfixable, 1, "{}", run.out);
+        assert_eq!(fs::read_link(&link).unwrap(), stale);
+        assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
+    }
+
+    fs::write(
+        dir_at(tree.base.path(), "gone").join("foo.txt"),
+        b"contents",
+    )
+    .unwrap();
+    let run = run_that_was_planned(&Options {
+        root: tree.links.clone(),
+        ..tree.options_with_basename()
+    });
+
+    assert_eq!(run.summary.fixed, 1, "{}", run.out);
+    assert_eq!(fs::read_link(&link).unwrap(), new_target);
+}
+
+#[test]
+fn a_broken_link_on_the_way_that_goes_through_a_file_is_not_replaced() {
+    let tree = Moved::with_files(&["real", "other/foo.txt"]);
+    let hop = link_at(&tree.new, "hop", "real/x");
+    let stale = tree.old.join("hop/foo.txt");
+    let link = link_at(&tree.links, "link", &stale);
+
+    let run = run_that_was_planned(&Options {
+        root: tree.links.clone(),
+        ..tree.options_with_basename()
+    });
+
+    assert_eq!(run.summary.unfixable, 1, "{}", run.out);
+    assert_eq!(fs::read_link(&link).unwrap(), stale);
+    let line = through_broken_link_line(&link, &tree.new.join("hop/foo.txt"), &hop);
+    assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
+}
+
+#[test]
+fn a_target_through_a_broken_link_to_a_release_waits_for_that_link() {
+    // A search by name drops `current` from the path. The link then stays on
+    // one release.
+    let tree = Moved::with_files(&["releases/42/bin/tool"]);
+    let current = link_at(&tree.new, "current", tree.old.join("releases/42"));
+    let stale = tree.old.join("current/bin/tool");
+    let link = link_at(&tree.links, "link", &stale);
+    let new_target = tree.new.join("current/bin/tool");
+    let links_only = Options {
+        root: tree.links.clone(),
+        ..tree.options_with_basename()
+    };
+
+    let run = run_that_was_planned(&links_only);
+
+    assert_eq!(run.summary.unfixable, 1, "{}", run.out);
+    assert_eq!(fs::read_link(&link).unwrap(), stale);
+    let line = through_broken_link_line(&link, &new_target, &current);
+    assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
+
+    let repair_of_current = run_that_was_planned(&Options {
+        root: tree.new.clone(),
+        ..tree.options()
+    });
+    assert_eq!(
+        repair_of_current.summary.fixed, 1,
+        "{}",
+        repair_of_current.out
+    );
+    let run = run_that_was_planned(&links_only);
+    assert_eq!(run.summary.fixed, 1, "{}", run.out);
+    assert_eq!(fs::read_link(&link).unwrap(), new_target);
+}
+
+#[test]
+fn a_new_target_through_the_link_of_the_repair_is_still_looked_for_by_name() {
+    // The link of this repair is on the way to its own new target. That path
+    // can never work, thus the name is the one clue that is left.
+    let tree = Moved::with_files(&["real/foo.txt"]);
+    let link = link_at(&tree.new, "a", tree.old.join("a/foo.txt"));
+
+    let exact = run_that_was_planned(&tree.options());
+
+    assert_eq!(exact.summary.unfixable, 1, "{}", exact.out);
+    let line = missing_line(&link, &tree.new.join("a/foo.txt"));
+    assert!(
+        exact.out.contains(&line),
+        "{line:?} is not in {}",
+        exact.out
+    );
+
+    let by_name = run_that_was_planned(&tree.options_with_basename());
+
+    assert_eq!(by_name.summary.fixed, 1, "{}", by_name.out);
+    assert_eq!(fs::read_link(&link).unwrap(), tree.new.join("real/foo.txt"));
 }
 
 /// Runs `options` as a dry run, and then for real on the same tree.
@@ -1287,6 +1412,6 @@ fn a_broken_link_at_a_new_path_that_ends_in_a_separator_is_reported_as_such() {
         ..tree.options()
     });
 
-    let line = also_broken_line(&link, &tree.new.join("dir/"));
+    let line = through_broken_link_line(&link, &tree.new.join("dir/"), &tree.new.join("dir"));
     assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
 }
