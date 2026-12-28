@@ -275,6 +275,7 @@ fn handle_key(
     }
 
     match key.code {
+        KeyCode::Esc if state.has_filter() => state.clear_filter(),
         KeyCode::Char('q') | KeyCode::Esc => return ControlFlow::Break(()),
         KeyCode::Up | KeyCode::Char('k') => state.select_previous(),
         KeyCode::Down | KeyCode::Char('j') => state.select_next(),
@@ -292,12 +293,17 @@ fn handle_key(
 
 /// Changes the filter for one key press, while the user types it.
 ///
-/// Each character is text, also the letter of a command such as `q` or `d`. A
-/// character with Ctrl or Alt is not text, and it does nothing.
+/// Each character is text, also the letter of a command such as `q` or `d`.
+/// Backspace removes the last character. Enter keeps the filter, Esc clears it,
+/// and each of the two returns to the normal keys. Each other key does nothing,
+/// also a character with Ctrl or Alt.
 fn handle_filter_key(state: &mut AppState, key: KeyEvent) {
     let not_text = KeyModifiers::CONTROL | KeyModifiers::ALT;
     match key.code {
         KeyCode::Char(c) if !key.modifiers.intersects(not_text) => state.push_filter(c),
+        KeyCode::Backspace => state.pop_filter(),
+        KeyCode::Enter => state.keep_filter(),
+        KeyCode::Esc => state.clear_filter(),
         _ => {}
     }
 }

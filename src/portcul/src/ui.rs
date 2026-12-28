@@ -90,7 +90,36 @@ impl AppState {
 
     /// Adds `c` to the end of the filter.
     pub fn push_filter(&mut self, c: char) {
-        self.filter.push(c);
+        self.edit_filter(|filter| filter.push(c));
+    }
+
+    /// Removes the last character of the filter, if there is one.
+    pub fn pop_filter(&mut self) {
+        self.edit_filter(|filter| {
+            filter.pop();
+        });
+    }
+
+    /// Stops to type the filter, and keeps its text.
+    pub fn keep_filter(&mut self) {
+        self.typing_filter = false;
+    }
+
+    /// Stops to type the filter, and shows each process again.
+    pub fn clear_filter(&mut self) {
+        self.typing_filter = false;
+        self.edit_filter(String::clear);
+    }
+
+    /// Returns `true` when the filter has a text.
+    pub fn has_filter(&self) -> bool {
+        !self.filter.is_empty()
+    }
+
+    /// Changes the text of the filter through `edit`, and selects the first
+    /// visible row.
+    fn edit_filter(&mut self, edit: impl FnOnce(&mut String)) {
+        edit(&mut self.filter);
         let has_rows = self.visible_listeners().next().is_some();
         self.table_state.select(has_rows.then_some(0));
     }
