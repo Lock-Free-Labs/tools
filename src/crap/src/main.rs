@@ -2401,6 +2401,26 @@ fn abort_if_session_live(session_id: &str, here: bool, force: bool) {
     }
 }
 
+/// The lines that name the metadata directory of an id with no transcript,
+/// indented to hang under the `Error:` line.
+///
+/// Returns an empty string when `metadata_dir` is `None`, thus a caller can
+/// print it with no branch.
+fn format_metadata_dir(session_id: &str, metadata_dir: Option<&Path>) -> String {
+    /// The hanging indent that aligns a detail line under the `Error:` prefix.
+    const INDENT: &str = "       ";
+
+    let Some(dir) = metadata_dir else {
+        return String::new();
+    };
+    format!(
+        "{INDENT}found a metadata directory (usually of a subagent or a non-interactive \
+         session) but no {session_id}.jsonl:\n\
+         {INDENT}  {}\n",
+        dir.display()
+    )
+}
+
 /// The next step for an id that has a metadata directory and no transcript,
 /// indented to hang under the `Error:` line.
 ///
@@ -2424,11 +2444,12 @@ fn format_no_transcript_next_step(metadata_dir: Option<&Path>, skipped: &[Skippe
 /// Reports a session id that was not found under any searched root, and exits
 /// with [`exit_codes::SESSION_NOT_FOUND`].
 ///
-/// Every not-found path goes through here so the message is assembled in exactly
-/// one place: the headline, the "where I looked" summary, the owner-only
-/// guidance, the list of unreadable backup directories, and the next step for
-/// an id with no transcript are facets of one answer, and splitting them across
-/// call sites is how they drift. The headline hedges — "no *readable* Claude
+/// Each not-found path but the one of `--forks` goes through here, so that the
+/// message is assembled in one place. [`run_forks`] has a headline of its own.
+/// The headline, the "where I looked" summary, the owner-only guidance, the
+/// list of unreadable backup directories, and the next step for an id with no
+/// transcript are facets of one answer, and splitting them across call sites is
+/// how they drift. The headline hedges — "no *readable* Claude
 /// session" — precisely when the scan was refused
 /// entry somewhere, because with an opaque directory in the way "it is not here"
 /// is a certainty `crap` does not have; a clean miss keeps the flat wording it
@@ -2452,16 +2473,15 @@ fn exit_session_not_found(session_id: &str, roots: &[UserProjects], skipped: &[S
     let qualifier = if skipped.is_empty() { "" } else { "readable " };
     let prefix = "Error:".red().bold();
     let metadata_dir = find_metadata_across(roots, session_id);
-    if let Some(dir) = &metadata_dir {
+    if metadata_dir.is_some() {
         eprintln!("{prefix} session '{session_id}' has no {qualifier}transcript to resume");
-        eprintln!(
-            "       found a metadata directory (usually of a subagent or a non-interactive \
-             session) but no {session_id}.jsonl:"
-        );
-        eprintln!("         {}", dir.display());
     } else {
         eprintln!("{prefix} no {qualifier}Claude session found with id '{session_id}'");
     }
+    eprint!(
+        "{}",
+        format_metadata_dir(session_id, metadata_dir.as_deref())
+    );
     eprint!("{}", format_searched_roots(roots));
     eprint!(
         "{}",
@@ -2753,7 +2773,8 @@ fn log_fork(log: Option<&Path>, record: &fork_log::ForkRecord) {
 /// log file that does not exist is an empty log and gives no warning. The
 /// report uses the records that could be read. When the log does not know the
 /// id (no fork and no source) and no transcript has the id, the function exits
-/// with [`exit_codes::SESSION_NOT_FOUND`]. The miss names each backup directory
+/// with [`exit_codes::SESSION_NOT_FOUND`]. The miss names the metadata
+/// directory of the id (see [`find_metadata_dir`]) and each backup directory
 /// that could not be read. When the log knows the id, the
 /// report prints and the exit code is 0, also when no transcript has the id.
 ///
@@ -2834,8 +2855,17 @@ fn run_forks(
                 "{} no Claude session and no fork log line has id '{session_id}'",
                 "Error:".red().bold()
             );
+            let metadata_dir = find_metadata_across(roots, session_id);
+            eprint!(
+                "{}",
+                format_metadata_dir(session_id, metadata_dir.as_deref())
+            );
             eprint!("{}", format_searched_roots(roots));
             eprint!("{}", format_unreadable_backups(skipped));
+            eprint!(
+                "{}",
+                format_no_transcript_next_step(metadata_dir.as_deref(), skipped)
+            );
             exit(exit_codes::SESSION_NOT_FOUND);
         }
     }
