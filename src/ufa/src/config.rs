@@ -1143,9 +1143,9 @@ fn prompt_for_site_manager_key(console: &mut impl Console) -> Result<SiteManager
 
 /// The 1Password reference that a typed answer holds.
 ///
-/// [`op_path`] takes each text that starts with `op://`, because a reference
-/// can also name a whole item. A key is in one field, so the answer must name
-/// the vault, the item and the field.
+/// [`op_path`] also accepts a reference that names no field, because a
+/// reference can name a whole item. A key is in one field, so the answer must
+/// name the vault, the item and the field.
 ///
 /// # Arguments
 ///
