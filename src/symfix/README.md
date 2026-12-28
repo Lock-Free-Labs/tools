@@ -121,7 +121,7 @@ comes after `--from`, and puts it below `--to`:
   not under `/srv/old`. It also knows each spelling of one directory, for example `/tmp` and `/private/tmp` on macOS.
 - **A new target that does not exist leaves the link alone.** The report names the target that `symfix` looked for.
 - **A link to a link that is broken too can need a second run.** `symfix` cannot repair the first link until the
-  second one works.
+  second one works. The report says so, and `--match-basename` does not look for a different file.
 - `--from` and `--to` cannot be used with `--prepend-to-fix` or `--remove-to-fix`.
 
 ### A tree that also got a new layout: `--match-basename`

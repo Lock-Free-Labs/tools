@@ -243,6 +243,13 @@ fn report_refusal(out: &mut dyn Write, link: &Path, target: &Path, refusal: &Ref
             Path::new(new_target),
             &[],
         ),
+        Refusal::AlsoBroken(new_target) => (
+            "Cannot fix, the new target is a broken link too. Repair that link, then run symfix \
+             again"
+                .into(),
+            Path::new(new_target),
+            &[],
+        ),
         Refusal::NoSuchName(new_target) => (
             "Cannot fix, the new target does not exist, and no file under --to has its name".into(),
             Path::new(new_target),

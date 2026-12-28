@@ -115,6 +115,9 @@ pub enum Refusal {
     NoEdit,
     /// The new target, which this holds, does not exist.
     Missing(OsString),
+    /// The new target, which this holds, is there, and it is a broken link
+    /// itself. It is the right target as soon as that link works.
+    AlsoBroken(OsString),
     /// The new target, which this holds, does not exist, and no file below the
     /// new root has its name.
     NoSuchName(OsString),
@@ -199,6 +202,13 @@ impl<'a> Planner<'a> {
             Err(missing) => missing,
         };
 
+        // `symlink_metadata` does not follow a link, so it finds a link that is
+        // at the right path and does not work yet. A search for a name then
+        // finds a different file.
+        let link_dir = link.parent().unwrap_or(link);
+        if fs::symlink_metadata(resolved(link_dir, &missing)).is_ok() {
+            return Err(Refusal::AlsoBroken(missing));
+        }
         if !match_basename {
             return Err(Refusal::Missing(missing));
         }
