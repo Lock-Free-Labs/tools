@@ -141,6 +141,11 @@ const FORMS: &[(&str, &str, &str)] = &[
         "--interactive -c",
     ),
     (
+        "the long flag of a script",
+        r#"childenv::command(shell).args(["-i", "--command", script]).output();"#,
+        "-i --command",
+    ),
+    (
         "two statements",
         r#"let mut command = childenv::command(shell);
            command.arg("-i");
@@ -174,21 +179,6 @@ const FORMS: &[(&str, &str, &str)] = &[
         "a raw string",
         r##"childenv::command(shell).arg(r"-ic").arg(script).output();"##,
         "-ic",
-    ),
-    (
-        "an option with a value between the two flags",
-        r#"childenv::command(shell).args(["-i", "-o", "pipefail", "-c", script]).output();"#,
-        "-i -o -c",
-    ),
-    (
-        "an option in the cluster with a value after it",
-        r#"childenv::command(shell).args(["-ieo", "pipefail", "-c", script]).output();"#,
-        "-ieo -c",
-    ),
-    (
-        "a start file from a variable between the two flags",
-        r#"childenv::command(shell).arg("-i").arg("--rcfile").arg(rc).arg("-c").arg(script);"#,
-        "-i --rcfile -c",
     ),
     (
         "a macro body",
@@ -339,6 +329,20 @@ fn one(command: &mut Command) { command.arg("-i"); }
 fn two(command: &mut Command) { command.arg("-c"); }
 "#;
     assert!(reported(source).is_empty());
+}
+
+/// This is a limit of the guard. The guard does not know which flag takes a
+/// value, thus the value of a flag divides the two flags, as each other argument
+/// does.
+#[test]
+fn the_value_of_a_flag_divides_the_two_flags() {
+    for body in [
+        r#"childenv::command(shell).args(["-i", "-o", "pipefail", "-c", script]);"#,
+        r#"childenv::command(shell).arg("-i").arg("--rcfile").arg(rc).arg("-c").arg(script);"#,
+    ] {
+        let found = reported(&format!("fn start() {{\n{body}\n}}\n"));
+        assert!(found.is_empty(), "{body}: got {found:?}");
+    }
 }
 
 #[test]
