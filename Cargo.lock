@@ -14149,6 +14149,7 @@ dependencies = [
  "shellquote",
  "tempfile",
  "testcolor",
+ "testwait",
  "which",
 ]
 

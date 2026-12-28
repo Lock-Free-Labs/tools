@@ -6,13 +6,25 @@
 //! no `GIT_*`, `DOCKER_*`, `XDG_*`, or `WIREGUARD_*` variable of the person who
 //! runs the tests can change what it does.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, ExitStatus, Output, Stdio};
+use std::time::{Duration, Instant};
 
 use gitscratch::testing::executable::write_executable;
 
 /// The text that each fake puts in place of the fixture directory.
 const DIRECTORY_MARK: &str = "__FIXTURE_DIRECTORY__";
+
+/// The text that the fake `docker` puts in place of the number of its looks at
+/// the gate file.
+const HOLD_LOOKS_MARK: &str = "__HOLD_LOOKS__";
+
+/// The number of looks at the gate file in one second.
+const HOLD_LOOKS_PER_SECOND: u64 = 10;
+
+/// The pause between two looks of a test at a file or at a process.
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// The first credential of [`ITEM`].
 pub const KEY_1: &str = "fake-wireguard-key-1=";
@@ -56,6 +68,11 @@ cat "$dir/op/$4/$8.json"
 /// file, and the key comes from the environment, else from `.env`. `compose
 /// down` removes the file. `ps`, `inspect`, and `exec` answer from the files.
 ///
+/// The file `hold-up` makes the first `compose up` wait. That call moves the file
+/// to `up-is-held`, and it continues when the file `gate-open` exists. It also
+/// ends when a test that failed removed the fixture directory, and after
+/// [`testwait::PARTNER_LIFE`].
+///
 /// The file `docker-down` makes `docker ps` fail with the text of the file.
 ///
 /// A call that is not in the list stops with exit status 97.
@@ -86,6 +103,17 @@ own_name() {
 
 case "$1 $2" in
 "compose up")
+    if mv "$dir/hold-up" "$dir/up-is-held" 2>/dev/null; then
+        looks=0
+        while [ ! -e "$dir/gate-open" ]; do
+            if [ ! -d "$dir/running" ] || [ "$looks" -ge __HOLD_LOOKS__ ]; then
+                echo "fake docker: no gate file" >&2
+                exit 98
+            fi
+            looks=$((looks + 1))
+            sleep 0.1
+        done
+    fi
     if [ "$key" = unset ]; then
         value=$(sed -n 's/^WIREGUARD_PRIVATE_KEY=//p' .env)
     else
@@ -194,6 +222,67 @@ impl Run {
     }
 }
 
+/// A run of `vpn-tunnel` that did not end yet. A drop stops the process.
+pub struct Started {
+    child: Child,
+    stdout: PathBuf,
+    stderr: PathBuf,
+}
+
+impl Started {
+    /// What the process wrote to stderr until now.
+    pub fn stderr(&self) -> String {
+        std::fs::read_to_string(&self.stderr).expect("the stderr of the run")
+    }
+
+    /// Waits until the process writes `text` to stderr. It gives `false` when
+    /// the process ends and did not write the text.
+    #[track_caller]
+    pub fn writes_to_stderr(&mut self, text: &str) -> bool {
+        let mut ended = false;
+        wait_until(&format!("the text {text:?} or the end of the run"), || {
+            // The look at the process comes first, thus the text of a process
+            // that ends between the two looks is not lost.
+            ended = self.child.try_wait().expect("the process").is_some();
+            ended || self.stderr().contains(text)
+        });
+        self.stderr().contains(text)
+    }
+
+    /// Waits until the process ends, and gives its result.
+    #[track_caller]
+    pub fn finish(mut self) -> Run {
+        let mut status: Option<ExitStatus> = None;
+        wait_until("the end of the run", || {
+            status = self.child.try_wait().expect("the process");
+            status.is_some()
+        });
+        Run::new(&Output {
+            status: status.expect("the process ended"),
+            stdout: std::fs::read(&self.stdout).expect("the stdout of the run"),
+            stderr: std::fs::read(&self.stderr).expect("the stderr of the run"),
+        })
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        // An error means that the process ended already.
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// Waits until `happened` gives `true`. The time limit only catches a hang.
+#[track_caller]
+fn wait_until(event: &str, mut happened: impl FnMut() -> bool) {
+    let deadline = Instant::now() + testwait::EVENT_BOUND;
+    while !happened() {
+        assert!(Instant::now() < deadline, "no sign of {event}");
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
 /// A private world: the fakes, a home directory, and a working directory.
 pub struct Fixture {
     root: tempfile::TempDir,
@@ -217,9 +306,12 @@ impl Fixture {
     /// Writes the fake `name` into the `bin` directory.
     fn install(&self, name: &str, script: &str) {
         let quoted = shellquote::shell_quote(&self.root.path().display().to_string());
+        let hold_looks = testwait::PARTNER_LIFE.as_secs() * HOLD_LOOKS_PER_SECOND;
         write_executable(
             self.root.path().join("bin").join(name),
-            script.replace(DIRECTORY_MARK, &quoted),
+            script
+                .replace(DIRECTORY_MARK, &quoted)
+                .replace(HOLD_LOOKS_MARK, &hold_looks.to_string()),
         )
         .expect("a fake program");
     }
@@ -290,6 +382,42 @@ impl Fixture {
         let log = self.root.path().join("op-calls.log");
         let text = std::fs::read_to_string(log).unwrap_or_default();
         text.lines().map(str::to_owned).collect()
+    }
+
+    /// Makes the first `docker compose up` wait for [`Fixture::open_the_gate`].
+    pub fn hold_the_first_up(&self) {
+        self.write("hold-up", "");
+    }
+
+    /// Waits until a `docker compose up` call waits for the gate.
+    #[track_caller]
+    pub fn wait_for_the_held_up(&self) {
+        let held = self.root.path().join("up-is-held");
+        wait_until("a docker compose up that waits", || held.exists());
+    }
+
+    /// Lets the held `docker compose up` continue.
+    pub fn open_the_gate(&self) {
+        self.write("gate-open", "");
+    }
+
+    /// Starts `vpn-tunnel` with `args` in the working directory, and does not
+    /// wait for its end. `name` is different for each run of one test.
+    pub fn start(&self, name: &str, args: &[&str]) -> Started {
+        let stdout = self.root.path().join(format!("{name}.stdout"));
+        let stderr = self.root.path().join(format!("{name}.stderr"));
+        let child = self
+            .command(env!("CARGO_BIN_EXE_vpn-tunnel"), &self.work(), args)
+            .stdin(Stdio::null())
+            .stdout(File::create(&stdout).expect("a file for stdout"))
+            .stderr(File::create(&stderr).expect("a file for stderr"))
+            .spawn()
+            .expect("vpn-tunnel starts");
+        Started {
+            child,
+            stdout,
+            stderr,
+        }
     }
 
     /// Each call that the fake `docker` got, in order.

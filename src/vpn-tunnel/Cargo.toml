@@ -28,3 +28,4 @@ workspace = true
 [dev-dependencies]
 gitscratch = { workspace = true, features = ["testing"] }
 testcolor.workspace = true
+testwait.workspace = true
