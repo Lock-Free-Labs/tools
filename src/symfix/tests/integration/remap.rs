@@ -464,6 +464,15 @@ fn an_old_root_that_is_gone_is_accepted() {
 }
 
 #[test]
+fn an_old_root_below_a_file_is_accepted() {
+    // A file on the way proves that nothing is below it, so that tree is gone.
+    let tree = Moved::with_files(&["file"]);
+    let below_a_file = tree.new.join("file").join("old");
+
+    Roots::check(&below_a_file, &tree.new).expect("the pair is accepted");
+}
+
+#[test]
 fn an_old_root_that_is_still_there_is_accepted_when_it_is_a_directory() {
     // A part of the tree can stay behind.
     let tree = Moved::with_files(&["foo.txt"]);
@@ -482,6 +491,22 @@ fn an_old_root_that_is_a_file_is_refused() {
     fs::write(&tree.old, b"contents").unwrap();
 
     assert_refused(&tree.old, &tree.new, "--from is not a directory", &tree.old);
+}
+
+#[test]
+fn an_old_root_that_is_a_file_with_a_separator_is_refused() {
+    // The operating system does not go through a file, but the file is there.
+    let tree = Moved::with_files(&[]);
+    fs::write(&tree.old, b"contents").unwrap();
+    let mut with_separator = tree.old.clone().into_os_string();
+    with_separator.push("/");
+
+    assert_refused(
+        Path::new(&with_separator),
+        &tree.new,
+        "--from is not a directory",
+        &tree.old,
+    );
 }
 
 #[test]
