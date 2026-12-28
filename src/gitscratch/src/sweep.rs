@@ -73,7 +73,7 @@ const SHARED_WRITE_BITS: u32 = 0o022;
 /// The sweep asks this before it reads a file in `root`. A different user can
 /// put a forged marker or a FIFO into a folder that is not private.
 #[cfg(unix)]
-fn is_private(root: &Path) -> bool {
+fn is_private_to(root: &Path, _uid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
 
     std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.mode() & SHARED_WRITE_BITS == 0)
@@ -82,8 +82,25 @@ fn is_private(root: &Path) -> bool {
 /// Tell if the folder `root` is private. This platform has no check, thus the
 /// answer is always `false` and the sweep keeps each entry.
 #[cfg(not(unix))]
-fn is_private(_root: &Path) -> bool {
+fn is_private_to(_root: &Path, _uid: u32) -> bool {
     false
+}
+
+/// The user ID of the owner of `folder`. An error of the read gives `None`.
+#[cfg(unix)]
+fn owner_of(folder: &Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+
+    std::fs::symlink_metadata(folder)
+        .ok()
+        .map(|metadata| metadata.uid())
+}
+
+/// The user ID of the owner of `folder`. This platform has no user ID, thus the
+/// answer is always `None` and the sweep does nothing.
+#[cfg(not(unix))]
+fn owner_of(_folder: &Path) -> Option<u32> {
+    None
 }
 
 /// Write the marker of this process into `root`.
@@ -165,12 +182,17 @@ fn is_proven_dead(_pid: i32) -> bool {
 
 /// Remove each scratch worktree of the repository that a dead process left.
 ///
-/// `repo_git` is a runner rooted in the repository. An entry goes only when
+/// `repo_git` is a runner rooted in the repository. `own_root` is the folder of
+/// the new scratch of this run. This process made it just now, thus its owner
+/// is the user of this run. An entry goes only when
 /// the folder above it is private, its marker is valid, and its process is
 /// proven dead. The sweep reads no file in a folder that is not private. The
 /// folder goes only when git removed the worktree. This function ignores each failure, and it
 /// never fails a replay.
-pub(crate) fn sweep(repo_git: &Git) {
+pub(crate) fn sweep(repo_git: &Git, own_root: &Path) {
+    let Some(uid) = owner_of(own_root) else {
+        return;
+    };
     let Ok(listing) = repo_git.verbatim("worktree", &["list", "--porcelain", "-z"]) else {
         return;
     };
@@ -178,7 +200,7 @@ pub(crate) fn sweep(repo_git: &Git) {
         let Some(root) = entry.parent() else {
             continue;
         };
-        if !is_private(root) {
+        if !is_private_to(root, uid) {
             continue;
         }
         let Some(pid) = read_marker(root) else {
@@ -195,6 +217,70 @@ pub(crate) fn sweep(repo_git: &Git) {
             .is_ok_and(|output| output.success);
         if removed {
             let _ = std::fs::remove_dir_all(root);
+        }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// Set the mode of `path`. The umask has no effect on it.
+    fn set_mode(path: &Path, mode: u32) {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+            .expect("set the mode");
+    }
+
+    /// A new folder of mode `mode`, and the user ID of its owner.
+    fn folder_of_mode(mode: u32) -> (TempDir, u32) {
+        let folder = TempDir::new().expect("make a folder");
+        set_mode(folder.path(), mode);
+        let uid = owner_of(folder.path()).expect("read the owner");
+        (folder, uid)
+    }
+
+    #[test]
+    fn a_folder_of_mode_0700_is_private_to_its_owner() {
+        let (folder, uid) = folder_of_mode(0o700);
+
+        assert!(is_private_to(folder.path(), uid));
+    }
+
+    #[test]
+    fn a_folder_is_not_private_to_a_different_user() {
+        let (folder, uid) = folder_of_mode(0o700);
+
+        assert!(!is_private_to(folder.path(), uid.wrapping_add(1)));
+    }
+
+    #[test]
+    fn a_regular_file_is_not_a_private_folder() {
+        let (folder, uid) = folder_of_mode(0o700);
+        let file = folder.path().join("file");
+        std::fs::write(&file, "").expect("write the file");
+        set_mode(&file, 0o600);
+
+        assert!(!is_private_to(&file, uid));
+    }
+
+    #[test]
+    fn a_symlink_to_a_private_folder_is_not_a_private_folder() {
+        let (folder, uid) = folder_of_mode(0o700);
+        let (links, _) = folder_of_mode(0o700);
+        let link = links.path().join("link");
+        std::os::unix::fs::symlink(folder.path(), &link).expect("make the symlink");
+
+        assert!(!is_private_to(&link, uid));
+    }
+
+    #[test]
+    fn only_a_write_permission_of_other_users_makes_a_folder_not_private() {
+        for (mode, private) in [(0o720, false), (0o702, false), (0o755, true)] {
+            let (folder, uid) = folder_of_mode(mode);
+
+            assert_eq!(is_private_to(folder.path(), uid), private, "mode {mode:o}");
         }
     }
 }
