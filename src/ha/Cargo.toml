@@ -4,6 +4,11 @@ version = "0.1.0"
 edition.workspace = true
 description = "Hot actions: a self-refreshing terminal view of GitHub Actions runs and merge queues across repositories and owners"
 
+[[bin]]
+name = "ha"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 altscreen = { workspace = true, features = ["ratatui"] }
 buildinfo.workspace = true
@@ -31,6 +36,7 @@ unicode-width.workspace = true
 gitscratch = { workspace = true, features = ["testing"] }
 shellquote.workspace = true
 tempfile.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

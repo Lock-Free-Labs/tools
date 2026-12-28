@@ -5,14 +5,14 @@
 //! `std::sync::mpsc` channel. Every *decision* — which terminal dimensions to
 //! render for, which filesystem events matter, and how fast the decay timer
 //! should tick — lives in a pure, terminal-free function here
-//! ([`resolve_dimensions`], [`should_react`], [`next_tick`]) so it can be
+//! ([`resolve_dimensions`], [`wakes_the_loop`], [`next_tick`]) so it can be
 //! unit-tested without a pty.
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -266,7 +266,12 @@ impl From<Gitignore> for LiveIgnore {
     }
 }
 
-/// Whether a filesystem event at `path` should wake the render loop.
+/// Whether a filesystem event at `path` should wake the render loop, as far as
+/// its path can tell.
+///
+/// This function decides about the path alone. [`wakes_the_loop`] asks it
+/// only about an event whose kind is a change ([`is_a_change`]). A read is not
+/// a change, so a read wakes nothing, whatever its path.
 ///
 /// `gsw` watches the worktree root *and* the git directory recursively — a
 /// linked worktree splits the two (its `.git` is a file pointing at
@@ -325,6 +330,57 @@ pub(crate) fn should_react(
     true
 }
 
+/// Whether one event of the filesystem watcher wakes the render loop.
+///
+/// The watcher callback of [`spawn_fs_watcher`] asks this function about each
+/// event, and sends one [`Event::FsChanged`] when the answer is yes. Two
+/// conditions must both be true:
+///
+/// - **The kind is a change** ([`is_a_change`]). A read is not a change.
+/// - **One of the paths passes [`should_react`]**, which decides about the
+///   paths alone.
+///
+/// This function is pure: it takes the whole `notify::Event`, so a unit test
+/// can give it each kind of event on each kind of path.
+pub(crate) fn wakes_the_loop(
+    event: &notify::Event,
+    ignore: &LiveIgnore,
+    workdir: &Path,
+    git_dirs: &[PathBuf],
+) -> bool {
+    is_a_change(event.kind)
+        && event
+            .paths
+            .iter()
+            .any(|path| should_react(path, ignore, workdir, git_dirs))
+}
+
+/// Whether an event of this kind can follow a change of the files that gsw
+/// shows.
+///
+/// Each [`notify::EventKind::Access`] kind is a read, and a read changes
+/// nothing, with one exception: `Access(Close(Write))` is the close of a
+/// file that was open for a write, so it is a write.
+///
+/// The reads matter on Linux. `notify` asks inotify for each open of a file,
+/// so each read under a watched path is an event. An editor, rust-analyzer, a
+/// build, Claude Code, and each walk of gsw itself read files in the worktree
+/// more often than once in each [`DEBOUNCE`]. When those reads wake the loop,
+/// the drain never sees a quiet channel, and the screen freezes. macOS
+/// FSEvents reports no reads.
+///
+/// Every other kind is a change. `Any` and `Other` are kinds that `notify`
+/// cannot name, and they are changes too: a redundant wake costs one walk,
+/// but a lost change leaves a wrong screen.
+fn is_a_change(kind: notify::EventKind) -> bool {
+    use notify::event::{AccessKind, AccessMode};
+    match kind {
+        notify::EventKind::Access(AccessKind::Close(AccessMode::Write)) => true,
+        notify::EventKind::Access(_) => false,
+        _ => true,
+    }
+}
+
 /// Whether freshly-computed output warrants a repaint, i.e. it differs from
 /// what is already on screen.
 ///
@@ -374,9 +430,17 @@ pub(crate) fn next_tick(freshest_age: Duration) -> Option<Duration> {
 /// commit` touching many `.git/` files, an editor's save-and-rename dance)
 /// arrives inside this window and collapses into a single repaint.
 ///
+/// A read is not a change, so it is not part of a burst: [`is_a_change`] drops
+/// each read before it reaches the channel.
+///
 /// A quiet channel is the only thing that ends the drain for every event but
-/// one. [`Event::RunOutput`] is the exception, and [`RUN_DRAIN_BUDGET`] says
-/// why.
+/// two:
+///
+/// - [`Event::RunOutput`] gets a deadline, and [`RUN_DRAIN_BUDGET`] says why.
+/// - [`Event::Key`] ends the wait. After a key, the drain takes only the events
+///   that are already on the channel, and the wake paints at once. An editor,
+///   a build, or Claude Code can write in the worktree more often than once in
+///   each window, and the user must see what each key did.
 const DEBOUNCE: Duration = Duration::from_millis(150);
 
 /// How long the drain goes on absorbing the output of a running command before
@@ -666,10 +730,24 @@ fn wait_window(deadlines: &[Option<Duration>]) -> Option<Duration> {
 /// [`event_loop`] and [`next_tick`]).
 enum Event {
     /// A non-ignored filesystem path under the worktree or git dir changed.
-    /// The path was already classified by [`should_react`] before the event
-    /// was sent, so the loop only needs to know that *something* relevant
-    /// moved — it recomputes the whole render regardless of which path it was.
+    /// The event was already classified by [`wakes_the_loop`] before it was
+    /// sent, so a read never arrives here, and the loop only needs to know
+    /// that *something* relevant moved — it recomputes the whole render
+    /// regardless of which path it was.
     FsChanged,
+    /// The registration of a filesystem watcher ended, and this is the
+    /// watcher.
+    ///
+    /// The loop runs each [`Registration`], and the registration sends this
+    /// event after it registered its last path. The event carries the
+    /// generation that the loop gave the registration, which is the
+    /// generation of the worktree that the watcher watches.
+    WatcherRegistered {
+        /// The generation that the loop gave the registration.
+        generation: Generation,
+        /// The watcher, with each of its paths registered.
+        watcher: LiveWatcher,
+    },
     /// The terminal was resized — repaint at the new dimensions.
     Resize,
     /// A key was pressed. Deliberately **unclassified**: what a key means
@@ -1337,6 +1415,10 @@ impl ConflictsRun {
 /// and the loop compares it with its own. An outcome with an old generation
 /// frees its key and posts nothing.
 ///
+/// The registration of a filesystem watcher carries the generation of its
+/// switch too. The loop drops a watcher with an old generation, so the watcher
+/// of the worktree in the frame stays.
+///
 /// A push carries no generation, because no switch happens while a push runs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Generation(u64);
@@ -1417,14 +1499,113 @@ pub(crate) fn walk(
     collect_snapshot(repo, cfg, log_limit)
 }
 
-/// Everything that is tied to the worktree that the loop watches: its path,
-/// the repository handle that each walk re-opens, the ignore matcher that each
-/// walk rebuilds, and the filesystem watcher that wakes the loop.
+/// A filesystem watcher that [`spawn_fs_watcher`] made, and that watches no
+/// path yet, with the paths that it must watch.
 ///
-/// The four parts are one value, so a switch replaces all of them in one step,
-/// and no part stays on the old worktree. The drop of a `Watched` drops its
-/// watcher, and a watcher that is dropped sends no more events. So after a
-/// switch, a change in the old worktree wakes nothing.
+/// The creation of a watcher and the registration of its paths are two steps,
+/// because their costs are not the same. The creation is fast, and it can
+/// refuse. The registration is slow. On Linux, inotify has no recursive watch,
+/// so `notify` walks the whole tree and adds one watch for each directory. In a
+/// repository with 39,373 directories, that takes about 1.7 s. So the creation
+/// stays where its refusal can stop watch mode, and the registration runs on a
+/// thread of its own ([`Registration`]).
+struct UnregisteredWatcher {
+    /// The watcher, which watches no path yet.
+    watcher: RecommendedWatcher,
+    /// The paths that the registration watches recursively: the root of the
+    /// worktree, and each git directory outside it.
+    roots: Vec<PathBuf>,
+}
+
+impl UnregisteredWatcher {
+    /// Register each root as a recursive watch, and give the watcher.
+    ///
+    /// A failed watch on one root does not stop the others, because each
+    /// other root still drives refreshes.
+    fn register(mut self) -> RecommendedWatcher {
+        for root in &self.roots {
+            let _ = self.watcher.watch(root, RecursiveMode::Recursive);
+        }
+        self.watcher
+    }
+
+    /// The registration of this watcher. When it runs, it registers the
+    /// roots, and sends the watcher on `tx` as [`Event::WatcherRegistered`].
+    fn registration(self, tx: Sender<Event>) -> Registration {
+        Registration::new(move |generation| {
+            let watcher = LiveWatcher::new(self.register());
+            // A send error means the loop ended. The watcher then goes away
+            // with the event that nobody reads.
+            let _ = tx.send(Event::WatcherRegistered {
+                generation,
+                watcher,
+            });
+        })
+    }
+}
+
+/// A filesystem watcher whose paths are registered.
+///
+/// Nothing reads it. The loop keeps the watcher of the worktree on the screen
+/// for its drop, because a watcher that is dropped sends no more events. The
+/// type hides what it holds. Production gives it a `notify` watcher, and a test
+/// gives it a value whose drop the test can see.
+struct LiveWatcher {
+    /// The watcher. Nothing reads it.
+    _watcher: Box<dyn Send>,
+}
+
+impl LiveWatcher {
+    /// Hold `watcher` until the drop of this value.
+    fn new(watcher: impl Send + 'static) -> Self {
+        Self {
+            _watcher: Box::new(watcher),
+        }
+    }
+}
+
+/// The registration of the paths of one filesystem watcher, which has not run
+/// yet.
+///
+/// The loop runs it, and gives it the generation of the worktree that the
+/// watcher watches. The registration sends the watcher back on the channel of
+/// the loop as [`Event::WatcherRegistered`], with that generation. A
+/// registration that sends nothing leaves the loop with no watcher, and the
+/// timed refresh and `r` then still walk.
+struct Registration(Box<dyn FnOnce(Generation) + Send>);
+
+impl Registration {
+    /// A registration that runs `register` and gives it the generation.
+    fn new(register: impl FnOnce(Generation) + Send + 'static) -> Self {
+        Self(Box::new(register))
+    }
+
+    /// Run the registration on a thread of its own, with `generation`.
+    ///
+    /// Nobody joins the thread, so the loop never waits for the walk of
+    /// `notify`. A quit during the registration ends the loop, and the
+    /// watcher that the thread sends later has no reader.
+    fn start(self, generation: Generation) {
+        let Self(register) = self;
+        thread::spawn(move || register(generation));
+    }
+
+    /// A registration that sends nothing, as a registration that never ends.
+    /// The loop tests that are not about the watcher give the loop this one.
+    #[cfg(test)]
+    fn idle() -> Self {
+        Self::new(|_generation| {})
+    }
+}
+
+/// Everything that is tied to the worktree that the loop watches: its path,
+/// the repository handle that each walk re-opens, and the ignore matcher that
+/// each walk rebuilds.
+///
+/// The three parts are one value, so a switch replaces all of them in one step,
+/// and no part stays on the old worktree. The filesystem watcher of the
+/// worktree is not a part. The loop keeps it ([`LoopState::watcher`]), because
+/// the loop decides which registration belongs to the worktree on the screen.
 ///
 /// [`run`] shares the one `Watched` between the hooks of the loop through a
 /// [`RefCell`]. The loop runs on one thread and calls one hook at a time, so no
@@ -1438,14 +1619,15 @@ struct Watched {
     /// The ignore matcher that the watcher reads at each event, and that each
     /// walk rebuilds from disk. See [`LiveIgnore`].
     ignore: LiveIgnore,
-    /// The watcher of the worktree and of its git directories. Nothing reads
-    /// it. It is here for its drop, which stops the events of this worktree.
-    _watcher: RecommendedWatcher,
 }
 
 impl Watched {
     /// Watch the worktree at `path` through `handle`, which is open on it
     /// already. The watcher sends its events on `tx`.
+    ///
+    /// The watcher starts here, but it watches no path yet. The second value
+    /// is its [`Registration`], which registers the paths and sends the
+    /// watcher on `tx` when the loop runs it.
     ///
     /// [`run`] builds the first `Watched` here, from the handle that `main`
     /// opened and from the home worktree that [`resolve_home`] resolved from
@@ -1461,15 +1643,17 @@ impl Watched {
         handle: RepoHandle,
         path: WorktreePath,
         tx: Sender<Event>,
-    ) -> Result<Self, String> {
+    ) -> Result<(Self, Registration), String> {
         let ignore = LiveIgnore::new(handle.repo());
-        match spawn_fs_watcher(handle.repo(), ignore.clone(), tx) {
-            Ok(Some(watcher)) => Ok(Self {
-                path,
-                handle,
-                ignore,
-                _watcher: watcher,
-            }),
+        match spawn_fs_watcher(handle.repo(), ignore.clone(), tx.clone()) {
+            Ok(Some(watcher)) => Ok((
+                Self {
+                    path,
+                    handle,
+                    ignore,
+                },
+                watcher.registration(tx),
+            )),
             Ok(None) => Err(format!("{NOT_A_WORK_TREE}: {}", path.as_path().display())),
             Err(error) => Err(format!(
                 "{WATCHER_FAILED}: {}: {error}",
@@ -1479,7 +1663,9 @@ impl Watched {
     }
 
     /// Open the worktree at `path`, and watch it. The watcher sends its events
-    /// on `tx`. A switch opens its target here.
+    /// on `tx`, and the second value is its [`Registration`], as
+    /// [`from_handle`](Self::from_handle) gives it. A switch opens its target
+    /// here.
     ///
     /// [`RepoHandle::discover`] walks up from `path`, as git does. So a
     /// directory of the list that lost its `.git` file opens the repository
@@ -1494,7 +1680,7 @@ impl Watched {
     /// with [`NOT_A_WORK_TREE`] when no git work tree opens at `path`, or when
     /// the work tree that opens is not `path`. Refuses with the reasons of
     /// [`from_handle`](Self::from_handle) too. Each reason names `path`.
-    fn open(path: &WorktreePath, tx: Sender<Event>) -> Result<Self, String> {
+    fn open(path: &WorktreePath, tx: Sender<Event>) -> Result<(Self, Registration), String> {
         let shown = path.as_path().display();
         if WorktreePath::resolve(path.as_path()).is_none() {
             return Err(format!("{DIRECTORY_GONE}: {shown}"));
@@ -1597,16 +1783,29 @@ fn badged(
     snapshot
 }
 
+/// What a switch that works gives the loop: the first frame of the new
+/// worktree, and the registration of its watcher, which has not run yet.
+struct Opened {
+    /// The first frame of the new worktree, with its badge on it.
+    snapshot: Snapshot,
+    /// The registration of the watcher of the new worktree. The loop runs it
+    /// with the generation of the switch.
+    registration: Registration,
+}
+
 /// Switch the watch to the worktree at `target` as one step, and give the first
-/// frame of that worktree. The watcher of the new worktree sends its events on
-/// `tx`, and `start` is where the user started gsw. The walk of the
-/// new worktree fetches `log_limit` commits for the log.
+/// frame of that worktree with the registration of its watcher. The watcher of
+/// the new worktree sends its events on `tx`, and `start` is where the user
+/// started gsw. The walk of the new worktree fetches `log_limit` commits for
+/// the log.
 ///
-/// 1. Open a candidate [`Watched`] on `target`. That starts its watcher.
+/// 1. Open a candidate [`Watched`] on `target`. That starts its watcher, which
+///    watches no path until the loop runs its registration.
 /// 2. Walk the candidate, which puts its badge on the snapshot.
 /// 3. Only when both work, the candidate takes the place of the old
-///    `Watched`. The drop of the old one stops its watcher, so a change in the
-///    old worktree wakes the loop no more.
+///    `Watched`. The loop then drops the watcher of the old worktree
+///    ([`LoopState::enter`]), so a change in the old worktree wakes the loop
+///    no more.
 ///
 /// The `switch` hook of [`run`] is this function, so the tests call exactly
 /// what production calls. It borrows `watched` only for the replacement, after
@@ -1617,7 +1816,7 @@ fn badged(
 /// Gives the reason of [`Watched::open`] when the open fails, and
 /// [`WALK_FAILED`] with the path and the error of the walk when the walk fails.
 /// Either way, `watched` stays on the worktree it watched, and the candidate
-/// goes away with its watcher.
+/// goes away with its watcher and its registration.
 fn switch_watched(
     watched: &RefCell<Watched>,
     target: &WorktreePath,
@@ -1626,14 +1825,16 @@ fn switch_watched(
     start: &StartPoint,
     log_limit: usize,
     pulls: Option<&PullSettings>,
-) -> Result<Snapshot, String> {
-    let mut candidate = Watched::open(target, tx)?;
+) -> Result<Opened, String> {
+    let (mut candidate, registration) = Watched::open(target, tx)?;
     let snapshot = candidate
         .walk(cfg, start, log_limit, pulls)
         .map_err(|error| format!("{WALK_FAILED}: {}: {error:#}", target.as_path().display()))?;
-    // The old worktree goes here, and the drop of its watcher stops its events.
     drop(watched.replace(candidate));
-    Ok(snapshot)
+    Ok(Opened {
+        snapshot,
+        registration,
+    })
 }
 
 /// The worktrees that Down reads at each press: every worktree of the
@@ -1689,6 +1890,12 @@ fn listed_paths(watched: &RefCell<Watched>) -> Vec<WorktreePath> {
 /// `worktrees` and `worktree_paths` hooks read the worktrees of its repository
 /// through [`listed`] and [`listed_paths`], and the `switch` hook replaces it
 /// through [`switch_watched`].
+///
+/// The filesystem watcher of the home worktree starts here, before the loop,
+/// so a watcher that cannot start stops watch mode with its reason. The
+/// registration of its paths runs on a thread of its own after the first frame
+/// ([`Registration`]), so `q`, Ctrl-C, and each other key act at once, and the
+/// first pull-request lookup starts at once.
 pub(crate) fn run(
     handle: RepoHandle,
     cfg: &RenderConfig,
@@ -1789,16 +1996,19 @@ pub(crate) fn run(
     // read costs one `ps`.
     let session = crate::remote::Session::read();
 
-    // The worktree on the screen, as one value: its handle, the one ignore
+    // The worktree on the screen, as one value: its handle, and the one ignore
     // matcher that the watcher callback reads per event and that every walk
-    // rebuilds from disk, and the filesystem watcher. It starts on the home
-    // worktree, with the handle that `main` opened, so the start needs no
-    // second discovery. The hooks below share it, and its drop at the end of
-    // this function stops the watcher.
+    // rebuilds from disk. It starts on the home worktree, with the handle that
+    // `main` opened, so the start needs no second discovery. The hooks below
+    // share it.
+    //
+    // The filesystem watcher starts here, so a watcher that cannot start stops
+    // watch mode with its reason. It watches no path yet. The loop runs its
+    // registration, and keeps the watcher until the loop ends.
     let switch_tx = tx.clone();
-    let watched = RefCell::new(
-        Watched::from_handle(handle, start.home.clone(), tx).map_err(anyhow::Error::msg)?,
-    );
+    let (watched, registration) =
+        Watched::from_handle(handle, start.home.clone(), tx).map_err(anyhow::Error::msg)?;
+    let watched = RefCell::new(watched);
 
     let result = event_loop(
         &rx,
@@ -1818,6 +2028,7 @@ pub(crate) fn run(
             } else {
                 PullWatch::disabled()
             },
+            registration,
         },
         LoopHooks {
             // The loop passes the worktree on the screen. The loop moves to a
@@ -2587,14 +2798,22 @@ mod probe_tests {
 }
 
 /// Start the recursive filesystem watcher that feeds [`Event::FsChanged`] into
-/// the loop. Returns the live watcher, which the caller must keep in scope: a
-/// dropped watcher stops delivering events.
+/// the loop. Returns the watcher with the roots that it must watch, and
+/// registers none of them: [`UnregisteredWatcher::register`] does that, on the
+/// thread that runs its [`Registration`]. A dropped watcher stops delivering
+/// events.
 ///
 /// The watcher covers the worktree root and — for a linked worktree, whose
 /// `.git` lives outside the worktree — the git dir and shared common dir too,
-/// so commits (which write only under those) still register. Every event path
-/// is run through [`should_react`] *before* a wake-up is sent, so ignored
+/// so commits (which write only under those) still register. Every event is
+/// run through [`wakes_the_loop`] *before* a wake-up is sent, so ignored
 /// build churn (`target/`, `node_modules/`) never even reaches the channel.
+///
+/// A read is not a change, and it wakes nothing. On Linux, `notify` asks
+/// inotify for each open of a file, so each read under a watched path is an
+/// event: an editor that reads a file, a build, and each walk of gsw itself.
+/// [`is_a_change`] drops those events, so gsw does not walk again because of
+/// its own walk.
 ///
 /// `ignore` is the caller's [`LiveIgnore`], not one built here: the callback
 /// thread only ever *reads* the matcher, while the render loop rebuilds it on
@@ -2604,7 +2823,7 @@ fn spawn_fs_watcher(
     repo: &gix::Repository,
     ignore: LiveIgnore,
     tx: Sender<Event>,
-) -> Result<Option<RecommendedWatcher>> {
+) -> Result<Option<UnregisteredWatcher>> {
     let Some(workdir) = repo.workdir().map(Path::to_path_buf) else {
         return Ok(None);
     };
@@ -2619,34 +2838,29 @@ fn spawn_fs_watcher(
 
     let filter_workdir = workdir.clone();
     let filter_git_dirs = git_dirs.clone();
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+    let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(event) = res else {
             return;
         };
         // One wake-up per relevant event; the loop coalesces bursts anyway, so
         // there's no value in sending once per path. A send error means the
         // receiver is gone (loop ended) — nothing left to do.
-        let relevant = event
-            .paths
-            .iter()
-            .any(|path| should_react(path, &ignore, &filter_workdir, &filter_git_dirs));
-        if relevant {
+        if wakes_the_loop(&event, &ignore, &filter_workdir, &filter_git_dirs) {
             let _ = tx.send(Event::FsChanged);
         }
     })?;
 
     // Watch the worktree, plus any git dir that isn't already inside it (a
     // normal repo's `.git` is covered by the recursive worktree watch; a linked
-    // worktree's dirs are not). A failed watch on one root is non-fatal — the
-    // others still drive refreshes.
-    let _ = watcher.watch(&workdir, RecursiveMode::Recursive);
-    for git_dir in &git_dirs {
-        if !git_dir.starts_with(&workdir) {
-            let _ = watcher.watch(git_dir, RecursiveMode::Recursive);
-        }
-    }
+    // worktree's dirs are not).
+    let mut roots = vec![workdir.clone()];
+    roots.extend(
+        git_dirs
+            .into_iter()
+            .filter(|git_dir| !git_dir.starts_with(&workdir)),
+    );
 
-    Ok(Some(watcher))
+    Ok(Some(UnregisteredWatcher { watcher, roots }))
 }
 
 /// Build the ignore matcher the watcher uses to drop build/dependency churn,
@@ -2824,6 +3038,9 @@ struct LoopStart {
     /// indicator of the header shows. [`PullWatch::disabled`]
     /// leaves the header as it was before the indicator.
     pulls: PullWatch,
+    /// The registration of the watcher of the home worktree, which has not run
+    /// yet. The loop runs it when it starts.
+    registration: Registration,
 }
 
 /// Everything the loop changes while it runs.
@@ -2863,6 +3080,10 @@ struct LoopState {
     start_branch: Option<StartBranch>,
     /// The pull-request lookups. See [`LoopStart::pulls`].
     pulls: PullWatch,
+    /// The filesystem watcher of the current worktree, after its registration
+    /// ended. `None` until then. Nothing reads it. It is here for its drop,
+    /// which stops the events of its worktree.
+    watcher: Option<LiveWatcher>,
 }
 
 impl LoopState {
@@ -2881,7 +3102,7 @@ impl LoopState {
         &mut self,
         target: WorktreePath,
         clock: &impl Fn() -> Instant,
-        open: &mut impl FnMut(&WorktreePath, usize) -> Result<Snapshot, String>,
+        open: &mut impl FnMut(&WorktreePath, usize) -> Result<Opened, String>,
     ) {
         let now = clock();
         // The answer goes unread: no state here stands on where the line
@@ -2908,18 +3129,26 @@ impl LoopState {
     ///    describes the worktree the frame showed before. The `G` key loses
     ///    its arming with the message that armed it. The second press of Esc
     ///    needs no call, because its hint is one of those messages.
-    /// 3. On `Err`, nothing changes, and the reason comes back. The caller
+    /// 3. On `Ok`, the watcher of the old worktree goes too, so a change there
+    ///    wakes the loop no more. The registration of the watcher of `target`
+    ///    then starts on a thread of its own, with the new generation, so the
+    ///    keys act while `notify` walks the new tree. The open and the walk
+    ///    stay on this thread, because the frame of `target` needs them.
+    /// 4. On `Err`, nothing changes, and the reason comes back. The caller
     ///    decides whether the reason goes on the row.
     fn enter(
         &mut self,
         target: WorktreePath,
         since: Instant,
         clock: &impl Fn() -> Instant,
-        open: &mut impl FnMut(&WorktreePath, usize) -> Result<Snapshot, String>,
+        open: &mut impl FnMut(&WorktreePath, usize) -> Result<Opened, String>,
     ) -> Result<(), String> {
         let opened = open(&target, self.log_limit());
         let cost = clock().saturating_duration_since(since);
-        let snapshot = opened?;
+        let Opened {
+            snapshot,
+            registration,
+        } = opened?;
         self.cache.snapshot = snapshot;
         self.cache.collected_at = since;
         self.schedule.record(since, cost);
@@ -2927,6 +3156,8 @@ impl LoopState {
         self.generation = self.generation.next();
         self.ui.clear();
         self.issue.disarm();
+        self.watcher = None;
+        registration.start(self.generation);
         Ok(())
     }
 
@@ -2967,7 +3198,7 @@ impl LoopState {
         now: Instant,
         clock: &impl Fn() -> Instant,
         worktree_paths: &mut impl FnMut() -> Vec<WorktreePath>,
-        open: &mut impl FnMut(&WorktreePath, usize) -> Result<Snapshot, String>,
+        open: &mut impl FnMut(&WorktreePath, usize) -> Result<Opened, String>,
     ) {
         if self.current == self.home || matches!(self.ui.mode(), InputMode::Running(_)) {
             return;
@@ -3122,9 +3353,10 @@ struct LoopHooks<
     /// step. The walk fetches no more commits for the log than the limit that
     /// the loop passes, as the walk of `collect` does.
     ///
-    /// It commits only on `Ok`, and the snapshot it gives is the first frame
-    /// of that worktree. `Err` carries the reason for a fading line, and then
-    /// nothing changes: the loop stays on the worktree it shows.
+    /// It commits only on `Ok`. The [`Opened`] it gives holds the first frame
+    /// of that worktree, and the registration of its watcher, which the loop
+    /// runs. `Err` carries the reason for a fading line, and then nothing
+    /// changes: the loop stays on the worktree it shows.
     switch: Switch,
     /// Whether the worktree at the path is on the start branch. The second
     /// press of Esc asks it of each worktree, to find the one that holds the
@@ -3158,7 +3390,9 @@ struct LoopHooks<
 /// compares after the walk. A filesystem event starts no lookup.
 #[derive(Default)]
 struct Pending {
-    /// A relevant filesystem path changed.
+    /// A relevant filesystem path changed, or the watcher of the current
+    /// worktree arrived. A change made while that watcher registered sent no
+    /// event, so the arrival counts as a change.
     fs: bool,
     /// The terminal was resized.
     resize: bool,
@@ -3272,7 +3506,7 @@ where
     StartConflicts: FnMut(&WorktreePath, Generation),
     Worktrees: FnMut() -> Vec<WorktreeEntry>,
     Paths: FnMut() -> Vec<WorktreePath>,
-    Switch: FnMut(&WorktreePath, usize) -> Result<Snapshot, String>,
+    Switch: FnMut(&WorktreePath, usize) -> Result<Opened, String>,
     OnStartBranch: FnMut(&StartBranch, &WorktreePath) -> bool,
     StartPull: FnMut(LookupRequest),
     StartReturn: FnMut(std::process::Command),
@@ -3281,6 +3515,18 @@ where
     match event {
         Event::Quit => return Flow::Quit,
         Event::FsChanged => pending.fs = true,
+        // A registration that started before the last switch watches a
+        // worktree that the frame no longer shows. Its watcher goes here, and
+        // the drop stops it, so a change in that worktree wakes nothing.
+        Event::WatcherRegistered { generation, .. } if state.is_stale(generation) => {}
+        // The watcher of the current worktree is registered, and the loop
+        // keeps it until the next switch or the end of the loop. A change
+        // made while it registered sent no event, so the arrival walks once,
+        // through the throttle, as a filesystem event does.
+        Event::WatcherRegistered { watcher, .. } => {
+            state.watcher = Some(watcher);
+            pending.fs = true;
+        }
         Event::Resize => pending.resize = true,
         // The answer goes into the cache of its own target, whatever the
         // frame shows now. A lookup that waited for this one starts here.
@@ -3696,6 +3942,10 @@ where
 ///
 /// - a burst of filesystem events between renders collapses into **one** collect
 ///   (re-seeding the cache) and at most one paint (coalescing);
+/// - a key paints at once: after a key, the drain takes only the events that
+///   are already on the channel and does not wait for a quiet [`DEBOUNCE`]. A
+///   stream of filesystem events that never goes quiet thus cannot hold back
+///   the frame of a key;
 /// - a decay tick re-renders from cache with **no** collect, advancing every age
 ///   by `clock() - collected_at`, and repaints only if the frame changed;
 /// - a resize re-renders the cached snapshot at the new dimensions with **no**
@@ -3727,6 +3977,13 @@ where
 ///   many requests. The answer arrives as [`Event::PullAnswered`] on the same
 ///   channel, so the loop never waits for the network. Each frame takes its
 ///   indicator from the cache of its own target ([`show_pull_indicator`]);
+/// - the loop starts the registration of each filesystem watcher on a thread
+///   of its own ([`Registration::start`]): the watcher of the home worktree
+///   when the loop starts, and the watcher of the new worktree at each switch.
+///   No key waits for a registration. The loop keeps a watcher only when its
+///   generation is the current generation, and the arrival of such a watcher
+///   walks once, through the throttle. A watcher of an earlier switch goes at
+///   its arrival, and walks nothing;
 /// - [`Event::Quit`] ends the loop, as does every sender hanging up.
 ///
 /// A failed collect is absorbed rather than propagated because the failures are
@@ -3815,7 +4072,7 @@ where
     StartConflicts: FnMut(&WorktreePath, Generation),
     Worktrees: FnMut() -> Vec<WorktreeEntry>,
     Paths: FnMut() -> Vec<WorktreePath>,
-    Switch: FnMut(&WorktreePath, usize) -> Result<Snapshot, String>,
+    Switch: FnMut(&WorktreePath, usize) -> Result<Opened, String>,
     OnStartBranch: FnMut(&StartBranch, &WorktreePath) -> bool,
     StartPull: FnMut(LookupRequest),
     StartReturn: FnMut(std::process::Command),
@@ -3830,6 +4087,7 @@ where
         log,
         start_branch,
         pulls,
+        registration,
     } = start;
     let mut state = LoopState {
         cache,
@@ -3852,6 +4110,8 @@ where
         log,
         start_branch,
         pulls,
+        // The registration below sends the watcher of the home worktree.
+        watcher: None,
     };
     // The lookup of the first frame. The first frame is on the screen already,
     // so the lookup delays nothing. The instant is the start of the walk that
@@ -3863,6 +4123,11 @@ where
     ) {
         (hooks.start_pull)(request);
     }
+    // The registration of the watcher of the home worktree runs on a thread
+    // of its own, so the keys act while `notify` walks the tree. Until the
+    // watcher arrives, the loop gets no filesystem event, but the timed
+    // refresh and `r` still walk.
+    registration.start(state.generation);
     loop {
         // Wait for the first event, or — when the decay timer is enabled — wake
         // after `interval` of quiet for a tick.
@@ -3892,26 +4157,23 @@ where
             state.schedule.interval.map(|_| CLOCK_CADENCE),
             state.ui.next_tick(&hooks.clock),
         ]);
-        let woke_for_timeout = match wait {
-            Some(interval) => match rx.recv_timeout(interval) {
-                Ok(event) => {
-                    if absorb(event, &mut pending, &mut state, &mut hooks) == Flow::Quit {
-                        break;
-                    }
-                    false
+        let first = match wait {
+            Some(interval) => rx.recv_timeout(interval),
+            None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        // Whether this wake absorbed a key. A key ends the wait of the drain
+        // below.
+        let mut key_pressed = false;
+        let woke_for_timeout = match first {
+            Ok(event) => {
+                key_pressed = matches!(event, Event::Key(_));
+                if absorb(event, &mut pending, &mut state, &mut hooks) == Flow::Quit {
+                    break;
                 }
-                Err(RecvTimeoutError::Timeout) => true,
-                Err(RecvTimeoutError::Disconnected) => break,
-            },
-            None => match rx.recv() {
-                Ok(event) => {
-                    if absorb(event, &mut pending, &mut state, &mut hooks) == Flow::Quit {
-                        break;
-                    }
-                    false
-                }
-                Err(_) => break,
-            },
+                false
+            }
+            Err(RecvTimeoutError::Timeout) => true,
+            Err(RecvTimeoutError::Disconnected) => break,
         };
 
         // Coalesce a filesystem burst: keep draining until the channel stays
@@ -3920,6 +4182,12 @@ where
         // did. A burst ends on its own, so a quiet channel is the signal that
         // it has; the output of such a run need not end for minutes, so it gets
         // a deadline instead of a signal. A tick has no burst behind it.
+        //
+        // A key ends the wait. After a key, the drain takes only the events
+        // that are already on the channel, and the wake paints at once. A
+        // stream of filesystem events can keep the channel busy for as long
+        // as an editor or a build runs, and the user must see what each key
+        // did. A burst that holds no key coalesces as before.
         let mut quitting = false;
         if !woke_for_timeout {
             // Armed by the first line of run output this drain sees, and left
@@ -3928,10 +4196,19 @@ where
             // existed, and filesystem coalescing is unchanged.
             let mut drain_until: Option<Instant> = None;
             loop {
-                match rx.recv_timeout(debounce) {
+                let next = if key_pressed {
+                    rx.try_recv().map_err(|error| match error {
+                        TryRecvError::Empty => RecvTimeoutError::Timeout,
+                        TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+                    })
+                } else {
+                    rx.recv_timeout(debounce)
+                };
+                match next {
                     Ok(event) => {
                         // Asked before `absorb`, which takes the event by value.
                         let streamed = matches!(event, Event::RunOutput(_));
+                        key_pressed |= matches!(event, Event::Key(_));
                         if absorb(event, &mut pending, &mut state, &mut hooks) == Flow::Quit {
                             // Unlike the first wake, a quit that arrives inside
                             // the drain still paints: the events ahead of it in
@@ -6395,6 +6672,96 @@ mod tests {
         ));
     }
 
+    /// Each mode that `notify` puts on an open or a close.
+    const EVERY_ACCESS_MODE: [notify::event::AccessMode; 5] = [
+        notify::event::AccessMode::Any,
+        notify::event::AccessMode::Execute,
+        notify::event::AccessMode::Read,
+        notify::event::AccessMode::Write,
+        notify::event::AccessMode::Other,
+    ];
+
+    /// The paths that the tests of [`wakes_the_loop`] put on each event: a
+    /// tracked file of the worktree, and a file of the git directory. Both
+    /// pass [`should_react`], so only the kind of the event decides.
+    const WAKE_TEST_PATHS: [&str; 2] = ["/repo/src/main.rs", "/repo/.git/index"];
+
+    /// Ask [`wakes_the_loop`] about an event of `kind` at `path`, in a
+    /// repository at `/repo` that ignores `target/`.
+    fn wakes_at(kind: notify::EventKind, path: &str) -> bool {
+        let ignore = matcher("/repo", &["target/"]);
+        let git_dirs = [PathBuf::from("/repo/.git")];
+        let event = notify::Event::new(kind).add_path(PathBuf::from(path));
+        wakes_the_loop(&event, &ignore, Path::new("/repo"), &git_dirs)
+    }
+
+    #[test]
+    fn wakes_the_loop_ignores_each_kind_of_read() {
+        // On Linux, `notify` asks inotify for each open of a file, so a read
+        // by an editor, a build, or a walk of gsw itself is an event. A read
+        // changes nothing that gsw shows. A stream of reads that wakes the
+        // loop keeps the drain open, and the screen freezes.
+        use notify::event::{AccessKind, AccessMode};
+        use notify::EventKind;
+        let mut reads = vec![
+            EventKind::Access(AccessKind::Any),
+            EventKind::Access(AccessKind::Read),
+            EventKind::Access(AccessKind::Other),
+        ];
+        for mode in EVERY_ACCESS_MODE {
+            reads.push(EventKind::Access(AccessKind::Open(mode)));
+            if mode != AccessMode::Write {
+                reads.push(EventKind::Access(AccessKind::Close(mode)));
+            }
+        }
+        for kind in reads {
+            for path in WAKE_TEST_PATHS {
+                assert!(
+                    !wakes_at(kind, path),
+                    "{kind:?} at {path} is a read, and a read must wake nothing",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wakes_the_loop_wakes_for_each_kind_of_change() {
+        // Each kind that can follow a change of the tree wakes the loop. A
+        // close after a write is a write. `Any` and `Other` are kinds that
+        // `notify` could not name, so they wake the loop: a redundant walk
+        // costs one walk, and a lost change costs a wrong screen.
+        use notify::event::{
+            AccessKind, AccessMode, CreateKind, DataChange, MetadataKind, ModifyKind, RemoveKind,
+            RenameMode,
+        };
+        use notify::EventKind;
+        let changes = [
+            EventKind::Any,
+            EventKind::Other,
+            EventKind::Create(CreateKind::Any),
+            EventKind::Create(CreateKind::File),
+            EventKind::Create(CreateKind::Folder),
+            EventKind::Modify(ModifyKind::Any),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Modify(ModifyKind::Metadata(MetadataKind::Any)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::From)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::To)),
+            EventKind::Modify(ModifyKind::Name(RenameMode::Both)),
+            EventKind::Remove(RemoveKind::Any),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Remove(RemoveKind::Folder),
+            EventKind::Access(AccessKind::Close(AccessMode::Write)),
+        ];
+        for kind in changes {
+            for path in WAKE_TEST_PATHS {
+                assert!(
+                    wakes_at(kind, path),
+                    "{kind:?} at {path} can follow a change, and must wake the loop",
+                );
+            }
+        }
+    }
+
     /// A short debounce keeps the loop tests fast. The events are pre-queued
     /// before the loop runs, so they drain immediately and never actually wait
     /// out the window — only the final disconnect costs nothing — which makes
@@ -6423,8 +6790,17 @@ mod tests {
 
     /// A `switch` hook that refuses every switch, and so changes nothing. No
     /// loop test that uses it presses an arrow key, so the loop never calls it.
-    pub(super) fn no_switch(_target: &WorktreePath, _limit: usize) -> Result<Snapshot, String> {
+    pub(super) fn no_switch(_target: &WorktreePath, _limit: usize) -> Result<Opened, String> {
         Err("this loop test watches one worktree".to_string())
+    }
+
+    /// What a fake `switch` hook gives for a switch that works: `snapshot`,
+    /// and a registration that sends nothing.
+    pub(super) fn opened_idle(snapshot: Snapshot) -> Opened {
+        Opened {
+            snapshot,
+            registration: Registration::idle(),
+        }
     }
 
     /// An `on_start_branch` hook for the loop tests that never press Esc
@@ -6565,6 +6941,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -6638,6 +7015,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| Ok(empty_snapshot()),
@@ -6704,6 +7082,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -6776,6 +7155,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -6841,6 +7221,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -6907,6 +7288,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -6969,6 +7351,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| Ok(empty_snapshot()),
@@ -7038,6 +7421,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| Ok(empty_snapshot()),
@@ -7104,6 +7488,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -7179,6 +7564,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -7492,6 +7878,7 @@ mod tests {
                     log: cfg.log,
                     start_branch: None,
                     pulls: PullWatch::disabled(),
+                    registration: Registration::idle(),
                 },
                 LoopHooks {
                     collect: |_current: &WorktreePath, limit: usize| {
@@ -8064,6 +8451,7 @@ mod tests {
                 log: LogDemand::Fill,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, limit: usize| {
@@ -8139,6 +8527,7 @@ mod tests {
                 log: LogDemand::Fill,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| Ok(empty_snapshot()),
@@ -8164,7 +8553,7 @@ mod tests {
                 worktree_paths: || vec![loop_home(), other.clone()],
                 switch: |target: &WorktreePath, limit: usize| {
                     switches.push((target.clone(), limit));
-                    Ok(empty_snapshot())
+                    Ok(opened_idle(empty_snapshot()))
                 },
                 on_start_branch: no_start_branch,
                 start_pull: no_pull,
@@ -8214,6 +8603,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| Ok(empty_snapshot()),
@@ -8312,6 +8702,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -8409,6 +8800,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -8503,6 +8895,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -8598,6 +8991,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -8693,6 +9087,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -8777,6 +9172,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -8864,6 +9260,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -8968,6 +9365,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -9082,6 +9480,7 @@ mod tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| {
@@ -9300,7 +9699,7 @@ mod tests {
 mod push_loop_tests {
     use super::tests::{
         frame, loop_home, no_fetch, no_list, no_pull, no_return, no_start_branch, no_switch,
-        no_tab, stepping_clock, timer_off, TEST_DEBOUNCE, TEST_DIMS,
+        no_tab, opened_idle, stepping_clock, timer_off, TEST_DEBOUNCE, TEST_DIMS,
     };
     use super::*;
     use crate::conflicts::ConflictsOutcome;
@@ -9671,7 +10070,8 @@ mod push_loop_tests {
     /// `worktree_paths` hook gives the paths of those worktrees. Each read of
     /// either hook moves the clock of the loop on by [`World::list_cost`].
     /// The fake `switch` hook gives [`snapshot_of`] its target, or refuses a
-    /// target in [`World::refused`] with [`REFUSED`].
+    /// target in [`World::refused`] with [`REFUSED`]. The registration of the
+    /// watcher of each worktree comes from [`World::registrations`].
     struct World {
         /// The worktree where gsw started.
         home: WorktreePath,
@@ -9722,6 +10122,11 @@ mod push_loop_tests {
         /// first frame and a switch to the worktree show the old branch,
         /// because they come before that walk.
         branch_switched: Vec<(WorktreePath, String)>,
+        /// The registrations of the watchers, with the worktree of each. The
+        /// start of the loop takes the registration of the home worktree, and
+        /// each switch that works takes the registration of its target. A
+        /// worktree with no registration here gets [`Registration::idle`].
+        registrations: RefCell<Vec<(WorktreePath, Registration)>>,
     }
 
     impl World {
@@ -9757,6 +10162,27 @@ mod push_loop_tests {
                 reddened: Vec::new(),
                 pull_targets: false,
                 branch_switched: Vec::new(),
+                registrations: RefCell::new(Vec::new()),
+            }
+        }
+
+        /// This world, where the next registration of the watcher of the
+        /// worktree `name` is `registration`. See [`World::registrations`].
+        fn registering(self, name: &str, registration: Registration) -> Self {
+            self.registrations
+                .borrow_mut()
+                .push((worktree(name), registration));
+            self
+        }
+
+        /// Take the first registration of the watcher of `path` out of
+        /// [`World::registrations`], or [`Registration::idle`] when none is
+        /// there.
+        fn registration_of(&self, path: &WorktreePath) -> Registration {
+            let mut registrations = self.registrations.borrow_mut();
+            match registrations.iter().position(|(owner, _)| owner == path) {
+                Some(index) => registrations.remove(index).1,
+                None => Registration::idle(),
             }
         }
 
@@ -9961,6 +10387,7 @@ mod push_loop_tests {
                 log: LogDemand::Off,
                 start_branch,
                 pulls,
+                registration: world.registration_of(&world.home),
             },
             LoopHooks {
                 collect: |current: &WorktreePath, _limit: usize| {
@@ -10056,7 +10483,10 @@ mod push_loop_tests {
                     if world.vanishing.contains(target) {
                         removed.borrow_mut().push(target.clone());
                     }
-                    Ok(snapshot_here(target))
+                    Ok(Opened {
+                        snapshot: snapshot_here(target),
+                        registration: world.registration_of(target),
+                    })
                 },
                 on_start_branch: |_branch: &StartBranch, path: &WorktreePath| {
                     seen.borrow_mut().start_branch_probes.push(path.clone());
@@ -10100,9 +10530,8 @@ mod push_loop_tests {
     /// costs a passing run nothing. The bound is for a late wake only: a
     /// loaded machine can hold the thread of the loop for seconds. A loop that
     /// never wakes fails at each bound, thus a test must not let the speed of
-    /// the machine decide whether the loop wakes. It is 60 seconds, as
-    /// `ANSWER_DEADLINE` in `shell.rs` is.
-    const RESCUE_AFTER: Duration = Duration::from_secs(60);
+    /// the machine decide whether the loop wakes.
+    const RESCUE_AFTER: Duration = testwait::EVENT_BOUND;
 
     /// The command the probe found, which is what binds the `G` key.
     fn found_command() -> crate::shell::ShellCommand {
@@ -11255,6 +11684,7 @@ mod push_loop_tests {
                 log: LogDemand::Off,
                 start_branch: None,
                 pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, _limit: usize| Ok(pushable_snapshot()),
@@ -12150,6 +12580,7 @@ mod push_loop_tests {
                     log: LogDemand::Off,
                     start_branch: None,
                     pulls: PullWatch::disabled(),
+                    registration: Registration::idle(),
                 },
                 LoopHooks {
                     collect: |_current: &WorktreePath, _limit: usize| Ok(pushable_snapshot()),
@@ -12192,9 +12623,132 @@ mod push_loop_tests {
         });
 
         let pushes = done_rx
-            .recv_timeout(Duration::from_secs(10))
+            .recv_timeout(testwait::EVENT_BOUND)
             .expect("Ctrl-C must end the loop rather than leave it blocked");
         assert!(pushes.is_empty(), "ctrl-c must not push");
+    }
+
+    /// The gap between two filesystem events of the stream of
+    /// [`paints_the_key_while_a_stream_runs`]. In each gap, the stream looks for
+    /// the frame of its key. It is shorter than [`DEBOUNCE`], so the channel never stays quiet for
+    /// a full debounce window while the stream runs.
+    const STREAM_POLL: Duration = Duration::from_millis(50);
+
+    /// How long that stream runs at most when the frame of its key does not
+    /// appear. A loop that paints the key at once stops the stream long
+    /// before this bound.
+    const STREAM_BOUND: Duration = testwait::EVENT_BOUND;
+
+    /// Whether the question of `P` is painted while a stream of filesystem
+    /// events runs.
+    ///
+    /// A thread sends [`Event::FsChanged`] each [`STREAM_POLL`], and `P` after
+    /// the first `events_before_the_key` of them. The loop drains with the real
+    /// [`DEBOUNCE`]. The thread stops when the question of `P` is painted, or
+    /// at [`STREAM_BOUND`]. Then it sends [`Event::Quit`], so the loop ends in
+    /// each case.
+    fn paints_the_key_while_a_stream_runs(events_before_the_key: usize) -> bool {
+        let (tx, rx) = mpsc::channel();
+        let (painted_tx, painted_rx) = mpsc::channel::<()>();
+        let streamer = std::thread::spawn(move || {
+            let give_up_at = Instant::now() + STREAM_BOUND;
+            let mut sent = 0_usize;
+            let painted_in_the_stream = loop {
+                if sent == events_before_the_key {
+                    tx.send(key(KeyCode::Char('P'))).expect("send P");
+                }
+                tx.send(Event::FsChanged).expect("send a filesystem event");
+                sent += 1;
+                match painted_rx.recv_timeout(STREAM_POLL) {
+                    Ok(()) => break true,
+                    Err(RecvTimeoutError::Timeout) if Instant::now() < give_up_at => {}
+                    Err(_) => break false,
+                }
+            };
+            let _ = tx.send(Event::Quit);
+            painted_in_the_stream
+        });
+
+        let mut displayed = String::new();
+        let base = Instant::now();
+        event_loop(
+            &rx,
+            DEBOUNCE,
+            &mut displayed,
+            LoopStart {
+                cache: cache_at(base),
+                freshest: None,
+                schedule: no_timed_refresh_for_push(),
+                ui: PushUi::new(false),
+                session: crate::remote::Session::Local,
+                home: loop_home(),
+                log: LogDemand::Off,
+                start_branch: None,
+                pulls: PullWatch::disabled(),
+                registration: Registration::idle(),
+            },
+            LoopHooks {
+                collect: |_current: &WorktreePath, _limit: usize| Ok(pushable_snapshot()),
+                render: |_snap: &Snapshot, _dims: Dimensions, _timing: FrameTiming| frame("FRAME"),
+                dimensions: || TEST_DIMS,
+                paint: |output: &str| {
+                    if output.contains(
+                        "Create new remote branch origin/gsw-push without the pre-push hook?",
+                    ) {
+                        // The streamer stops at the first of these signals,
+                        // so a later send finds no receiver.
+                        let _ = painted_tx.send(());
+                    }
+                    Ok(())
+                },
+                clock: move || base,
+                next_tick: timer_off,
+                start_push: |_command: PushCommand, _current: &WorktreePath| {},
+                start_base_update: |_command: crate::update::BaseUpdateCommand,
+                                    _current: &WorktreePath| {},
+                start_tab: no_tab,
+                start_issue: |_steps: crate::issue::Steps,
+                              _current: &WorktreePath,
+                              _generation: Generation| {},
+                start_conflicts: |_current: &WorktreePath, _generation: Generation| {},
+                worktrees: Vec::new,
+                worktree_paths: Vec::new,
+                switch: no_switch,
+                on_start_branch: no_start_branch,
+                start_pull: no_pull,
+                start_return: no_return,
+                fetch_log: no_fetch,
+                render_list: no_list,
+            },
+        )
+        .expect("loop");
+
+        streamer.join().expect("the streamer thread")
+    }
+
+    #[test]
+    fn a_key_in_a_stream_of_filesystem_events_paints_before_the_stream_stops() {
+        // An editor, a build, or Claude Code can touch the worktree more often
+        // than once in each `DEBOUNCE`. Such a stream never lets the drain see
+        // a quiet channel. A key that the drain absorbs must still paint at
+        // once: a `P` that the user does not see puts the loop in confirm
+        // mode, where the next `q` is the answer "no" and not a quit.
+        assert!(
+            paints_the_key_while_a_stream_runs(3),
+            "the question of P must be painted while the stream of filesystem events runs, \
+             not after it stops",
+        );
+    }
+
+    #[test]
+    fn a_key_that_starts_a_wake_paints_before_a_stream_of_filesystem_events_stops() {
+        // The same rule when the key is the first event of a wake: the stream
+        // that comes after the key must not hold its frame back.
+        assert!(
+            paints_the_key_while_a_stream_runs(0),
+            "the question of P must be painted while the stream of filesystem events runs, \
+             not after it stops",
+        );
     }
 
     /// A frame that names the branch of its snapshot, so a test reads which
@@ -12757,6 +13311,7 @@ mod push_loop_tests {
             log: LogDemand::Off,
             start_branch: None,
             pulls: PullWatch::disabled(),
+            watcher: None,
         };
         assert!(
             state.issue.armed.is_armed(now),
@@ -12766,7 +13321,7 @@ mod push_loop_tests {
         state.switch_to(
             worktree(CHARLIE),
             &|| now,
-            &mut |target: &WorktreePath, _limit: usize| Ok(snapshot_of(target)),
+            &mut |target: &WorktreePath, _limit: usize| Ok(opened_idle(snapshot_of(target))),
         );
 
         assert_eq!(
@@ -12807,13 +13362,14 @@ mod push_loop_tests {
             log: LogDemand::Off,
             start_branch: Some(StartBranch::fake(TOPIC)),
             pulls: PullWatch::disabled(),
+            watcher: None,
         };
         assert!(state.ui.shows_hint(now), "the fixture must start armed");
 
         state.switch_to(
             worktree(CHARLIE),
             &|| now,
-            &mut |target: &WorktreePath, _limit: usize| Ok(snapshot_of(target)),
+            &mut |target: &WorktreePath, _limit: usize| Ok(opened_idle(snapshot_of(target))),
         );
 
         assert_eq!(
@@ -14563,6 +15119,266 @@ mod push_loop_tests {
         );
     }
 
+    // ---- The registration of the watcher ----
+
+    /// How long a held registration waits for its release before it ends on
+    /// its own. A loop that waits for the registration ends only after this
+    /// time, so the test fails rather than blocks. The time is longer than the
+    /// waits of the test together, so a loop that does not wait ends before it.
+    const HOLD_LIFE: Duration = testwait::PARTNER_LIFE;
+
+    /// How a held registration ended.
+    #[derive(Debug, PartialEq, Eq)]
+    enum HoldEnd {
+        /// The test released it, or let it go.
+        Released,
+        /// Nobody released it within [`HOLD_LIFE`].
+        TimedOut,
+    }
+
+    /// A registration that the test holds open, as the walk of `notify` holds
+    /// the registration of a large worktree open. The registration ends when
+    /// the test releases it, or after [`HOLD_LIFE`]. It sends no watcher.
+    struct Hold {
+        /// Says that the registration started to run.
+        started: Receiver<()>,
+        /// Releases the registration.
+        release: Sender<()>,
+        /// Says how the registration ended.
+        ended: Receiver<HoldEnd>,
+    }
+
+    impl Hold {
+        /// A held registration, and the hold that releases it.
+        fn new() -> (Self, Registration) {
+            let (started_tx, started) = mpsc::channel();
+            let (release, release_rx) = mpsc::channel::<()>();
+            let (ended_tx, ended) = mpsc::channel();
+            let registration = Registration::new(move |_generation| {
+                let _ = started_tx.send(());
+                let end = match release_rx.recv_timeout(HOLD_LIFE) {
+                    Err(RecvTimeoutError::Timeout) => HoldEnd::TimedOut,
+                    Ok(()) | Err(RecvTimeoutError::Disconnected) => HoldEnd::Released,
+                };
+                let _ = ended_tx.send(end);
+            });
+            (
+                Self {
+                    started,
+                    release,
+                    ended,
+                },
+                registration,
+            )
+        }
+
+        /// Wait until the registration started, for at most
+        /// [`testwait::EVENT_BOUND`], and say whether it still waits for its
+        /// release.
+        ///
+        /// # Panics
+        ///
+        /// Panics when the registration does not start within the bound.
+        fn still_held(&self) -> bool {
+            self.started
+                .recv_timeout(testwait::EVENT_BOUND)
+                .expect("the loop must run the registration of the watcher");
+            matches!(self.ended.try_recv(), Err(TryRecvError::Empty))
+        }
+
+        /// Release the registration, and wait for its end, for at most
+        /// [`testwait::EVENT_BOUND`]. Gives how it ended, or `None` when it did not end.
+        fn release(self) -> Option<HoldEnd> {
+            let _ = self.release.send(());
+            self.ended.recv_timeout(testwait::EVENT_BOUND).ok()
+        }
+    }
+
+    #[test]
+    fn a_quit_and_the_first_lookup_do_not_wait_for_the_registration_of_the_watcher() {
+        // On Linux, the registration of the watcher walks the whole tree. A
+        // `q` or a Ctrl-C that arrives after the first frame must end the loop
+        // at once, and the first lookup must start at once, while the
+        // registration still runs.
+        let quits = [
+            ("q", key(KeyCode::Char('q'))),
+            (
+                "Ctrl-C",
+                Event::Key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            ),
+        ];
+        for (name, quit) in quits {
+            let (hold, registration) = Hold::new();
+            let seen = pull_run(
+                pull_setup(World::alone().registering(ALONE, registration)),
+                vec![vec![quit]],
+            );
+
+            assert!(
+                hold.still_held(),
+                "a {name} must end the loop while the registration of the watcher still runs",
+            );
+            assert_eq!(
+                lookup_targets(&seen),
+                vec![pull_target_of(&worktree(ALONE))],
+                "the first lookup must start while the registration still runs ({name})",
+            );
+            assert_eq!(
+                hold.release(),
+                Some(HoldEnd::Released),
+                "the registration must end at its release ({name})",
+            );
+        }
+    }
+
+    /// The event that the registration of the watcher of `generation` sends,
+    /// with a watcher that holds nothing.
+    fn registered_at(generation: Generation) -> Event {
+        Event::WatcherRegistered {
+            generation,
+            watcher: LiveWatcher::new(()),
+        }
+    }
+
+    #[test]
+    fn the_arrival_of_the_watcher_walks_once_through_the_throttle() {
+        // Before the registration ends, the watcher sends no event, so a
+        // change made in that time wakes nothing. The arrival of the watcher
+        // must walk, so the change shows at once and not at the timed
+        // refresh. Another pane switched the branch here, so the walk finds
+        // `moved`, and the first frame still says `gsw-push`.
+        const MOVED: &str = "moved";
+        let (paints, seen) = paints_of(
+            in_world(World::alone().switching_branch(ALONE, MOVED)),
+            vec![
+                vec![registered_at(Generation::default())],
+                vec![Event::Quit],
+            ],
+        );
+        assert_eq!(
+            seen.collected_from,
+            vec![worktree(ALONE)],
+            "the arrival of the watcher must walk the worktree on the screen once",
+        );
+        assert_eq!(
+            paints,
+            vec![format!("FRAME {MOVED}")],
+            "the frame after the arrival must show the change",
+        );
+
+        // The walk obeys the throttle, as the walk of a filesystem event does.
+        // The walk of the switch to charlie arms the cooldown, and the clock is
+        // frozen inside it, so the arrival walks nothing.
+        let (_screen, seen) = run_in(
+            World::three(),
+            vec![
+                key(KeyCode::Right),
+                registered_at(Generation::default().next()),
+                Event::Quit,
+            ],
+        );
+        assert_eq!(
+            seen.collects, 0,
+            "an arrival inside the cooldown of the last walk must wait for its end",
+        );
+    }
+
+    #[test]
+    fn a_switch_and_a_quit_do_not_wait_for_the_registration_of_the_new_watcher() {
+        // A switch opens the new worktree and walks it on the thread of the
+        // loop, so the frame of the new worktree shows at once. The
+        // registration of its watcher walks the whole tree, and a `q` after
+        // the switch must end the loop while that registration still runs.
+        let (hold, registration) = Hold::new();
+        let (paints, _seen) = paints_of(
+            in_world(World::three().registering(CHARLIE, registration)),
+            vec![vec![key(KeyCode::Right)], vec![key(KeyCode::Char('q'))]],
+        );
+
+        assert!(
+            hold.still_held(),
+            "a q after the switch must end the loop while the registration of the new watcher \
+             still runs",
+        );
+        assert_eq!(
+            paints,
+            vec![format!("FRAME {CHARLIE}")],
+            "the switch must show the frame of the new worktree",
+        );
+        assert_eq!(
+            hold.release(),
+            Some(HoldEnd::Released),
+            "the registration must end at its release",
+        );
+    }
+
+    /// A stand-in for a watcher. Its drop writes its name into a log that
+    /// the test reads, so the test sees when the loop dropped each watcher.
+    struct WatcherStandIn {
+        /// The name of the worktree of the watcher.
+        name: &'static str,
+        /// The names of the watchers that were dropped, in order.
+        drops: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
+
+    impl Drop for WatcherStandIn {
+        fn drop(&mut self) {
+            self.drops
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(self.name);
+        }
+    }
+
+    #[test]
+    fn a_late_registration_of_an_earlier_switch_does_not_replace_the_watcher_on_the_screen() {
+        // Right goes from bravo to charlie, and Right again goes to alpha. The
+        // registration of charlie ends after the registration of alpha. The
+        // watcher of alpha must stay, and the late watcher of charlie must go
+        // at once, so a change in charlie wakes nothing. Its arrival must
+        // walk nothing either.
+        //
+        // Each read of a list of the worktrees moves the clock one hour. Down
+        // and Esc read the list and switch nothing, so they let the cooldown
+        // of the last walk end before the next arrival.
+        let drops = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let watcher_of = |generation: Generation, name: &'static str| Event::WatcherRegistered {
+            generation,
+            watcher: LiveWatcher::new(WatcherStandIn {
+                name,
+                drops: Arc::clone(&drops),
+            }),
+        };
+        let at_bravo = Generation::default();
+        let at_charlie = at_bravo.next();
+        let at_alpha = at_charlie.next();
+        let pass_time = || vec![key(KeyCode::Down), key(KeyCode::Esc)];
+        let (_paints, seen) = paints_of(
+            in_world(World::three().slow_list(Duration::from_secs(3600))),
+            vec![
+                vec![watcher_of(at_bravo, BRAVO)],
+                vec![key(KeyCode::Right), key(KeyCode::Right)],
+                pass_time(),
+                vec![watcher_of(at_alpha, ALPHA)],
+                pass_time(),
+                vec![watcher_of(at_charlie, CHARLIE)],
+                vec![Event::Quit],
+            ],
+        );
+
+        assert_eq!(
+            *drops.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![BRAVO, CHARLIE, ALPHA],
+            "the switch must drop the watcher of bravo, the late watcher of charlie must go at \
+             its arrival, and the watcher of alpha must stay until the loop ends",
+        );
+        assert_eq!(
+            seen.collected_from,
+            vec![worktree(BRAVO), worktree(ALPHA)],
+            "only the arrival of a watcher of the worktree on the screen must walk",
+        );
+    }
+
     // ---- The pull-request lookups ----
 
     /// The frame text of the pull-request tests: the branch of the snapshot,
@@ -14956,9 +15772,9 @@ mod watched_tests {
     };
     use super::{
         event_loop, listed, listed_paths, switch_watched, worktree_on_start_branch, Dimensions,
-        Event, FrameTiming, Generation, LogDemand, LoopHooks, LoopStart, PullWatch, PushCommand,
-        PushUi, SnapshotCache, StartBranch, StartPoint, WalkSchedule, Watched, DIRECTORY_GONE,
-        NOT_A_WORK_TREE,
+        Event, FrameTiming, Generation, LiveWatcher, LogDemand, LoopHooks, LoopStart, PullWatch,
+        PushCommand, PushUi, Registration, SnapshotCache, StartBranch, StartPoint, WalkSchedule,
+        Watched, DIRECTORY_GONE, NOT_A_WORK_TREE,
     };
     use crate::render::{Operation, Snapshot};
     use crate::repo::{RepoHandle, DETACHED_HEAD};
@@ -15028,10 +15844,37 @@ mod watched_tests {
 
     /// A [`Watched`] on the worktree at `path`, built as [`super::run`] builds
     /// the first one: from a handle that is open on the worktree already. Its
-    /// watcher sends on `tx`.
+    /// registration is dropped, so its watcher watches no path and sends
+    /// nothing. [`seeded_registering`] gives the registration too.
     fn seeded(path: &Path, tx: mpsc::Sender<Event>) -> Watched {
+        seeded_registering(path, tx).0
+    }
+
+    /// [`seeded`], and the registration of the watcher, which has not run
+    /// yet. When it runs, the watcher sends its events on `tx`, and the
+    /// registration sends the watcher there too.
+    fn seeded_registering(path: &Path, tx: mpsc::Sender<Event>) -> (Watched, Registration) {
         let handle = RepoHandle::discover(path).expect("the fixture is a work tree");
         Watched::from_handle(handle, resolved(path), tx).expect("watch the fixture")
+    }
+
+    /// Start `registration` with the generation of the home worktree, as the
+    /// loop starts it, and take its watcher off `rx`. Each event that arrives
+    /// before the watcher is read and dropped.
+    fn registered(registration: Registration, rx: &Receiver<Event>) -> LiveWatcher {
+        registration.start(Generation::default());
+        let give_up_at = Instant::now() + WATCHER_DEADLINE;
+        while let Some(left) = give_up_at.checked_duration_since(Instant::now()) {
+            match rx.recv_timeout(left) {
+                Ok(Event::WatcherRegistered { watcher, .. }) => return watcher,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+        }
+        panic!(
+            "the registration must send its watcher within {}s",
+            WATCHER_DEADLINE.as_secs()
+        );
     }
 
     /// The [`StartPoint`] of a session that starts in the worktree at `path`:
@@ -15172,7 +16015,8 @@ mod watched_tests {
                 WALK_LOG_LIMIT,
                 None,
             )
-            .unwrap_or_else(|reason| panic!("the switch to {name} must work: {reason}"));
+            .unwrap_or_else(|reason| panic!("the switch to {name} must work: {reason}"))
+            .snapshot;
             assert_eq!(
                 snapshot.off_start_branch, expected,
                 "after the move to {name}"
@@ -15368,7 +16212,7 @@ mod watched_tests {
     /// hang up, and for the new watcher to report a change. Generous, because a
     /// loaded machine delays both. Each wait ends as soon as its answer
     /// arrives.
-    const WATCHER_DEADLINE: Duration = Duration::from_secs(20);
+    const WATCHER_DEADLINE: Duration = testwait::EVENT_BOUND;
 
     /// How long the channel of the new watcher must stay quiet before the test
     /// writes the file that must wake it. The events of the switch itself
@@ -15449,6 +16293,60 @@ mod watched_tests {
         }
     }
 
+    /// The time in which no event must arrive after a read under the real
+    /// watcher. inotify reports an open some milliseconds after it occurs, so
+    /// a watcher that reacts to a read sends its event well inside this time.
+    #[cfg(target_os = "linux")]
+    const QUIET_AFTER_READ: Duration = Duration::from_secs(1);
+
+    /// A read under the real watcher wakes nothing, and a write wakes the
+    /// loop. On Linux, `notify` asks inotify for each open of a file, so this
+    /// test runs only there: macOS reports no reads.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_under_the_real_watcher_sends_no_change_and_a_write_sends_one() {
+        let dir = init_repo();
+        let (tx, rx) = mpsc::channel();
+        let (_watched, registration) = seeded_registering(dir.path(), tx);
+        let _watcher = registered(registration, &rx);
+        drain(&rx, WATCHER_DEADLINE);
+
+        std::fs::read(dir.path().join("a.txt")).expect("read a tracked file");
+        std::fs::read(dir.path().join(".git").join("HEAD")).expect("read a file under .git");
+        assert!(
+            !wakes(&rx, QUIET_AFTER_READ),
+            "a read is not a change, and must send no FsChanged",
+        );
+
+        std::fs::write(dir.path().join("a.txt"), "changed\n").expect("write a tracked file");
+        assert!(
+            wakes(&rx, WATCHER_DEADLINE),
+            "a write to a tracked file must send FsChanged",
+        );
+    }
+
+    /// A walk of an unchanged repository under the real watcher wakes
+    /// nothing. Each walk opens `.git/index` and other files, so a watcher
+    /// that reacts to a read makes gsw react to its own walk.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_walk_of_an_unchanged_repository_under_the_real_watcher_sends_no_change() {
+        let dir = init_repo();
+        let home = start_at(dir.path());
+        let (tx, rx) = mpsc::channel();
+        let (mut watched, registration) = seeded_registering(dir.path(), tx);
+        let _watcher = registered(registration, &rx);
+        drain(&rx, WATCHER_DEADLINE);
+
+        watched
+            .walk(&walk_config(), &home, WALK_LOG_LIMIT, None)
+            .expect("walk the unchanged repository");
+        assert!(
+            !wakes(&rx, QUIET_AFTER_READ),
+            "a walk reads the repository and changes nothing, so it must send no FsChanged",
+        );
+    }
+
     /// A switch that works moves every later walk to the new worktree. The
     /// switch gives the first frame of the new worktree. A later walk reads a
     /// file that changed in the new worktree, and its badge names the new
@@ -15472,7 +16370,8 @@ mod watched_tests {
             WALK_LOG_LIMIT,
             None,
         )
-        .unwrap_or_else(|reason| panic!("the switch to {LINKED} must work: {reason}"));
+        .unwrap_or_else(|reason| panic!("the switch to {LINKED} must work: {reason}"))
+        .snapshot;
         assert_eq!(
             first.branch, LINKED,
             "the switch gives the first frame of the new worktree",
@@ -15525,7 +16424,8 @@ mod watched_tests {
             WALK_LOG_LIMIT,
             None,
         )
-        .expect_err("a directory that is gone must refuse the switch");
+        .err()
+        .expect("a directory that is gone must refuse the switch");
 
         assert_still_on(&watched, &main, MAIN, &home);
         assert!(
@@ -15573,7 +16473,8 @@ mod watched_tests {
             WALK_LOG_LIMIT,
             None,
         )
-        .expect_err("a worktree whose walk fails must refuse the switch");
+        .err()
+        .expect("a worktree whose walk fails must refuse the switch");
 
         assert_still_on(&watched, &main, MAIN, &home);
         assert!(
@@ -15589,6 +16490,10 @@ mod watched_tests {
     /// worktree inside another is under the recursive watch of the other by
     /// design, so a nested layout proves nothing about the switch.
     ///
+    /// The test does the two acts of the loop at a switch
+    /// ([`super::LoopState::enter`]): it drops the watcher of the old worktree,
+    /// and it runs the registration that the switch gives.
+    ///
     /// The first watcher sends on one channel, and the switch gives the new
     /// watcher another channel. That makes the negative half exact, where a
     /// quiet window only makes it likely: the old channel reports that every
@@ -15600,8 +16505,8 @@ mod watched_tests {
     ///
     /// The positive half first waits for the channel of the new watcher to go
     /// quiet, so the event that it waits for comes from the write of the test.
-    /// Every wait has a deadline. The drop of `watched` at the end stops the
-    /// new watcher and joins its thread, so nothing of the test outlives it.
+    /// Every wait has a deadline. The drop of the new watcher at the end tells
+    /// its thread to stop. On macOS, the drop also waits for that thread.
     #[test]
     fn after_a_switch_a_change_in_the_new_worktree_wakes_the_loop_and_one_in_the_old_does_not() {
         let dir = siblings();
@@ -15609,10 +16514,12 @@ mod watched_tests {
         let linked = dir.path().join(LINKED);
         let home = start_at(&main);
         let (old_tx, old_rx) = mpsc::channel();
-        let watched = RefCell::new(seeded(&main, old_tx));
+        let (watched, registration) = seeded_registering(&main, old_tx);
+        let old_watcher = registered(registration, &old_rx);
+        let watched = RefCell::new(watched);
         let (new_tx, new_rx) = mpsc::channel();
 
-        switch_watched(
+        let opened = switch_watched(
             &watched,
             &resolved(&linked),
             new_tx,
@@ -15622,10 +16529,11 @@ mod watched_tests {
             None,
         )
         .unwrap_or_else(|reason| panic!("the switch to {LINKED} must work: {reason}"));
+        drop(old_watcher);
 
         assert!(
             hangs_up(&old_rx, WATCHER_DEADLINE),
-            "the switch must stop the old watcher, and drop its sender, within {}s",
+            "the drop of the old watcher must stop it, and drop its sender, within {}s",
             WATCHER_DEADLINE.as_secs(),
         );
         std::fs::write(main.join(CHANGED), "changed\n").expect("write in the old worktree");
@@ -15634,6 +16542,7 @@ mod watched_tests {
             "a change in the old worktree must not reach the loop",
         );
 
+        let _new_watcher = registered(opened.registration, &new_rx);
         drain(&new_rx, WATCHER_DEADLINE);
         std::fs::write(linked.join(CHANGED), "changed\n").expect("write in the new worktree");
         assert!(
@@ -15688,7 +16597,7 @@ mod watched_tests {
     /// nobody reads, because these tests wait for no event.
     fn opened(path: &WorktreePath) -> Result<Watched, String> {
         let (tx, _rx) = mpsc::channel();
-        Watched::open(path, tx)
+        Watched::open(path, tx).map(|(watched, _registration)| watched)
     }
 
     /// A linked worktree opens, on its own path, and its walk reads that
@@ -15805,9 +16714,11 @@ mod watched_tests {
     /// that [`super::run`] builds, and give every frame it rendered, in order.
     ///
     /// The hooks that touch git are the real ones: the walk, the switch, the
-    /// listing of the worktrees, and the probe of the start branch. A real
-    /// filesystem watcher is live in each [`Watched`], so a change that the
-    /// test or the loop makes can wake the loop at any time. So the events
+    /// listing of the worktrees, and the probe of the start branch. The loop
+    /// runs the real registration of each watcher and keeps the real watcher
+    /// of the worktree on the screen, so a change that the test or the loop
+    /// makes can wake the loop at any time. The end of each registration wakes
+    /// the loop too. So the events
     /// come in bursts, as [`super::push_loop_tests`] queues them: the first
     /// burst before the loop starts, and each frame queues the next one. A
     /// wake that a filesystem change causes takes a burst too, which only
@@ -15845,7 +16756,8 @@ mod watched_tests {
     ) -> (Vec<Shown>, Vec<String>) {
         let cfg = walk_config();
         let (tx, rx) = mpsc::channel();
-        let watched = RefCell::new(seeded(home, tx.clone()));
+        let (watched, registration) = seeded_registering(home, tx.clone());
+        let watched = RefCell::new(watched);
         let base = Instant::now();
         let seed = watched
             .borrow_mut()
@@ -15878,6 +16790,7 @@ mod watched_tests {
                 log: LogDemand::Off,
                 start_branch: start.branch.clone(),
                 pulls: PullWatch::disabled(),
+                registration,
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, limit: usize| {

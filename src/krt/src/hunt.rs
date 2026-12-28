@@ -2069,7 +2069,6 @@ mod tests {
     use std::rc::Rc;
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Duration;
-    use std::time::Instant;
 
     /// An address that a packet routes to, and that no test rejects.
     const ROUTABLE: &str = "93.184.216.34";
@@ -3135,10 +3134,16 @@ mod tests {
 
     /// The longest that one destination of a test hunt takes.
     ///
-    /// The value is short, because a test that waited the real timeout would
-    /// hold the suite for ten seconds for each destination whose rounds stop
-    /// arriving.
-    const TARGET_TIMEOUT: Duration = Duration::from_millis(20);
+    /// The value only catches a hang. The script of a destination holds its
+    /// rounds before the first turn, so the round limit stops it. A short value
+    /// expires on a loaded machine before the run reads the first round, and
+    /// the destination that answered then counts no answer.
+    const TARGET_TIMEOUT: Duration = testwait::EVENT_BOUND;
+
+    /// The target timeout of a test whose destination sends no round, so the
+    /// deadline is what stops it. The value is short, because the test waits
+    /// it out.
+    const EXPIRING_TIMEOUT: Duration = Duration::from_millis(20);
 
     /// The hops of one round that a test scripts: the TTL of a hop, the
     /// address that answered at it, and the round-trip time of that answer.
@@ -3421,14 +3426,9 @@ mod tests {
         }
 
         /// The same hunt, where a destination that closes waits this long for
-        /// the names of its hops, and where no destination takes longer than
-        /// this whatever it answers.
-        const fn waiting_for_names(self, name_grace: Duration, target_timeout: Duration) -> Self {
-            Self {
-                target_timeout,
-                name_grace,
-                ..self
-            }
+        /// the names of its hops.
+        const fn waiting_for_names(self, name_grace: Duration) -> Self {
+            Self { name_grace, ..self }
         }
     }
 
@@ -4442,13 +4442,12 @@ mod tests {
     /// deadline covers the tracer that stops giving rounds.
     #[test]
     fn a_destination_whose_rounds_stop_arriving_stops_on_the_deadline() {
-        let started = Instant::now();
-        let hunted = hunted(&[QUIET], &[&[]], 1, &never_stops()).expect("the hunt must finish");
-        assert!(
-            started.elapsed() < TARGET_TIMEOUT * 20,
-            "the destination held the hunt for {:?}",
-            started.elapsed()
-        );
+        let shape = Shape {
+            target_timeout: EXPIRING_TIMEOUT,
+            ..wanting(1)
+        };
+        let hunted =
+            hunted_bounded(&[QUIET], &[&[]], shape, &never_stops()).expect("the hunt must finish");
         let end = hunted
             .recording
             .last_run()
@@ -4472,8 +4471,8 @@ mod tests {
         .expect("the hunt must finish");
         assert!(hunted.asked.is_empty(), "the hunt traced no destination");
         assert_eq!(
-            counts(&hunted.summary),
-            "0/2 reached   0/64 targets   0 partial   0ms"
+            measured(&hunted.summary),
+            "0/2 reached   0/64 targets   0 partial"
         );
     }
 
@@ -4782,13 +4781,17 @@ mod tests {
     /// The one round of the destination that stands beside it.
     const FAR_ONCE: &[&[(u8, &str, f64)]] = &[&[(18, FAR, 85.0)]];
 
+    /// The number of asks about one address up to the answer that settles its
+    /// lookup, in the drain test.
+    const ASKS_UNTIL_SETTLED: usize = 5;
+
     /// The answers that the near destination takes: nothing for four asks, and
     /// its name on the fifth.
     ///
     /// The two rounds of the run take the first two asks. The three that
     /// follow stand in the wait for the name, so that wait takes three asks
     /// whatever the speed of the machine.
-    fn name_on_the_fifth_ask() -> [Lookup; 5] {
+    fn name_on_the_fifth_ask() -> [Lookup; ASKS_UNTIL_SETTLED] {
         [
             Lookup::Pending,
             Lookup::Pending,
@@ -4798,14 +4801,27 @@ mod tests {
         ]
     }
 
-    /// The longest that a destination of the drain test waits for its names,
-    /// and the longest that one of them takes.
+    /// The answers that the far destination takes: nothing for four asks, and
+    /// on the fifth the answer that its address has no name.
+    ///
+    /// A settled lookup takes no more asks. Each sweep asks about the near
+    /// destination first, so the far lookup stays pending until the near one
+    /// has its name.
+    fn nameless_on_the_fifth_ask() -> [Lookup; ASKS_UNTIL_SETTLED] {
+        [
+            Lookup::Pending,
+            Lookup::Pending,
+            Lookup::Pending,
+            Lookup::Pending,
+            Lookup::Nameless,
+        ]
+    }
+
+    /// The longest that a destination of the drain test waits for its names.
     ///
     /// The wait of this test ends at the moment the name arrives, and not at
-    /// the moment the grace runs out. The value therefore stands well above
-    /// the time that three steps of a wait take, and the destination beside
-    /// the wait closes on it.
-    const A_NAME_GRACE: Duration = Duration::from_millis(400);
+    /// the moment the grace runs out. The value only catches a hang.
+    const A_NAME_GRACE: Duration = testwait::EVENT_BOUND;
 
     /// The number of asks about one address that one sweep gives.
     const ONE_ASK_A_SWEEP: usize = 1;
@@ -4836,18 +4852,34 @@ mod tests {
     /// far destination stands between every two asks of the near one. A wait
     /// that ran inside one turn would hold the sweep, and the three asks of
     /// that wait would then stand in a row.
+    ///
+    /// The far destination gets no second round. The test stops the hunt when
+    /// the near destination took the ask that gives its name, and the far
+    /// destination then stops as for a user who quits. The test thus reads no
+    /// clock.
     #[test]
     fn a_destination_that_waits_for_its_names_holds_up_no_other() {
-        let names = Names::of(&[(NEAR, &name_on_the_fifth_ask()), (FAR, &[Lookup::Pending])]);
+        let names = Names::of(&[
+            (NEAR, &name_on_the_fifth_ask()),
+            (FAR, &nameless_on_the_fifth_ask()),
+        ]);
         let resolver = names.resolver();
+        let near_has_its_name = || {
+            let asks_about_near = resolver
+                .asked()
+                .into_iter()
+                .filter(|ask| *ask == IpAddr::V4(address(NEAR)))
+                .count();
+            asks_about_near >= ASKS_UNTIL_SETTLED
+        };
         let mut probes = FakeProbes::of(&[NEAR_TWICE, FAR_ONCE]);
         let (_, recording) = run_hunt(
             &[NEAR, FAR],
             &mut probes,
             wanting(2)
                 .probing(TWO_PROBE_ROUNDS)
-                .waiting_for_names(A_NAME_GRACE, A_NAME_GRACE),
-            &never_stops(),
+                .waiting_for_names(A_NAME_GRACE),
+            &near_has_its_name,
             &names,
             &mut Recorder::default(),
         )

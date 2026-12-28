@@ -134,6 +134,7 @@ fn skip_to_end_with_the_whole_region_puts_every_event_at_zero() {
         events: events(&[0.0, 2.0, 4.0, 8.0]),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     project
@@ -516,6 +517,7 @@ fn summary_shortens_the_length_by_the_dropped_time() {
             .collect(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     };
     let mut project = EditProject::from_recording(Arc::new(recording)).unwrap();
     project.filters.push(summary(10.0, 30.0, 2, 2));
@@ -605,6 +607,7 @@ fn project_of(items: &[(f64, &str)], duration: f64) -> EditProject {
             .collect(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     };
     EditProject::from_recording(Arc::new(recording)).unwrap()
 }
@@ -1173,6 +1176,7 @@ fn numbered_clip(id: u64, prefix: &str, height: u16, offset: f64) -> Clip {
             .collect(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     };
     Clip {
         id: ClipId(id),
@@ -1182,6 +1186,49 @@ fn numbered_clip(id: u64, prefix: &str, height: u16, offset: f64) -> Clip {
         timeline_offset: Seconds::new(offset).unwrap(),
         transition: Transition::Cut,
     }
+}
+
+/// `termstate` says which sequences change the scroll region. Thus a sequence
+/// that `termstate` learns, and that the filter does not know, fails this test.
+#[test]
+fn summary_keeps_the_scroll_region_of_each_sequence_that_changes_it() {
+    let mut prepared = termstate::TerminalState::new(10, 6, termstate::TerminalTheme::auto());
+    prepared.process_output("\x1b[2;5r").unwrap();
+    let changing: Vec<String> = crate::ansi::tests::short_sequences()
+        .into_iter()
+        .filter(|sequence| {
+            let mut state = prepared.clone();
+            state.process_output(sequence).unwrap();
+            state.scroll_region() != prepared.scroll_region()
+        })
+        .collect();
+    for known in ["\x1b[1;3r", "\x1b[!p", "\x1bc", "\x1b#8"] {
+        assert!(
+            changing.iter().any(|sequence| sequence == known),
+            "the sweep did not find {known:?}"
+        );
+    }
+
+    let mut failures = Vec::new();
+    for sequence in &changing {
+        let input = vec![
+            out(11.0, "\x1b[2;5ra\r\n"),
+            out(12.0, &format!("{sequence}b\r\n")),
+            out(13.0, "c\r\n"),
+            out(14.0, "d\r\n"),
+        ];
+        let summarized = run_summary(&input, &summary(10.0, 30.0, 1, 1));
+        let full = replayed(24, input.iter().map(|(_, _, data)| data.as_str()));
+        let short = replayed(24, summarized.iter().map(|(_, _, data)| data.as_str()));
+        if short.scroll_region() != full.scroll_region() {
+            failures.push(format!(
+                "{sequence:?}: full {:?}, summary {:?}",
+                full.scroll_region(),
+                short.scroll_region()
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// A terminal of 80 columns and `rows` rows that replays `outputs`.
@@ -1217,6 +1264,9 @@ fn one_track_project(clips: Vec<Clip>) -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 

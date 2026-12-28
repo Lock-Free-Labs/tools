@@ -6,11 +6,20 @@ edition.workspace = true
 [[bin]]
 name = "cdknuke"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 buildinfo.workspace = true
 clap.workspace = true
-repowalker.workspace = true
+# `cli` gives the options that cdknuke shares with rr and nodenuke, and the
+# list of the paths that a run removes.
+repowalker = { workspace = true, features = ["cli"] }
+
+[dev-dependencies]
+childenv.workspace = true
+tempfile.workspace = true
+# The help test forces the paint of clap on, and compares the visible glyphs.
+testcolor.workspace = true
 
 [lints]
 workspace = true

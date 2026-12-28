@@ -13,17 +13,21 @@ crossterm.workspace = true
 glob.workspace = true
 indicatif.workspace = true
 libc.workspace = true
+stopsignals = { workspace = true, features = ["tokio"] }
 termbar.workspace = true
 tokio.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
 childenv.workspace = true
-# The pseudo-terminal of tests/landing.rs, which types an answer to the
+# The pseudo-terminal of tests/integration/landing.rs, which types an answer to the
 # question that prcp asks only on a terminal.
 gitscratch = { workspace = true, features = ["testing"] }
+# The state of each stop signal that a test gives to the prcp that it starts.
+stopsignals = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 testcolor.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

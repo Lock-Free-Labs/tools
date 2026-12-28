@@ -14,19 +14,22 @@ use dioxus::html::{
     Code, Key, Location, Modifiers, PlatformEventData, SerializedKeyboardData, SerializedMouseData,
     SerializedResizeData, SerializedWheelData,
 };
-use dioxus_core::{ElementId, Mutation};
+use dioxus_core::{AttributeValue, ElementId, Mutation};
 
 use super::*;
 use crate::annotation::{AnnotationId, AnnotationPreset};
 use crate::editor::Edit;
+use crate::filters::PauseInsertion;
 use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
 use crate::timeline::{Extent, HANDLE_WIDTH, MIN_TRIM_WIDTH, TRACK_HEIGHT, ZOOM_STEP};
 use crate::types::{
-    ChapterId, ChapterMarker, ClipId, Event, EventType, LoadedRecording, Recording, Seconds,
-    TrackId, Transition,
+    AppliedFilter, ChapterId, ChapterMarker, ClipId, Event, EventType, FilterRegion,
+    LoadedRecording, Recording, Seconds, TrackId, Transition,
 };
+use crate::ui::pauses::use_pause_tool;
 use crate::ui::preview::{use_rendered, use_transport};
+use crate::zoom::{ZoomContent, ZoomId, ZoomRegion};
 
 /// The length of the fixture recording, in seconds.
 const LENGTH: f64 = 60.0;
@@ -54,6 +57,7 @@ fn recording(width: u16, height: u16) -> Recording {
             .collect(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     }
 }
 
@@ -89,7 +93,11 @@ struct BannerProbe(Rc<Cell<Option<Signal<Option<String>>>>>);
 
 /// What the test root gives back to the test: the signal of its selection.
 #[derive(Clone, Default)]
-struct SelectionProbe(Rc<Cell<Option<Signal<Option<Selection>>>>>);
+struct SelectionProbe(Rc<Cell<Option<Signal<Option<Selected>>>>>);
+
+/// What the test root gives back to the test: its pause tool.
+#[derive(Clone, Default)]
+struct PauseToolProbe(Rc<Cell<Option<PauseTool>>>);
 
 /// A test root that shows the view of the timeline of a document, with the
 /// transport and the render of a window.
@@ -99,6 +107,7 @@ fn root() -> Element {
     let DocumentProbe(document_probe) = use_context::<DocumentProbe>();
     let BannerProbe(banner_probe) = use_context::<BannerProbe>();
     let SelectionProbe(selection_probe) = use_context::<SelectionProbe>();
+    let PauseToolProbe(pause_tool_probe) = use_context::<PauseToolProbe>();
     let loaded = use_signal(|| {
         let mut document =
             Document::open(loaded(), Arc::new(crate::filters::registry())).expect("a document");
@@ -115,10 +124,12 @@ fn root() -> Element {
     let banner = use_signal(|| None::<String>);
     document_probe.set(Some(loaded));
     banner_probe.set(Some(banner));
-    let selection = use_signal(|| None::<Selection>);
+    let selection = use_signal(|| None::<Selected>);
     selection_probe.set(Some(selection));
+    let pause_tool = use_pause_tool();
+    pause_tool_probe.set(Some(pause_tool));
     rsx! {
-        TimelineView { loaded, view, selection, rendered, transport, banner }
+        TimelineView { loaded, view, selection, rendered, transport, pause_tool, banner }
     }
 }
 
@@ -127,6 +138,9 @@ struct Page {
     dom: VirtualDom,
     /// The name and the element of each listener, in creation order.
     listeners: Vec<(String, ElementId)>,
+    /// The element and the text of each `title` that a render set, in the
+    /// order of the renders.
+    titles: Vec<(ElementId, String)>,
     /// The transport and the render of the root.
     probe: Probe,
     /// The signal of the document of the root.
@@ -135,6 +149,8 @@ struct Page {
     banner: BannerProbe,
     /// The signal of the selection of the root.
     selection: SelectionProbe,
+    /// The pause tool of the root.
+    pause_tool: PauseToolProbe,
     /// The mutations of the render after the last event.
     last: Vec<Mutation>,
 }
@@ -150,33 +166,65 @@ impl Page {
         let document = DocumentProbe::default();
         let banner = BannerProbe::default();
         let selection = SelectionProbe::default();
+        let pause_tool = PauseToolProbe::default();
         let mut dom = VirtualDom::new(root)
             .with_root_context(Edits(edits))
             .with_root_context(probe.clone())
             .with_root_context(document.clone())
             .with_root_context(banner.clone())
-            .with_root_context(selection.clone());
+            .with_root_context(selection.clone())
+            .with_root_context(pause_tool.clone());
         let edits = dom.rebuild_to_vec().edits;
         let mut page = Self {
             dom,
             listeners: Vec::new(),
+            titles: Vec::new(),
             probe,
             document,
             banner,
             selection,
+            pause_tool,
             last: Vec::new(),
         };
         page.note(&edits);
         page
     }
 
-    /// Keeps each new listener of `edits`.
+    /// Keeps each new listener and each `title` of `edits`.
     fn note(&mut self, edits: &[Mutation]) {
-        self.listeners
-            .extend(edits.iter().filter_map(|edit| match edit {
-                Mutation::NewEventListener { name, id } => Some((name.clone(), *id)),
-                _ => None,
-            }));
+        for edit in edits {
+            match edit {
+                Mutation::NewEventListener { name, id } => {
+                    self.listeners.push((name.clone(), *id));
+                }
+                Mutation::SetAttribute {
+                    name: "title",
+                    value: AttributeValue::Text(text),
+                    id,
+                    ..
+                } => self.titles.push((*id, text.clone())),
+                _ => {}
+            }
+        }
+    }
+
+    /// The label of the one mark of a redaction: the element whose `title`
+    /// starts with `REDACTION_TITLE_START`. It must have a `pointerdown`
+    /// listener, because Dioxus drops an event for an element with no listener,
+    /// and a test that expects no change then passes with no handler.
+    fn redaction_label(&self) -> ElementId {
+        let labels: Vec<ElementId> = self
+            .titles
+            .iter()
+            .filter(|(_, title)| title.starts_with(REDACTION_TITLE_START))
+            .map(|(id, _)| *id)
+            .collect();
+        let [label] = labels[..] else {
+            panic!("one label of a redaction expected: {labels:?}")
+        };
+        let targets = self.with("pointerdown");
+        assert!(targets.contains(&label), "the label takes no press");
+        label
     }
 
     /// The elements with a listener of `name`, in creation order.
@@ -197,8 +245,9 @@ impl Page {
         id
     }
 
-    /// The Add Track, Cut, Zoom out, Zoom in, and Fit buttons, in this order.
-    fn tools(&self) -> [ElementId; 5] {
+    /// The Add Track, Cut, Pause Tool, Zoom out, Zoom in, and Fit buttons, in
+    /// this order.
+    fn tools(&self) -> [ElementId; 6] {
         self.with("click")
             .try_into()
             .unwrap_or_else(|ids: Vec<ElementId>| panic!("the page has the buttons {ids:?}"))
@@ -206,7 +255,7 @@ impl Page {
 
     /// The Zoom out, Zoom in, and Fit buttons, in this order.
     fn buttons(&self) -> [ElementId; 3] {
-        let [_, _, zoom_out, zoom_in, fit] = self.tools();
+        let [_, _, _, zoom_out, zoom_in, fit] = self.tools();
         [zoom_out, zoom_in, fit]
     }
 
@@ -214,6 +263,29 @@ impl Page {
     fn cut_button(&self) -> ElementId {
         let [_, cut, ..] = self.tools();
         cut
+    }
+
+    /// Clicks the Pause Tool button.
+    fn click_pause_tool(&mut self) {
+        let [_, _, pause_tool, ..] = self.tools();
+        self.click(pause_tool);
+    }
+
+    /// Turns the pause tool on, and gives back the view.
+    fn turn_pause_tool_on(&mut self) -> ElementId {
+        self.click_pause_tool();
+        let html = self.html();
+        assert!(html.contains(PAUSING_VIEW), "{html}");
+        self.view()
+    }
+
+    /// Gives the next pause the duration `text`, as the pause panel does.
+    fn set_pause_duration(&mut self, text: &str) {
+        let pause_tool = self.pause_tool.0.get().expect("a root that ran");
+        self.dom
+            .in_runtime(|| pause_tool.set_duration(text.to_owned()));
+        let edits = self.dom.render_immediate_to_vec().edits;
+        self.note(&edits);
     }
 
     /// The Add Track button.
@@ -352,28 +424,41 @@ impl Page {
         self.one("keydown")
     }
 
-    /// The area of the tracks: the element with a pointer down listener that
-    /// Dioxus creates right after the view, with the template of the view. A
-    /// press on it that no clip takes starts a selection.
-    fn tracks_area(&self) -> ElementId {
+    /// The scroll container of the tracks, whose scrollbar sends its presses to
+    /// it: the first element with a pointer down listener after the view.
+    fn tracks_scroller(&self) -> ElementId {
         let view = self.view();
         self.with("pointerdown")
             .into_iter()
             .find(|id| *id != view)
+            .expect("a scroll container of the tracks")
+    }
+
+    /// The area of the tracks: the element of the rows. It has the second
+    /// pointer down listener after the view, because Dioxus creates the
+    /// listeners of the template in document order: the view, the scroll
+    /// container, and the rows. A press on it that no clip takes starts a
+    /// selection.
+    fn tracks_area(&self) -> ElementId {
+        let view = self.view();
+        self.with("pointerdown")
+            .into_iter()
+            .filter(|id| *id != view)
+            .nth(1)
             .expect("an area of the tracks")
     }
 
-    /// The elements other than the view and the area of the tracks with a
-    /// pointer down listener, in creation order: the labels of the chapters,
-    /// then the blocks of the clips. Dioxus creates the dynamic nodes of the
-    /// view from the last to the first, and the chapters come after the
-    /// tracks in the view.
+    /// The elements other than the view, the scroll container, and the rows
+    /// with a pointer down listener, in creation order: the labels of the
+    /// chapters, then the blocks of the clips, and also the labels of the
+    /// redactions on a page that has them. Dioxus creates the dynamic
+    /// nodes of the view from the last to the first, and the chapters come
+    /// after the tracks in the view.
     fn pointer_targets(&self) -> Vec<ElementId> {
-        let view = self.view();
-        let tracks = self.tracks_area();
+        let taken = [self.view(), self.tracks_scroller(), self.tracks_area()];
         self.with("pointerdown")
             .into_iter()
-            .filter(|id| *id != view && *id != tracks)
+            .filter(|id| !taken.contains(id))
             .collect()
     }
 
@@ -468,14 +553,16 @@ impl Page {
     /// The selection of the root, or `None` for no selection.
     fn selection(&self) -> Option<Selection> {
         let selection = self.selection.0.get().expect("a root that ran");
-        self.dom.in_runtime(|| *selection.peek())
+        self.dom
+            .in_runtime(|| (*selection.peek()).map(Selected::region))
     }
 
     /// Sets the selection of the root, as a key or an earlier drag would, and
     /// renders.
     fn select(&mut self, chosen: Option<Selection>) {
         let mut selection = self.selection.0.get().expect("a root that ran");
-        self.dom.in_runtime(|| selection.set(chosen));
+        self.dom
+            .in_runtime(|| selection.set(chosen.map(Selected::new)));
         let edits = self.dom.render_immediate_to_vec().edits;
         self.note(&edits);
     }
@@ -865,11 +952,19 @@ fn fit_frame() -> Frame {
     View::default().frame(start_extent())
 }
 
+/// The row of `marker` in `frame`, on the timeline of the fixture, with no
+/// drag.
+fn bar_row(marker: &AnnotationMarker, frame: Frame) -> Option<AnnotationRow> {
+    let document = Document::open(loaded(), Arc::new(crate::filters::registry()));
+    let ends = BarEnds::of(document.expect("a document").editor.project());
+    AnnotationRow::of(marker, ends, frame, None)
+}
+
 #[test]
 fn an_annotation_row_has_the_place_and_the_width_of_its_time_span() {
-    let row = AnnotationRow::of(&annotation_marker(10.0, 5.0, "Build\nmore"), fit_frame())
+    let row = bar_row(&annotation_marker(10.0, 5.0, "Build\nmore"), fit_frame())
         .expect("a marker in the window");
-    assert_eq!((row.key, row.x, row.width), (1, 200.0, 100.0));
+    assert_eq!((row.id, row.x, row.width), (AnnotationId(1), 200.0, 100.0));
     assert_eq!(row.label, "Build");
     assert_eq!(row.description, "Annotation Build from 0:10.0 to 0:15.0");
 }
@@ -877,19 +972,34 @@ fn an_annotation_row_has_the_place_and_the_width_of_its_time_span() {
 #[test]
 fn the_label_of_an_annotation_row_is_its_first_line_that_is_not_blank() {
     let marker = annotation_marker(10.0, 5.0, "\n  \n  Build  \nmore");
-    let row = AnnotationRow::of(&marker, fit_frame()).expect("a marker in the window");
+    let row = bar_row(&marker, fit_frame()).expect("a marker in the window");
     assert_eq!(row.label, "Build");
     assert_eq!(row.description, "Annotation Build from 0:10.0 to 0:15.0");
+}
+
+#[test]
+fn the_bar_of_a_highlight_shows_its_kind_and_its_place() {
+    let arrow = AnnotationMarker {
+        content: AnnotationPreset::ArrowPointer.content(String::new()),
+        ..annotation_marker(10.0, 5.0, "")
+    };
+    let row = bar_row(&arrow, fit_frame()).expect("a marker in the window");
+    assert_eq!((row.x, row.width), (200.0, 100.0));
+    assert_eq!(row.label, "Arrow: points left at row 1, column 2");
+    assert_eq!(
+        row.description,
+        "Annotation Arrow: points left at row 1, column 2 from 0:10.0 to 0:15.0"
+    );
 }
 
 #[test]
 fn an_annotation_row_is_clamped_to_the_window_and_is_at_least_2_pixels_wide() {
     let frame = fit_frame();
     // It ends after the right edge: 1,100 px to 1,200 px.
-    let row = AnnotationRow::of(&annotation_marker(55.0, 10.0, "A"), frame).expect("a row");
+    let row = bar_row(&annotation_marker(55.0, 10.0, "A"), frame).expect("a row");
     assert_eq!((row.x, row.width), (1100.0, 100.0));
     // A very short annotation.
-    let row = AnnotationRow::of(&annotation_marker(10.0, 0.01, "A"), frame).expect("a row");
+    let row = bar_row(&annotation_marker(10.0, 0.01, "A"), frame).expect("a row");
     assert_eq!((row.x, row.width), (200.0, 2.0));
     // A zoomed window that starts after 4 s crosses the left edge.
     let zoomed = View::default()
@@ -898,7 +1008,7 @@ fn an_annotation_row_is_clamped_to_the_window_and_is_at_least_2_pixels_wide() {
     let left = zoomed.time_at(0.0);
     assert!(left > 4.0, "{left}");
     let marker = annotation_marker(left - 4.0, 5.0, "A");
-    let row = AnnotationRow::of(&marker, zoomed).expect("a row");
+    let row = bar_row(&marker, zoomed).expect("a row");
     assert_eq!(row.x, 0.0);
     assert!(
         (row.width - zoomed.x_of(left + 1.0)).abs() < 1e-6,
@@ -914,9 +1024,9 @@ fn an_annotation_row_is_none_for_a_marker_outside_the_window() {
         .frame(start_extent());
     let left = zoomed.time_at(0.0);
     let before = annotation_marker(0.0, left - 1.0, "A");
-    assert!(AnnotationRow::of(&before, zoomed).is_none());
+    assert!(bar_row(&before, zoomed).is_none());
     let after = annotation_marker(zoomed.time_at(zoomed.width()) + 1.0, 2.0, "A");
-    assert!(AnnotationRow::of(&after, zoomed).is_none());
+    assert!(bar_row(&after, zoomed).is_none());
 }
 
 #[test]
@@ -932,6 +1042,59 @@ fn an_annotation_shows_a_bar_with_its_description_at_its_time_span() {
     assert!(page.contains(">Build</span>"), "{page}");
     assert!(
         page.contains("Annotation Build from 0:10.0 to 0:15.0"),
+        "{page}"
+    );
+}
+
+/// The marker of a zoom of level 2 from `start` for `duration` seconds.
+fn zoom_marker(start: f64, duration: f64) -> ZoomMarker {
+    ZoomMarker {
+        id: ZoomId(1),
+        start: seconds(start),
+        duration: seconds(duration),
+        content: ZoomContent {
+            level: 2.0,
+            region: ZoomRegion {
+                first_row: 5,
+                last_row: 10,
+                first_column: 0,
+                last_column: 39,
+            },
+            transition_duration: seconds(0.5),
+        },
+    }
+}
+
+#[test]
+fn a_zoom_row_has_the_place_and_the_width_of_its_time_span() {
+    let row = ZoomRow::of(&zoom_marker(10.0, 5.0), fit_frame()).expect("a marker in the window");
+    assert_eq!((row.key, row.x, row.width), (1, 200.0, 100.0));
+    assert_eq!(row.label, "Zoom 2x");
+    assert_eq!(
+        row.description,
+        "Zoom 2x into rows 5 to 10, columns 0 to 39 from 0:10.0 to 0:15.0"
+    );
+    // The window cuts the bar, and a short bar stays visible.
+    let row = ZoomRow::of(&zoom_marker(55.0, 10.0), fit_frame()).expect("a row");
+    assert_eq!((row.x, row.width), (1100.0, 100.0));
+    let row = ZoomRow::of(&zoom_marker(10.0, 0.01), fit_frame()).expect("a row");
+    assert_eq!((row.x, row.width), (200.0, 2.0));
+    assert!(ZoomRow::of(&zoom_marker(61.0, 1.0), fit_frame()).is_none());
+}
+
+#[test]
+fn a_zoom_shows_a_bar_with_its_description_at_its_time_span() {
+    let edit = Edit::AddZoom {
+        zoom: zoom_marker(10.0, 5.0),
+    };
+    let page = Page::open(vec![edit]).html();
+    assert!(
+        page.contains("class=\"zoom-mark\" style=\"left: 200px; width: 100px;\""),
+        "{page}"
+    );
+    assert!(page.contains(">Zoom 2x</span>"), "{page}");
+    assert!(
+        page.contains("Zoom 2x into rows 5 to 10, columns 0 to 39 from 0:10.0 to 0:15.0"),
         "{page}"
     );
 }
@@ -1111,7 +1274,6 @@ fn twice_as_fast() -> Edit {
 /// The edit that plays the first ten seconds at `speed`.
 fn first_ten_seconds_at(speed: f64) -> Edit {
     use crate::filters::time_dilation::{applied, Speed};
-    use crate::types::FilterRegion;
     Edit::AddFilter {
         index: 0,
         filter: applied(
@@ -2451,6 +2613,112 @@ fn the_start_stops_at_the_start_of_the_source() {
     assert_time(offset, 10.0);
 }
 
+/// A page with clip 1 of the fixture and clip 2 on a second track, then
+/// `edits`. Clip 2 lasts 60 s, thus the scale stays 20 px each second.
+fn page_with_changes_of_clip_1(edits: Vec<Edit>) -> Page {
+    Page::open(
+        clip_on_new_track(2, 80, 24, 0.0)
+            .into_iter()
+            .chain(edits)
+            .collect(),
+    )
+}
+
+/// The edit that trims clip 1 to the source from `in_point` to `out_point`
+/// seconds.
+fn trim_of_clip_1(in_point: f64, out_point: f64) -> Edit {
+    Edit::TrimClip {
+        id: ClipId(1),
+        in_point: seconds(in_point),
+        out_point: seconds(out_point),
+    }
+}
+
+/// The edit that moves clip 1 to the track `track` at `start` seconds.
+fn move_of_clip_1(track: u64, start: f64) -> Edit {
+    Edit::MoveClip {
+        id: ClipId(1),
+        track: TrackId(track),
+        timeline_offset: seconds(start),
+    }
+}
+
+#[test]
+fn an_undo_of_the_start_during_a_trim_of_the_end_stays() {
+    let mut page = page_with_changes_of_clip_1(vec![
+        trim_of_clip_1(5.0, 15.0),
+        move_of_clip_1(1, 20.0),
+        Edit::TrimClipStart {
+            id: ClipId(1),
+            in_point: seconds(7.0),
+            timeline_offset: seconds(22.0),
+        },
+    ]);
+    let [clip, _] = page.pointer_targets()[..] else {
+        panic!("two clips expected: {:?}", page.pointer_targets());
+    };
+    page.press_clip(clip, 596.0, 20.0);
+    page.drag_clip_to(636.0, 20.0);
+
+    assert!(page.undo());
+
+    let html = page.html();
+    assert!(
+        html.contains("left: 400px; width: 240px; --trim-shift: 0px;"),
+        "{html}"
+    );
+    page.drop_at(636.0, 20.0);
+    assert_eq!(first_clip_range(&page.project()), (5.0, 17.0, 20.0));
+}
+
+#[test]
+fn an_undo_of_a_move_during_a_trim_of_the_start_stays() {
+    let mut page =
+        page_with_changes_of_clip_1(vec![trim_of_clip_1(5.0, 15.0), move_of_clip_1(1, 10.0)]);
+    let [clip, _] = page.pointer_targets()[..] else {
+        panic!("two clips expected: {:?}", page.pointer_targets());
+    };
+    page.press_clip(clip, 204.0, 20.0);
+    page.drag_clip_to(84.0, 20.0);
+
+    assert!(page.undo());
+
+    let html = page.html();
+    assert!(
+        html.contains("left: 80px; width: 120px; --trim-shift: -80px;"),
+        "{html}"
+    );
+    page.drop_at(84.0, 20.0);
+    assert_eq!(first_clip_range(&page.project()), (9.0, 15.0, 4.0));
+}
+
+#[test]
+fn the_block_of_a_move_stays_under_the_pointer_after_an_undo() {
+    let mut page = page_with_changes_of_clip_1(vec![
+        Edit::AddTrack { id: TrackId(3) },
+        trim_of_clip_1(0.0, 10.0),
+        move_of_clip_1(3, 10.0),
+    ]);
+    let [_, clip] = page.pointer_targets()[..] else {
+        panic!("two clips expected: {:?}", page.pointer_targets());
+    };
+    page.press_clip(clip, 300.0, 100.0);
+    page.drag_clip_to(400.0, 100.0);
+
+    assert!(page.undo());
+
+    let html = page.html();
+    assert!(
+        html.contains("left: 0px; width: 200px; transform: translate(300px, 80px);"),
+        "{html}"
+    );
+    page.drop_at(400.0, 100.0);
+    let project = page.project();
+    assert_eq!(first_clip_start(&project), 15.0);
+    let track = project.timeline.get(2).expect("a third track");
+    assert!(track.clips.contains(&ClipId(1)), "{project:?}");
+}
+
 #[test]
 fn escape_during_a_trim_cancels_it_and_the_project_does_not_change() {
     let mut page = Page::open(Vec::new());
@@ -2773,4 +3041,1014 @@ fn a_selection_drag_and_the_keys_of_the_selection_render_no_tile_again() {
     page.key("x", Modifiers::empty());
 
     assert_eq!(TILE_RENDERS.with(std::cell::Cell::get), before);
+}
+
+/// The class of the view while the pause tool is on.
+const PAUSING_VIEW: &str = "class=\"timeline-view timeline-view-pausing\"";
+
+/// The place of `time` of the fixture in the first view, in pixels.
+fn x_at(time: f64) -> f64 {
+    time * START_WIDTH / LENGTH
+}
+
+/// The filter of a pause of `duration` at the point `at` of the timeline.
+fn pause_filter(at: f64, duration: f64) -> AppliedFilter {
+    PauseInsertion {
+        at: seconds(at),
+        duration: seconds(duration),
+    }
+    .applied(FilterRegion::All)
+}
+
+#[test]
+fn a_click_with_the_pause_tool_adds_a_pause_at_the_time_of_the_click() {
+    let mut page = Page::open(Vec::new());
+    page.set_pause_duration("3");
+    let view = page.turn_pause_tool_on();
+
+    page.press_at(view, x_at(20.0));
+
+    assert_eq!(page.project().filters, vec![pause_filter(20.0, 3.0)]);
+    assert_eq!(page.banner(), None);
+    // The preview plays the pause at the time of the click: the part before
+    // 20 s keeps its time, and the part from 20 s on waits 3 s.
+    assert_eq!(page.rendered_end(), Some(LENGTH + 3.0));
+    let (_, rendered) = page.transport();
+    let times: Vec<f64> = page.dom.in_runtime(|| match &*rendered.peek() {
+        Some(Ok(current)) => current.recording.events.iter().map(|e| e.time).collect(),
+        other => panic!("a render expected: {:?}", other.is_some()),
+    });
+    assert_eq!(times.get(39..41), Some(&[19.5, 23.0][..]));
+    // One undo removes the pause.
+    assert_eq!(page.undo_all(), 1);
+    assert_eq!(page.project().filters, Vec::new());
+}
+
+#[test]
+fn a_click_with_the_pause_tool_after_a_speed_change_uses_the_time_after_it() {
+    let mut page = Page::open(vec![first_ten_seconds_at(2.0)]);
+    let view = page.turn_pause_tool_on();
+
+    page.press_at(view, x_at(20.0));
+
+    // The first 10 s play in 5 s, so 20 s of the timeline is 15 s after the
+    // speed change. The first duration of the tool is 1 s.
+    assert_eq!(
+        page.project().filters.get(1),
+        Some(&pause_filter(15.0, 1.0))
+    );
+}
+
+#[test]
+fn a_click_with_the_pause_tool_uses_the_zoom_and_the_scroll_of_the_view() {
+    let mut page = zoomed_page();
+    page.wheel(300.0, 0.0, 0.0, Modifiers::empty());
+    let target = page.turn_pause_tool_on();
+    page.press_at(target, 200.0);
+
+    let extent = start_extent();
+    let mut view = View::default();
+    for _ in 0..ZOOMS {
+        view = view.zoom(extent, ZOOM_STEP, START_WIDTH / 2.0);
+    }
+    let time = view
+        .pan(extent, 300.0)
+        .frame(extent)
+        .seek_time(200.0, LENGTH);
+    assert_eq!(page.project().filters, vec![pause_filter(time, 1.0)]);
+}
+
+#[test]
+fn a_press_on_the_ruler_or_the_tracks_with_the_pause_tool_only_adds_a_pause() {
+    // The part, and how to find its element.
+    type Part = (&'static str, fn(&Page) -> ElementId);
+    let parts: [Part; 4] = [
+        ("the area of the ruler", Page::view),
+        ("the area of the tracks", Page::tracks_area),
+        ("the block of a clip", |page| page.pointer_targets()[1]),
+        ("the label of a chapter", |page| page.pointer_targets()[0]),
+    ];
+    for (name, part) in parts {
+        let mut page = Page::open(vec![chapter(1, 12.0, "Setup")]);
+        page.set_rate(Rate::FORWARD);
+        let target = part(&page);
+        page.click_pause_tool();
+
+        page.press_at(target, x_at(20.0));
+        page.drag_to(x_at(30.0));
+        page.release_at(x_at(30.0));
+
+        assert_eq!(
+            page.project().filters,
+            vec![pause_filter(20.0, 1.0)],
+            "{name}"
+        );
+        assert_eq!(page.project_time(), 0.0, "{name}");
+        assert_eq!(page.rate(), Rate::FORWARD, "{name}");
+        assert_eq!(page.selection(), None, "{name}");
+        assert_eq!(first_clip_start(&page.project()), 0.0, "{name}");
+        // The tool stays on.
+        let html = page.html();
+        assert!(
+            html.contains("aria-pressed=true>Pause Tool</button>"),
+            "{name}: {html}"
+        );
+    }
+}
+
+/// Presses on the scrollbar of the tracks, at the right edge, drags, and
+/// releases. Then it asserts that the press did nothing.
+fn a_press_on_the_scrollbar_changes_nothing(page: &mut Page) {
+    page.set_rate(Rate::FORWARD);
+    let scroller = page.tracks_scroller();
+
+    page.press_at(scroller, x_at(59.0));
+    page.drag_to(x_at(30.0));
+    page.release_at(x_at(30.0));
+
+    assert_eq!(page.project().filters, Vec::new());
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.rate(), Rate::FORWARD);
+    assert_eq!(page.selection(), None);
+    assert_eq!(page.banner(), None);
+}
+
+#[test]
+fn a_press_on_the_scrollbar_of_the_tracks_with_the_pause_tool_adds_no_pause() {
+    let mut page = Page::open(Vec::new());
+    page.click_pause_tool();
+
+    a_press_on_the_scrollbar_changes_nothing(&mut page);
+}
+
+#[test]
+fn a_press_on_the_scrollbar_of_the_tracks_seeks_and_selects_nothing() {
+    let mut page = Page::open(Vec::new());
+
+    a_press_on_the_scrollbar_changes_nothing(&mut page);
+}
+
+#[test]
+fn the_pause_tool_puts_no_element_over_the_tracks_for_the_presses() {
+    let mut page = Page::open(Vec::new());
+
+    page.click_pause_tool();
+
+    // An element over the tracks takes the wheel, so the tracks do not
+    // scroll. Such an element needs a listener for its presses.
+    let made: Vec<&Mutation> = page
+        .last
+        .iter()
+        .filter(
+            |edit| matches!(edit, Mutation::NewEventListener { name, .. } if name == "pointerdown"),
+        )
+        .collect();
+    assert!(made.is_empty(), "{made:?}");
+}
+
+#[test]
+fn the_pause_tool_button_turns_the_tool_on_and_off() {
+    let mut page = Page::open(Vec::new());
+    let button = |pressed: bool| format!("aria-pressed={pressed}>Pause Tool</button>");
+    assert!(page.html().contains(&button(false)), "{}", page.html());
+    assert!(!page.html().contains(PAUSING_VIEW));
+
+    page.turn_pause_tool_on();
+    assert!(page.html().contains(&button(true)), "{}", page.html());
+    assert!(page.html().contains(PAUSING_VIEW));
+
+    page.click_pause_tool();
+    assert!(page.html().contains(&button(false)), "{}", page.html());
+    assert!(!page.html().contains(PAUSING_VIEW));
+    // With the tool off, a press seeks and adds no pause.
+    let tracks = page.tracks_area();
+    page.press_at(tracks, x_at(20.0));
+    assert_eq!(page.project_time(), 20.0);
+    assert_eq!(page.project().filters, Vec::new());
+}
+
+#[test]
+fn a_press_of_another_button_with_the_pause_tool_adds_no_pause() {
+    let mut page = Page::open(Vec::new());
+    let view = page.turn_pause_tool_on();
+
+    page.pointer_with("pointerdown", view, x_at(20.0), 2, 2);
+
+    assert_eq!(page.project().filters, Vec::new());
+}
+
+#[test]
+fn a_duration_that_is_no_time_adds_no_pause_and_shows_the_reason() {
+    let mut page = Page::open(Vec::new());
+    let view = page.turn_pause_tool_on();
+    for (text, reason) in [
+        ("", "the duration is not a number"),
+        ("soon", "the duration is not a number"),
+        (
+            "-1",
+            "Invalid time: -1 (a time must be finite and not below zero)",
+        ),
+        (
+            "inf",
+            "Invalid time: inf (a time must be finite and not below zero)",
+        ),
+        (
+            "NaN",
+            "Invalid time: NaN (a time must be finite and not below zero)",
+        ),
+    ] {
+        page.set_pause_duration(text);
+        page.press_at(view, x_at(20.0));
+
+        assert_eq!(page.project().filters, Vec::new(), "{text}");
+        assert_eq!(
+            page.banner(),
+            Some(format!("Failed to add a pause: {reason}")),
+            "{text}"
+        );
+    }
+
+    // A duration that is a time adds the pause and clears the banner. Zero is
+    // a time.
+    page.set_pause_duration(" 0 ");
+    page.press_at(view, x_at(20.0));
+    assert_eq!(page.project().filters, vec![pause_filter(20.0, 0.0)]);
+    assert_eq!(page.banner(), None);
+}
+
+#[test]
+fn a_click_with_the_pause_tool_after_the_end_of_the_edited_recording_shows_the_reason() {
+    // The short clip ends the first clip, so the edited recording ends before
+    // the end of the timeline.
+    let mut page = Page::open(a_short_clip_at_10_s().to_vec());
+    assert_eq!(page.rendered_end(), Some(30.0));
+    let view = page.turn_pause_tool_on();
+
+    page.press_at(view, x_at(40.0));
+
+    assert_eq!(page.project().filters, Vec::new());
+    let banner = page.banner().expect("a banner");
+    assert!(
+        banner.starts_with("Failed to add a pause: Edit refused: the edited recording ends at "),
+        "{banner}"
+    );
+}
+
+/// The edit that adds a pause of `duration` at the point `at` of the timeline,
+/// as the first filter of the project.
+fn pause_edit(at: f64, duration: f64) -> Edit {
+    Edit::AddFilter {
+        index: 0,
+        filter: pause_filter(at, duration),
+    }
+}
+
+/// The start tag of the mark of a pause at `x` in the window, in pixels.
+fn pause_mark_at(x: f64) -> String {
+    format!("class=\"pause-mark\" style=\"left: {x}px;\"")
+}
+
+#[test]
+fn a_pause_shows_a_mark_with_its_duration_at_its_time() {
+    let mut page = Page::open(vec![pause_edit(20.0, 2.5)]);
+    let html = page.html();
+    // 20 pixels each second put 20 seconds at 400 pixels.
+    assert!(html.contains(&pause_mark_at(400.0)), "{html}");
+    assert!(html.contains(">2.5 s</span>"), "{html}");
+    assert!(html.contains("Pause of 2.5 s at 0:20.0"), "{html}");
+
+    page.undo_all();
+    let html = page.html();
+    assert!(!html.contains("pause-mark"), "{html}");
+}
+
+#[test]
+fn the_mark_of_a_pause_shows_at_the_place_of_the_click_that_added_it() {
+    // The speed change and the earlier pause each move the time of the render,
+    // but the timeline shows project time.
+    let mut page = Page::open(vec![first_ten_seconds_at(2.0)]);
+    let view = page.turn_pause_tool_on();
+    for time in [20.0, 30.0] {
+        page.press_at(view, x_at(time));
+    }
+
+    let html = page.html();
+    for time in [20.0, 30.0] {
+        assert!(
+            html.contains(&pause_mark_at(x_at(time))),
+            "{time} in {html}"
+        );
+    }
+    assert_eq!(html.matches("class=\"pause-mark\"").count(), 2, "{html}");
+}
+
+#[test]
+fn a_zoom_moves_the_mark_of_a_pause_and_hides_a_mark_outside_the_window() {
+    let mut page = Page::open(vec![pause_edit(20.0, 1.0)]);
+    page.key("+", Modifiers::empty());
+    let x = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent())
+        .x_of(20.0);
+    let html = page.html();
+    assert!(html.contains(&pause_mark_at(x)), "{html}");
+
+    // Each more zoom at the center, 30 s, moves the mark to the left.
+    for _ in 0..10 {
+        page.key("+", Modifiers::empty());
+    }
+    let html = page.html();
+    assert!(!html.contains("pause-mark"), "{html}");
+}
+
+#[test]
+fn a_pause_of_a_project_that_does_not_render_shows_no_mark() {
+    // The pause starts after the end of the recording, so the render fails and
+    // the pause has no place on the timeline.
+    let html = Page::open(vec![pause_edit(LENGTH + 10.0, 1.0)]).html();
+    assert!(!html.contains("pause-mark"), "{html}");
+}
+
+/// The edit that adds a redaction as the filter at `index`. It puts `to` in
+/// the place of `from` in the output events from `start` to `end`, in seconds
+/// of the timeline that the filter gets.
+fn redaction_edit(index: usize, from: &str, to: &str, start: f64, end: f64) -> Edit {
+    use crate::filters::redaction::{self, Find, Redaction, Replacement};
+    let (find, replacement) = (Find::Text(from.into()), Replacement::Text(to.into()));
+    let redaction = Redaction::new(find, replacement, false).expect("a redaction");
+    let region = FilterRegion::Range {
+        start: seconds(start),
+        end: seconds(end),
+    };
+    Edit::AddFilter {
+        index,
+        filter: redaction::applied(region, &redaction),
+    }
+}
+
+/// The start tag of the mark of a redaction at `x` in the window, in pixels.
+fn redaction_mark_at(x: f64) -> String {
+    format!("class=\"redaction-mark\" style=\"left: min({x}px, 100% - 1px);\"")
+}
+
+/// The count of the marks of redactions in `html`.
+fn redaction_mark_count(html: &str) -> usize {
+    html.matches("class=\"redaction-mark\"").count()
+}
+
+#[test]
+fn a_redaction_shows_a_mark_at_the_time_of_each_event_that_it_changes() {
+    // The region holds the events at 20 s and at 20.5 s.
+    let mut page = Page::open(vec![redaction_edit(0, "x", "y", 20.0, 21.0)]);
+    let html = page.html();
+    for (time, text) in [(20.0, "0:20.0"), (20.5, "0:20.5")] {
+        assert!(
+            html.contains(&redaction_mark_at(x_at(time))),
+            "{time} in {html}"
+        );
+        let title = format!("title=\"Redaction at {text}\"");
+        assert!(html.contains(&title), "{title} in {html}");
+    }
+    assert_eq!(redaction_mark_count(&html), 2, "{html}");
+
+    page.undo_all();
+    let html = page.html();
+    assert_eq!(redaction_mark_count(&html), 0, "{html}");
+}
+
+#[test]
+fn a_redaction_that_changes_no_event_shows_no_mark() {
+    let html = Page::open(vec![redaction_edit(0, "secret", "y", 0.0, LENGTH)]).html();
+    assert_eq!(redaction_mark_count(&html), 0, "{html}");
+}
+
+#[test]
+fn the_marks_of_a_redaction_after_a_speed_change_show_in_project_time() {
+    // The first 10 s play in 5 s, thus the redaction gets the event of 20 s at
+    // 15 s.
+    let edits = vec![
+        first_ten_seconds_at(2.0),
+        redaction_edit(1, "x", "y", 15.0, 15.5),
+    ];
+    let html = Page::open(edits).html();
+    assert!(html.contains(&redaction_mark_at(x_at(20.0))), "{html}");
+    assert_eq!(redaction_mark_count(&html), 1, "{html}");
+}
+
+#[test]
+fn a_mark_of_more_than_one_redaction_shows_their_count() {
+    // The second redaction changes the text that the first one wrote.
+    let html = Page::open(vec![
+        redaction_edit(0, "x", "y", 20.0, 20.5),
+        redaction_edit(1, "y", "z", 20.0, 20.5),
+    ])
+    .html();
+    assert!(html.contains(&redaction_mark_at(400.0)), "{html}");
+    assert!(html.contains("title=\"2 redactions at 0:20.0\""), "{html}");
+    assert!(html.contains(">\u{2588} 2</span>"), "{html}");
+    assert_eq!(redaction_mark_count(&html), 1, "{html}");
+}
+
+#[test]
+fn a_zoom_moves_the_mark_of_a_redaction_and_hides_a_mark_outside_the_window() {
+    let mut page = Page::open(vec![redaction_edit(0, "x", "y", 20.0, 20.5)]);
+    page.key("+", Modifiers::empty());
+    let x = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent())
+        .x_of(20.0);
+    let html = page.html();
+    assert!(html.contains(&redaction_mark_at(x)), "{html}");
+
+    // Each more zoom at the center, 30 s, moves the mark to the left.
+    for _ in 0..10 {
+        page.key("+", Modifiers::empty());
+    }
+    let html = page.html();
+    assert_eq!(redaction_mark_count(&html), 0, "{html}");
+}
+
+#[test]
+fn a_redaction_of_a_project_that_does_not_render_shows_no_mark() {
+    // The pause starts after the end of the recording, so the render fails.
+    let redaction = redaction_edit(0, "x", "y", 20.0, 20.5);
+    let late_pause = pause_edit(LENGTH + 10.0, 1.0);
+    for (edits, count) in [
+        (vec![redaction.clone()], 1),
+        (vec![redaction, late_pause], 0),
+    ] {
+        let html = Page::open(edits).html();
+        assert_eq!(redaction_mark_count(&html), count, "{html}");
+    }
+}
+
+#[test]
+fn a_mark_that_starts_before_the_window_shows_at_the_left_edge() {
+    // The largest zoom puts the two redactions 6 pixels apart. The window
+    // starts between them.
+    let view = View::default()
+        .zoom(start_extent(), f64::MAX, 0.0)
+        .pan(start_extent(), 20_003.0);
+    let frame = view.frame(start_extent());
+    let marks = redaction_marks(&[20.0, 20.006], frame);
+    let [mark] = marks[..] else {
+        panic!("the window shows the marks {marks:?}")
+    };
+    assert_eq!(mark.count, 2);
+    assert!(frame.x_of(mark.start) < 0.0, "{frame:?}");
+
+    assert_eq!(RedactionRow::of(&mark, frame).x, 0.0);
+}
+
+#[test]
+fn a_redaction_of_the_last_event_shows_its_line_in_the_rows() {
+    // The duration of a recording is the time of its last event. The clip of
+    // such a recording starts where the first clip ends, so the project ends
+    // with an event.
+    let last = LENGTH - 0.5;
+    let end = LENGTH + last;
+    let mut source = recording(80, 24);
+    source.duration = last;
+    let edits = vec![
+        Edit::AddTrack { id: TrackId(2) },
+        Edit::AddClip {
+            clip: crate::types::Clip {
+                id: ClipId(2),
+                source: Arc::new(source),
+                in_point: Seconds::ZERO,
+                out_point: seconds(last),
+                timeline_offset: seconds(LENGTH),
+                transition: Transition::Cut,
+            },
+            track: TrackId(2),
+        },
+        redaction_edit(0, "x", "y", end, end + 1.0),
+    ];
+    let mut page = Page::open(edits);
+    let extent = Extent::new(end, START_WIDTH);
+    let line = |view: View| redaction_mark_at(view.frame(extent).x_of(end));
+
+    let html = page.html();
+    assert_eq!(redaction_mark_count(&html), 1, "{html}");
+    let fit = line(View::default());
+    assert!(html.contains(&fit), "{fit} in {html}");
+
+    // A zoom, and then a scroll to the end of the project.
+    let scroll = 1e9;
+    page.key("+", Modifiers::empty());
+    page.wheel(scroll, 0.0, 0.0, Modifiers::empty());
+    let view = View::default()
+        .zoom(extent, ZOOM_STEP, START_WIDTH / 2.0)
+        .pan(extent, scroll);
+    let html = page.html();
+    assert_eq!(redaction_mark_count(&html), 1, "{html}");
+    let zoomed = line(view);
+    assert!(html.contains(&zoomed), "{zoomed} in {html}");
+}
+
+/// The start of the text of the label of one redaction.
+const REDACTION_TITLE_START: &str = "Redaction at";
+
+/// The height in the window of a press on the label of a redaction. The label
+/// lies over the block of a clip of the first track.
+const LABEL_Y: f64 = 45.0;
+
+/// A page of a document whose editor applied `edits` and then a redaction of
+/// the one event at 20 s, and the label of its mark.
+fn page_with_a_redaction_label(mut edits: Vec<Edit>) -> (Page, ElementId) {
+    edits.push(redaction_edit(0, "x", "y", 20.0, 20.5));
+    let page = Page::open(edits);
+    let html = page.html();
+    assert_eq!(redaction_mark_count(&html), 1, "{html}");
+    let label = page.redaction_label();
+    (page, label)
+}
+
+#[test]
+fn a_drag_from_the_label_of_a_redaction_moves_the_clip_under_it() {
+    let (mut page, label) = page_with_a_redaction_label(Vec::new());
+    let before = page.project();
+    page.set_rate(Rate::FORWARD);
+
+    page.press_clip(label, GRAB.0, LABEL_Y);
+    page.drag_clip_to(GRAB.0 + 100.0, LABEL_Y);
+    page.drop_at(GRAB.0 + 100.0, LABEL_Y);
+
+    // 100 px at 20 px each second.
+    assert_time(first_clip_start(&page.project()), 5.0);
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.rate(), Rate::FORWARD);
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+}
+
+#[test]
+fn a_click_on_the_label_of_a_redaction_over_a_clip_changes_nothing() {
+    let (mut page, label) = page_with_a_redaction_label(Vec::new());
+    let before = page.project();
+
+    page.press_clip(label, GRAB.0, LABEL_Y);
+    page.release_at(GRAB.0);
+
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.selection(), None);
+    assert_eq!(page.project(), before);
+}
+
+#[test]
+fn a_drag_from_the_label_over_the_start_handle_trims_the_start_of_the_clip() {
+    let (mut page, label) = page_with_a_redaction_label(Vec::new());
+
+    // The first pixel of the block is a part of the start handle.
+    page.press_clip(label, 0.0, LABEL_Y);
+    page.drag_clip_to(100.0, LABEL_Y);
+    page.drop_at(100.0, LABEL_Y);
+
+    let (in_point, _, offset) = first_clip_range(&page.project());
+    assert_time(in_point, 5.0);
+    assert_time(offset, 5.0);
+}
+
+#[test]
+fn an_alt_drag_from_the_label_of_a_redaction_reorders_the_clip_under_it() {
+    let (mut page, label) = page_with_a_redaction_label(three_clips());
+
+    page.alt_press_clip(label, REORDER_GRAB.0, LABEL_Y);
+    page.drag_clip_to(REORDER_GRAB.0 + 300.0, LABEL_Y);
+
+    let html = page.html();
+    assert!(
+        html.contains(&insertion_tag(120.0 * THREE_CLIPS_SCALE)),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_press_on_the_label_with_no_clip_under_it_selects_a_region() {
+    // Each project lasts 120 s, thus the view shows 10 px each second. The
+    // case, its edits, and the place of the press.
+    let cases = [
+        (
+            "a gap from 60 s to 90 s",
+            vec![third_clip(90.0, 30.0)],
+            700.0,
+        ),
+        (
+            "the end of clip 1, with a clip on a second track",
+            clip_on_new_track(2, 80, 24, LENGTH).to_vec(),
+            600.0,
+        ),
+    ];
+    for (name, edits, x) in cases {
+        let (mut page, label) = page_with_a_redaction_label(edits);
+        let before = page.project();
+
+        page.press_clip(label, x, LABEL_Y);
+        page.drag_to(x + 100.0);
+        page.release_at(x + 100.0);
+
+        let region = page.selection().expect(name);
+        assert_time(region.start().get(), x / 10.0);
+        assert_time(region.end().get(), x / 10.0 + 10.0);
+        assert_time(page.project_time(), x / 10.0);
+        assert_eq!(page.project(), before, "{name}");
+    }
+}
+
+#[test]
+fn a_drag_from_the_label_over_two_clips_moves_the_clip_on_top() {
+    // Clip 3 is from 30 s to 60 s over clip 1, and the view draws it last.
+    let (mut page, label) = page_with_a_redaction_label(vec![third_clip(30.0, 30.0)]);
+
+    // 800 px is 40 s, which both clips hold. 100 px is 5 s.
+    page.press_clip(label, 800.0, LABEL_Y);
+    page.drag_clip_to(900.0, LABEL_Y);
+    page.drop_at(900.0, LABEL_Y);
+
+    assert_time(start_of(&page.project(), 3), 35.0);
+    assert_time(start_of(&page.project(), 1), 0.0);
+}
+
+#[test]
+fn a_press_on_the_label_with_the_pause_tool_only_adds_a_pause() {
+    let (mut page, label) = page_with_a_redaction_label(Vec::new());
+    let filters = page.project().filters;
+    page.click_pause_tool();
+
+    page.press_at(label, x_at(20.0));
+    page.drag_to(x_at(30.0));
+    page.release_at(x_at(30.0));
+
+    let mut expected = filters;
+    expected.push(pause_filter(20.0, 1.0));
+    assert_eq!(page.project().filters, expected);
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.selection(), None);
+    assert_eq!(first_clip_start(&page.project()), 0.0);
+}
+
+/// The height in the window of a press on the bar of an annotation.
+const BAR_Y: f64 = 190.0;
+
+/// The edit that adds the annotation "Build" from `start` for `duration`
+/// seconds.
+fn add_annotation(start: f64, duration: f64) -> Edit {
+    Edit::AddAnnotation {
+        annotation: annotation_marker(start, duration, "Build"),
+    }
+}
+
+/// A page of a document whose editor applied `edits` and then added the
+/// annotation "Build" from 10 s for 5 s, and the bar of that annotation: 200 px
+/// to 300 px. The bar must have a `pointerdown` listener, because Dioxus drops
+/// an event for an element with no listener.
+fn page_with_a_bar(mut edits: Vec<Edit>) -> (Page, ElementId) {
+    edits.push(add_annotation(10.0, 5.0));
+    let page = Page::open(edits);
+    // Dioxus creates the dynamic nodes of the view from the last to the first,
+    // and the bars come after the tracks in the view.
+    let [bar, _clip] = page.pointer_targets()[..] else {
+        panic!(
+            "the bar of the annotation takes no press: {:?}",
+            page.pointer_targets()
+        );
+    };
+    (page, bar)
+}
+
+/// The start and the duration of the first annotation of `project`.
+fn first_span(project: &EditProject) -> (f64, f64) {
+    let marker = project.annotations.first().expect("an annotation");
+    (marker.start.get(), marker.duration.get())
+}
+
+/// The bar of an annotation on the page, with the class `class`, from `x` for
+/// `width` pixels.
+fn bar_tag(class: &str, x: f64, width: f64) -> String {
+    format!("class=\"{class}\" style=\"left: {x}px; width: {width}px;\"")
+}
+
+#[test]
+fn a_drop_of_a_bar_moves_the_annotation_with_one_edit_and_one_undo_puts_it_back() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    let before = page.project();
+    page.show_banner("An earlier edit failed");
+
+    page.press_clip(bar, 240.0, BAR_Y);
+    page.drag_clip_to(380.0, BAR_Y);
+    page.drop_at(380.0, BAR_Y);
+
+    // 140 px at 20 px each second.
+    assert_eq!(first_span(&page.project()), (17.0, 5.0));
+    assert_eq!(
+        page.banner(),
+        None,
+        "an edit that applies clears the banner"
+    );
+    let html = page.html();
+    let tag = bar_tag("annotation-mark", 340.0, 100.0);
+    assert!(html.contains(&tag), "{html}");
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+    // The one edit that is left adds the annotation.
+    assert_eq!(page.undo_all(), 1, "the drop was more than one edit");
+}
+
+#[test]
+fn a_drag_of_a_bar_changes_only_the_bar() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    let before = page.project();
+    let clip = page.pointer_targets()[1];
+    page.press_clip(bar, 240.0, BAR_Y);
+    let tiles = TILE_RENDERS.with(Cell::get);
+
+    page.drag_clip_to(380.0, BAR_Y);
+
+    let changed = page.changed_attributes();
+    assert!(changed.contains(&(bar, "style")), "{changed:?}");
+    assert!(changed.iter().all(|(id, _)| *id != clip), "{changed:?}");
+    assert_eq!(TILE_RENDERS.with(Cell::get), tiles);
+    assert_eq!(page.project(), before);
+    let html = page.html();
+    let tag = bar_tag("annotation-mark annotation-mark-dragged", 340.0, 100.0);
+    assert!(html.contains(&tag), "{html}");
+    // The tooltip of the bar gives the times of the drag.
+    assert!(
+        html.contains("Annotation Build from 0:17.0 to 0:22.0"),
+        "{html}"
+    );
+}
+
+#[test]
+fn a_drop_of_the_right_edge_of_a_bar_changes_the_duration_and_one_undo_puts_it_back() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    let before = page.project();
+
+    page.press_clip(bar, 296.0, BAR_Y);
+    page.drag_clip_to(396.0, BAR_Y);
+    let html = page.html();
+    let tag = bar_tag("annotation-mark annotation-mark-resized", 200.0, 200.0);
+    assert!(html.contains(&tag), "{html}");
+    assert_eq!(page.project(), before);
+    page.drop_at(396.0, BAR_Y);
+
+    assert_eq!(first_span(&page.project()), (10.0, 10.0));
+    assert!(page.undo());
+    assert_eq!(page.project(), before);
+    assert_eq!(page.undo_all(), 1, "the drop was more than one edit");
+}
+
+#[test]
+fn a_click_on_a_bar_changes_nothing() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    let before = page.project();
+    page.set_rate(Rate::FORWARD);
+
+    page.press_clip(bar, 240.0, BAR_Y);
+    page.drag_clip_to(243.0, BAR_Y);
+    page.drop_at(243.0, BAR_Y);
+
+    assert_eq!(page.project(), before);
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.rate(), Rate::FORWARD);
+    assert_eq!(page.selection(), None);
+}
+
+#[test]
+fn a_drag_of_a_bar_that_does_not_end_with_a_release_changes_nothing() {
+    /// Ends the drag in a way that is not a release.
+    type Stop = fn(&mut Page);
+    let stops: [(&str, Stop); 3] = [
+        ("Escape", |page| {
+            let event = page.press_key(Key::Escape, Modifiers::empty(), false);
+            assert_prevented(&event);
+        }),
+        ("a cancel of the pointer", |page| {
+            let view = page.view();
+            page.pointer_at("pointercancel", view, (380.0, BAR_Y), 0, 0);
+        }),
+        ("a move with no held button", |page| {
+            let view = page.view();
+            page.pointer_at("pointermove", view, (390.0, BAR_Y), 0, 0);
+        }),
+    ];
+    for (name, stop) in stops {
+        let (mut page, bar) = page_with_a_bar(Vec::new());
+        let before = page.project();
+        page.press_clip(bar, 240.0, BAR_Y);
+        page.drag_clip_to(380.0, BAR_Y);
+
+        stop(&mut page);
+
+        let html = page.html();
+        let tag = bar_tag("annotation-mark", 200.0, 100.0);
+        assert!(html.contains(&tag), "{name}: {html}");
+        page.drag_clip_to(500.0, BAR_Y);
+        page.drop_at(500.0, BAR_Y);
+        assert_eq!(page.project(), before, "{name}");
+    }
+}
+
+#[test]
+fn a_press_of_another_button_on_a_bar_starts_no_drag() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    let before = page.project();
+    let view = page.view();
+
+    page.pointer_at("pointerdown", bar, (240.0, BAR_Y), 2, 2);
+    page.pointer_at("pointermove", view, (380.0, BAR_Y), 2, 0);
+    page.pointer_at("pointerup", view, (380.0, BAR_Y), 0, 2);
+
+    assert_eq!(page.project(), before);
+}
+
+#[test]
+fn a_press_on_a_bar_with_the_pause_tool_only_adds_a_pause() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    let before = page.project();
+    page.click_pause_tool();
+
+    page.press_at(bar, x_at(12.0));
+    page.drag_to(x_at(30.0));
+    page.release_at(x_at(30.0));
+
+    let project = page.project();
+    assert_eq!(project.filters, vec![pause_filter(12.0, 1.0)]);
+    assert_eq!(project.annotations, before.annotations);
+    assert_eq!(page.project_time(), 0.0);
+    assert_eq!(page.selection(), None);
+}
+
+#[test]
+fn a_drop_of_a_bar_applies_when_the_project_does_not_render() {
+    // A speed this low gives a length that is not finite, thus the project
+    // does not render. The annotation panel applies its edits then too.
+    let (mut page, bar) = page_with_a_bar(vec![first_ten_seconds_at(1e-320)]);
+
+    page.press_clip(bar, 240.0, BAR_Y);
+    page.drag_clip_to(380.0, BAR_Y);
+    page.drop_at(380.0, BAR_Y);
+
+    assert_eq!(first_span(&page.project()), (17.0, 5.0));
+    assert_eq!(page.banner(), None);
+}
+
+#[test]
+fn a_drop_of_a_bar_whose_annotation_went_away_shows_why() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    page.press_clip(bar, 240.0, BAR_Y);
+    page.drag_clip_to(380.0, BAR_Y);
+    // The undo removes the annotation during the drag.
+    assert!(page.undo());
+
+    page.drop_at(380.0, BAR_Y);
+
+    let message = page.banner().expect("a banner");
+    assert!(
+        message.starts_with("Failed to change the annotations: "),
+        "{message}"
+    );
+    assert!(message.contains("annotation 1 does not exist"), "{message}");
+}
+
+/// A page of a document whose editor added the annotation "Build" from `start`
+/// for `duration` seconds, and then changed it to `new_start` and
+/// `new_duration`, so that one undo changes its times back. The second value is
+/// the bar of the annotation.
+fn page_with_a_changed_bar(
+    (start, duration): (f64, f64),
+    (new_start, new_duration): (f64, f64),
+) -> (Page, ElementId) {
+    let page = Page::open(vec![
+        add_annotation(start, duration),
+        Edit::UpdateAnnotation {
+            annotation: annotation_marker(new_start, new_duration, "Build"),
+        },
+    ]);
+    let [bar, _clip] = page.pointer_targets()[..] else {
+        panic!(
+            "the bar of the annotation takes no press: {:?}",
+            page.pointer_targets()
+        );
+    };
+    (page, bar)
+}
+
+#[test]
+fn an_undo_of_the_duration_during_a_move_of_a_bar_stays() {
+    let (mut page, bar) = page_with_a_changed_bar((10.0, 5.0), (10.0, 10.0));
+    page.press_clip(bar, 240.0, BAR_Y);
+    page.drag_clip_to(380.0, BAR_Y);
+
+    assert!(page.undo());
+
+    let html = page.html();
+    let tag = bar_tag("annotation-mark annotation-mark-dragged", 340.0, 100.0);
+    assert!(html.contains(&tag), "{html}");
+    page.drop_at(380.0, BAR_Y);
+    assert_eq!(first_span(&page.project()), (17.0, 5.0));
+}
+
+#[test]
+fn an_undo_of_the_start_during_a_drag_of_the_right_edge_stays() {
+    let (mut page, bar) = page_with_a_changed_bar((8.0, 5.0), (10.0, 5.0));
+    page.press_clip(bar, 296.0, BAR_Y);
+    page.drag_clip_to(396.0, BAR_Y);
+
+    assert!(page.undo());
+
+    page.drop_at(396.0, BAR_Y);
+    // The edge stays under the pointer, at 20 s.
+    assert_eq!(first_span(&page.project()), (8.0, 12.0));
+}
+
+/// The handle at the right edge of the bar of an annotation, `right` pixels
+/// from the right edge of the part of the bar in the window.
+fn bar_handle_tag(right: f64) -> String {
+    format!("class=\"annotation-mark-handle\" style=\"right: {right}px; width: {HANDLE_WIDTH}px;\"")
+}
+
+#[test]
+fn a_bar_shows_a_handle_at_its_right_edge() {
+    let (page, _) = page_with_a_bar(Vec::new());
+    let html = page.html();
+    assert!(html.contains(&bar_handle_tag(0.0)), "{html}");
+}
+
+#[test]
+fn a_narrow_bar_and_a_bar_with_its_right_edge_outside_the_window_show_no_handle() {
+    let handle = "annotation-mark-handle";
+    // 1 s is 20 px, less than `MIN_TRIM_WIDTH`.
+    let html = Page::open(vec![add_annotation(10.0, 1.0)]).html();
+    assert!(html.contains("annotation-mark"), "{html}");
+    assert!(!html.contains(handle), "{html}");
+
+    // The zoom shows 5 s to 55 s of the project.
+    let mut page = Page::open(vec![add_annotation(10.0, 48.0)]);
+    let html = page.html();
+    assert!(html.contains(handle), "{html}");
+    page.key("+", Modifiers::empty());
+    let html = page.html();
+    assert!(html.contains("annotation-mark"), "{html}");
+    assert!(!html.contains(handle), "{html}");
+}
+
+#[test]
+fn the_handle_of_a_bar_stays_while_the_drag_makes_the_bar_as_narrow_as_it_can_be() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    page.press_clip(bar, 296.0, BAR_Y);
+    page.drag_clip_to(0.0, BAR_Y);
+    let html = page.html();
+    assert!(html.contains(&bar_handle_tag(0.0)), "{html}");
+}
+
+#[test]
+fn a_drag_of_a_bar_uses_the_zoom_and_the_scroll_of_the_view() {
+    let (mut page, bar) = page_with_a_bar(Vec::new());
+    page.key("+", Modifiers::empty());
+    let frame = View::default()
+        .zoom(start_extent(), ZOOM_STEP, START_WIDTH / 2.0)
+        .frame(start_extent());
+    assert!(frame.start() > 0.0, "{frame:?}");
+
+    page.press_clip(bar, frame.x_of(12.0), BAR_Y);
+    page.drag_clip_to(frame.x_of(19.0), BAR_Y);
+    page.drop_at(frame.x_of(19.0), BAR_Y);
+
+    assert_eq!(first_span(&page.project()), (17.0, 5.0));
+}
+
+/// The start of each of two annotations, at 10 s and at 30 s, after a drag of
+/// one of their bars by 7 s: the bar at the index `pressed` of the listeners.
+/// During the drag, that bar must move, and the other bar must not change.
+fn starts_after_a_drag_of(pressed: usize) -> Vec<f64> {
+    let second = AnnotationMarker {
+        id: AnnotationId(2),
+        ..annotation_marker(30.0, 5.0, "Deploy")
+    };
+    let mut page = Page::open(vec![
+        add_annotation(10.0, 5.0),
+        Edit::AddAnnotation { annotation: second },
+    ]);
+    let targets = page.pointer_targets();
+    assert_eq!(targets.len(), 3, "two bars and a clip expected");
+    let (bar, other) = (targets[pressed], targets[1 - pressed]);
+
+    page.press_clip(bar, 240.0, BAR_Y);
+    page.drag_clip_to(380.0, BAR_Y);
+    let changed = page.changed_attributes();
+    assert!(changed.contains(&(bar, "style")), "{changed:?}");
+    assert!(changed.iter().all(|(id, _)| *id != other), "{changed:?}");
+    page.drop_at(380.0, BAR_Y);
+    let project = page.project();
+    let markers = project.annotations.iter();
+    markers.map(|marker| marker.start.get()).collect()
+}
+
+#[test]
+fn a_drag_of_one_bar_leaves_the_other_bar() {
+    // The order of the listeners does not tell which bar is the first one.
+    let mut moved = [0, 1].map(starts_after_a_drag_of);
+    moved.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(moved, [[10.0, 37.0], [17.0, 30.0]]);
 }

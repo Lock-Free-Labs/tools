@@ -33,9 +33,15 @@
   available.
 - Under the live watch, the separator under the header carries a refresh
   clock — `──── last refresh: 3m2s ago, next refresh: 15s ─────` — so you can tell at a glance
-  whether the screen is still live. Filesystem changes refresh it immediately; with nothing
-  happening on disk it re-walks the repository every `--refresh-interval` seconds (default 60),
-  which is what the countdown counts down to. The two halves add up to the wait the countdown is
+  whether the screen is still live. A change of a file refreshes it immediately. A read of a
+  file is not a change, so an editor, a build, or a walk of gsw itself that only reads files
+  refreshes nothing. A key paints its result at once, also while files continue to change.
+  The filesystem watcher registers its directories on a thread of its own after the first
+  frame, so `q`, Ctrl-C, and each other key act at once. On Linux, that registration walks the
+  whole worktree, which takes about 2 seconds in a repository of 40,000 directories. A change
+  made in that time shows when the registration ends.
+  With nothing happening on disk it re-walks the repository every `--refresh-interval` seconds
+  (default 60), which is what the countdown counts down to. The two halves add up to the wait the countdown is
   measuring: one interval while nothing else is pending, less when a filesystem change deferred
   through the cooldown pulls the next walk in, more when the duty-cycle budget pushes it out.
   `--refresh-interval 0` turns the timed refresh off, which removes the clock with it and leaves
@@ -452,7 +458,8 @@
     under the frame, as before.
   - A switch walks the new worktree at once and starts the refresh clock again. It moves the
     filesystem watcher to the new worktree, and `p`, `P`, `G`, and `m` then act on the worktree
-    that is on the screen. Every line under the frame goes, because each one described the old
+    that is on the screen. The new watcher registers on a thread of its own, so the keys act
+    while it registers. Every line under the frame goes, because each one described the old
     worktree. A worktree that gsw cannot open leaves you where you are, and the reason is a
     fading line.
   - The arrow keys do nothing while a push runs or while the push question is up: the push

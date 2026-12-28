@@ -34,6 +34,7 @@ which.workspace = true
 gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
 testcolor.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true

@@ -11,15 +11,20 @@ use crate::types::{Clip, EditProject};
 
 mod density;
 mod drag;
+mod pause;
+mod redaction;
 mod selection;
 pub use density::{
     density_path, tile_width, visible_tiles, ClipEvents, EventCache, OVERSCAN, TILE_WIDTH,
 };
 pub use drag::{
-    has_handles, ClipDrag, DragKind, Grip, Insertion, Placement, Point, Trim, TrimmedBlock,
-    DRAG_THRESHOLD, HANDLE_WIDTH, MIN_TRIM_WIDTH, SNAP_DISTANCE, TRACK_HEIGHT,
+    clip_at, has_handles, AnnotationDrag, BarEnds, ClipDrag, Drag, DragKind, Grip, Insertion,
+    Placement, Point, Span, Target, Trim, TrimmedBlock, DRAG_THRESHOLD, HANDLE_WIDTH,
+    MIN_TRIM_WIDTH, SNAP_DISTANCE, TRACK_HEIGHT,
 };
-pub use selection::{RegionDrag, Selection};
+pub use pause::{insert_pause, pause_marks, remove_pause, resize_pause, PauseMark};
+pub use redaction::{redaction_marks, RedactionMark, MERGE_DISTANCE};
+pub use selection::{RegionDrag, Selected, Selection};
 
 /// The largest zoom, in pixels per second: one pixel for each millisecond.
 pub const MAX_PIXELS_PER_SECOND: f64 = 1000.0;
@@ -302,7 +307,7 @@ impl Frame {
 
 /// `time` in seconds on the nearest whole millisecond. The largest zoom gives
 /// one pixel for each millisecond, so a pointer cannot choose a time closer.
-fn whole_millisecond(time: f64) -> f64 {
+pub(crate) fn whole_millisecond(time: f64) -> f64 {
     (time * SEEKS_PER_SECOND).round() / SEEKS_PER_SECOND
 }
 

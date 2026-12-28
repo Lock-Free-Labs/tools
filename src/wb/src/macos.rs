@@ -12,6 +12,9 @@
 //!   user.
 //! - `proc_pidpath` reads the path of the executable file, also for a process
 //!   of another user.
+//! - `csops(CS_OPS_STATUS)` reads the code-signing flags. A normal user can
+//!   read them for each process. The flag `CS_PLATFORM_BINARY` marks a program
+//!   that Apple made.
 //!
 //! [`MacKernel`] also sends the signals of the limit with `kill`, and
 //! [`set_interactive_qos`] keeps the control loop on time on a busy machine.
@@ -26,7 +29,7 @@ use std::time::Duration;
 use crate::limiter::{Control, Signal, SignalError};
 use crate::meter::StartTime;
 use crate::name::long_name;
-use crate::rules::Me;
+use crate::rules::{Me, Signature};
 use crate::scan::{Kernel, Task};
 use crate::snapshot::{ProcessRow, Snapshot, Uids};
 
@@ -219,6 +222,57 @@ impl Kernel for MacKernel {
         buffer.truncate(length);
         Some(buffer)
     }
+
+    fn signature(&mut self, pid: u32) -> Signature {
+        signature_of(pid)
+    }
+}
+
+extern "C" {
+    /// The code-signing call of the kernel, from `<libc/sys/codesign.h>`. The
+    /// `libc` crate does not declare it.
+    fn csops(
+        pid: libc::pid_t,
+        ops: libc::c_uint,
+        useraddr: *mut c_void,
+        usersize: libc::size_t,
+    ) -> c_int;
+}
+
+/// The operation of `csops` that reads the code-signing flags.
+const CS_OPS_STATUS: libc::c_uint = 0;
+
+/// The flag that says the program is a platform binary: Apple made it.
+const CS_PLATFORM_BINARY: u32 = 0x0400_0000;
+
+/// Reads the code-signing status of the process `pid` with
+/// `csops(CS_OPS_STATUS)`. A normal user can read it for each process.
+///
+/// Gives [`Signature::Unreadable`] when the read fails, or when `pid` does not
+/// fit a `pid_t`.
+#[must_use]
+pub fn signature_of(pid: u32) -> Signature {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return Signature::Unreadable;
+    };
+    let mut flags: u32 = 0;
+    // SAFETY: `flags` is valid for writes of 4 bytes, and the size that the
+    // call gets is the size of `flags`.
+    let status = unsafe {
+        csops(
+            pid,
+            CS_OPS_STATUS,
+            ptr::from_mut(&mut flags).cast::<c_void>(),
+            mem::size_of::<u32>(),
+        )
+    };
+    if status != 0 {
+        Signature::Unreadable
+    } else if flags & CS_PLATFORM_BINARY != 0 {
+        Signature::Platform
+    } else {
+        Signature::NotPlatform
+    }
 }
 
 impl Control for MacKernel {
@@ -232,6 +286,7 @@ impl Control for MacKernel {
         let number = match signal {
             Signal::Stop => libc::SIGSTOP,
             Signal::Continue => libc::SIGCONT,
+            Signal::Terminate => libc::SIGTERM,
         };
         // SAFETY: kill takes two integers by value, and `target` names one
         // process above pid 1, never a group.
@@ -281,6 +336,27 @@ pub fn set_interactive_qos() -> io::Result<()> {
     } else {
         Err(io::Error::from_raw_os_error(status))
     }
+}
+
+/// Makes the process ignore each signal of `signals`.
+///
+/// The disposition stays after `exec`, and a signal that the process ignores
+/// does not stop it, end it, or change its state.
+///
+/// # Errors
+///
+/// Returns the error of the system when a disposition cannot be set. A
+/// signal that cannot be ignored, for example `SIGKILL`, gives this error.
+pub fn ignore_signals(signals: &[c_int]) -> io::Result<()> {
+    for &signal in signals {
+        // SAFETY: the call takes the signal and a disposition by value, and
+        // `SIG_IGN` runs no handler.
+        let previous = unsafe { libc::signal(signal, libc::SIG_IGN) };
+        if previous == libc::SIG_ERR {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
 }
 
 /// The priority of the control loop inside its class: the top of the class.
@@ -386,11 +462,12 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     use super::{
-        effective_uid, fill_pid_list, me, real_uid, set_interactive_qos, signal_target, MacKernel,
-        Timebase, LIST_SLACK, LIST_TRIES,
+        effective_uid, fill_pid_list, me, real_uid, set_interactive_qos, signal_target,
+        signature_of, MacKernel, Timebase, LIST_SLACK, LIST_TRIES,
     };
     use crate::limiter::{Control, Signal, SignalError};
     use crate::name::COMM_BYTES;
+    use crate::rules::Signature;
     use crate::scan::Kernel;
     use crate::snapshot::Uids;
 
@@ -438,8 +515,11 @@ mod tests {
 
     #[test]
     fn the_cpu_time_of_this_process_agrees_with_getrusage() {
+        /// The time for which the test uses the CPU before it reads a counter.
+        const SETTLE_ON_THE_CPU: Duration = Duration::from_millis(50);
+
         let mut kernel = MacKernel::new().expect("the timebase of this Mac");
-        let busy_until = Instant::now() + Duration::from_millis(50);
+        let busy_until = Instant::now() + SETTLE_ON_THE_CPU;
         while Instant::now() < busy_until {
             std::hint::black_box(());
         }
@@ -561,10 +641,17 @@ mod tests {
     struct Sleeper(std::process::Child);
 
     impl Sleeper {
-        /// Starts `sleep 30`.
+        /// Starts `sleep`.
         fn start() -> Self {
-            let child = childenv::fixture_command("sleep")
-                .arg("30")
+            Self::start_program("sleep")
+        }
+
+        /// Starts `program` with [`testwait::PARTNER_LIFE`] in seconds as its
+        /// argument. The program sleeps for that time, thus it outlives the
+        /// waits of a test.
+        fn start_program(program: &str) -> Self {
+            let child = childenv::fixture_command(program)
+                .arg(testwait::PARTNER_LIFE.as_secs().to_string())
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
@@ -578,11 +665,11 @@ mod tests {
             self.0.id()
         }
 
-        /// Waits up to 10 s for a state change of the child that `wanted`
-        /// accepts. `flags` tells `waitpid` which changes to report.
+        /// Waits up to [`testwait::EVENT_BOUND`] for a state change of the child
+        /// that `wanted` accepts. `flags` tells `waitpid` which changes to report.
         fn reports(&self, flags: libc::c_int, wanted: impl Fn(libc::c_int) -> bool) -> bool {
             let pid = libc::pid_t::try_from(self.pid()).expect("a pid fits");
-            let deadline = Instant::now() + Duration::from_secs(10);
+            let deadline = Instant::now() + testwait::EVENT_BOUND;
             while Instant::now() < deadline {
                 let mut status = 0;
                 // SAFETY: `status` is valid for writes, and the child is not
@@ -636,6 +723,26 @@ mod tests {
             ),
             "the kernel has no such process"
         );
+    }
+
+    #[test]
+    fn a_platform_binary_reads_as_platform() {
+        let sleeper = Sleeper::start_program("/bin/sleep");
+        assert_eq!(signature_of(sleeper.pid()), Signature::Platform);
+        let mut kernel = MacKernel::new().expect("the timebase of this Mac");
+        assert_eq!(kernel.signature(sleeper.pid()), Signature::Platform);
+    }
+
+    #[test]
+    fn this_test_binary_reads_as_not_platform() {
+        assert_eq!(signature_of(std::process::id()), Signature::NotPlatform);
+    }
+
+    #[test]
+    fn a_pid_that_cannot_exist_has_an_unreadable_signature() {
+        // macOS gives each process a pid below 100000.
+        assert_eq!(signature_of(100_000), Signature::Unreadable);
+        assert_eq!(signature_of(u32::MAX), Signature::Unreadable);
     }
 
     #[test]

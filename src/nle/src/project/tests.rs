@@ -2,7 +2,7 @@
 
 use crate::error::NleError;
 use crate::preview::PreviewTheme;
-use crate::types::{Fade, FadeTarget, Seconds, Transition};
+use crate::types::{AppliedAnalyzer, AppliedRenderer, Fade, FadeTarget, Seconds, Transition};
 
 #[test]
 fn seconds_refuses_a_time_that_is_not_finite_or_is_below_zero() {
@@ -183,6 +183,9 @@ fn valid_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -389,6 +392,9 @@ fn two_clip_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -627,7 +633,9 @@ fn load_refuses_a_chapter_with_a_negative_time() {
 
 // Tests of the annotation markers.
 
-use crate::annotation::{Annotation, AnnotationId, AnnotationMarker, AnnotationPreset};
+use crate::annotation::{
+    Annotation, AnnotationId, AnnotationMarker, AnnotationPreset, AnnotationTransition,
+};
 
 fn annotation(id: u64, start: f64, duration: f64, text: &str) -> AnnotationMarker {
     AnnotationMarker {
@@ -738,7 +746,7 @@ fn validate_refuses_a_duplicate_id_a_zero_duration_and_a_bad_content() {
     );
 
     let mut bad = annotation(5, 1.0, 1.0, "a");
-    bad.content.style.font_scale = 9.0;
+    bad.content.text_mut().style.font_scale = 9.0;
     project.annotations = vec![bad];
     assert_eq!(
         invalid_message(&project),
@@ -747,6 +755,126 @@ fn validate_refuses_a_duplicate_id_a_zero_duration_and_a_bad_content() {
 
     project.annotations = vec![annotation(1, project.duration() + 100.0, 1.0, "late")];
     project.validate().unwrap();
+}
+
+/// An annotation marker that shows `highlight`, from its JSON form.
+fn highlight(id: u64, highlight: &serde_json::Value) -> AnnotationMarker {
+    serde_json::from_value(serde_json::json!({
+        "id": id, "start": 1.0, "duration": 1.0,
+        "highlight": highlight, "transition": {"kind": "instant"},
+    }))
+    .expect("a highlight parses")
+}
+
+#[test]
+fn validate_checks_the_region_of_each_kind_of_highlight() {
+    use serde_json::json;
+    let boxed = |first_row, last_row, first_column, last_column| {
+        json!({
+            "kind": "box", "first_row": first_row, "last_row": last_row,
+            "first_column": first_column, "last_column": last_column, "color": "#ffd75f",
+        })
+    };
+    let mut project = valid_project();
+    for (bad, message) in [
+        (
+            json!({"kind": "rows", "first_row": 10, "last_row": 5}),
+            "annotation 3: the first row 10 is after the last row 5",
+        ),
+        (
+            boxed(4, 3, 1, 2),
+            "annotation 3: the first row 4 is after the last row 3",
+        ),
+        (
+            boxed(1, 2, 9, 8),
+            "annotation 3: the first column 9 is after the last column 8",
+        ),
+    ] {
+        project.annotations = vec![highlight(3, &bad)];
+        let result = project.validate();
+        assert!(
+            matches!(&result, Err(NleError::InvalidProject(text)) if text == message),
+            "{message}: {result:?}"
+        );
+    }
+
+    // A region of one row or of one cell is good, and each cell can have an arrow.
+    project.annotations = vec![
+        highlight(1, &json!({"kind": "rows", "first_row": 5, "last_row": 5})),
+        highlight(2, &boxed(3, 3, 7, 7)),
+        highlight(
+            3,
+            &json!({
+                "kind": "arrow", "row": 0, "column": 65535, "direction": "left",
+                "color": "#ffd75f",
+            }),
+        ),
+    ];
+    project.validate().unwrap();
+
+    project.annotations[0].content.transition = AnnotationTransition::Fade { seconds: 0.0 };
+    assert_eq!(
+        invalid_message(&project),
+        "annotation 1: the fade time 0 s is not above 0"
+    );
+}
+
+/// The file of a project from before the analyzers has no key for them.
+#[test]
+fn analyzers_survive_a_save_and_a_load_and_a_missing_key_gives_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("analyzers.json");
+    let mut project = valid_project();
+
+    project.save(&path, false).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"analyzers\""), "{text}");
+    assert_eq!(EditProject::load(&path).unwrap(), project);
+
+    let analyzer = |name: &str, options| AppliedAnalyzer {
+        kind: FilterKind::new(name),
+        options,
+    };
+    project.analyzers = vec![
+        analyzer(
+            "plugin:pauses",
+            FilterOptions::new()
+                .with("seconds", 2.5)
+                .with("label", "日本語 🎉"),
+        ),
+        analyzer("plugin:not-installed", FilterOptions::new()),
+    ];
+    project.save(&path, false).unwrap();
+    assert_eq!(EditProject::load(&path).unwrap(), project);
+}
+
+/// The file of a project from before the renderers has no key for them.
+#[test]
+fn renderers_survive_a_save_and_a_load_in_their_order_and_a_missing_key_gives_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("renderers.json");
+    let mut project = valid_project();
+
+    project.save(&path, false).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"renderers\""), "{text}");
+    assert_eq!(EditProject::load(&path).unwrap(), project);
+
+    let renderer = |name: &str, options| AppliedRenderer {
+        kind: FilterKind::new(name),
+        options,
+    };
+    project.renderers = vec![
+        renderer(
+            "plugin:caption-bar",
+            FilterOptions::new()
+                .with("opacity", 0.5)
+                .with("text", "日本語 🎉"),
+        ),
+        renderer("plugin:a-second-one", FilterOptions::new()),
+    ];
+    project.save(&path, false).unwrap();
+    assert_eq!(EditProject::load(&path).unwrap(), project);
 }
 
 #[test]
@@ -770,6 +898,144 @@ fn next_annotation_id_and_annotations_in_order() {
 
     project.annotations = vec![annotation(u64::MAX, 0.0, 1.0, "a")];
     assert_eq!(project.next_annotation_id(), AnnotationId(u64::MAX));
+}
+
+// Tests of the zoom markers.
+
+use crate::zoom::{Zoom, ZoomContent, ZoomId, ZoomMarker, ZoomRegion};
+
+/// A zoom of level 2 into the rows 5 to 10 of the left half of the screen.
+fn zoom_content() -> ZoomContent {
+    ZoomContent {
+        level: 2.0,
+        region: ZoomRegion {
+            first_row: 5,
+            last_row: 10,
+            first_column: 0,
+            last_column: 39,
+        },
+        transition_duration: Seconds::new(0.5).unwrap(),
+    }
+}
+
+fn zoom(id: u64, start: f64, duration: f64) -> ZoomMarker {
+    ZoomMarker {
+        id: ZoomId(id),
+        start: Seconds::new(start).unwrap(),
+        duration: Seconds::new(duration).unwrap(),
+        content: zoom_content(),
+    }
+}
+
+/// The file of a project from before the zooms has no key for them.
+#[test]
+fn zooms_survive_a_save_and_a_load_and_a_missing_key_gives_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("zooms.json");
+    let mut project = two_clip_project();
+
+    project.save(&path, false).unwrap();
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(!text.contains("\"zooms\""), "{text}");
+    assert!(EditProject::load(&path).unwrap().zooms.is_empty());
+
+    project.zooms = vec![zoom(1, 0.5, 2.0), zoom(2, 1.5, 0.25)];
+    project.save(&path, false).unwrap();
+    assert_eq!(EditProject::load(&path).unwrap(), project);
+}
+
+#[test]
+fn from_recording_makes_one_marker_for_each_zoom_of_the_source() {
+    let of_source = |start, duration| Zoom {
+        start,
+        duration,
+        content: zoom_content(),
+    };
+    let mut source = Recording::test_fixture();
+    source.zooms = vec![of_source(2.5, 1.0), of_source(1.0, 0.5)];
+
+    let project = EditProject::from_recording(Arc::new(source)).unwrap();
+
+    assert_eq!(project.zooms, [zoom(1, 2.5, 1.0), zoom(2, 1.0, 0.5)]);
+
+    let mut source = Recording::test_fixture();
+    source.zooms = vec![of_source(-1.0, 1.0)];
+    let result = EditProject::from_recording(Arc::new(source));
+    assert!(
+        matches!(result, Err(NleError::InvalidTime(_))),
+        "{result:?}"
+    );
+
+    let mut source = Recording::test_fixture();
+    source.zooms = vec![of_source(1.0, 0.0)];
+    let result = EditProject::from_recording(Arc::new(source));
+    assert!(
+        matches!(&result, Err(NleError::InvalidProject(message))
+            if message == "zoom 1 has no duration"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn validate_refuses_each_bad_zoom() {
+    let mut project = valid_project();
+    let mut level = zoom(5, 1.0, 1.0);
+    level.content.level = 9.0;
+    let mut region = zoom(6, 1.0, 1.0);
+    region.content.region.first_row = 11;
+    for (zooms, message) in [
+        (
+            vec![zoom(7, 1.0, 1.0), zoom(7, 2.0, 1.0)],
+            "zoom id 7 is used twice",
+        ),
+        (vec![zoom(3, 1.0, 0.0)], "zoom 3 has no duration"),
+        (
+            vec![zoom(4, f64::MAX, f64::MAX)],
+            "zoom 4 ends after the largest time",
+        ),
+        (vec![level], "zoom 5: the zoom level 9 is not from 1 to 8"),
+        (
+            vec![region],
+            "zoom 6: the first row 11 is after the last row 10",
+        ),
+    ] {
+        project.zooms = zooms;
+        let result = project.validate();
+        assert!(
+            matches!(&result, Err(NleError::InvalidProject(text)) if text == message),
+            "{message}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn validate_permits_two_zooms_at_one_time_and_a_zoom_after_the_end() {
+    let mut project = valid_project();
+    project.zooms = vec![
+        zoom(1, 1.0, 2.0),
+        zoom(2, 1.5, 2.0),
+        zoom(3, project.duration() + 100.0, 1.0),
+    ];
+    project.validate().unwrap();
+}
+
+#[test]
+fn next_zoom_id_and_zooms_in_order() {
+    let mut project = valid_project();
+    assert_eq!(project.next_zoom_id(), ZoomId(1));
+
+    project.zooms = vec![
+        zoom(9, 3.0, 1.0),
+        zoom(4, 1.0, 1.0),
+        zoom(2, 1.0, 1.0),
+        zoom(3, 0.5, 1.0),
+    ];
+    assert_eq!(project.next_zoom_id(), ZoomId(10));
+    let ids: Vec<u64> = project.zooms_in_order().iter().map(|z| z.id.0).collect();
+    assert_eq!(ids, [3, 2, 4, 9]);
+
+    project.zooms = vec![zoom(u64::MAX, 0.0, 1.0)];
+    assert_eq!(project.next_zoom_id(), ZoomId(u64::MAX));
 }
 
 fn a_fade() -> Fade {
@@ -885,6 +1151,9 @@ fn under_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -922,6 +1191,9 @@ fn one_clip_project(clip: Clip) -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 

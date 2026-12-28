@@ -16,7 +16,7 @@ use crate::limit::Cores;
 use crate::meter::{Meter, ProcessKey, Sample, StartTime};
 use crate::name::{long_name_from_path, CommMatch, ProcessName};
 use crate::report::{Report, Skipped};
-use crate::rules::{Guard, Me, Skip};
+use crate::rules::{Guard, Me, Policy, Signature, Skip};
 use crate::snapshot::Snapshot;
 
 /// The time between two scans, in the dry run and in the limit.
@@ -53,6 +53,10 @@ pub trait Kernel {
     /// kernel gives the path also for a process of another user. Gives `None`
     /// when the read fails.
     fn path(&mut self, pid: u32) -> Option<Vec<u8>>;
+
+    /// Reads the code-signing status of the process `pid`. Gives
+    /// [`Signature::Unreadable`] when the read fails.
+    fn signature(&mut self, pid: u32) -> Signature;
 }
 
 impl<K: Kernel + ?Sized> Kernel for &mut K {
@@ -66,6 +70,10 @@ impl<K: Kernel + ?Sized> Kernel for &mut K {
 
     fn path(&mut self, pid: u32) -> Option<Vec<u8>> {
         (**self).path(pid)
+    }
+
+    fn signature(&mut self, pid: u32) -> Signature {
+        (**self).signature(pid)
     }
 }
 
@@ -86,6 +94,9 @@ pub struct Scan {
     pub used: Duration,
     /// Each member, in the order of the process ID.
     pub members: Vec<Member>,
+    /// Each process that this scan skipped, in the order of the process ID,
+    /// with its start time when the scan read one.
+    pub skipped: Vec<Skipped>,
 }
 
 /// The state of the scans between two reports.
@@ -95,6 +106,8 @@ pub struct Scanner {
     name: ProcessName,
     /// The process of `wb`.
     me: Me,
+    /// The policy of this run.
+    policy: Policy,
     /// The CPU time of the matching processes.
     meter: Meter,
     /// Each process that a scan of the window skipped, keyed on its pid.
@@ -103,12 +116,13 @@ pub struct Scanner {
 
 impl Scanner {
     /// Makes the scanner for the processes of `name`, for the process `me` of
-    /// `wb` that the kernel started at `wb_started`.
+    /// `wb` that the kernel started at `wb_started`, under `policy`.
     #[must_use]
-    pub fn new(name: ProcessName, me: Me, wb_started: StartTime) -> Self {
+    pub fn new(name: ProcessName, me: Me, wb_started: StartTime, policy: Policy) -> Self {
         Self {
             name,
             me,
+            policy,
             meter: Meter::new(wb_started),
             skipped: BTreeMap::new(),
         }
@@ -140,15 +154,16 @@ impl Scanner {
         held: impl Fn(ProcessKey) -> bool,
     ) -> io::Result<Scan> {
         let snapshot = kernel.snapshot()?;
-        let guard = Guard::new(&snapshot, self.me);
+        let guard = Guard::new(&snapshot, self.me, self.policy);
         let mut samples = Vec::new();
         let mut members = Vec::new();
+        let mut skipped = Vec::new();
         for row in snapshot.rows() {
             let verdict = self.name.compare_comm(&row.comm);
             if verdict == CommMatch::No {
                 continue;
             }
-            let mut skip = guard.skip(row);
+            let mut skip = guard.skip(row, || kernel.signature(row.pid));
             // The kernel refuses the task of a process of another user.
             let task = match skip {
                 Some(Skip::AnotherUser | Skip::System) => None,
@@ -165,13 +180,14 @@ impl Scanner {
                     continue;
                 }
             }
+            let started = task.as_ref().map(|task| task.started);
             if let Some(task) = task {
                 let key = ProcessKey {
                     pid: row.pid,
                     started: task.started,
                 };
                 if skip == Some(Skip::Stopped) && held(key) {
-                    skip = guard.skip_held(row);
+                    skip = guard.skip_held(row, || kernel.signature(row.pid));
                 }
                 if skip.is_none() {
                     members.push(Member {
@@ -186,19 +202,24 @@ impl Scanner {
                 });
             }
             if let Some(reason) = skip {
-                self.skipped.insert(
-                    row.pid,
-                    Skipped {
-                        pid: row.pid,
-                        name: self.name.to_string(),
-                        reason,
-                    },
-                );
+                let entry = Skipped {
+                    pid: row.pid,
+                    name: self.name.to_string(),
+                    started,
+                    reason,
+                };
+                self.skipped.insert(row.pid, entry.clone());
+                skipped.push(entry);
             }
         }
         let used = self.meter.scan(samples, |pid| snapshot.get(pid).is_some());
         members.sort_by_key(|member| member.key.pid);
-        Ok(Scan { used, members })
+        skipped.sort_by_key(|entry| entry.pid);
+        Ok(Scan {
+            used,
+            members,
+            skipped,
+        })
     }
 
     /// Forgets the window since the last report: the CPU time, the processes,
@@ -238,7 +259,7 @@ mod tests {
     use crate::meter::{ProcessKey, StartTime};
     use crate::name::ProcessName;
     use crate::report::Skipped;
-    use crate::rules::{Me, Skip};
+    use crate::rules::{Me, Policy, Skip};
     use crate::snapshot::{ProcessRow, Snapshot, Uids};
 
     /// The user that runs `wb` in these tests.
@@ -250,6 +271,11 @@ mod tests {
         pid: 300,
         ppid: 200,
         uid: USER,
+    };
+    /// The policy of a user who runs `wb` without `--allow-system`.
+    const POLICY: Policy = Policy {
+        effective_uid: USER,
+        allow_system: false,
     };
     /// A long name that the tests look for.
     const LONG: &str = "abcdefghijklmnopqrst";
@@ -264,6 +290,8 @@ mod tests {
         tasks: HashMap<u32, Task>,
         paths: HashMap<u32, Vec<u8>>,
         refuse_list: bool,
+        /// The process IDs that the kernel reports as platform binaries.
+        platform: std::collections::HashSet<u32>,
     }
 
     impl Kernel for Fake {
@@ -280,6 +308,14 @@ mod tests {
 
         fn path(&mut self, pid: u32) -> Option<Vec<u8>> {
             self.paths.get(&pid).cloned()
+        }
+
+        fn signature(&mut self, pid: u32) -> crate::rules::Signature {
+            if self.platform.contains(&pid) {
+                crate::rules::Signature::Platform
+            } else {
+                crate::rules::Signature::NotPlatform
+            }
         }
     }
 
@@ -346,6 +382,7 @@ mod tests {
             ProcessName::new(name.as_bytes()).expect("a valid name"),
             ME,
             StartTime::from_unix_micros(WB_STARTED),
+            POLICY,
         )
     }
 
@@ -416,6 +453,7 @@ mod tests {
                 Skipped {
                     pid: 400,
                     name: "node".to_owned(),
+                    started: Some(StartTime::from_unix_micros(WB_STARTED + 400)),
                     reason: Skip::ShellJob {
                         shell: "zsh".to_owned(),
                         shell_pid: 200,
@@ -424,9 +462,64 @@ mod tests {
                 Skipped {
                     pid: 401,
                     name: "node".to_owned(),
+                    started: Some(StartTime::from_unix_micros(WB_STARTED + 401)),
                     reason: Skip::Stopped,
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn a_scan_gives_its_skipped_processes_with_their_start_times() {
+        let mut fake = Fake::terminal();
+        fake.add(row(400, 200, 400, "node"), "node", 500);
+        fake.add(
+            ProcessRow {
+                stopped: true,
+                ..row(401, 1, 401, "node")
+            },
+            "node",
+            500,
+        );
+        fake.add(row(402, 1, 402, "node"), "node", 500);
+        fake.rows.push(ProcessRow {
+            uids: Uids::all(0),
+            ..row(403, 1, 403, "node")
+        });
+        let mut scanner = scanner("node");
+
+        let scan = scanner.scan_group(&mut fake, |_| false).expect("a scan");
+
+        let skipped: Vec<(u32, Option<StartTime>, Skip)> = scan
+            .skipped
+            .into_iter()
+            .map(|skipped| (skipped.pid, skipped.started, skipped.reason))
+            .collect();
+        assert_eq!(
+            skipped,
+            vec![
+                (
+                    400,
+                    Some(StartTime::from_unix_micros(WB_STARTED + 400)),
+                    Skip::ShellJob {
+                        shell: "zsh".to_owned(),
+                        shell_pid: 200,
+                    }
+                ),
+                (
+                    401,
+                    Some(StartTime::from_unix_micros(WB_STARTED + 401)),
+                    Skip::Stopped
+                ),
+                (403, None, Skip::AnotherUser),
+            ]
+        );
+        assert_eq!(
+            scan.members
+                .iter()
+                .map(|member| member.key.pid)
+                .collect::<Vec<_>>(),
+            vec![402]
         );
     }
 
@@ -472,6 +565,7 @@ mod tests {
             ProcessName::new(b"launchd").expect("a name"),
             ME,
             StartTime::from_unix_micros(WB_STARTED),
+            POLICY,
         );
         scanner.scan(&mut fake).expect("a scan");
         let report = scanner.report(limit(), Duration::from_secs(1));
@@ -723,5 +817,28 @@ mod tests {
         };
         assert!(scanner("node").scan(&mut fake).is_err());
         assert!(scanner("node").scan_group(&mut fake, |_| false).is_err());
+    }
+
+    #[test]
+    fn a_platform_binary_is_skipped_and_is_not_a_member() {
+        let mut fake = Fake::terminal();
+        fake.add(row(400, 1, 400, "node"), "node", 100);
+        fake.add(row(401, 1, 401, "node"), "node", 100);
+        fake.platform.insert(400);
+        let mut scanner = scanner("node");
+
+        let scan = scanner.scan_group(&mut fake, |_| false).expect("a scan");
+
+        assert_eq!(
+            scan.members.iter().map(|m| m.key.pid).collect::<Vec<_>>(),
+            [401]
+        );
+        assert_eq!(
+            scan.skipped
+                .iter()
+                .map(|s| (s.pid, s.reason.clone()))
+                .collect::<Vec<_>>(),
+            [(400, Skip::PlatformBinary)]
+        );
     }
 }

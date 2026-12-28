@@ -20,14 +20,42 @@ fn run(_cli: &Cli) -> ExitCode {
     ExitCode::from(wb::startup::EXIT_UNSUPPORTED)
 }
 
-/// Refuses root, warns about a limit with no effect, runs the dry run or the
-/// limit, and gives the exit code.
+/// Runs the guardian, or shows the status, or releases the runs, or warns
+/// about a limit with no effect, runs the dry run or the limit, and gives the
+/// exit code. Root can run each of them. A root limit keeps its run file in
+/// the system directory.
 #[cfg(target_os = "macos")]
 fn run(cli: &Cli) -> ExitCode {
     use clap::error::ErrorKind;
     use clap::CommandFactory;
-    use wb::startup::{limit_warning, refuses_root, EXIT_ROOT, ROOT_REFUSAL};
+    use wb::startup::{
+        limit_state_dir, limit_warning, protected_name_refusal, EXIT_PROTECTED, NO_HOME_DIRECTORY,
+    };
 
+    // The guardian comes first. A `wb` that runs a limit starts it.
+    if let Some(run_file) = cli.guardian() {
+        return wb::guardian::run(run_file);
+    }
+    // The status only reads. It sends no signal, and it needs no limit.
+    if cli.status {
+        let Some(state_dir) = cli.state_dir() else {
+            eprintln!("{NO_HOME_DIRECTORY}");
+            return ExitCode::FAILURE;
+        };
+        return wb::status::run(&state_dir, &cli.system_state_dir());
+    }
+    if cli.release {
+        let Some(state_dir) = cli.state_dir() else {
+            eprintln!("{NO_HOME_DIRECTORY}");
+            return ExitCode::FAILURE;
+        };
+        return wb::release::run(
+            &state_dir,
+            &cli.system_state_dir(),
+            wb::ledger::Owner::from_effective_uid(wb::macos::effective_uid()),
+            cli.name.as_ref(),
+        );
+    }
     let Some(limit) = cli.limit() else {
         Cli::command()
             .error(
@@ -36,17 +64,36 @@ fn run(cli: &Cli) -> ExitCode {
             )
             .exit()
     };
-    if refuses_root(wb::macos::real_uid(), wb::macos::effective_uid()) {
-        eprintln!("{ROOT_REFUSAL}");
-        return ExitCode::from(EXIT_ROOT);
+    let Some(name) = cli.name.clone() else {
+        Cli::command()
+            .error(ErrorKind::MissingRequiredArgument, "a name is necessary")
+            .exit()
+    };
+    // The refusal comes before each other step, and it applies to the dry run
+    // too. `--allow-system` lifts it.
+    if !cli.allow_system && wb::rules::is_protected_name(name.as_bytes()) {
+        eprintln!("{}", protected_name_refusal(&name.to_string()));
+        return ExitCode::from(EXIT_PROTECTED);
     }
     let cores = std::thread::available_parallelism().map(std::num::NonZeroUsize::get);
     if let Some(warning) = cores.ok().and_then(|cores| limit_warning(limit, cores)) {
         eprintln!("{warning}");
     }
+    let policy = wb::rules::Policy {
+        effective_uid: wb::macos::effective_uid(),
+        allow_system: cli.allow_system,
+    };
     if cli.dry_run {
-        wb::dry_run::run(cli.name.clone(), limit, cli.exit_after())
-    } else {
-        wb::limit_run::run(cli.name.clone(), limit, cli.exit_after())
+        // The dry run sends no signal and writes no run file.
+        return wb::dry_run::run(name, limit, policy, cli.exit_after());
     }
+    let Some(state_dir) = limit_state_dir(
+        policy.effective_uid,
+        cli.state_dir(),
+        cli.system_state_dir(),
+    ) else {
+        eprintln!("{NO_HOME_DIRECTORY}");
+        return ExitCode::FAILURE;
+    };
+    wb::limit_run::run(name, limit, policy, cli.exit_after(), &state_dir)
 }

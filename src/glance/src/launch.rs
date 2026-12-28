@@ -67,14 +67,14 @@ pub enum Mode {
 pub struct Settings {
     /// The time between two samples.
     pub interval: Interval,
-    /// The second Mac that the status item shows, or `None` for this Mac.
+    /// The second host that the status item shows, or `None` for this Mac.
     pub remote: Option<Remote>,
     /// The life of the status item after it is up, or `None` for no bound.
     pub exit_after: Option<NonZeroU32>,
 }
 
 impl Settings {
-    /// Gives the target of these settings. The naming of the second Mac does
+    /// Gives the target of these settings. The naming of the second host does
     /// not change the target.
     #[must_use]
     pub fn target(&self) -> Target {
@@ -350,7 +350,6 @@ impl fmt::Display for Shown<'_> {
 mod tests {
     use super::*;
     use crate::connection::{HostNaming, RemoteBinary};
-    use std::time::Duration;
 
     /// The PID of the lines in these tests.
     fn pid() -> Pid {
@@ -506,7 +505,7 @@ mod tests {
             let _ = sender.send(await_ready(&mut child).ok());
         });
         let line = receiver
-            .recv_timeout(Duration::from_secs(60))
+            .recv_timeout(testwait::EVENT_BOUND)
             .expect("the start blocked on a full stderr pipe");
         assert_eq!(line.as_deref(), Some("up\n"));
     }

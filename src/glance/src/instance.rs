@@ -68,12 +68,12 @@ pub const STOP_BOUND: Duration = Duration::from_secs(10);
 /// The time between two looks at the lock while [`stop`] waits.
 const STOP_POLL: Duration = Duration::from_millis(10);
 
-/// The Mac whose values a status item shows.
+/// The host whose values a status item shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// This Mac.
     Local,
-    /// The second Mac at this `--host` destination, as the user typed it.
+    /// The second host at this `--host` destination, as the user typed it.
     Host(Destination),
 }
 
@@ -81,9 +81,9 @@ impl Target {
     /// Gives the name of the lock file of this target.
     ///
     /// The local target gives `local.lock`. A host gives `host-`, the
-    /// destination, and `.lock`. Each byte of the destination that is not a
-    /// lowercase ASCII letter, a digit, `.`, `-`, `_`, or `@` becomes `%` and
-    /// two uppercase hex digits. Thus the name holds no `/`, and two different
+    /// destination, and `.lock`. Each byte of the destination that
+    /// [`Destination::lock_file_keeps`] refuses becomes `%` and two uppercase hex
+    /// digits. Thus the name holds no `/`, and two different
     /// destinations never give the same name. The default file system of macOS
     /// folds case, so a raw uppercase letter could name the same file as its
     /// lowercase form.
@@ -94,8 +94,7 @@ impl Target {
             Target::Host(destination) => {
                 let mut name = HOST_FILE_PREFIX.to_owned();
                 for byte in destination.as_str().bytes() {
-                    if byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-_@".contains(&byte)
-                    {
+                    if Destination::lock_file_keeps(byte) {
                         name.push(char::from(byte));
                     } else {
                         name.push_str(&format!("%{byte:02X}"));
