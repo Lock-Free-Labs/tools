@@ -11,7 +11,7 @@
 //!
 //! The sequence has two steps, because `gsw` does work between them. It shows
 //! the name of the branch before a replay starts, and it runs two replays from
-//! one prepared value. [`Measurement::prepare`] asks each cheap question, and it
+//! one prepared value. [`Measurement::prepare`] asks the questions above, and it
 //! builds no scratch worktree. [`Measurement::replay`] builds one, replays in
 //! it, and removes it. So the order is a property of the types: a caller has no
 //! replay before it has a prepared value, and the prepared value holds the
@@ -101,8 +101,8 @@ impl Operation<'_> {
 
 /// A repository that is ready for a replay of HEAD against one branch.
 ///
-/// The value holds the answer to each question that comes before a replay. The
-/// module documentation says why the sequence has two steps.
+/// The value holds the answers about HEAD, the branch, and the uncommitted files.
+/// The module documentation says why the sequence has two steps.
 ///
 /// # A tool cannot ask a `Repo` these two questions
 ///
@@ -143,8 +143,8 @@ pub struct Measurement {
 }
 
 impl Measurement {
-    /// Ask each question that comes before a replay, and build no scratch
-    /// worktree.
+    /// Resolve HEAD and the branch, count the uncommitted files, and build no
+    /// scratch worktree.
     ///
     /// `workdir` is any directory in the repository. `named` is the branch that
     /// the user gave, and `None` picks the first of
@@ -154,9 +154,9 @@ impl Measurement {
     /// stands in the place of its answer.
     ///
     /// A scratch worktree costs a temporary directory, a `git worktree add`, and
-    /// state in the repository of the user. So a revision that does not resolve
-    /// is refused here, by its name. In a scratch worktree, the same mistake
-    /// looks like a replay that failed.
+    /// state in the repository of the user. So HEAD and the branch are refused
+    /// here when they do not resolve, and [`Measurement::replay`] refuses the new
+    /// base of [`Operation::RebaseOnto`] before it makes the scratch worktree.
     ///
     /// The count of uncommitted files is also read here, because a scratch
     /// worktree can stand inside the repository. A `TMPDIR` under the repository
