@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 use gitscratch::testing::executable::write_executable;
+use tempfile::TempDir;
 
 use crate::support::{
     git_stdout, init_repo, install_post_checkout_hook, made_branch_stays_line, nanos, nwt_command,
@@ -261,26 +262,10 @@ fn assert_the_signal_stopped_the_add(repo: &Path, worktree: &Path, output: &Outp
 /// A plain add that a signal stops during the checkout keeps a locked worktree,
 /// and the repository has no hook. The error line names the signal.
 ///
-/// The out-of-memory killer does the same. The checkout of `git worktree add`
-/// is a `git reset` child, and the smudge filter is a child of that one. The
-/// filter kills the add and then the reset, so no process writes into the
-/// fixture after the run.
+/// The out-of-memory killer does the same.
 #[test]
 fn a_git_that_a_signal_stops_during_the_checkout_does_not_blame_a_hook() {
-    let filters = tempfile::TempDir::new().expect("create the filter directory");
-    let filter = filters.path().join("stop-the-add");
-    write_executable(
-        &filter,
-        "#!/bin/sh\nadd=$(ps -o ppid= -p \"$PPID\" | tr -d ' ')\nkill -KILL \"$add\" \"$PPID\"\n",
-    )
-    .expect("write the smudge filter");
-    // Git starts a quoted command through `sh`. `exec` removes that shell, so
-    // the parent of the filter is the `git reset` with each `sh`.
-    let command = format!(
-        "exec {}",
-        shellquote::shell_quote(filter.to_str().expect("a UTF-8 path"))
-    );
-    let (temp, repo) = repo_with_smudge_filter("stop", &command);
+    let (_filters, temp, repo) = repo_whose_checkout_stops_the_add("KILL");
 
     let branch = unique_branch("checkout-killed");
     let output = run_nwt(&repo, &["-b", &branch]);
@@ -293,6 +278,117 @@ fn a_git_that_a_signal_stops_during_the_checkout_does_not_blame_a_hook() {
     let worktree = worktrees_dir(temp.path()).join(&branch);
     assert_the_signal_stopped_the_add(&repo, &worktree, &output);
     assert_says_the_run_made(&branch, &output);
+}
+
+/// The repository of [`repo_with_smudge_filter`], whose smudge filter sends
+/// `signal` to `git worktree add` during the checkout. The first value keeps
+/// the filter alive.
+///
+/// The checkout of `git worktree add` is a `git reset` child, and the smudge
+/// filter is a child of that one. The filter signals the add and then kills the
+/// reset, so no process writes into the fixture after the run.
+fn repo_whose_checkout_stops_the_add(signal: &str) -> (TempDir, TempDir, PathBuf) {
+    let filters = TempDir::new().expect("create the filter directory");
+    let filter = filters.path().join("stop-the-add");
+    write_executable(
+        &filter,
+        format!(
+            "#!/bin/sh\nadd=$(ps -o ppid= -p \"$PPID\" | tr -d ' ')\nkill -{signal} \"$add\"\n\
+             kill -KILL \"$PPID\"\n"
+        ),
+    )
+    .expect("write the smudge filter");
+    // Git starts a quoted command through `sh`. `exec` removes that shell, so
+    // the parent of the filter is the `git reset` with each `sh`.
+    let command = format!(
+        "exec {}",
+        shellquote::shell_quote(filter.to_str().expect("a UTF-8 path"))
+    );
+    let (temp, repo) = repo_with_smudge_filter("stop", &command);
+    (filters, temp, repo)
+}
+
+/// Run `nwt` as [`run_nwt`] does, with each stop signal at its default action.
+/// A test run that ignores a signal would give that to git too.
+fn run_nwt_with_default_signals(repo: &Path, arguments: &[&str]) -> Output {
+    let mut command = nwt_command(repo);
+    command.args(arguments).args(ONLY_THE_ADD);
+    stopsignals::testing::start_with_dispositions(&mut command, &[]);
+    command.output().expect("run the nwt binary")
+}
+
+/// Demand that `output` is a run whose `git worktree add` a signal stopped, and
+/// that no worktree stays. `status` is the text of the exit status.
+///
+/// The one error line of `nwt` names the signal, and no line names the hook.
+fn assert_the_signal_left_no_worktree(status: &str, output: &Output) {
+    assert_the_hook_is_not_blamed(output);
+
+    let expected = format!(
+        "Error: a signal stopped 'git worktree add' ({status}), and no worktree stays. Run the \
+         same command again."
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with(NWT_ERROR_PREFIX))
+        .collect();
+    assert_eq!(
+        errors,
+        [expected.as_str()],
+        "the one error line must name the signal. stderr:\n{stderr}"
+    );
+}
+
+/// Demand that a `-b <branch>` run whose add `signal` stops, and whose worktree
+/// git removes, names `status` and the branch that stays.
+fn assert_a_new_branch_run_names_the_signal(signal: &str, status: &str) {
+    let (_filters, temp, repo) = repo_whose_checkout_stops_the_add(signal);
+    let branch = unique_branch("add-removes");
+
+    let output = run_nwt_with_default_signals(&repo, &["-b", &branch]);
+
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    assert!(
+        !worktree.exists(),
+        "the fixture must stop git with a signal that removes the worktree: {}",
+        worktree.display()
+    );
+    assert_the_signal_left_no_worktree(status, &output);
+    assert_says_the_run_made(&branch, &output);
+}
+
+/// SIGTERM lets git remove its worktree before it stops. The error line names
+/// the signal also then.
+#[test]
+fn a_sigterm_that_removes_the_worktree_names_the_signal() {
+    assert_a_new_branch_run_names_the_signal("TERM", "signal: 15 (SIGTERM)");
+}
+
+/// SIGINT does the same as SIGTERM.
+#[test]
+fn a_sigint_that_removes_the_worktree_names_the_signal() {
+    assert_a_new_branch_run_names_the_signal("INT", "signal: 2 (SIGINT)");
+}
+
+/// A `-c <ref>` run whose worktree git removes names the signal, and says
+/// nothing about a branch that it made.
+#[test]
+fn a_signal_that_removes_the_worktree_of_a_checkout_run_names_the_signal() {
+    let (_filters, _temp, repo) = repo_whose_checkout_stops_the_add("TERM");
+    let tag = unique_branch("removed-tag");
+    assert!(run_git(&repo, &["tag", &tag]), "git tag failed");
+
+    let output = run_nwt_with_default_signals(&repo, &["-c", &tag]);
+
+    assert_the_signal_left_no_worktree("signal: 15 (SIGTERM)", &output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line.starts_with(MADE_BRANCH_PREFIX)),
+        "the run made no branch:\n{stderr}"
+    );
 }
 
 /// A plain add that a signal stops while the hook runs keeps a worktree with no
