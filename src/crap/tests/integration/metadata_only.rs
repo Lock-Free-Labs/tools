@@ -23,6 +23,10 @@ const FOLDER: &str = "-proj";
 /// The exit code for "no session with that id".
 const SESSION_NOT_FOUND_EXIT: i32 = 1;
 
+/// The last two lines of a miss on a metadata directory with no skipped folder.
+const NEXT_STEP: &str = "       no fix is known, because there is no transcript of this id.\n\
+                         \x20      'crap --status' lists the sessions of the current directory.\n";
+
 /// A temp directory of its own for one test. It removes itself on drop.
 fn unique_root(tag: &str) -> tempfile::TempDir {
     tempfile::Builder::new()
@@ -93,8 +97,7 @@ fn assert_metadata_message(tag: &str, args: &[&str]) {
              \x20      found a metadata directory (usually of a subagent or a non-interactive session) but no {ID}.jsonl:\n\
              \x20        {}\n\
              \x20      looked under {}\n\
-             \x20      no fix is known, because there is no transcript of this id.\n\
-             \x20      'crap --status' lists the sessions of the current directory.\n",
+             {NEXT_STEP}",
             metadata.display(),
             own.display()
         )
@@ -114,6 +117,29 @@ fn here_with_a_metadata_directory_says_there_is_no_transcript() {
 #[test]
 fn status_with_a_metadata_directory_says_there_is_no_transcript() {
     assert_metadata_message("status", &["--status", ID]);
+}
+
+#[test]
+fn forks_with_a_metadata_directory_names_the_directory() {
+    let tmp = unique_root("forks");
+    let root = tmp.path();
+    let own = projects_of(root, "home");
+    let metadata = plant_metadata(&own);
+
+    let stderr = miss_stderr(root, &["--forks", ID]);
+
+    assert_eq!(
+        stderr,
+        format!(
+            "Error: no Claude session and no fork log line has id '{ID}'\n\
+             \x20      found a metadata directory (usually of a subagent or a non-interactive session) but no {ID}.jsonl:\n\
+             \x20        {}\n\
+             \x20      looked under {}\n\
+             {NEXT_STEP}",
+            metadata.display(),
+            own.display()
+        )
+    );
 }
 
 #[test]
@@ -178,6 +204,7 @@ fn a_metadata_directory_and_a_sealed_folder_give_a_hedged_headline() {
     };
 
     let stderr = miss_stderr(root, &[ID]);
+    let forks_stderr = miss_stderr(root, &["--forks", ID]);
     drop(seal);
 
     // The sealed folder can hold the transcript, thus "no transcript" is not
@@ -196,4 +223,10 @@ fn a_metadata_directory_and_a_sealed_folder_give_a_hedged_headline() {
     assert!(stderr.contains("sudo -u other find"), "{stderr}");
     // The guidance for the skipped folder is the next step.
     assert!(!stderr.contains("no fix is known"), "{stderr}");
+    // `--forks` names the directory too, and it also gives no last two lines.
+    assert!(
+        forks_stderr.contains(&metadata.display().to_string()),
+        "{forks_stderr}"
+    );
+    assert!(!forks_stderr.contains("no fix is known"), "{forks_stderr}");
 }
