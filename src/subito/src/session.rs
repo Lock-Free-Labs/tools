@@ -886,6 +886,19 @@ mod tests {
     /// What the credentials chain said when it found nothing.
     const NO_CREDENTIALS: &str = "no credentials";
 
+    /// A policy whose first wait is longer than its longest wait asks for the
+    /// longest wait, also after the first failure and after a reset.
+    #[test]
+    fn no_wait_is_longer_than_the_longest_wait() {
+        let longest = Duration::from_secs(1);
+        let mut waits = Waits::new(Backoff::new(Duration::from_secs(5), longest));
+
+        assert_eq!(waits.take(), longest);
+        assert_eq!(waits.take(), longest);
+        waits.reset();
+        assert_eq!(waits.take(), longest);
+    }
+
     #[tokio::test]
     async fn a_failure_to_prepare_a_connection_names_only_itself() {
         let mut messages: Vec<u8> = Vec::new();
