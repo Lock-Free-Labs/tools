@@ -2787,20 +2787,40 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
 /// canonical paths, because git lists the resolved path, and
 /// [`WORKTREES_DIR_KEY`] can state a path through a symbolic link.
 ///
-/// The caller asks only after a failed add, and `main` starts no add at a path
-/// that exists. So the add made what this function finds, unless a second run
-/// made a worktree at the same path in the short time between the two.
+/// When the run made a branch, `made_branch` names it, and the kept worktree
+/// must also have that branch checked out. Two names such as `a/b` and `a-b`
+/// give one directory, so a worktree at the path can belong to another run. A
+/// `-c <ref>` run makes no such branch, and the listing alone gives the answer.
 ///
-/// A git that does not give the listing makes the answer false.
-fn failed_add_kept_worktree(repo_root: &Path, worktree_path: &Path) -> bool {
+/// A git that does not give the listing or the branch makes the answer false.
+fn failed_add_kept_worktree(
+    repo_root: &Path,
+    worktree_path: &Path,
+    made_branch: Option<&str>,
+) -> bool {
     let Ok(kept) = fs::canonicalize(worktree_path) else {
         return false;
     };
 
-    children::worktree_paths(repo_root).is_ok_and(|listed| {
+    let listed = children::worktree_paths(repo_root).is_ok_and(|listed| {
         listed
             .iter()
             .any(|path| children::canonical_or_raw(path) == kept)
+    });
+
+    listed && made_branch.is_none_or(|branch| has_checked_out(worktree_path, branch))
+}
+
+/// True when git answers that `HEAD` of the worktree at `worktree` is the
+/// branch `branch`.
+fn has_checked_out(worktree: &Path, branch: &str) -> bool {
+    let mut symbolic_ref = production_git_command(worktree);
+    symbolic_ref
+        .args(["symbolic-ref", "--quiet", "HEAD"])
+        .stderr(Stdio::null());
+
+    symbolic_ref.output().is_ok_and(|output| {
+        String::from_utf8_lossy(&output.stdout).trim_end() == format!("refs/heads/{branch}")
     })
 }
 
@@ -2824,7 +2844,8 @@ fn failed_add_kept_worktree(repo_root: &Path, worktree_path: &Path) -> bool {
 ///
 /// A repository with no commit has no commit where a branch can start. There the
 /// run makes no branch of its own, and `git worktree add <path> -b <branch_name>`
-/// makes an orphan worktree.
+/// makes an orphan worktree. Git runs no `post-checkout` hook for it, so an exit
+/// code of that add is never a failed hook.
 ///
 /// A plain add runs the `post-checkout` hook itself. When
 /// [`failed_add_kept_worktree`] finds the worktree after a failed add, an exit
@@ -2897,10 +2918,13 @@ fn try_create_worktree(
     // there, so a branch that the user had stays.
     let checkout_branch_absent = !sparse_excludes.is_empty()
         && checkout_ref.is_some_and(|name| branch_known_absent(repo_root, name));
+    // A new branch in a repository with no commit. Git makes it in the add.
+    let orphan =
+        matches!(source, WorktreeSource::NewBranchAtHead) && !head_names_a_commit(repo_root);
     // The branch that this run makes before the add.
     let made_branch = match source {
         WorktreeSource::Checkout(_) => None,
-        WorktreeSource::NewBranchAtHead if !head_names_a_commit(repo_root) => None,
+        WorktreeSource::NewBranchAtHead if orphan => None,
         WorktreeSource::NewBranchAtHead | WorktreeSource::NewBranchTracking(_) => {
             if let Err(failed) = make_new_branch(repo_root, branch_name, source) {
                 return failed;
@@ -2969,12 +2993,13 @@ fn try_create_worktree(
             Err(e) => WorktreeResult::PostCheckoutHookNotStarted(e),
         }
     } else {
-        let made_branch = made_branch.map(str::to_owned);
-
         // A kept worktree means that the hook failed or that a signal stopped
         // git. This question comes first. The stderr of git holds what the hook
         // wrote, so a hook can write the words that the checks below look for.
-        if failed_add_kept_worktree(repo_root, Path::new(worktree_path)) {
+        // An orphan add runs no hook, so only a signal keeps its worktree.
+        let can_keep = !orphan || status.code().is_none();
+        if can_keep && failed_add_kept_worktree(repo_root, Path::new(worktree_path), made_branch) {
+            let made_branch = made_branch.map(str::to_owned);
             return if status.code().is_none() {
                 WorktreeResult::AddStoppedBySignal {
                     status,
@@ -2987,10 +3012,10 @@ fn try_create_worktree(
 
         // Before each read of the stderr: a run that made its branch does not
         // try again.
-        if made_branch.is_some() {
+        if let Some(branch) = made_branch {
             return WorktreeResult::GitError {
                 stderr,
-                made_branch,
+                made_branch: Some(branch.to_string()),
             };
         }
 
