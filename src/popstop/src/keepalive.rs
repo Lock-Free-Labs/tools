@@ -94,6 +94,7 @@ mod tests {
     use crate::device_turn::DeviceTurn;
 
     #[test]
+    #[ignore = "opens the real audio device"]
     fn a_stop_reaches_silence_before_it_stops_the_unit() {
         let _turn = DeviceTurn::take();
         let keepalive = Keepalive::start().unwrap_or_else(|error| {

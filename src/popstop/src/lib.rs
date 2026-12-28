@@ -53,8 +53,8 @@ pub mod output;
 pub mod process;
 pub mod signal;
 
-/// The turn at the audio device, which the unit tests share with the test
-/// modules in `tests/integration/`, so one test at a time opens the device.
+/// The turn at the audio device, which the opt-in unit tests share with the
+/// test modules in `tests/integration/`, so one test at a time opens the device.
 #[cfg(all(test, target_os = "macos"))]
 #[path = "../tests/integration/shared/device_turn.rs"]
 mod device_turn;

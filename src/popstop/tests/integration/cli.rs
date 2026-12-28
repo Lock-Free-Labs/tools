@@ -1,18 +1,18 @@
 //! End-to-end tests of the command line of popstop.
 //!
 //! Each test starts the real binary with a state directory of its own, so the
-//! tests never touch the lock of the user and never see each other. Each copy
-//! also gets `--exit-after`, and a drop guard stops a copy that still runs and
-//! kills what stays, so a test that fails leaves no copy that plays for ever.
+//! tests never touch the lock of the user and never see each other.
 //!
-//! These tests open the real default output device and play the inaudible
-//! keepalive signal. Each test that opens the device first takes the turn at
-//! the device (see `shared/device_turn.rs`), thus one test at a time opens it.
-//! `Copy`, `BackgroundStart`, `ask_in`, and `ask_from` each borrow that turn.
-//! Thus the compiler refuses a test that starts popstop through one of them
-//! with no turn, and the turn of a test ends after each copy of that test
-//! stopped. A test that builds its own `Command` gets no such check, thus it
-//! must open no device or take the turn itself.
+//! These tests open no audio device. Each copy gets a double of the device
+//! ([`DeviceDouble`]), because Core Audio is slow on a machine with a heavy
+//! load, and the pre-commit hook runs this file on such a machine. Each helper
+//! that reads the name of the device makes sure that it is the name of a
+//! double. The tests that open the real device run only by hand (see
+//! `shared/device_turn.rs`).
+//!
+//! A test that fails leaves no copy of popstop: the drop of its [`TestDir`]
+//! ends each process that the test started. A test run that gets `SIGKILL`
+//! drops nothing, thus each copy also gets `--exit-after`.
 
 // popstop plays audio on macOS only.
 #![cfg(target_os = "macos")]
@@ -29,32 +29,20 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::shared::device_turn::DeviceTurn;
 use gitscratch::testing::executable::write_executable;
 use popstop::background::{CHILD_FLAG, HANDSHAKE_BOUND};
+use popstop::device_double::{self, DeviceDouble};
 use popstop::handshake::Handshake;
 use popstop::lock::{acquire, current_holder, HolderRecord, Mode, StartTime, StateDir};
 use popstop::message::{did_not_report_within, stale_record, start_time_text};
 use popstop::process::start_time;
 use stopsignals::testing::start_with_dispositions;
+use tempfile::TempDir;
 
 /// The time after which a copy stops by itself, as `--exit-after` takes it.
 /// A test ends long before, and this value is the backstop. It is longer than
 /// the waits of one test together, thus no copy ends by itself in a wait.
 const EXIT_AFTER_SECONDS: &str = "600";
-
-/// The time limit of a copy that must outlive a signal. The usual start of a
-/// copy takes about a tenth of this time.
-const SHORT_TIME_LIMIT: Duration = Duration::from_secs(3);
-
-/// The flag that gives popstop a double in place of the audio device.
-const DEVICE_DOUBLE_FLAG: &str = "--device-double";
-
-/// The double that opens at once, plays nothing, and stops at once.
-const PLAYS: &str = "plays";
-
-/// The name that each double gives as the name of its device.
-const DOUBLE_NAME: &str = "a double of the audio device";
 
 /// The flag that gives a background start the longest time that it waits for
 /// the report of its copy.
@@ -100,9 +88,14 @@ const POLL_INTERVAL: Duration = Duration::from_millis(10);
 /// signal.
 const QUIET_WITHOUT_A_SIGNAL: Duration = Duration::from_secs(1);
 
-/// The longest time that a test waits for the system to give a copy to the
-/// process that adopts a process whose parent ended.
-const ADOPTION_BOUND: Duration = testwait::EVENT_BOUND;
+/// The longest time that a test waits for a state that another process makes.
+const STATE_BOUND: Duration = testwait::EVENT_BOUND;
+
+/// The exit status of a `pkill` that sent a signal to a process.
+const PKILL_SENT_A_SIGNAL: i32 = 0;
+
+/// The exit status of a `pkill` that found no process.
+const PKILL_FOUND_NOTHING: i32 = 1;
 
 /// The process ID of the process that adopts a process whose parent ended.
 const ADOPTS_THE_ORPHANS: u32 = 1;
@@ -140,15 +133,27 @@ command: trap '' TERM
 /// that a user unmounts.
 const ROOT_DIRECTORY: &str = "/";
 
-/// Gives the command that starts the built popstop, as a terminal starts it.
+/// The path of the built popstop.
+const PROGRAM: &str = env!("CARGO_BIN_EXE_popstop");
+
+/// Gives the command that starts the built popstop as a terminal starts it,
+/// with a double of the audio device that plays.
 fn popstop() -> Command {
     popstop_that_ignores(&[])
 }
 
-/// Gives the command that starts the built popstop with each signal of
-/// `ignored` set to ignore. An `ignored` of `&[SIGHUP]` models `nohup`.
+/// Gives the command that starts the built popstop as [`popstop`] does, with
+/// each signal of `ignored` set to ignore. An `ignored` of `&[SIGHUP]` models
+/// `nohup`.
 fn popstop_that_ignores(ignored: &[libc::c_int]) -> Command {
-    start_of(env!("CARGO_BIN_EXE_popstop"), ignored)
+    with_a_double(start_of(PROGRAM, ignored), DeviceDouble::Plays)
+}
+
+/// Gives `command`, which starts popstop, with `double` in place of the audio
+/// device.
+fn with_a_double(mut command: Command, double: DeviceDouble) -> Command {
+    command.arg(device_double::FLAG).arg(double.flag_value());
+    command
 }
 
 /// Gives the command that starts `program`, which is popstop or a shell that
@@ -165,16 +170,76 @@ fn start_of(program: impl AsRef<OsStr>, ignored: &[libc::c_int]) -> Command {
     command
 }
 
+/// The temporary directory of one test. It holds the state directory of each
+/// copy that the test starts.
+///
+/// A drop ends each process whose command line names this directory, and then
+/// removes the directory. Thus a test that fails at any place leaves no process
+/// of popstop: no foreground copy, no background start that waits, and no
+/// background copy, with or without the lock. A background copy is no child of
+/// the test, thus the command line is what names it.
+struct TestDir(TempDir);
+
+impl TestDir {
+    /// Makes the directory.
+    fn new() -> Self {
+        Self(tempfile::tempdir().expect("a temporary directory"))
+    }
+
+    /// Gives the path of the directory.
+    fn path(&self) -> &Path {
+        self.0.path()
+    }
+
+    /// Kills each process whose command line names this directory, and tells
+    /// whether it found none.
+    ///
+    /// The pattern is the name of the directory, which is random, thus it names
+    /// no process that another test or a person started.
+    fn kill_the_processes(&self) -> io::Result<bool> {
+        let name = self
+            .path()
+            .file_name()
+            .ok_or_else(|| io::Error::other("the temporary directory has no name"))?;
+        let ended = childenv::fixture_command("pkill")
+            .args(["-KILL", "-f", "--"])
+            .arg(name)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .status()?;
+        match ended.code() {
+            Some(PKILL_SENT_A_SIGNAL) => Ok(false),
+            Some(PKILL_FOUND_NOTHING) => Ok(true),
+            _ => Err(io::Error::other(format!("pkill failed: {ended}"))),
+        }
+    }
+}
+
+impl Drop for TestDir {
+    /// Kills each process of the test, and looks again until none is left. A
+    /// background start can make its copy between a look and the signal.
+    ///
+    /// The doubles play nothing, thus no process needs a quiet stop.
+    fn drop(&mut self) {
+        let mut outcome = Ok(false);
+        let looked = wait_until(|| {
+            outcome = self.kill_the_processes();
+            !matches!(outcome, Ok(false))
+        });
+        // A second panic during the unwinding of a failed test aborts the
+        // whole run, thus only a test that passed reports the problem here.
+        if !thread::panicking() {
+            let ended = outcome.expect("end the processes of the test");
+            assert!(looked && ended, "a process of the test does not end");
+        }
+    }
+}
+
 /// A copy of popstop that a test started.
 ///
-/// A drop stops the copy and reaps it, so a test that fails early leaves no
-/// copy that plays. The copy borrows the turn of its test at the device, thus
-/// the turn ends after the drop.
-struct Copy<'turn> {
-    /// The turn of the test at the audio device.
-    _turn: &'turn DeviceTurn,
-    /// The state directory of the copy, for the stop of the drop.
-    dir: PathBuf,
+/// A drop kills the copy and reaps it, so a test that fails early leaves no
+/// copy.
+struct Copy {
     /// The child process.
     child: Child,
     /// The lines that the copy wrote to stdout.
@@ -184,44 +249,24 @@ struct Copy<'turn> {
     stderr: Option<thread::JoinHandle<String>>,
 }
 
-impl Drop for Copy<'_> {
-    /// Stops the copy the way that a user stops it, and then kills what
-    /// stays.
-    ///
-    /// A stop ramps the signal down and frees the device, thus a test that
-    /// fails leaves a machine that is quiet. A copy that does not answer the
-    /// stop gets `SIGKILL` after it, because a test must leave no copy that
-    /// plays.
+impl Drop for Copy {
     fn drop(&mut self) {
-        let _ = popstop()
-            .arg("--stop")
-            .arg("--state-dir")
-            .arg(&self.dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
 }
 
-impl<'turn> Copy<'turn> {
+impl Copy {
     /// Starts a copy of popstop with the state directory `dir`, and with the
-    /// arguments `arguments` after it, in the turn `turn`.
-    fn start(turn: &'turn DeviceTurn, dir: &Path, arguments: &[&str]) -> Self {
-        Self::start_that_ignores(turn, &[], dir, arguments)
+    /// arguments `arguments` after it.
+    fn start(dir: &Path, arguments: &[&str]) -> Self {
+        Self::start_from(popstop(), dir, arguments)
     }
 
-    /// Starts a copy of popstop as [`Copy::start`] does, with each signal of
-    /// `ignored` set to ignore.
-    fn start_that_ignores(
-        turn: &'turn DeviceTurn,
-        ignored: &[libc::c_int],
-        dir: &Path,
-        arguments: &[&str],
-    ) -> Self {
-        let mut child = popstop_that_ignores(ignored)
+    /// Starts a copy of popstop from `command`, with the state directory `dir`,
+    /// and with the arguments `arguments` after it.
+    fn start_from(mut command: Command, dir: &Path, arguments: &[&str]) -> Self {
+        let mut child = command
             .arg("--state-dir")
             .arg(dir)
             .args(arguments)
@@ -250,8 +295,6 @@ impl<'turn> Copy<'turn> {
         });
 
         Self {
-            _turn: turn,
-            dir: dir.to_path_buf(),
             child,
             stdout: receiver,
             stderr: Some(stderr),
@@ -259,9 +302,9 @@ impl<'turn> Copy<'turn> {
     }
 
     /// Starts a copy that runs until a signal ends it, or until
-    /// [`EXIT_AFTER_SECONDS`] pass, in the turn `turn`.
-    fn start_in_the_foreground(turn: &'turn DeviceTurn, dir: &Path) -> Self {
-        Self::start(turn, dir, &["--exit-after", EXIT_AFTER_SECONDS])
+    /// [`EXIT_AFTER_SECONDS`] pass.
+    fn start_in_the_foreground(dir: &Path) -> Self {
+        Self::start(dir, &["--exit-after", EXIT_AFTER_SECONDS])
     }
 
     /// Gives the process ID of the copy.
@@ -337,20 +380,11 @@ impl<'turn> Copy<'turn> {
     }
 }
 
-/// A copy of popstop that `popstop --background` started.
+/// A run of `popstop --background` that ended.
 ///
-/// The command that started the copy ended already, and the copy runs on. A
-/// drop stops it the way that a user stops it. The copy is no child of this
-/// test, thus the stop is the only way to end it, and `--exit-after` is what
-/// bounds a copy that the stop did not reach. The start borrows the turn of
-/// its test at the device, thus the turn ends after the stop.
-struct BackgroundStart<'turn> {
-    /// The turn of the test at the audio device.
-    _turn: &'turn DeviceTurn,
-    /// The state directory of the copy, for the stop of the drop. The stop
-    /// runs in the working directory of this test, thus this path does not
-    /// depend on the working directory of the start.
-    dir: PathBuf,
+/// The copy that the command started runs on. It is no child of this test, thus
+/// the drop of the [`TestDir`] ends it.
+struct BackgroundStart {
     /// The process ID of the command that started the copy. The copy itself
     /// runs in another process.
     command_pid: u32,
@@ -362,79 +396,40 @@ struct BackgroundStart<'turn> {
     errors: String,
 }
 
-impl Drop for BackgroundStart<'_> {
-    fn drop(&mut self) {
-        let _ = popstop()
-            .arg("--stop")
-            .arg("--state-dir")
-            .arg(&self.dir)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-}
-
-impl<'turn> BackgroundStart<'turn> {
-    /// Runs `popstop --background` with the state directory `dir`, in the
-    /// turn `turn`, and waits for that command to end.
+impl BackgroundStart {
+    /// Runs `popstop --background` with the state directory `dir`, and waits
+    /// for that command to end.
     ///
     /// The copy that the command started holds no pipe of this test: its
     /// stdout goes to the command that started it, and its stderr goes to the
     /// log. Thus the wait for the output of the command ends when the command
     /// ends, and not when the copy ends.
-    fn make(turn: &'turn DeviceTurn, dir: &Path) -> Self {
-        Self::make_from(turn, None, dir)
+    fn make(dir: &Path) -> Self {
+        Self::finish(Self::spawn(&mut popstop(), dir, None))
     }
 
     /// Runs `popstop --background` in the working directory `working_dir`,
-    /// with `state_dir` as the value of `--state-dir`, in the turn `turn`, and
-    /// waits for that command to end. A relative `state_dir` names a
-    /// directory in `working_dir`.
-    fn make_in(turn: &'turn DeviceTurn, working_dir: &Path, state_dir: &Path) -> Self {
-        Self::make_from(turn, Some(working_dir), state_dir)
-    }
-
-    /// Runs `popstop --background` with `state_dir` as the value of
-    /// `--state-dir`, in the turn `turn`, and waits for that command to end.
-    /// The command runs in `working_dir` when it is given, and in the working
-    /// directory of this test when it is not.
-    fn make_from(turn: &'turn DeviceTurn, working_dir: Option<&Path>, state_dir: &Path) -> Self {
+    /// with `state_dir` as the value of `--state-dir`, and waits for that
+    /// command to end. A relative `state_dir` names a directory in
+    /// `working_dir`.
+    fn make_in(working_dir: &Path, state_dir: &Path) -> Self {
         let mut command = popstop();
-        if let Some(working_dir) = working_dir {
-            command.current_dir(working_dir);
-        }
-        let start = Self::spawn(&mut command, state_dir, None);
-        Self::finish(
-            turn,
-            start,
-            working_dir.map_or_else(
-                || state_dir.to_path_buf(),
-                |working_dir| working_dir.join(state_dir),
-            ),
-        )
+        command.current_dir(working_dir);
+        Self::finish(Self::spawn(&mut command, state_dir, None))
     }
 
     /// Runs `popstop --background` from the program of `late`, with the state
-    /// directory of `late`, in the turn `turn`, and waits for that command to
-    /// end. The copy that the command makes reports after the bound of a user
-    /// passed.
+    /// directory of `late`, and waits for that command to end. The copy that
+    /// the command makes reports after the bound of a user passed.
     ///
     /// The command waits for the report for `handshake_bound` when it is
     /// given. When it is not given, the command gets what each other
     /// background start of this file gets.
-    fn make_with_a_late_copy(
-        turn: &'turn DeviceTurn,
-        late: &mut LateCopy,
-        handshake_bound: Option<Duration>,
-    ) -> Self {
-        let start = Self::spawn(
-            &mut start_of(&late.program, &[]),
-            &late.dir,
-            handshake_bound,
-        );
+    fn make_with_a_late_copy(late: &mut LateCopy, handshake_bound: Option<Duration>) -> Self {
+        let mut command = with_a_double(start_of(&late.program, &[]), DeviceDouble::Plays);
+        let start = Self::spawn(&mut command, &late.dir, handshake_bound);
         late.make_the_copy_late();
-        Self::finish(turn, start, late.dir.clone())
+        Self::finish(start)
     }
 
     /// Starts `popstop --background` from `command`, with `state_dir` as the
@@ -456,15 +451,11 @@ impl<'turn> BackgroundStart<'turn> {
             .expect("start popstop")
     }
 
-    /// Waits for the background start `start` to end, and keeps what it
-    /// wrote. `dir` is the state directory of its copy, for the stop of the
-    /// drop, and `turn` is the turn of the test at the device.
-    fn finish(turn: &'turn DeviceTurn, start: Child, dir: PathBuf) -> Self {
+    /// Waits for the background start `start` to end, and keeps what it wrote.
+    fn finish(start: Child) -> Self {
         let command_pid = start.id();
         let output = start.wait_with_output().expect("wait for the start");
         Self {
-            _turn: turn,
-            dir,
             command_pid,
             status: output.status,
             report: String::from_utf8(output.stdout).expect("the output of popstop is UTF-8"),
@@ -523,7 +514,7 @@ impl LateCopy {
         let bin = root.join("bin");
         fs::create_dir(&bin).expect("make the directory of the program");
         let program = bin.join(PROGRAM_NAME);
-        symlink(env!("CARGO_BIN_EXE_popstop"), &program).expect("link to the built binary");
+        symlink(PROGRAM, &program).expect("link to the built binary");
         let dir = root.join("state");
         fs::create_dir(&dir).expect("make the state directory");
         let log = StateDir::new(dir.clone()).log_path();
@@ -552,7 +543,7 @@ impl LateCopy {
         let script = format!(
             "#!/bin/sh\nsleep {}\nexec {} \"$@\"\n",
             delay.as_secs(),
-            shellquote::shell_quote(env!("CARGO_BIN_EXE_popstop"))
+            shellquote::shell_quote(PROGRAM)
         );
         let staged = self.program.with_extension("late");
         // `write_executable`, because the copy runs the script. The rename
@@ -585,26 +576,24 @@ fn stop_hint_line(dir: &Path) -> String {
     )
 }
 
-/// Reads the three lines of a background start, and gives the name of the
-/// device that the first line names.
+/// Reads the three lines of a background start whose copy has a double of the
+/// audio device.
 ///
 /// The lines name the copy that plays, the effect on the sleep of the Mac, and
 /// the command that stops the copy in the state directory `dir`.
-fn device_of_the_background_lines(report: &str, pid: u32, dir: &Path) -> String {
+fn read_the_background_lines(report: &str, pid: u32, dir: &Path) {
     let mut lines = report.lines();
-    let first = lines
-        .next()
-        .unwrap_or_else(|| panic!("the start wrote no line:\n{report}"));
-    let opening = "popstop: \"";
-    let closing = format!("\" stays awake while popstop runs (pid {pid}, background)");
-    let device = first
-        .strip_prefix(opening)
-        .and_then(|rest| rest.strip_suffix(&closing))
-        .unwrap_or_else(|| {
-            panic!("the first line is {first:?}, and not {opening}<device>{closing}")
-        })
-        .to_owned();
-    assert!(!device.trim().is_empty(), "the first line names no device");
+    assert_eq!(
+        lines.next(),
+        Some(
+            format!(
+                "popstop: \"{}\" stays awake while popstop runs (pid {pid}, background)",
+                device_double::NAME
+            )
+            .as_str()
+        ),
+        "story 4: the start names the device that stays awake, and it is the double"
+    );
     assert_eq!(lines.next(), Some(NO_IDLE_SLEEP_LINE));
     assert_eq!(
         lines.next(),
@@ -616,7 +605,6 @@ fn device_of_the_background_lines(report: &str, pid: u32, dir: &Path) -> String 
         None,
         "the start writes three lines:\n{report}"
     );
-    device
 }
 
 /// What the system says about a process that this test did not start.
@@ -699,10 +687,10 @@ fn working_directory_of(pid: u32) -> PathBuf {
     PathBuf::from(OsString::from_vec(path))
 }
 
-/// Waits until `ready` gives true, for [`ADOPTION_BOUND`] at most. Gives what
+/// Waits until `ready` gives true, for [`STATE_BOUND`] at most. Gives what
 /// `ready` gave at the end.
 fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + ADOPTION_BOUND;
+    let deadline = Instant::now() + STATE_BOUND;
     loop {
         if ready() {
             return true;
@@ -717,9 +705,9 @@ fn wait_until(mut ready: impl FnMut() -> bool) -> bool {
 /// Runs popstop with `arguments` and gives its exit status and its stdout.
 ///
 /// The arguments of these runs end before popstop takes a lock or opens a
-/// device, thus the run needs no state directory.
+/// device, thus the run needs no state directory and no double.
 fn ask(arguments: &[&str]) -> (ExitStatus, String) {
-    let output = popstop()
+    let output = start_of(PROGRAM, &[])
         .args(arguments)
         .stdin(Stdio::null())
         .output()
@@ -735,14 +723,8 @@ fn ask(arguments: &[&str]) -> (ExitStatus, String) {
 /// and its stderr.
 ///
 /// The commands that take this way (`--stop` and `--status`) act on the copy
-/// that runs and end by themselves, thus they need no time limit. `--status`
-/// reads the name of the device, and a start opens it, thus the run takes the
-/// turn `_turn` of its test.
-fn ask_in(
-    _turn: &DeviceTurn,
-    dir: &Path,
-    arguments: &[impl AsRef<OsStr>],
-) -> (ExitStatus, String, String) {
+/// that runs and end by themselves, thus they need no time limit.
+fn ask_in(dir: &Path, arguments: &[impl AsRef<OsStr>]) -> (ExitStatus, String, String) {
     let mut command = popstop();
     command.arg("--state-dir").arg(dir).args(arguments);
     outcome_of(&mut command)
@@ -753,13 +735,8 @@ fn ask_in(
 /// and its stderr.
 ///
 /// The arguments name the state directory, thus a relative state directory
-/// names a directory in `working_dir`. The run takes the turn `_turn` of its
-/// test, as [`ask_in`] does.
-fn ask_from(
-    _turn: &DeviceTurn,
-    working_dir: &Path,
-    arguments: &[impl AsRef<OsStr>],
-) -> (ExitStatus, String, String) {
+/// names a directory in `working_dir`.
+fn ask_from(working_dir: &Path, arguments: &[impl AsRef<OsStr>]) -> (ExitStatus, String, String) {
     let mut command = popstop();
     command.current_dir(working_dir).args(arguments);
     outcome_of(&mut command)
@@ -817,23 +794,25 @@ impl Bystander {
         self.0.id()
     }
 
-    /// Tells whether the process still runs.
-    fn still_runs(&mut self) -> bool {
-        self.0.try_wait().expect("look at the process").is_none()
-    }
-
-    /// Looks at the process for [`QUIET_WITHOUT_A_SIGNAL`], and tells
-    /// whether it still runs at the end. The look ends early when the process
-    /// ends.
-    ///
-    /// A signal that went to the process ends it in that time, thus a test
-    /// that must show that no signal went out asks this.
+    /// Tells whether the process still runs after a signal can arrive.
     fn still_runs_after_a_signal_can_arrive(&mut self) -> bool {
-        let deadline = Instant::now() + QUIET_WITHOUT_A_SIGNAL;
-        while self.still_runs() && Instant::now() < deadline {
-            thread::sleep(POLL_INTERVAL);
+        still_runs_after_a_signal_can_arrive(&mut self.0)
+    }
+}
+
+/// Looks at `child` for [`QUIET_WITHOUT_A_SIGNAL`], and tells whether it still
+/// runs at the end. The look ends early when the process ends.
+///
+/// A signal that stops the process ends it in that time, thus a test that must
+/// show that no signal did so asks this.
+fn still_runs_after_a_signal_can_arrive(child: &mut Child) -> bool {
+    let deadline = Instant::now() + QUIET_WITHOUT_A_SIGNAL;
+    loop {
+        let runs = child.try_wait().expect("look at the process").is_none();
+        if !runs || Instant::now() >= deadline {
+            return runs;
         }
-        self.still_runs()
+        thread::sleep(POLL_INTERVAL);
     }
 }
 
@@ -860,30 +839,25 @@ fn write_the_record(dir: &Path, record: &HolderRecord) {
     fs::write(StateDir::new(dir.to_path_buf()).lock_path(), line).expect("write the lock file");
 }
 
-/// Reads the three lines of a foreground start that Ctrl-C stops, and gives the
-/// name of the device that the first line names.
-fn device_of_the_ready_lines(copy: &mut Copy<'_>) -> String {
-    device_of_the_ready_lines_with(copy, PRESS_CTRL_C_LINE)
+/// Reads the three lines of a foreground start that Ctrl-C stops.
+fn read_the_ready_lines(copy: &mut Copy) {
+    read_the_ready_lines_with(copy, PRESS_CTRL_C_LINE);
 }
 
-/// Reads the three lines of a foreground start, and gives the name of the
-/// device that the first line names. The third line must be `way_to_stop`.
-fn device_of_the_ready_lines_with(copy: &mut Copy<'_>, way_to_stop: &str) -> String {
-    let first = copy.next_line();
-    let opening = "popstop: \"";
+/// Reads the three lines of a foreground start whose copy has a double of the
+/// audio device. The third line must be `way_to_stop`.
+fn read_the_ready_lines_with(copy: &mut Copy, way_to_stop: &str) {
     let pid = copy.pid();
-    let closing = format!("\" stays awake while popstop runs (pid {pid})");
-    let device = first
-        .strip_prefix(opening)
-        .and_then(|rest| rest.strip_suffix(&closing))
-        .unwrap_or_else(|| {
-            panic!("the first line is {first:?}, and not {opening}<device>{closing}")
-        })
-        .to_owned();
-    assert!(!device.trim().is_empty(), "the first line names no device");
+    assert_eq!(
+        copy.next_line(),
+        format!(
+            "popstop: \"{}\" stays awake while popstop runs (pid {pid})",
+            device_double::NAME
+        ),
+        "the first line names the device that stays awake, and it is the double"
+    );
     assert_eq!(copy.next_line(), NO_IDLE_SLEEP_LINE);
     assert_eq!(copy.next_line(), way_to_stop);
-    device
 }
 
 /// Starts a foreground copy, waits until it plays, and sends `signal` to it.
@@ -892,11 +866,10 @@ fn device_of_the_ready_lines_with(copy: &mut Copy<'_>, way_to_stop: &str) -> Str
 /// The default action of each of these signals ends a process where it
 /// stands, thus a copy that ends with a signal status registered no handler.
 fn a_signal_stops_a_foreground_copy(signal: libc::c_int) {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
-    let mut copy = Copy::start_in_the_foreground(&turn, &dir);
-    device_of_the_ready_lines(&mut copy);
+    let mut copy = Copy::start_in_the_foreground(&dir);
+    read_the_ready_lines(&mut copy);
 
     copy.send(signal);
     let (status, stderr) = copy.finish();
@@ -911,60 +884,11 @@ fn a_signal_stops_a_foreground_copy(signal: libc::c_int) {
 }
 
 #[test]
-fn a_double_takes_the_place_of_the_device_in_each_mode_and_in_a_status() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
-    let dir = temp.path().join("state");
-    let double = [DEVICE_DOUBLE_FLAG, PLAYS].map(str::to_owned);
-
-    let mut foreground = double.to_vec();
-    foreground.extend(["--exit-after", EXIT_AFTER_SECONDS].map(str::to_owned));
-    let foreground: Vec<&str> = foreground.iter().map(String::as_str).collect();
-    let mut copy = Copy::start(&turn, &dir, &foreground);
-    assert_eq!(
-        device_of_the_ready_lines(&mut copy),
-        DOUBLE_NAME,
-        "a foreground copy with a double opened another device"
-    );
-
-    let mut status = double.to_vec();
-    status.push("--status".to_owned());
-    let (_, report, errors) = ask_in(&turn, &dir, &status);
-    assert!(
-        report.contains(&format!("\"{DOUBLE_NAME}\"")),
-        "a status with a double read another device:\n{report}{errors}"
-    );
-    drop(copy);
-
-    let mut background = double.to_vec();
-    background.extend(background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
-    let (ended, report, errors) = ask_in(&turn, &dir, &background);
-    assert_eq!(
-        ended.code(),
-        Some(0),
-        "a background start with a double works: {ended}. Its stderr:\n{errors}"
-    );
-    let record = holder(&dir).expect("the background copy holds the lock");
-    let device = device_of_the_background_lines(&report, record.pid, &dir);
-    let (stopped, _, errors) = ask_in(&turn, &dir, &["--stop"]);
-    assert_eq!(
-        device, DOUBLE_NAME,
-        "the copy of a background start with a double opened another device"
-    );
-    assert_eq!(
-        stopped.code(),
-        Some(0),
-        "the background copy stops: {stopped}. Its stderr:\n{errors}"
-    );
-}
-
-#[test]
 fn a_background_start_returns_only_after_the_copy_holds_the_lock() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
 
-    let start = BackgroundStart::make(&turn, &dir);
+    let start = BackgroundStart::make(&dir);
 
     assert_eq!(
         start.status.code(),
@@ -996,21 +920,16 @@ fn a_background_start_returns_only_after_the_copy_holds_the_lock() {
         "the record names a process that runs now"
     );
 
-    let device = device_of_the_background_lines(&start.report, record.pid, &dir);
-    assert!(
-        !device.trim().is_empty(),
-        "story 4: the start names the device that stays awake"
-    );
+    read_the_background_lines(&start.report, record.pid, &dir);
 }
 
 #[test]
 fn a_background_start_of_the_tests_waits_for_a_copy_that_passes_the_bound_of_a_user() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let mut late = LateCopy::prepare(temp.path());
 
     // A machine that runs many tests together can start a copy this slowly.
-    let start = BackgroundStart::make_with_a_late_copy(&turn, &mut late, None);
+    let start = BackgroundStart::make_with_a_late_copy(&mut late, None);
 
     assert_eq!(
         start.status.code(),
@@ -1021,17 +940,15 @@ fn a_background_start_of_the_tests_waits_for_a_copy_that_passes_the_bound_of_a_u
         start.errors
     );
     let record = holder(&late.dir).expect("the late copy holds the lock");
-    device_of_the_background_lines(&start.report, record.pid, &late.dir);
+    read_the_background_lines(&start.report, record.pid, &late.dir);
 }
 
 #[test]
 fn a_background_start_gives_up_after_the_handshake_bound_that_it_got() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let mut late = LateCopy::prepare(temp.path());
 
-    let start =
-        BackgroundStart::make_with_a_late_copy(&turn, &mut late, Some(SHORT_HANDSHAKE_BOUND));
+    let start = BackgroundStart::make_with_a_late_copy(&mut late, Some(SHORT_HANDSHAKE_BOUND));
 
     assert_eq!(
         start.status.code(),
@@ -1054,10 +971,9 @@ fn a_background_start_gives_up_after_the_handshake_bound_that_it_got() {
 
 #[test]
 fn a_status_names_the_background_copy_and_a_stop_ends_it() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
-    let start = BackgroundStart::make(&turn, &dir);
+    let start = BackgroundStart::make(&dir);
     assert_eq!(
         start.status.code(),
         Some(0),
@@ -1068,7 +984,7 @@ fn a_status_names_the_background_copy_and_a_stop_ends_it() {
     let record = holder(&dir).expect("the copy holds the lock");
 
     // Story 13: a user who forgot a background copy finds it with a status.
-    let (status, report, errors) = ask_in(&turn, &dir, &["--status"]);
+    let (status, report, errors) = ask_in(&dir, &["--status"]);
     assert_eq!(
         status.code(),
         Some(0),
@@ -1086,7 +1002,7 @@ fn a_status_names_the_background_copy_and_a_stop_ends_it() {
     }
 
     // Story 11: a stop ends the copy, and the user looks for no PID.
-    let (status, report, errors) = ask_in(&turn, &dir, &["--stop"]);
+    let (status, report, errors) = ask_in(&dir, &["--stop"]);
     assert_eq!(
         status.code(),
         Some(0),
@@ -1100,7 +1016,7 @@ fn a_status_names_the_background_copy_and_a_stop_ends_it() {
     assert_eq!(errors, "", "a stop that worked says nothing on stderr");
     assert_eq!(holder(&dir), None, "the copy released the lock");
 
-    let (status, report, errors) = ask_in(&turn, &dir, &["--status"]);
+    let (status, report, errors) = ask_in(&dir, &["--status"]);
     assert_eq!(
         status.code(),
         Some(4),
@@ -1111,10 +1027,9 @@ fn a_status_names_the_background_copy_and_a_stop_ends_it() {
 
 #[test]
 fn a_background_copy_has_no_terminal_and_outlives_the_command_that_started_it() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
-    let start = BackgroundStart::make(&turn, &dir);
+    let start = BackgroundStart::make(&dir);
     assert_eq!(
         start.status.code(),
         Some(0),
@@ -1155,19 +1070,18 @@ fn a_background_copy_has_no_terminal_and_outlives_the_command_that_started_it() 
 
 #[test]
 fn a_background_start_refuses_with_the_words_of_a_foreground_start() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
-    let mut first = Copy::start_in_the_foreground(&turn, &dir);
-    device_of_the_ready_lines(&mut first);
+    let mut first = Copy::start_in_the_foreground(&dir);
+    read_the_ready_lines(&mut first);
     let record = holder(&dir).expect("the first copy holds the lock");
 
     // Neither start takes the lock, thus neither one plays and neither one
     // stays. The time limit of each is the backstop of a start that works.
     let (foreground, foreground_report, foreground_refusal) =
-        ask_in(&turn, &dir, &["--exit-after", EXIT_AFTER_SECONDS]);
+        ask_in(&dir, &["--exit-after", EXIT_AFTER_SECONDS]);
     let (background, background_report, background_refusal) =
-        ask_in(&turn, &dir, &background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
+        ask_in(&dir, &background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
 
     assert_eq!(
         background.code(),
@@ -1218,15 +1132,14 @@ fn a_background_start_refuses_with_the_words_of_a_foreground_start() {
 
 #[test]
 fn a_background_copy_runs_in_the_root_directory_and_holds_no_directory_of_the_user() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     // The directory that the user starts the copy from. It can be on a volume
     // that the user unmounts later.
     let working_dir = temp.path().join("start");
     fs::create_dir(&working_dir).expect("make the directory of the start");
     let dir = temp.path().join("state");
 
-    let start = BackgroundStart::make_in(&turn, &working_dir, &dir);
+    let start = BackgroundStart::make_in(&working_dir, &dir);
 
     assert_eq!(
         start.status.code(),
@@ -1247,8 +1160,7 @@ fn a_background_copy_runs_in_the_root_directory_and_holds_no_directory_of_the_us
 
 #[test]
 fn a_relative_state_directory_names_one_directory_in_the_start_the_copy_and_each_message() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     // popstop makes a relative path full with the working directory that the
     // system gives, and that path has no symbolic link. On macOS `/var` is a
     // link to `/private/var`, thus the test compares full paths with no link.
@@ -1257,7 +1169,7 @@ fn a_relative_state_directory_names_one_directory_in_the_start_the_copy_and_each
     let relative = "state";
     let dir = working_dir.join(relative);
 
-    let start = BackgroundStart::make_in(&turn, &working_dir, Path::new(relative));
+    let start = BackgroundStart::make_in(&working_dir, Path::new(relative));
 
     assert_eq!(
         start.status.code(),
@@ -1276,20 +1188,19 @@ fn a_relative_state_directory_names_one_directory_in_the_start_the_copy_and_each
     );
     // The command that stops the copy names the full path, thus it works in
     // every directory and not only in the directory of the start.
-    device_of_the_background_lines(&start.report, record.pid, &dir);
+    read_the_background_lines(&start.report, record.pid, &dir);
 
     // A start of each mode that finds the copy refuses with the same words,
     // and those words name the full path too. Neither start takes the lock,
     // thus neither one plays. The time limit of each is the backstop of a
     // start that works.
     let (foreground, _, foreground_refusal) = ask_from(
-        &turn,
         &working_dir,
         &["--state-dir", relative, "--exit-after", EXIT_AFTER_SECONDS],
     );
     let mut background_arguments = vec!["--state-dir".to_owned(), relative.to_owned()];
     background_arguments.extend(background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
-    let (background, _, background_refusal) = ask_from(&turn, &working_dir, &background_arguments);
+    let (background, _, background_refusal) = ask_from(&working_dir, &background_arguments);
     assert_eq!(
         (foreground.code(), background.code()),
         (Some(3), Some(3)),
@@ -1308,7 +1219,7 @@ fn a_relative_state_directory_names_one_directory_in_the_start_the_copy_and_each
     );
 
     // The command of the hint, from the working directory of this test.
-    let (status, report, errors) = ask_in(&turn, &dir, &["--stop"]);
+    let (status, report, errors) = ask_in(&dir, &["--stop"]);
     assert_eq!(
         status.code(),
         Some(0),
@@ -1324,7 +1235,7 @@ fn a_relative_state_directory_names_one_directory_in_the_start_the_copy_and_each
 
 #[test]
 fn a_relative_state_directory_in_a_working_directory_that_is_gone_is_an_error() {
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let gone = temp.path().join("gone");
     fs::create_dir(&gone).expect("make the directory that goes");
 
@@ -1338,7 +1249,7 @@ fn a_relative_state_directory_in_a_working_directory_that_is_gone_is_an_error() 
         .arg(r#"cd -- "$1" && rmdir -- "$1" && exec "$2" --state-dir state --status"#)
         .arg("sh")
         .arg(&gone)
-        .arg(env!("CARGO_BIN_EXE_popstop"));
+        .arg(PROGRAM);
     let (status, report, errors) = outcome_of(&mut command);
 
     assert_eq!(
@@ -1359,13 +1270,12 @@ fn a_relative_state_directory_in_a_working_directory_that_is_gone_is_an_error() 
 
 #[test]
 fn the_copy_that_takes_the_lock_empties_the_log_of_the_copy_before_it() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
     let log = StateDir::new(dir.clone()).log_path();
 
     {
-        let first = BackgroundStart::make(&turn, &dir);
+        let first = BackgroundStart::make(&dir);
         assert_eq!(
             first.status.code(),
             Some(0),
@@ -1374,9 +1284,9 @@ fn the_copy_that_takes_the_lock_empties_the_log_of_the_copy_before_it() {
             first.errors
         );
         assert!(log.is_file(), "the start made the log of the copy: {log:?}");
-        // The drop stops the copy, and a stop reports only after the copy
-        // released the lock.
     }
+    // A stop reports only after the copy released the lock.
+    ask_in(&dir, &["--stop"]);
     assert_eq!(holder(&dir), None, "the first copy stopped");
 
     // What many runs of a copy that fails leave behind. A log that only grows
@@ -1384,7 +1294,7 @@ fn the_copy_that_takes_the_lock_empties_the_log_of_the_copy_before_it() {
     let old_line = "an old line of a copy that ran before";
     fs::write(&log, format!("{old_line}\n").repeat(500)).expect("write the old log");
 
-    let second = BackgroundStart::make(&turn, &dir);
+    let second = BackgroundStart::make(&dir);
 
     assert_eq!(
         second.status.code(),
@@ -1403,11 +1313,10 @@ fn the_copy_that_takes_the_lock_empties_the_log_of_the_copy_before_it() {
 
 #[test]
 fn a_refused_background_start_leaves_the_log_of_the_copy_that_runs_alone() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
     let log = StateDir::new(dir.clone()).log_path();
-    let first = BackgroundStart::make(&turn, &dir);
+    let first = BackgroundStart::make(&dir);
     assert_eq!(
         first.status.code(),
         Some(0),
@@ -1430,8 +1339,7 @@ fn a_refused_background_start_leaves_the_log_of_the_copy_that_runs_alone() {
 
     // The second start does not take the lock, thus it does not play and it
     // does not stay. Its time limit is the backstop of a start that works.
-    let (status, report, refusal) =
-        ask_in(&turn, &dir, &background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
+    let (status, report, refusal) = ask_in(&dir, &background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
 
     assert_eq!(
         status.code(),
@@ -1472,16 +1380,11 @@ fn a_refused_background_start_leaves_the_log_of_the_copy_that_runs_alone() {
 
 #[test]
 fn a_background_copy_whose_stderr_is_no_log_plays_and_warns_about_nothing() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
     // A person who gives the hidden flag by hand gives the copy a terminal or
     // a pipe as its stderr, and not a log. Neither one can be emptied.
-    let mut copy = Copy::start(
-        &turn,
-        &dir,
-        &[CHILD_FLAG, "--exit-after", EXIT_AFTER_SECONDS],
-    );
+    let mut copy = Copy::start(&dir, &[CHILD_FLAG, "--exit-after", EXIT_AFTER_SECONDS]);
 
     let line = copy.next_line();
     let Some(Handshake::Ready { pid, .. }) = Handshake::parse(&line) else {
@@ -1505,16 +1408,14 @@ fn a_background_copy_whose_stderr_is_no_log_plays_and_warns_about_nothing() {
 
 #[test]
 fn a_copy_that_cannot_start_says_why_on_stderr_and_in_its_log() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
     let state = StateDir::new(dir.clone());
     // A lock file that no copy can open: a directory with the name of the
     // lock file. The start makes its log, and the copy fails before it plays.
     fs::create_dir_all(state.lock_path()).expect("make a lock file that no copy can open");
 
-    let (status, report, problem) =
-        ask_in(&turn, &dir, &background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
+    let (status, report, problem) = ask_in(&dir, &background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
 
     assert_eq!(
         status.code(),
@@ -1551,40 +1452,38 @@ fn a_termination_signal_stops_a_foreground_copy() {
 
 /// Starts a foreground copy from a parent that set `signal` to ignore, waits
 /// until the copy plays, and sends `signal` to it. The copy must play on until
-/// its time limit.
+/// a `SIGTERM` stops it.
 ///
 /// `way_to_stop` gets the state directory of the copy, and gives the third line
 /// that the copy must write.
 ///
-/// Both ends of a copy give the same status, thus the time tells them apart.
-/// The clock starts before the copy does, so a copy that its time limit stopped
-/// always ran for that limit, on a machine of any speed. A machine that needs
-/// the whole limit for the start alone gives no proof, but no failure either.
+/// The test looks at the copy for a quiet time. A machine that needs more than
+/// that time to end a copy gives no proof, but no failure either.
 fn a_signal_that_the_parent_ignores_stops_no_copy(
     signal: libc::c_int,
     way_to_stop: impl FnOnce(&Path) -> String,
 ) {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
-    let limit = SHORT_TIME_LIMIT.as_secs().to_string();
-    let start = Instant::now();
-    let mut copy = Copy::start_that_ignores(&turn, &[signal], &dir, &["--exit-after", &limit]);
-    device_of_the_ready_lines_with(&mut copy, &way_to_stop(&dir));
+    let mut copy = Copy::start_from(
+        popstop_that_ignores(&[signal]),
+        &dir,
+        &["--exit-after", EXIT_AFTER_SECONDS],
+    );
+    read_the_ready_lines_with(&mut copy, &way_to_stop(&dir));
 
     copy.send(signal);
-    let (status, stderr) = copy.finish();
-    let ran = start.elapsed();
-
     assert!(
-        ran >= SHORT_TIME_LIMIT,
-        "the signal {signal} stopped the copy after {ran:?}, and its time limit is \
-         {SHORT_TIME_LIMIT:?}"
+        still_runs_after_a_signal_can_arrive(&mut copy.child),
+        "the signal {signal} stopped the copy, and its parent set that signal to ignore"
     );
+
+    copy.send(SIGTERM);
+    let (status, stderr) = copy.finish();
     assert_eq!(
         status.code(),
         Some(0),
-        "a copy that reaches its time limit stops with success: {status}. Its stderr:\n{stderr}"
+        "a SIGTERM stops the copy with success: {status}. Its stderr:\n{stderr}"
     );
     assert_eq!(stderr, "", "a copy that stops says nothing on stderr");
     assert_eq!(holder(&dir), None, "the copy released the lock");
@@ -1608,8 +1507,7 @@ fn a_ctrl_c_does_not_stop_a_foreground_copy_whose_parent_ignores_sigint() {
 /// that signal ignored. The arguments give the copy a time limit, which is the
 /// backstop of a copy that starts.
 fn a_copy_that_no_stop_can_reach_refuses_to_start(arguments: &[impl AsRef<OsStr>]) {
-    let _turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
     let mut command = popstop_that_ignores(&[SIGTERM]);
     command.arg("--state-dir").arg(&dir).args(arguments);
@@ -1650,11 +1548,10 @@ fn a_background_copy_refuses_to_start_when_its_parent_ignores_sigterm() {
 
 #[test]
 fn a_background_start_that_no_stop_can_reach_leaves_the_log_of_the_copy_that_runs_alone() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
     let log = StateDir::new(dir.clone()).log_path();
-    let first = BackgroundStart::make(&turn, &dir);
+    let first = BackgroundStart::make(&dir);
     assert_eq!(
         first.status.code(),
         Some(0),
@@ -1695,11 +1592,10 @@ fn a_background_start_that_no_stop_can_reach_leaves_the_log_of_the_copy_that_run
 
 #[test]
 fn a_stop_with_no_copy_says_that_nothing_runs() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
 
-    let (status, report, errors) = ask_in(&turn, &dir, &["--stop"]);
+    let (status, report, errors) = ask_in(&dir, &["--stop"]);
 
     assert_eq!(
         status.code(),
@@ -1716,8 +1612,7 @@ fn a_stop_with_no_copy_says_that_nothing_runs() {
 
 #[test]
 fn a_record_in_a_lock_that_nobody_holds_makes_a_stop_send_no_signal() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
 
     // The record of a copy that crashed. The lock file holds it, and no
@@ -1731,7 +1626,7 @@ fn a_record_in_a_lock_that_nobody_holds_makes_a_stop_send_no_signal() {
         },
     );
 
-    let (status, report, errors) = ask_in(&turn, &dir, &["--stop"]);
+    let (status, report, errors) = ask_in(&dir, &["--stop"]);
 
     assert_eq!(
         status.code(),
@@ -1759,7 +1654,7 @@ fn a_record_in_a_lock_that_nobody_holds_makes_a_stop_send_no_signal() {
         },
     );
 
-    let (status, report, errors) = ask_in(&turn, &dir, &["--stop"]);
+    let (status, report, errors) = ask_in(&dir, &["--stop"]);
 
     assert_eq!(
         status.code(),
@@ -1780,8 +1675,7 @@ fn a_record_in_a_lock_that_nobody_holds_makes_a_stop_send_no_signal() {
 
 #[test]
 fn a_stop_sends_no_signal_to_a_pid_that_another_process_has_now() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
 
     // A holder writes its record a moment after it takes the lock, thus a stop
@@ -1799,7 +1693,7 @@ fn a_stop_sends_no_signal_to_a_pid_that_another_process_has_now() {
     };
     let guard = acquire(&StateDir::new(dir.clone()), &record).expect("take the lock");
 
-    let (status, report, errors) = ask_in(&turn, &dir, &["--stop"]);
+    let (status, report, errors) = ask_in(&dir, &["--stop"]);
 
     assert_eq!(
         status.code(),
@@ -1829,13 +1723,12 @@ fn a_stop_sends_no_signal_to_a_pid_that_another_process_has_now() {
 
 #[test]
 fn a_stop_ends_a_foreground_copy_and_frees_the_lock() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
-    let mut copy = Copy::start_in_the_foreground(&turn, &dir);
-    device_of_the_ready_lines(&mut copy);
+    let mut copy = Copy::start_in_the_foreground(&dir);
+    read_the_ready_lines(&mut copy);
 
-    let (status, report, errors) = ask_in(&turn, &dir, &["--stop"]);
+    let (status, report, errors) = ask_in(&dir, &["--stop"]);
 
     assert_eq!(
         status.code(),
@@ -1858,7 +1751,7 @@ fn a_stop_ends_a_foreground_copy_and_frees_the_lock() {
     assert_eq!(stderr, "", "a copy that stops says nothing on stderr");
     assert_eq!(holder(&dir), None, "the copy released the lock");
 
-    let (status, report, errors) = ask_in(&turn, &dir, &["--status"]);
+    let (status, report, errors) = ask_in(&dir, &["--status"]);
     assert_eq!(
         status.code(),
         Some(4),
@@ -1869,11 +1762,10 @@ fn a_stop_ends_a_foreground_copy_and_frees_the_lock() {
 
 #[test]
 fn a_status_with_no_copy_ends_with_the_status_of_no_copy() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
 
-    let (status, report, errors) = ask_in(&turn, &dir, &["--status"]);
+    let (status, report, errors) = ask_in(&dir, &["--status"]);
 
     assert_eq!(
         status.code(),
@@ -1890,14 +1782,13 @@ fn a_status_with_no_copy_ends_with_the_status_of_no_copy() {
 
 #[test]
 fn a_status_names_the_copy_that_runs_its_mode_and_its_device() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
-    let mut copy = Copy::start_in_the_foreground(&turn, &dir);
-    let device = device_of_the_ready_lines(&mut copy);
+    let mut copy = Copy::start_in_the_foreground(&dir);
+    read_the_ready_lines(&mut copy);
     let record = holder(&dir).expect("the copy holds the lock");
 
-    let (status, report, errors) = ask_in(&turn, &dir, &["--status"]);
+    let (status, report, errors) = ask_in(&dir, &["--status"]);
 
     assert_eq!(
         status.code(),
@@ -1912,7 +1803,7 @@ fn a_status_names_the_copy_that_runs_its_mode_and_its_device() {
         format!("pid {}", copy.pid()),
         "foreground".to_owned(),
         start_time_text(record.started_at),
-        format!("\"{device}\""),
+        format!("\"{}\"", device_double::NAME),
     ] {
         assert!(
             report.contains(&named),
@@ -1952,13 +1843,20 @@ fn the_help_lists_the_five_exit_statuses_and_hides_the_flags_of_the_tests() {
         "--exit-after",
         "--background-child",
         HANDSHAKE_BOUND_FLAG,
-        DEVICE_DOUBLE_FLAG,
+        device_double::FLAG,
     ] {
         assert!(
             !help.contains(hidden),
             "the help shows {hidden}, which exists for the tests:\n{help}"
         );
     }
+
+    let (status, _) = ask(&[device_double::FLAG, DeviceDouble::Plays.flag_value()]);
+    assert_eq!(
+        status.code(),
+        Some(2),
+        "a double with no state directory of its own takes the lock of the user"
+    );
 
     let (status, _) = ask(&["--no-such-flag"]);
     assert_eq!(
@@ -1997,12 +1895,11 @@ fn the_version_names_the_build_that_runs() {
 
 #[test]
 fn a_copy_with_a_time_limit_stops_by_itself() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
-    let mut copy = Copy::start(&turn, &dir, &["--exit-after", "1"]);
+    let mut copy = Copy::start(&dir, &["--exit-after", "1"]);
 
-    device_of_the_ready_lines(&mut copy);
+    read_the_ready_lines(&mut copy);
     let (status, stderr) = copy.finish();
 
     assert_eq!(
@@ -2016,14 +1913,13 @@ fn a_copy_with_a_time_limit_stops_by_itself() {
 
 #[test]
 fn a_second_start_refuses_and_names_the_copy_that_runs() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
-    let mut first = Copy::start_in_the_foreground(&turn, &dir);
-    device_of_the_ready_lines(&mut first);
+    let mut first = Copy::start_in_the_foreground(&dir);
+    read_the_ready_lines(&mut first);
     let record = holder(&dir).expect("the first copy holds the lock");
 
-    let mut second = Copy::start_in_the_foreground(&turn, &dir);
+    let mut second = Copy::start_in_the_foreground(&dir);
     let (status, refusal) = second.finish();
 
     assert_eq!(
@@ -2065,12 +1961,11 @@ fn a_second_start_refuses_and_names_the_copy_that_runs() {
 
 #[test]
 fn a_foreground_copy_names_its_device_holds_the_lock_and_stops_on_sigint() {
-    let turn = DeviceTurn::take();
-    let temp = tempfile::tempdir().expect("a temporary directory");
+    let temp = TestDir::new();
     let dir = temp.path().join("state");
-    let mut copy = Copy::start_in_the_foreground(&turn, &dir);
+    let mut copy = Copy::start_in_the_foreground(&dir);
 
-    device_of_the_ready_lines(&mut copy);
+    read_the_ready_lines(&mut copy);
 
     assert_eq!(
         holder(&dir),
