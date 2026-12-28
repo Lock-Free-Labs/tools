@@ -471,8 +471,8 @@ fn read_the_report(copy: &mut Child, bound: Duration) -> Result<Answer, Failure>
 ///
 /// The open of the device can last longer than the bound of the start. The copy
 /// makes that call on a thread of its own, thus the `SIGTERM` ends the copy also
-/// while the open runs. The copy then releases the lock and writes the reason
-/// into its log.
+/// while the open runs. The copy then releases the lock. It writes the reason
+/// into its log only if the device is still not open.
 fn end_the_copy(copy: &mut Child) {
     if let Ok(pid) = libc::pid_t::try_from(copy.id()) {
         // SAFETY: `kill` takes two numbers by value. The PID is the PID of a

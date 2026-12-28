@@ -316,8 +316,9 @@ pub fn run_foreground(settings: &Settings) -> Result<(), Failure> {
 ///
 /// Returns a [`Failure`] with the status [`exit_status::ANOTHER_COPY_RUNS`]
 /// when another copy holds the lock, and a failure with the status
-/// [`exit_status::ERROR`] for every other problem. A stop before the device
-/// opened is such a problem, because that copy kept no device awake.
+/// [`exit_status::ERROR`] for every other problem. A stop that finds the device
+/// still not open is such a problem, because that copy kept no device awake. If
+/// the device opened by then, the copy stops in the normal way.
 pub fn run(
     mode: Mode,
     settings: &Settings,

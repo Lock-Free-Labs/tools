@@ -42,9 +42,11 @@
   whose parent set `SIGTERM` to ignore refuses to start with exit status 1, and the message says
   why. A background start then makes no copy and writes nothing into the log.
 - A Mac with a heavy load can need minutes to open the audio device. Ctrl-C, a hangup, and
-  `popstop --stop` end a copy also while its device opens. That copy kept no device awake, so it
-  says so and ends with exit status 1. A device that does not close within 3 seconds does not hold
-  a copy either: the copy ends, and macOS closes the device of a process that ended.
+  `popstop --stop` end a copy also while its device opens. If the device is still not open when the
+  copy acts on the stop, the copy says that it kept no device awake and ends with exit status 1. If
+  the device opened by then, the copy stops in the normal way, with exit status 0. A device that
+  does not close within 3 seconds does not hold a copy either: the copy ends, and macOS closes the
+  device of a process that ended.
 - The default tests open no audio device, so they pass on a Mac with a heavy load and on a Mac with
   no output device. The hidden flag `--device-double` gives each copy of these tests a double of
   the device. The tests of Core Audio itself are opt-in, and no hook and no CI job runs them. Run
