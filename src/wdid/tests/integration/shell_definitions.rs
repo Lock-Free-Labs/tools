@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
+use gitscratch::testing::background::{run_in_background, Ended};
 use wdid::command_words::{
     command_words, AliasDefinition, AliasKind, Aliases, CommandWord, Parsed,
 };
@@ -455,7 +456,7 @@ fn the_shell_gets_the_interactive_flag_and_the_script_with_stdin_closed() {
     let dir = tempfile::tempdir().unwrap();
     let record = dir.path().join("record");
     let (_stub_dir, path) = stub(&format!(
-        "printf '%s\\n' \"$1\" \"$2\" \"$#\" > {quoted}\nif read -r line; then echo \"stdin: $line\" >&2; fi\nprintf '%s' \"$3\" >> {quoted}\nexit 4",
+        "printf '%s\\n' \"$1\" \"$#\" > {quoted}\nif read -r line; then echo \"stdin: $line\" >&2; fi\nprintf '%s' \"$2\" >> {quoted}\nexit 4",
         quoted = shellquote::shell_quote(&record.to_string_lossy())
     ));
     let result = read(
@@ -469,9 +470,8 @@ fn the_shell_gets_the_interactive_flag_and_the_script_with_stdin_closed() {
     }
     let text = std::fs::read_to_string(&record).unwrap();
     let mut lines = text.lines();
-    assert_eq!(lines.next(), Some("-i"));
-    assert_eq!(lines.next(), Some("-c"));
-    assert_eq!(lines.next(), Some("3"));
+    assert_eq!(lines.next(), Some("-ic"));
+    assert_eq!(lines.next(), Some("2"));
     let script_text: Vec<&str> = lines.collect();
     let first = script_text.first().copied().unwrap_or_default();
     assert!(first.starts_with("print -r -- '__WDID_"), "{first}");
@@ -608,6 +608,63 @@ fn a_real_zsh_gives_its_aliases_and_functions() {
         definitions.unparsed_aliases.is_empty(),
         "{:?}",
         definitions.unparsed_aliases
+    );
+}
+
+/// Runs [`read`] with the shell `name` from a background process group of a
+/// pseudo-terminal, as a hook of a `git commit` can do it. The definitions must
+/// arrive, the shell must stop no process, and the terminal must keep its
+/// foreground group.
+fn assert_read_leaves_the_terminal_alone(
+    filter: &str,
+    name: &str,
+    kind: ShellKind,
+    startup_file: &str,
+) {
+    let Some(shell) = find_shell(name) else {
+        eprintln!("skipped: {name} is not installed");
+        return;
+    };
+    // The body holds one wait of `EVENT_BOUND`, thus its own limit is longer.
+    let limit = testwait::EVENT_BOUND.saturating_mul(2);
+    let Some(run) = run_in_background(filter, limit, || {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::write(
+            home.path().join(startup_file),
+            "alias wtm='wt --main'\nwt() { cwt \"$@\"; }\n",
+        )
+        .unwrap();
+        let definitions =
+            read(real_shell(&shell, home.path()), kind, testwait::EVENT_BOUND).unwrap();
+        assert_eq!(definitions.aliases.get("wtm"), Some("wt --main"));
+        assert_eq!(
+            definitions.functions.get("wt"),
+            Some(&vec![CommandWord::new("cwt", ["\"$@\""])])
+        );
+    }) else {
+        return;
+    };
+    assert_eq!(run.ended, Ended::Exited(0), "{}", run.output);
+    assert!(run.foreground_kept, "{}", run.output);
+}
+
+#[test]
+fn a_read_with_bash_leaves_the_terminal_alone() {
+    assert_read_leaves_the_terminal_alone(
+        "shell_definitions::a_read_with_bash_leaves_the_terminal_alone",
+        "bash",
+        ShellKind::Bash,
+        ".bashrc",
+    );
+}
+
+#[test]
+fn a_read_with_zsh_leaves_the_terminal_alone() {
+    assert_read_leaves_the_terminal_alone(
+        "shell_definitions::a_read_with_zsh_leaves_the_terminal_alone",
+        "zsh",
+        ShellKind::Zsh,
+        ".zshrc",
     );
 }
 
