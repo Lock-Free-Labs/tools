@@ -344,7 +344,17 @@ impl Pty {
     /// when it is true, and to a pipe that the method reads when it is false.
     fn run_on_terminal(self, command: Command, stderr_on_terminal: bool) -> Output {
         let (child, reader) = self.start_on_terminal(command, stderr_on_terminal, |master| {
-            std::thread::spawn(move || read_until_hangup(master))
+            let (ready, is_ready) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                // A failed send has no effect on the read.
+                let _ = ready.send(());
+                read_until_hangup(master)
+            });
+            // The spawn of the child waits until the reader thread runs. An
+            // error here means that the thread panicked, and the join reports
+            // that panic.
+            let _ = is_ready.recv();
+            reader
         });
         let finished = child
             .wait_with_output()
@@ -363,9 +373,14 @@ impl Pty {
     /// and give back the child and the result of `take_master`.
     ///
     /// Standard input of the child is null. `stderr_on_terminal` picks where
-    /// standard error goes, as in [`Pty::run_on_terminal`]. `take_master` gets
-    /// the master end. When the method returns, this process holds no copy of
-    /// the slave end.
+    /// standard error goes, as in [`Pty::run_on_terminal`]. When the method
+    /// returns, this process holds no copy of the slave end.
+    ///
+    /// `take_master` gets the master end before the child starts, thus a
+    /// caller can start its reader there. macOS waits about 600 ms for a
+    /// reader when a child closes the terminal, and then drops the output. A
+    /// reader that starts after the child can thus lose the output of a fast
+    /// child on a loaded machine.
     fn start_on_terminal<R>(
         self,
         mut command: Command,
@@ -389,19 +404,20 @@ impl Pty {
         command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
 
         let Pty { master, slave } = self;
+        let taken = take_master(master);
         let child = command.spawn();
 
         // Every copy of the slave end that this process holds closes here: the
         // copies that the command holds for standard output and, when
         // `stderr_on_terminal` is true, for standard error, and the copy that
         // the terminal opened with. The child holds the rest. They close before
-        // the result of the spawn is read, so a child that did not start leaves
-        // no copy open.
+        // the result of the spawn is read, so a child that did not start still
+        // ends the read of a reader that `take_master` started.
         drop(command);
         drop(slave);
 
         let child = child.unwrap_or_else(|error| panic!("the child must start: {error}"));
-        (child, take_master(master))
+        (child, taken)
     }
 
     /// Run `command` with its standard output and its standard error on this
