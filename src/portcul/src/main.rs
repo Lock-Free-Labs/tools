@@ -347,6 +347,7 @@ mod tests {
 
     use clap::Parser;
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use ratatui::{backend::TestBackend, Terminal};
 
     use super::{handle_key, pressed_key, Cli};
     use crate::process::{KillSignal, ListeningProcess, Pid};
@@ -424,20 +425,36 @@ mod tests {
             }
         }
 
-        /// The lines of the screen, with no border and no space at the ends.
-        fn screen(&mut self) -> Vec<String> {
-            let backend = ratatui::backend::TestBackend::new(COLUMNS, ROWS);
-            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        /// Draws the state on a screen of `columns` columns.
+        fn draw(&mut self, columns: u16) -> TestBackend {
+            let mut terminal = Terminal::new(TestBackend::new(columns, ROWS)).unwrap();
             terminal
                 .draw(|frame| ui::render(frame, &mut self.state))
                 .unwrap();
-            let buffer = terminal.backend().buffer();
+            terminal.backend().clone()
+        }
+
+        /// The lines of the screen, with no border and no space at the ends.
+        fn screen(&mut self) -> Vec<String> {
+            let backend = self.draw(COLUMNS);
+            let buffer = backend.buffer();
             (0..ROWS)
                 .map(|y| {
                     let line: String = (0..COLUMNS).map(|x| buffer[(x, y)].symbol()).collect();
                     line.trim_matches(['│', ' ']).to_string()
                 })
                 .collect()
+        }
+
+        /// The title of the table, which is on the first line of the screen.
+        fn title(&mut self) -> String {
+            let line = self.screen().swap_remove(0);
+            line.trim_matches(['┌', '─', '┐', ' ']).to_string()
+        }
+
+        /// The help footer, which is on the last line of the screen.
+        fn footer(&mut self) -> String {
+            self.screen().pop().unwrap()
         }
 
         /// The port of the selected row.
@@ -468,7 +485,7 @@ mod tests {
         }
     }
 
-    /// The size of the screen that [`Keyboard::screen`] draws.
+    /// The size of the screen that [`Keyboard::screen`] reads.
     const COLUMNS: u16 = 80;
     const ROWS: u16 = 12;
 
@@ -737,6 +754,100 @@ mod tests {
         keyboard.type_text("/match");
         assert_eq!(keyboard.shown_ports(), [1000, 3000]);
         assert_eq!(keyboard.selected_port(), Some(3000));
+    }
+
+    #[test]
+    fn test_the_title_shows_the_filter() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        assert_eq!(keyboard.title(), "Listening Ports");
+        keyboard.type_text("/");
+        assert_eq!(keyboard.title(), "Listening Ports - filter:");
+        keyboard.type_text("NoDe");
+        assert_eq!(keyboard.title(), "Listening Ports - filter: NoDe");
+        let _ = keyboard.press(KeyCode::Enter);
+        assert_eq!(keyboard.title(), "Listening Ports - filter: NoDe");
+        let _ = keyboard.press(KeyCode::Esc);
+        assert_eq!(keyboard.title(), "Listening Ports");
+    }
+
+    #[test]
+    fn test_the_cursor_is_after_the_filter_only_in_the_filter_mode() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        assert!(!keyboard.draw(COLUMNS).cursor_visible());
+
+        // `本` is one character of two columns.
+        keyboard.type_text("/日本");
+        let screen = keyboard.draw(COLUMNS);
+        assert!(screen.cursor_visible());
+        let cursor = screen.cursor_position();
+        assert_eq!(cursor.y, 0);
+        assert_eq!(screen.buffer()[(cursor.x - 2, 0)].symbol(), "本");
+        assert_eq!(screen.buffer()[(cursor.x, 0)].symbol(), " ");
+
+        let _ = keyboard.press(KeyCode::Enter);
+        assert!(!keyboard.draw(COLUMNS).cursor_visible());
+    }
+
+    #[test]
+    fn test_a_long_filter_shows_its_end_and_the_cursor() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        keyboard.type_text(&format!("/{}z", "日本語".repeat(40)));
+        for columns in 32..=COLUMNS {
+            let screen = keyboard.draw(columns);
+            assert!(screen.cursor_visible(), "{columns} columns");
+            let cursor = screen.cursor_position();
+            assert!(
+                cursor.x < columns - 1,
+                "{columns}: {cursor} is on the border"
+            );
+            assert_eq!(
+                screen.buffer()[(cursor.x - 1, 0)].symbol(),
+                "z",
+                "{columns} columns"
+            );
+        }
+        // A screen with no space for the filter has the cursor on the screen.
+        for columns in 1..32 {
+            let cursor = keyboard.draw(columns).cursor_position();
+            assert!(cursor.x < columns, "{columns}: {cursor} is off the screen");
+        }
+    }
+
+    #[test]
+    fn test_the_footer_shows_the_keys_of_the_filter() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        assert_eq!(
+            keyboard.footer(),
+            "Up/Down navigate  d/Enter kill  D force kill  r refresh  / filter  q/Esc quit"
+        );
+        keyboard.type_text("/node");
+        assert_eq!(
+            keyboard.footer(),
+            "Enter keep filter  Esc clear filter  Up/Down navigate"
+        );
+        let _ = keyboard.press(KeyCode::Enter);
+        assert_eq!(
+            keyboard.footer(),
+            "Up/Down navigate  d/Enter kill  D force kill  r refresh  Esc clear  q quit"
+        );
+    }
+
+    #[test]
+    fn test_a_filter_with_no_match_does_not_say_that_nothing_listens() {
+        const NOTHING_LISTENS: &str = "No processes listening on any ports";
+        const NO_MATCH: &str = "No process name or port matches the filter";
+        let mut keyboard = Keyboard::with_list(four_processes());
+        keyboard.type_text("/no such name");
+        let screen = keyboard.screen().join("\n");
+        assert!(screen.contains(NO_MATCH), "{screen}");
+        assert!(screen.contains("Press Esc to clear the filter"), "{screen}");
+        assert!(!screen.contains(NOTHING_LISTENS), "{screen}");
+
+        let mut keyboard = Keyboard::with_list(vec![]);
+        keyboard.type_text("/node");
+        let screen = keyboard.screen().join("\n");
+        assert!(screen.contains(NOTHING_LISTENS), "{screen}");
+        assert!(!screen.contains(NO_MATCH), "{screen}");
     }
 
     /// Each key that opens the usual kill dialog.

@@ -809,7 +809,7 @@ mod tests {
         let [_, footer] = bottom_lines(&mut AppState::new(vec![row(100, 8080)]));
         assert_eq!(
             footer,
-            " Up/Down navigate  d/Enter kill  D force kill  r refresh  q/Esc quit"
+            " Up/Down navigate  d/Enter kill  D force kill  r refresh  / filter  q/Esc quit"
         );
     }
 
@@ -827,7 +827,7 @@ mod tests {
             .filter(|cell| cell.fg == Color::White)
             .map(ratatui::buffer::Cell::symbol)
             .collect();
-        assert_eq!(white, "Up/Downd/EnterDrqEsc");
+        assert_eq!(white, "Up/Downd/EnterDr/qEsc");
     }
 
     fn result_of(state: &AppState) -> (String, bool) {
