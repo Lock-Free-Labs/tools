@@ -316,7 +316,9 @@ mod sort_tests {
 
     /// Three hosts, in an order that no column of values gives. Host 2
     /// reported no state and no address, and the API sent an empty text for
-    /// its time. Host 3 spells the key of its firmware in snake case.
+    /// its time. Host 3 spells the key of its firmware in snake case. The names
+    /// and the models have different orders, so a column that reads the other
+    /// field fails.
     const HOSTS: &str = r#"[
                 {"id":"a:2","hardwareId":"h","type":"network-server","isBlocked":false,
                  "owner":false,"lastConnectionStateChange":""},
@@ -326,7 +328,7 @@ mod sort_tests {
                 {"id":"C:3","hardwareId":"h","type":"console","isBlocked":false,"owner":true,
                  "ipAddress":"192.168.1.9",
                  "lastConnectionStateChange":"2026-04-20T10:00:00-05:00",
-                 "reportedState":{"name":"home","model":"UCK","firmware_version":"4.0.6"}}
+                 "reportedState":{"name":"home","model":"UDR","firmware_version":"4.0.6"}}
             ]"#;
 
     /// The hosts of [`HOSTS`].
@@ -342,7 +344,7 @@ mod sort_tests {
             &[
                 column("ID", "213", "312"),
                 column("Name", "312", "132"),
-                column("Model", "312", "132"),
+                column("Model", "132", "312"),
                 column("Firmware", "312", "132"),
                 column("IP Address", "312", "132"),
                 column("Type", "132", "213"),

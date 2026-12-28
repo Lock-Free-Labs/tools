@@ -1059,14 +1059,15 @@ mod sort_tests {
     use crate::sorting::testing::{assert_each_column_orders, column};
 
     /// Three devices, in an order that no column gives. Device 2 is part way
-    /// through adoption, so it has no name and no model.
+    /// through adoption, so it has no name and no model. The names and the
+    /// models have different orders, so a column that reads the other field fails.
     fn devices() -> Vec<Device> {
         serde_json::from_str(
             r#"[
                 {"id":"00000000-0000-0000-0000-000000000002",
                  "macAddress":"00:11:22:33:44:0a","ipAddress":"10.0.0.9",
                  "state":"OFFLINE","features":[],"interfaces":[]},
-                {"id":"00000000-0000-0000-0000-000000000003","name":"AP","model":"U6-LR",
+                {"id":"00000000-0000-0000-0000-000000000003","name":"Yard AP","model":"U6-LR",
                  "macAddress":"00:11:22:33:44:01","ipAddress":"fe80::1",
                  "state":"UPDATING","features":[],"interfaces":[]},
                 {"id":"00000000-0000-0000-0000-000000000001","name":"switch","model":"USW-8",
@@ -1084,7 +1085,7 @@ mod sort_tests {
             |device| device.id.to_string().pop().expect("an id is not empty"),
             &[
                 column("ID", "123", "321"),
-                column("Name", "312", "132"),
+                column("Name", "132", "312"),
                 column("Model", "312", "132"),
                 column("MAC Address", "321", "123"),
                 column("IP Address", "213", "312"),
@@ -1118,11 +1119,14 @@ mod sort_tests {
         }
     }
 
-    /// Four devices, in an order that no column gives. Device 3 answered with
+    /// Five devices, in an order that no column gives. Device 3 answered with
     /// no figures, and the request of device 4 failed.
     ///
-    /// The text of each figure sorts the other way: `3d 4h 0m` comes before
-    /// `12m`, `12.0%` before `9.5%`, and `1.2 Mbps` before `900.0 Kbps`.
+    /// Each of the six columns of figures puts the other three devices in an
+    /// order of its own. Thus a column that reads the field of another one
+    /// fails. The text of each figure sorts differently from its value:
+    /// `10d 0h 0m` comes before `12m`, `100.0%` before `9.5%`, and
+    /// `1.2 Mbps` before `900.0 Kbps`.
     fn outcomes() -> Vec<DeviceStatsOutcome> {
         vec![
             outcome(4, "Broken", "", None),
@@ -1132,8 +1136,8 @@ mod sort_tests {
                 "ap",
                 "U6",
                 Some(
-                    r#"{"uptimeSec":273600,"cpuUtilizationPct":12.0,"memoryUtilizationPct":9.5,
-                        "loadAverage1Min":10.0,"uplink":{"txRateBps":1200000,"rxRateBps":900000},
+                    r#"{"uptimeSec":273600,"cpuUtilizationPct":100.0,"memoryUtilizationPct":9.0,
+                        "loadAverage1Min":10.0,"uplink":{"txRateBps":900000,"rxRateBps":10000},
                         "interfaces":{}}"#,
                 ),
             ),
@@ -1142,8 +1146,18 @@ mod sort_tests {
                 "switch",
                 "USW",
                 Some(
-                    r#"{"uptimeSec":720,"cpuUtilizationPct":9.5,"memoryUtilizationPct":12.0,
-                        "loadAverage1Min":9.5,"uplink":{"txRateBps":900000,"rxRateBps":1200000},
+                    r#"{"uptimeSec":720,"cpuUtilizationPct":9.5,"memoryUtilizationPct":40.5,
+                        "loadAverage1Min":12.25,"uplink":{"txRateBps":10000000,"rxRateBps":1200},
+                        "interfaces":{}}"#,
+                ),
+            ),
+            outcome(
+                5,
+                "Hub",
+                "UXG",
+                Some(
+                    r#"{"uptimeSec":864000,"cpuUtilizationPct":12.0,"memoryUtilizationPct":100.0,
+                        "loadAverage1Min":9.5,"uplink":{"txRateBps":1200000,"rxRateBps":900},
                         "interfaces":{}}"#,
                 ),
             ),
@@ -1164,14 +1178,14 @@ mod sort_tests {
                     .expect("an id is not empty")
             },
             &[
-                column("Name", "2431", "1342"),
-                column("Model", "2314", "1324"),
-                column("Uptime", "1243", "2143"),
-                column("CPU %", "1243", "2143"),
-                column("Memory %", "2143", "1243"),
-                column("Load Avg (1m)", "1243", "2143"),
-                column("TX Rate", "1243", "2143"),
-                column("RX Rate", "2143", "1243"),
+                column("Name", "24351", "15342"),
+                column("Model", "23154", "51324"),
+                column("Uptime", "12543", "52143"),
+                column("CPU %", "15243", "25143"),
+                column("Memory %", "21543", "51243"),
+                column("Load Avg (1m)", "52143", "12543"),
+                column("TX Rate", "25143", "15243"),
+                column("RX Rate", "51243", "21543"),
             ],
         );
     }
