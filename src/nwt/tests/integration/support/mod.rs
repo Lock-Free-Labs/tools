@@ -257,6 +257,61 @@ pub fn git_failure_stderr(dir: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
+/// The start of the line that `nwt` writes about a branch that a failed run made
+/// and left.
+pub const MADE_BRANCH_PREFIX: &str = "This run made the branch";
+
+/// The line that `nwt` writes when a failed run made `branch`, and the branch
+/// stays.
+pub fn made_branch_stays_line(branch: &str) -> String {
+    format!(
+        "{MADE_BRANCH_PREFIX} '{branch}', and the branch stays. Before you run the same command \
+         again, delete the branch with: git branch -D {}",
+        shellquote::shell_quote(branch)
+    )
+}
+
+/// Makes the repository of [`init_repo`] with one more commit, which gives
+/// `README.md` the required filter `filter`. `smudge` is the command that git
+/// runs to write the file during a checkout. When that command fails, the
+/// checkout fails.
+///
+/// # Panics
+///
+/// Panics when a git command fails or `.gitattributes` cannot be written.
+pub fn repo_with_smudge_filter(filter: &str, smudge: &str) -> (TempDir, PathBuf) {
+    let (temp, repo) = init_repo();
+    write_file(
+        &repo,
+        ".gitattributes",
+        &format!("README.md filter={filter}\n"),
+    );
+    assert!(run_git(&repo, &["add", ".gitattributes"]), "git add failed");
+    assert!(
+        run_git(
+            &repo,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "add filter"]
+        ),
+        "git commit failed"
+    );
+    assert!(
+        run_git(
+            &repo,
+            &["config", &format!("filter.{filter}.smudge"), smudge]
+        ),
+        "git config filter.{filter}.smudge failed"
+    );
+    assert!(
+        run_git(
+            &repo,
+            &["config", &format!("filter.{filter}.required"), "true"]
+        ),
+        "git config filter.{filter}.required failed"
+    );
+
+    (temp, repo)
+}
+
 /// Nanosecond timestamp for building process-unique, parallel-safe names.
 ///
 /// Test branch/worktree names are keyed on `std::process::id()` + this value so

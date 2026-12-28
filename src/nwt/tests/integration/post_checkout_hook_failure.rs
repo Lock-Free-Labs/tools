@@ -29,7 +29,8 @@ use std::process::Output;
 use gitscratch::testing::executable::write_executable;
 
 use crate::support::{
-    git_stdout, init_repo, install_post_checkout_hook, nanos, nwt_command, run_git,
+    git_stdout, init_repo, install_post_checkout_hook, made_branch_stays_line, nanos, nwt_command,
+    repo_with_smudge_filter, run_git, MADE_BRANCH_PREFIX,
 };
 
 /// The exit code `nwt` returns when git does not make the worktree, or when the
@@ -209,6 +210,21 @@ fn assert_the_hook_is_not_blamed(output: &Output) {
     );
 }
 
+/// Demand that `output` says that the run made `branch`, and does not say that
+/// the branch was there before.
+fn assert_says_the_run_made(branch: &str, output: &Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains(&format!("Branch '{branch}' {COLLISION_WORDS}.")),
+        "the branch was not there before the run:\n{stderr}"
+    );
+    let expected = made_branch_stays_line(branch);
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+}
+
 /// Demand that `output` is a run whose `git worktree add` a signal stopped with
 /// SIGKILL, and that `worktree` stayed.
 ///
@@ -251,17 +267,6 @@ fn assert_the_signal_stopped_the_add(repo: &Path, worktree: &Path, output: &Outp
 /// fixture after the run.
 #[test]
 fn a_git_that_a_signal_stops_during_the_checkout_does_not_blame_a_hook() {
-    let (temp, repo) = init_repo();
-    std::fs::write(repo.join(".gitattributes"), "README.md filter=stop\n")
-        .expect("write .gitattributes");
-    assert!(run_git(&repo, &["add", ".gitattributes"]), "git add failed");
-    assert!(
-        run_git(
-            &repo,
-            &["-c", "commit.gpgsign=false", "commit", "-m", "add filter"]
-        ),
-        "git commit failed"
-    );
     let filters = tempfile::TempDir::new().expect("create the filter directory");
     let filter = filters.path().join("stop-the-add");
     write_executable(
@@ -275,14 +280,7 @@ fn a_git_that_a_signal_stops_during_the_checkout_does_not_blame_a_hook() {
         "exec {}",
         shellquote::shell_quote(filter.to_str().expect("a UTF-8 path"))
     );
-    assert!(
-        run_git(&repo, &["config", "filter.stop.smudge", &command]),
-        "git config filter.stop.smudge failed"
-    );
-    assert!(
-        run_git(&repo, &["config", "filter.stop.required", "true"]),
-        "git config filter.stop.required failed"
-    );
+    let (temp, repo) = repo_with_smudge_filter("stop", &command);
 
     let branch = unique_branch("checkout-killed");
     let output = run_nwt(&repo, &["-b", &branch]);
@@ -294,6 +292,7 @@ fn a_git_that_a_signal_stops_during_the_checkout_does_not_blame_a_hook() {
     );
     let worktree = worktrees_dir(temp.path()).join(&branch);
     assert_the_signal_stopped_the_add(&repo, &worktree, &output);
+    assert_says_the_run_made(&branch, &output);
 }
 
 /// A plain add that a signal stops while the hook runs keeps a worktree with no
@@ -314,6 +313,33 @@ fn a_git_that_a_signal_stops_during_the_hook_names_the_signal() {
     );
     let worktree = worktrees_dir(temp.path()).join(&branch);
     assert_the_signal_stopped_the_add(&repo, &worktree, &output);
+    assert_says_the_run_made(&branch, &output);
+}
+
+/// A `-c <ref>` run whose add a signal stops made no branch, so it says nothing
+/// about one.
+#[test]
+fn a_signal_that_stops_a_checkout_run_leaves_no_made_branch() {
+    let (_temp, repo) = init_repo();
+    let tag = unique_branch("killed-tag");
+    assert!(run_git(&repo, &["tag", &tag]), "git tag failed");
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_post_checkout_hook(&repo, hooks.path(), "kill -KILL \"$PPID\"\n");
+
+    let output = run_nwt(&repo, &["-c", &tag]);
+
+    assert_the_hook_is_not_blamed(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("a signal stopped 'git worktree add'"),
+        "the fixture must stop git with a signal:\n{stderr}"
+    );
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line.starts_with(MADE_BRANCH_PREFIX)),
+        "the run made no branch:\n{stderr}"
+    );
 }
 
 /// A hook that a signal kills is a failed hook. Git does not stop: it exits 137.
@@ -558,6 +584,7 @@ fn a_stale_entry_in_the_worktree_listing_is_not_a_failed_hook() {
     let output = run_nwt(&repo, &["-b", &branch]);
 
     assert_the_hook_is_not_blamed(&output);
+    assert_says_the_run_made(&branch, &output);
     assert!(
         !worktree.exists(),
         "the refused add makes no worktree: {}",
@@ -591,6 +618,7 @@ fn a_directory_that_git_does_not_list_is_not_a_failed_hook() {
     let output = run_nwt(&repo, &["-b", &branch]);
 
     assert_the_hook_is_not_blamed(&output);
+    assert_says_the_run_made(&branch, &output);
     assert!(
         worktree.join("file").is_file(),
         "the fixture must make the directory during the add: {}",
