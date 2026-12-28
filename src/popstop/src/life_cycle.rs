@@ -518,7 +518,7 @@ impl Events {
             Ok(Event::Signal(signal)) => StopReason::Signal(signal),
             Err(RecvTimeoutError::Timeout) => StopReason::TimeLimit,
             Ok(Event::ThreadEnded(thread)) => return Err(ended_thread(thread)),
-            Err(RecvTimeoutError::Disconnected) => return Err(ended_thread(EACH_THREAD)),
+            Err(RecvTimeoutError::Disconnected) => return Err(ended_thread(SIGNAL_THREAD_NAME)),
         };
         Err(Failure::new(
             exit_status::ERROR,
@@ -539,7 +539,9 @@ impl Events {
                 Ok(Event::Signal(signal)) => return Ok(StopReason::Signal(signal)),
                 Err(RecvTimeoutError::Timeout) => return Ok(StopReason::TimeLimit),
                 Ok(Event::ThreadEnded(thread)) => return Err(ended_thread(thread)),
-                Err(RecvTimeoutError::Disconnected) => return Err(ended_thread(EACH_THREAD)),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(ended_thread(SIGNAL_THREAD_NAME))
+                }
                 // The device thread sends this event one time, and
                 // `wait_for_the_device` read it.
                 Ok(Event::Opened(_)) => {}
@@ -547,9 +549,6 @@ impl Events {
         }
     }
 }
-
-/// The text of [`ended_thread`] for a channel that no thread holds.
-const EACH_THREAD: &str = "popstop-signals and popstop-device";
 
 /// Gives the failure of a copy whose thread with the name `thread` ended before
 /// the copy did.
