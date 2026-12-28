@@ -150,3 +150,24 @@ fn each_refusal_and_the_remediation_give_the_next_step() {
         assert!(refusal.contains(event), "{refusal}");
     }
 }
+
+/// The audit of this workspace. A GitHub merge queue removes each pull request
+/// whose required checks do not report for its merge group.
+#[test]
+fn the_ci_workflow_of_this_repository_starts_on_each_required_event() {
+    let missing = missing(&real_workflow());
+    assert!(missing.is_empty(), "{}", remediation(&missing));
+}
+
+/// The mutant: the workflow of this repository with no `merge_group` trigger.
+#[test]
+fn the_ci_workflow_of_this_repository_fails_with_no_merge_group_trigger() {
+    let real = real_workflow();
+    let mutant = real.replacen(MERGE_GROUP_LINE, "", 1);
+    // The message does not hold the two texts, which are the whole workflow.
+    assert!(
+        mutant != real,
+        "the workflow has no line {MERGE_GROUP_LINE:?} for the mutant to remove"
+    );
+    assert_eq!(missing(&mutant), ["merge_group"]);
+}
