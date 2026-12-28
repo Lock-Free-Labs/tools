@@ -25,7 +25,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::support::{
-    self, helper_command, link_this_binary, pid_of, test_directory, unique_name, Event, Watched,
+    self, copy_this_binary, helper_command, pid_of, test_directory, unique_name, Event, Watched,
     BUSY_HELPER, DEADLINE_VARIABLE, EVENT_TIMEOUT,
 };
 use wb::console::STATUS_PERIOD;
@@ -161,7 +161,7 @@ fn limit_file_size(command: &mut Command, bytes: u64) {
     }
 }
 
-/// Starts a busy helper from `program`, a link of this test binary.
+/// Starts a busy helper from `program`, a copy of this test binary.
 fn start_busy(program: &Path) -> Watched {
     let mut command = helper_command(program, BUSY_HELPER);
     command
@@ -376,7 +376,7 @@ struct TerminalRun {
 fn run_on_terminal(columns: u16) -> TerminalRun {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let Terminal { master, slave } = Terminal::open(columns);
     let mut command = limit_command(directory.path(), &name, Stdio::from(slave));
     command.env(termbar::WIDTH_VARIABLE, columns.to_string());
@@ -424,7 +424,7 @@ fn assert_terminal_run(run: &TerminalRun) {
 fn through_a_pipe_wb_writes_the_start_line_and_the_exit_summary_and_no_status_line() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let (reader, writer) = io::pipe().expect("a pipe");
     let wb = Watched::start(limit_command(directory.path(), &name, Stdio::from(writer)));
     let mut stderr = Captured::start(reader);
@@ -459,7 +459,7 @@ fn through_a_pipe_wb_writes_the_start_line_and_the_exit_summary_and_no_status_li
 fn a_wb_that_ignores_ctrl_c_names_a_command_that_stops_it() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let (reader, writer) = io::pipe().expect("a pipe");
     let wb = Watched::start_ignoring(
         limit_command(directory.path(), &name, Stdio::from(writer)),
@@ -492,7 +492,7 @@ fn a_wb_that_ignores_ctrl_c_names_a_command_that_stops_it() {
 fn a_tick_that_fails_writes_the_exit_summary_before_the_error() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let one_stop = run_file_size(
         directory.path(),
         &name,
