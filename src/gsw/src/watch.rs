@@ -2903,8 +2903,8 @@ fn build_ignore_matcher(repo: &gix::Repository) -> Gitignore {
 /// value wins, otherwise git's default of `$XDG_CONFIG_HOME/git/ignore`
 /// (falling back to `~/.config/git/ignore`). `None` when neither is locatable.
 fn global_excludes_path(repo: &gix::Repository) -> Option<PathBuf> {
-    if let Some(Ok(path)) = repo.config_snapshot().trusted_path("core.excludesFile") {
-        return Some(path.into_owned());
+    if let Ok(Some(path)) = repo.config_snapshot().trusted_path("core.excludesFile") {
+        return Some(path);
     }
     let config_home = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)

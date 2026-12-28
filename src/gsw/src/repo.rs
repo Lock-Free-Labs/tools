@@ -1260,7 +1260,7 @@ fn blob_bytes(repo: &gix::Repository, id: &gix::hash::oid) -> Vec<u8> {
 }
 
 /// Read a worktree file's bytes by repo-relative path (empty vec when there's
-/// no workdir or the read fails).
+/// no workdir, the platform cannot express the path, or the read fails).
 ///
 /// Resolves `rela_path` through gix's byte→path conversion rather than a strict
 /// UTF-8 `to_str()`. On Unix a path is arbitrary bytes, so a non-UTF-8 name must
@@ -1274,8 +1274,10 @@ fn worktree_bytes(repo: &gix::Repository, rela_path: &gix::bstr::BString) -> Vec
     let Some(wd) = repo.workdir() else {
         return Vec::new();
     };
-    let rel = gix::path::from_bstr(rela_path.as_bstr());
-    std::fs::read(wd.join(&*rel)).unwrap_or_default()
+    gix::path::from_bstr(rela_path.as_bstr())
+        .ok()
+        .and_then(|rel| std::fs::read(wd.join(rel)).ok())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
