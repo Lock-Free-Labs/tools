@@ -8,8 +8,17 @@
   directory *shared* by every worktree of the repo (`git rev-parse --git-common-dir`), so two merges
   launched from two different worktrees of one repo contend for the same lock. Drop an executable
   `.swt-check` at the parent repo root to override the default green check.
+- Parallel `swt create` runs in one repository are safe. Git has no lock for `git worktree add`, and
+  two of them at the same time can stop one with `fatal: failed to read … commondir`. Thus `swt`
+  runs each add under a second lock, `swt-worktrees.lock`, in the same shared git directory. The
+  removal of a worktree, after a red check or at the end of `swt merge`, takes that lock too. The
+  green checks are outside the lock, so they stay parallel. A `git worktree add` that you or a
+  different tool starts does not take the lock.
+- If a SIGKILL stops a run under `swt-worktrees.lock`, the file stays. The next `swt create` waits
+  until the file is 10 minutes old, and then it removes the file and continues. To continue at once,
+  remove the file by hand when no `swt` runs.
 - A SIGHUP, SIGINT, or SIGTERM removes what the run holds: the unverified worktree and its branch of
-  `swt create`, or the merge lock of `swt merge`. The run then exits 128 + the signal (129, 130, or
+  `swt create`, or a lock file. The run then exits 128 + the signal (129, 130, or
   143). A closed terminal window, a dropped SSH session, or a killed tmux pane sends SIGHUP. A
   signal that arrives while `swt` holds nothing keeps its default action. If a signal arrives while
   `swt` removes the worktree and the branch of a red check, `swt` finishes both removals first. The

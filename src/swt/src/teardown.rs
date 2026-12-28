@@ -25,7 +25,7 @@
 //!
 //! Left alone, a terminating signal's default disposition kills the process
 //! outright, which is precisely how a worktree that never passed its check — or
-//! a merge lock — outlives its owner. So while `swt` owns something orphanable,
+//! a lock file — outlives its owner. So while `swt` owns something orphanable,
 //! [`stopsignals::STOP_SIGNALS`] mean teardown first and then an exit with the
 //! conventional 128 + signal status. The signals are SIGHUP (129), SIGINT (130)
 //! and SIGTERM (143). A closed terminal window, a dropped SSH session and a
