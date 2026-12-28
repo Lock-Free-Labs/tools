@@ -19,9 +19,10 @@
 
 use std::path::Path;
 
-use anyhow::{bail, Result};
+use anyhow::{Context, Result};
 
 use crate::metrics::Uncommitted;
+use crate::repo::Repo;
 
 /// An operation that a [`Measurement`] replays, and the words that belong to it.
 ///
@@ -42,15 +43,21 @@ impl Operation<'_> {
     /// The one word for the operation: `rebase` or `merge`.
     #[must_use]
     pub fn name(self) -> &'static str {
-        ""
+        match self {
+            Self::Rebase | Self::RebaseOnto(_) => "rebase",
+            Self::Merge => "merge",
+        }
     }
 
     /// What a replay of this operation against `branch` does, as the phrase that
     /// [`UnwordedReport::describing`](crate::UnwordedReport::describing) takes.
     #[must_use]
     pub fn action(self, branch: &str) -> String {
-        let _ = branch;
-        String::new()
+        match self {
+            Self::Rebase => format!("replaying HEAD onto {branch}"),
+            Self::RebaseOnto(new_base) => format!("replaying {branch}..HEAD onto {new_base}"),
+            Self::Merge => format!("merging {branch} into HEAD"),
+        }
     }
 
     /// Whether the words of a result name the count of stops.
@@ -65,13 +72,38 @@ impl Operation<'_> {
     /// adds their stops.
     #[must_use]
     pub fn names_stops(self) -> bool {
-        false
+        match self {
+            Self::Rebase | Self::RebaseOnto(_) => true,
+            Self::Merge => false,
+        }
+    }
+
+    /// The refusal of a repository with no commit at HEAD.
+    ///
+    /// `git worktree add` refuses such a repository too, but its words are
+    /// `fatal: invalid reference: HEAD` around a temporary path that is gone.
+    /// Those words tell a person with an empty repository nothing.
+    fn no_commit_at_head(self) -> &'static str {
+        match self {
+            Self::Rebase | Self::RebaseOnto(_) => {
+                "a replay starts from HEAD, and there is no commit at HEAD to start from \
+                 - an empty repository, or a branch nothing has been committed to yet"
+            }
+            Self::Merge => {
+                "a merge starts from HEAD, and there is no commit at HEAD to merge into \
+                 - an empty repository, or a branch nothing has been committed to yet"
+            }
+        }
     }
 }
 
 /// A repository that is ready for a replay of HEAD against one branch.
+///
+/// The value holds the answer to each question that comes before a replay. The
+/// module documentation says why the sequence has two steps.
 #[derive(Debug)]
 pub struct Measurement {
+    repo: Repo,
     branch: String,
     uncommitted: Uncommitted,
 }
@@ -80,12 +112,46 @@ impl Measurement {
     /// Ask each question that comes before a replay, and build no scratch
     /// worktree.
     ///
+    /// `workdir` is any directory in the repository. `named` is the branch that
+    /// the user gave, and `None` picks the first of
+    /// [`DEFAULT_BRANCHES`](crate::DEFAULT_BRANCHES) that the repository holds.
+    /// `operation` is the replay that the caller runs first. It words the
+    /// refusal of a repository with no commit at HEAD, because that refusal
+    /// stands in the place of its answer.
+    ///
+    /// A scratch worktree costs a temporary directory, a `git worktree add`, and
+    /// state in the repository of the user. So a revision that does not resolve
+    /// is refused here, by its name. In a scratch worktree, the same mistake
+    /// looks like a replay that failed.
+    ///
+    /// The count of uncommitted files is also read here, because a scratch
+    /// worktree can stand inside the repository. A `TMPDIR` under the repository
+    /// is sufficient for that, and `git status` then counts the scratch worktree
+    /// as work of the user. A count that cannot be read is a count of zero. It
+    /// costs the note and not the answer: `git status` cannot run in a bare
+    /// repository, but a replay can.
+    ///
     /// # Errors
     ///
-    /// Returns an error if a question has no answer.
+    /// Returns an error if `workdir` is not in a git repository, if there is no
+    /// commit at HEAD, if `named` is `None` and no default branch resolves, or
+    /// if the branch does not name a commit. The questions come in that order.
     pub fn prepare(workdir: &Path, operation: Operation<'_>, named: Option<&str>) -> Result<Self> {
-        let _ = (workdir, operation, named);
-        bail!("Measurement::prepare asks no question yet")
+        let repo = Repo::open(workdir)?;
+        repo.resolve("HEAD")
+            .with_context(|| operation.no_commit_at_head())?;
+        // The choice gives a named branch back with no check, so the next line
+        // resolves it. One message then covers a branch that does not exist,
+        // from the user or from the default.
+        let branch = repo.branch_or_default(named)?;
+        repo.resolve(&branch)?;
+        let uncommitted = repo.uncommitted_files().unwrap_or_default();
+
+        Ok(Self {
+            repo,
+            branch,
+            uncommitted,
+        })
     }
 
     /// The branch that each replay of this value measures against.
@@ -95,6 +161,8 @@ impl Measurement {
     }
 
     /// How many files were uncommitted when this value was prepared.
+    ///
+    /// A replay starts from HEAD, so no result includes these files.
     #[must_use]
     pub fn uncommitted(&self) -> Uncommitted {
         self.uncommitted
