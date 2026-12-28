@@ -9,10 +9,10 @@ use image::RgbImage;
 
 use super::annotation_layer::rounded_box_coverage;
 use super::canvas::{blend_pixel, Color};
-use super::layout::{to_pixels, FrameLayout, PixelBox, SCALE};
+use super::layout::{to_pixels, FrameLayout, PixelBox, CELL_HEIGHT, SCALE};
 use crate::annotation::{
-    highlights_in_draw_order, opacity, parse_color, to_channel, Annotation, Highlight,
-    HighlightAnnotation,
+    highlights_in_draw_order, opacity, parse_color, to_channel, Annotation, ArrowDirection,
+    Highlight, HighlightAnnotation,
 };
 
 /// The black of a dim area at full opacity, as in the web export.
@@ -26,6 +26,23 @@ const BOX_BORDER: f64 = 2.0 * SCALE as f64;
 
 /// The radius of the outer corners of that border, in pixels: 3 CSS pixels.
 const BOX_RADIUS: f64 = 3.0 * SCALE as f64;
+
+/// The width of an arrow, in pixels.
+const ARROW_WIDTH: f64 = CELL_HEIGHT as f64;
+
+/// The length of an arrow, in pixels.
+const ARROW_LENGTH: f64 = 3.0 * CELL_HEIGHT as f64;
+
+/// The length of the head of an arrow, as a part of the length of the arrow. This
+/// value and the next one are the `clip-path` of the web export.
+const HEAD_LENGTH: f64 = 0.4;
+
+/// The width of the shaft of an arrow, as a part of the width of the arrow.
+const SHAFT_WIDTH: f64 = 0.3;
+
+/// The number of points in each axis of a pixel that tell how much of the pixel an
+/// arrow covers.
+const SAMPLES: u32 = 4;
 
 /// The highlights of one video.
 pub struct HighlightLayer {
@@ -81,7 +98,21 @@ impl HighlightLayer {
                         draw_border(frame, region, layout.scale(), color);
                     }
                 }
-                Highlight::Arrow { .. } => {}
+                Highlight::Arrow {
+                    row,
+                    column,
+                    direction,
+                    color,
+                } => {
+                    let cell = layout.region(
+                        cells(*column, *column, self.columns),
+                        cells(*row, *row, self.rows),
+                    );
+                    if let Some(color) = color_of(color) {
+                        let arrow = Arrow::new(cell, *direction, layout.scale());
+                        cover(frame, arrow.area(), color, |x, y| arrow.coverage(x, y));
+                    }
+                }
             }
         }
     }
@@ -110,6 +141,87 @@ impl HighlightLayer {
         ] {
             cover(frame, area, color, |_, _| 1.0);
         }
+    }
+}
+
+/// An arrow whose tip touches the edge of a cell. Each length is in pixels.
+struct Arrow {
+    /// The place of the tip.
+    tip: (f64, f64),
+    /// The step of one pixel from the tip to the tail.
+    back: (f64, f64),
+    length: f64,
+    width: f64,
+}
+
+impl Arrow {
+    /// The arrow that points at `cell` in `direction`. The tip is in the middle of
+    /// the side that the arrow comes from. `scale` is the scale of the frame.
+    fn new(cell: PixelBox, direction: ArrowDirection, scale: f64) -> Self {
+        let [left, top, right, bottom] =
+            [cell.left, cell.top, cell.right, cell.bottom].map(f64::from);
+        let middle = ((left + right) / 2.0, (top + bottom) / 2.0);
+        let (tip, back) = match direction {
+            ArrowDirection::Up => ((middle.0, bottom), (0.0, 1.0)),
+            ArrowDirection::Down => ((middle.0, top), (0.0, -1.0)),
+            ArrowDirection::Left => ((right, middle.1), (1.0, 0.0)),
+            ArrowDirection::Right => ((left, middle.1), (-1.0, 0.0)),
+        };
+        Self {
+            tip,
+            back,
+            length: ARROW_LENGTH * scale,
+            width: ARROW_WIDTH * scale,
+        }
+    }
+
+    /// The box of the pixels that the arrow can cover. The part of the arrow before
+    /// the first pixel of the frame is not in the box.
+    fn area(&self) -> PixelBox {
+        let ends = |tip: f64, back: f64, across: f64| {
+            let tail = tip + back * self.length;
+            let half = across.abs() * self.width / 2.0;
+            (
+                to_pixels((tip.min(tail) - half).floor()),
+                to_pixels((tip.max(tail) + half).ceil()),
+            )
+        };
+        let (left, right) = ends(self.tip.0, self.back.0, self.back.1);
+        let (top, bottom) = ends(self.tip.1, self.back.1, self.back.0);
+        PixelBox {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    /// The part of the pixel at `(x, y)` that the arrow covers, from 0 to 1.
+    fn coverage(&self, x: u32, y: u32) -> f64 {
+        let places = |start: u32| {
+            (0..SAMPLES)
+                .map(move |index| f64::from(start) + (f64::from(index) + 0.5) / f64::from(SAMPLES))
+        };
+        let covered = places(y)
+            .flat_map(|y| places(x).map(move |x| (x, y)))
+            .filter(|point| self.holds(*point))
+            .count();
+        covered as f64 / f64::from(SAMPLES * SAMPLES)
+    }
+
+    /// Tells if the point at `(x, y)` is in the arrow: in the triangle of its head,
+    /// or in its shaft.
+    fn holds(&self, (x, y): (f64, f64)) -> bool {
+        let (right, down) = (x - self.tip.0, y - self.tip.1);
+        let behind = right * self.back.0 + down * self.back.1;
+        let beside = (right * self.back.1 - down * self.back.0).abs();
+        let head = HEAD_LENGTH * self.length;
+        let width = if behind < head {
+            self.width * behind / head
+        } else {
+            self.width * SHAFT_WIDTH
+        };
+        (0.0..self.length).contains(&behind) && beside < width / 2.0
     }
 }
 

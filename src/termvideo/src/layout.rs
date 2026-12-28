@@ -332,11 +332,11 @@ fn band_height(tallest: f64) -> f64 {
     }
 }
 
-/// Rounds a length to whole pixels.
+/// Rounds a length to whole pixels. A length below 0 gives 0.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "the float cast saturates, and no length is below zero"
+    reason = "the float cast saturates, thus a length below zero gives 0"
 )]
 pub fn to_pixels(length: f64) -> u32 {
     length.round() as u32
