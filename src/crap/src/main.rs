@@ -184,7 +184,7 @@ mod exit_codes {
     pub const SESSION_ALREADY_RUNNING: i32 = 7;
     /// `--here`, `--expand`, a cross-user resume, or a resume from a backup: the
     /// project folder or the import (a symlink, a copy, or an expanded import)
-    /// could not be made, or `--expand` could not read the transcript.
+    /// could not be made.
     pub const HERE_LINK_ERROR: i32 = 8;
     /// `--here`: the current working directory could not be determined.
     pub const HERE_PWD_UNAVAILABLE: i32 = 9;
@@ -694,6 +694,18 @@ struct UnreadableTranscript {
     error: std::io::Error,
 }
 
+impl UnreadableTranscript {
+    /// Records that the read of the transcript at `path`, under `root`, failed
+    /// with `error`.
+    fn new(path: &Path, root: &UserProjects, error: std::io::Error) -> Self {
+        Self {
+            path: path.to_path_buf(),
+            root: root.clone(),
+            error,
+        }
+    }
+}
+
 /// Reads the text of the transcript at `path`, which the search found under
 /// `root`.
 ///
@@ -702,11 +714,7 @@ struct UnreadableTranscript {
 /// Returns an [`UnreadableTranscript`] when the file cannot be read, or when
 /// its bytes are not UTF-8.
 fn read_found_transcript(path: &Path, root: &UserProjects) -> Result<String, UnreadableTranscript> {
-    std::fs::read_to_string(path).map_err(|error| UnreadableTranscript {
-        path: path.to_path_buf(),
-        root: root.clone(),
-        error,
-    })
+    std::fs::read_to_string(path).map_err(|error| UnreadableTranscript::new(path, root, error))
 }
 
 /// Searches an ordered list of roots for a session id, first match winning, and
@@ -1355,7 +1363,8 @@ fn write_expanded_import(
     Ok(final_path)
 }
 
-/// Why `--here` could not place a session under the current directory.
+/// Why `--here` could not place a session under the current directory: a bad
+/// id, no transcript, a transcript that cannot be opened, or a failed import.
 #[derive(Debug)]
 enum HereResolveError {
     /// The session id was not a valid UUID.
@@ -1370,6 +1379,8 @@ enum HereResolveError {
         /// The owner-only directories skipped while searching, in scan order.
         skipped: Vec<SkippedDir>,
     },
+    /// The transcript was found, and it cannot be opened.
+    TranscriptUnreadable(UnreadableTranscript),
     /// Creating the project folder, or the symlink/copy, failed.
     Io(std::io::Error),
 }
@@ -1412,6 +1423,9 @@ fn locate_here_source(
 /// into `pwd`'s project folder under `dest_projects_dir` so `claude --resume`
 /// will find it from there.
 ///
+/// The function opens the transcript before it writes. If the open fails, it
+/// writes nothing.
+///
 /// A hit in the current user's own tree (`is_self`) is symlinked, exactly as
 /// before. A hit in another user's tree (`--here <id> --user <name>`) is
 /// *copied* instead, so nothing is symlinked into another user's home and the
@@ -1433,6 +1447,14 @@ fn resolve_here_import(
     session_id: &str,
 ) -> Result<HereImport, HereResolveError> {
     let (path, root) = locate_here_source(roots, session_id)?;
+    // Open the transcript before any write, so a refused run leaves no folder
+    // and no link. Do not read the text: a fork also works with a transcript
+    // that is not UTF-8.
+    if let Err(error) = std::fs::File::open(&path) {
+        return Err(HereResolveError::TranscriptUnreadable(
+            UnreadableTranscript::new(&path, &root, error),
+        ));
+    }
     // Same-user hit → symlink (unchanged). Cross-user hit → copy, so nothing is
     // symlinked into another user's home and the import is a self-contained
     // snapshot owned by the current user.
@@ -2608,6 +2630,10 @@ fn exit_session_not_found(
 /// tree). Either way `--here` stays in the current directory and forks, so a
 /// live original is never blocked or corrupted. Each fork adds one line to the
 /// fork log at `fork_log` (see [`log_fork`]) before the output is printed.
+///
+/// A transcript that cannot be read gives the message of
+/// [`describe_unreadable_transcript`], with or without `expand`, and no import.
+/// Without `expand`, the text is not necessary, thus only a failed open does so.
 fn run_here(
     search: &SearchRoots,
     dest_projects_dir: &Path,
@@ -2684,6 +2710,9 @@ fn exit_for_here_error(err: &HereResolveError, session_id: &str, search: &Search
         HereResolveError::SessionNotFound { skipped } => {
             exit_session_not_found(MissedLookup::Transcript, session_id, search, skipped);
         }
+        HereResolveError::TranscriptUnreadable(unreadable) => {
+            exit_unreadable_transcript(session_id, unreadable);
+        }
         HereResolveError::Io(err) => {
             eprintln!(
                 "{} could not prepare this directory for '{session_id}': {err}",
@@ -2756,27 +2785,24 @@ struct WrittenImport {
 /// transcript has no compaction, it prints the no-compaction note, writes
 /// nothing, and returns `None`, so the caller continues as without
 /// `--expand`. On every failure it prints the failure and exits: a read
-/// failure of the source, an expansion that `crap` cannot do
+/// failure of the source ([`describe_unreadable_transcript`], with `root` as
+/// the root that holds the source), an expansion that `crap` cannot do
 /// ([`exit_codes::EXPAND_FAILED`]), a refused import id, and a write failure.
 /// No failure leaves an import.
 fn write_expansion_or_exit(
     source: &Path,
+    root: &UserProjects,
     dest_projects_dir: &Path,
     target_dir: &Path,
     session_id: &str,
 ) -> Option<WrittenImport> {
     // Choose the import id before any write, as the fork id was chosen.
     let id = import_id_or_exit(dest_projects_dir);
-    let fail = |action: &str, err: &dyn std::fmt::Display| -> ! {
-        eprintln!(
-            "{} could not {action} of '{session_id}': {err}",
-            "Error:".red().bold()
-        );
-        exit(exit_codes::HERE_LINK_ERROR);
-    };
     let bytes = match std::fs::read(source) {
         Ok(bytes) => bytes,
-        Err(err) => fail("read the transcript", &err),
+        Err(error) => {
+            exit_unreadable_transcript(session_id, &UnreadableTranscript::new(source, root, error))
+        }
     };
     let expansion = match expand::expand_transcript(&bytes, id.as_str()) {
         Ok(expand::ExpandOutcome::Expanded(expansion)) => expansion,
@@ -2789,7 +2815,13 @@ fn write_expansion_or_exit(
     let path =
         match write_expanded_import(dest_projects_dir, target_dir, &id, &expansion.transcript) {
             Ok(path) => path,
-            Err(err) => fail("write the expanded import", &err),
+            Err(err) => {
+                eprintln!(
+                    "{} could not write the expanded import of '{session_id}': {err}",
+                    "Error:".red().bold()
+                );
+                exit(exit_codes::HERE_LINK_ERROR);
+            }
         };
     eprint!(
         "{}",
@@ -2818,7 +2850,8 @@ fn expand_here_or_continue(
         Ok(found) => found,
         Err(err) => exit_for_here_error(&err, session_id, search),
     };
-    let Some(import) = write_expansion_or_exit(&source, dest_projects_dir, pwd, session_id) else {
+    let Some(import) = write_expansion_or_exit(&source, &root, dest_projects_dir, pwd, session_id)
+    else {
         return;
     };
     log_fork(
@@ -3030,12 +3063,7 @@ fn run_status(search: &SearchRoots, session_id: &str, json: bool) -> ! {
             exit_session_not_found(MissedLookup::Transcript, session_id, search, &skipped);
         }
         Err(StatusError::TranscriptUnreadable(unreadable)) => {
-            let pwd = std::env::current_dir().unwrap_or_default();
-            exit_with_failure(&describe_unreadable_transcript(
-                session_id,
-                &unreadable,
-                &pwd,
-            ));
+            exit_unreadable_transcript(session_id, &unreadable);
         }
     }
 }
@@ -3120,6 +3148,15 @@ fn describe_unreadable_transcript(
         detail: format!("{INDENT}{}\n{next_step}", path.display()),
         code: exit_codes::SESSION_NOT_FOUND,
     }
+}
+
+/// Prints the message of [`describe_unreadable_transcript`], with the current
+/// directory as the destination of the copy commands, and exits.
+fn exit_unreadable_transcript(session_id: &str, unreadable: &UnreadableTranscript) -> ! {
+    let pwd = std::env::current_dir().unwrap_or_default();
+    exit_with_failure(&describe_unreadable_transcript(
+        session_id, unreadable, &pwd,
+    ));
 }
 
 /// Maps a [`ResolveError`] to the failure it should produce, for the form of
@@ -3320,14 +3357,7 @@ fn run_resume(
 
     let contents = match read_found_transcript(&path, &root) {
         Ok(contents) => contents,
-        Err(unreadable) => {
-            let pwd = std::env::current_dir().unwrap_or_default();
-            exit_with_failure(&describe_unreadable_transcript(
-                session_id,
-                &unreadable,
-                &pwd,
-            ));
-        }
+        Err(unreadable) => exit_unreadable_transcript(session_id, &unreadable),
     };
 
     let dir = match session_dir_from_transcript(&contents) {
@@ -3346,7 +3376,9 @@ fn run_resume(
         // import. When the session has no compaction, the run continues as
         // without `--expand`.
         let fork_id = fork_id_or_exit(dest_projects_dir, None);
-        if let Some(import) = write_expansion_or_exit(&path, dest_projects_dir, &dir, session_id) {
+        if let Some(import) =
+            write_expansion_or_exit(&path, &root, dest_projects_dir, &dir, session_id)
+        {
             log_fork(
                 fork_log,
                 &fork_log::ForkRecord {

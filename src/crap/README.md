@@ -244,7 +244,9 @@ That is where `crap` stops. It prints the escalation for you to read, weigh, and
 
 If nothing was skipped and you did not give `--user`, `crap` looked everywhere it can look. It then says plainly that no session has that id, or, for an id that has only a metadata directory, that [the session has no transcript](#when-a-session-has-no-transcript). With `--user`, `crap` looked in one account only. The message then names the account, and it tells you to run the command again without `--user`.
 
-Claude Code writes each transcript with mode `0600`. Thus a transcript can be unreadable in a folder that `crap` can read. `crap` then found the session, thus it does not say that the id is unknown. It names the file and the read error. For a file of another account that you do not have permission to read, it gives the same commands. The exit code is `1`.
+Claude Code writes each transcript with mode `0600`. Thus a transcript can be unreadable in a folder that `crap` can read. `crap` then found the session, thus it does not say that the id is unknown. It names the file and the read error. For a file of another account that you do not have permission to read, it gives the same commands. A resume, `--here`, `--expand`, and `--status` all give this message, and `crap` then writes nothing into your tree. The exit code is `1`.
+
+A resume and `--status` also give this message for a transcript that is not UTF-8 text. `--here` does not need the text, thus it continues with such a file.
 
 ## When the original directory is gone or sealed, or the account is wrong
 
@@ -575,7 +577,7 @@ The function sends `--status`, `--forks`, `--help`, `-h`, `--version`, `-V`, and
 - `5`: Shell setup failed
 - `6`: Could not determine your home directory
 - `7`: The session is already running in another process (use `--force` to override)
-- `8`: `--here`, `--expand`, a cross-user resume (whether `--user` asked for one or the automatic fallback found it), or a resume from a backup: could not import the session into the project folder (create the folder, or make the symlink for a same-user source / copy the transcript for a cross-user source or a backup / read the transcript and write the expanded import for `--expand`)
+- `8`: `--here`, `--expand`, a cross-user resume (whether `--user` asked for one or the automatic fallback found it), or a resume from a backup: could not import the session into the project folder (create the folder, or make the symlink for a same-user source / copy the transcript for a cross-user source or a backup / write the expanded import for `--expand`)
 - `9`: `--here`: could not determine the current working directory
 - `10`: `--here`: the requested new session id already names an existing session (choose a fresh id so the fork can't overwrite it)
 - `11`: The session's original directory exists but can't be entered from this account (a sealed parent, or a missing search bit) — use `crap --here <id>` to fork it in the current directory instead
