@@ -65,10 +65,9 @@ const CARGO_AUTO_DISCOVERY_KEYS: [&str; 5] = [
 /// Resolve a path to its one true spelling, failing loudly when it cannot be.
 ///
 /// Both sides of the cargo-parity comparison go through this. This repository
-/// is reachable as both `/Users/...` and `/Volumes/...`, and `repository_root()`
-/// arrives with a `../..` in it, so two names for one file would otherwise read
-/// as two files and colour the comparison in whichever direction the spellings
-/// happened to fall.
+/// is reachable as both `/Users/...` and `/Volumes/...`, so two names for one
+/// file would otherwise read as two files and colour the comparison in whichever
+/// direction the spellings happened to fall.
 fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|e| panic!("cannot canonicalize {}: {e}", path.display()))
 }

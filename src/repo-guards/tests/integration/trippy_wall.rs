@@ -567,9 +567,8 @@ fn a_directory_with_no_rust_file_refuses() {
 /// Resolve a path to its one true spelling, failing loudly when it cannot be.
 ///
 /// Both sides of the file-set comparison go through this. This repository is
-/// reachable as both `/Users/...` and `/Volumes/...`, and `repository_root()` arrives
-/// with a `../..` in it, so two names for one file would otherwise read as two
-/// files.
+/// reachable as both `/Users/...` and `/Volumes/...`, so two names for one file
+/// would otherwise read as two files.
 fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|e| panic!("cannot canonicalize {}: {e}", path.display()))
 }
