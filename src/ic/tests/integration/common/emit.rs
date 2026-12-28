@@ -6,6 +6,8 @@
 //! helpers are here so a change lands one time. Each module still builds its
 //! own `ic(term)` command, because each module names its own unreachable `PATH`
 //! directory.
+//!
+//! [`Scratch`] also holds the `ps` of [`MoshProcessTable`](super::MoshProcessTable).
 
 use std::fs;
 use std::io::Write;
@@ -24,7 +26,7 @@ use super::pty::take_the_terminal_away;
 /// The number of bytes that one RGBA pixel takes.
 pub const BYTES_PER_PIXEL: usize = 4;
 
-/// A directory of pictures that belongs to one test, removed when it drops.
+/// A directory of files that belongs to one test, removed when it drops.
 pub struct Scratch {
     /// The directory itself.
     pub dir: PathBuf,

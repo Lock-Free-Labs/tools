@@ -6,12 +6,31 @@
 //! `stop`.
 //!
 //! Parallel safety: every test here uses only threads of its own process and a
-//! deadline it computes itself. Nothing is keyed on a shared name.
+//! deadline it computes itself. Nothing is keyed on a shared name. The test that
+//! measures the processor time of the whole process runs in a process of its own,
+//! because the other tests of this binary are threads of the same process.
 
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
+use gitscratch::testing::{child_ran, run_child_half};
 use thermal_watch::load::{performance_core_count, Load};
+
+/// The variable that tells the processor-time test that it runs as the child.
+const CHILD_MARKER: &str = "THERMAL_WATCH_PROCESSOR_TIME_CHILD";
+
+/// The processor time that proves that the workers do work.
+///
+/// Workers that sleep in a loop also use some processor time, and so do the polls
+/// of the test. This value is more than two workers that sleep for 100 us at a
+/// time use in [`testwait::EVENT_BOUND`], thus a wait that long does not hide them.
+const PROOF_OF_WORK: Duration = Duration::from_secs(2);
+
+/// The pause between two reads of the processor time.
+///
+/// Each read uses processor time of the same process. A shorter pause thus lets
+/// the polls hide a part of the work that the workers do not do.
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 #[test]
 fn starts_one_worker_for_each_thread_asked_for() {
@@ -72,18 +91,42 @@ fn the_machine_reports_at_least_one_performance_core() {
     assert!(count < 1_024, "a count of {count} cores is not credible");
 }
 
+/// The workers use the processor, and do not only wait for their deadline.
+///
+/// The scheduler decides how much processor time the workers get in a second.
+/// Thus the test waits until they used [`PROOF_OF_WORK`], and it does not measure
+/// a fixed time. The deadline of the workers is after the end of that wait.
 #[test]
 fn the_workers_actually_consume_processor_time() {
-    let load = Load::start(2, Instant::now() + Duration::from_secs(3));
+    if std::env::var_os(CHILD_MARKER).is_none() {
+        let outcome = run_child_half(
+            "load_bounds::the_workers_actually_consume_processor_time",
+            |child| {
+                child.env(CHILD_MARKER, "1");
+            },
+        );
+        if let Err(report) = outcome {
+            panic!("{report}");
+        }
+        return;
+    }
+
+    let load = Load::start(2, Instant::now() + testwait::PARTNER_LIFE);
     let before = processor_time();
-    sleep(Duration::from_millis(700));
-    let used = processor_time() - before;
+    let start = Instant::now();
+    let mut used = Duration::ZERO;
+    while used <= PROOF_OF_WORK && start.elapsed() < testwait::EVENT_BOUND {
+        sleep(POLL_INTERVAL);
+        used = processor_time().saturating_sub(before);
+    }
     load.stop();
 
     assert!(
-        used > Duration::from_millis(400),
-        "two workers over 700ms must burn more than 400ms of processor time, got {used:?}"
+        used > PROOF_OF_WORK,
+        "two workers must use more than {PROOF_OF_WORK:?} of processor time in {:?}, got {used:?}",
+        testwait::EVENT_BOUND
     );
+    child_ran();
 }
 
 /// Processor time this process has used, both in user code and in the kernel.

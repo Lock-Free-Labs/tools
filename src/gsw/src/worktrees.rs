@@ -470,7 +470,7 @@ mod tests {
     /// Open the repository at `path` through the discovery that
     /// `RepoHandle::discover` makes, which is how gsw opens a worktree.
     fn open(path: &Path) -> gix::Repository {
-        gix::discover(path).expect("the fixture is a repository")
+        crate::repo::discover_repository(path).expect("the fixture is a repository")
     }
 
     /// The label that `cwt` shows for a detached HEAD at `dir`: `HEAD@` and
@@ -885,7 +885,6 @@ mod tests {
     /// hold the same worktrees.
     ///
     /// [`UNREADABLE_LABEL`]: super::UNREADABLE_LABEL
-    #[cfg(unix)]
     #[test]
     fn a_worktree_whose_admin_dir_gix_cannot_open_stays_in_both_lists_with_an_unknown_label() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -894,10 +893,12 @@ mod tests {
         let broken = dir.path().join("broken");
         add_worktree(&main, &broken, &["-b", "broken"]);
 
-        // gix reads `commondir` first when it opens the admin dir of a linked
-        // worktree, and a read that fails there fails the open.
+        // With this extension, git and gix read `config.worktree` when they
+        // open the admin dir of a worktree. A syntax error there fails the open.
+        git(&main, &["config", "extensions.worktreeConfig", "true"]);
         let admin = main.join(".git").join("worktrees").join("broken");
-        let _commondir = Unreadable::new(admin.join("commondir"));
+        std::fs::write(admin.join("config.worktree"), "[core\n")
+            .expect("write a configuration file with a syntax error");
 
         let repo = open(&main);
         let proxy = repo
