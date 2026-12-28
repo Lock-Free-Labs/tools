@@ -2246,19 +2246,23 @@ fn only_the_full_option_runs_the_proofs() {
     assert_eq!(only_verus, [VERUS_CARGO_CALL]);
 }
 
+/// The names that `call`, the arguments of one cargo call, gives with `-p`.
+fn packages_of(call: &str) -> Vec<String> {
+    let words: Vec<&str> = call.split_whitespace().collect();
+    words
+        .windows(2)
+        .filter(|pair| pair[0] == "-p")
+        .map(|pair| pair[1].to_owned())
+        .collect()
+}
+
 /// The proofs must cover each crate that has a Kani harness, and only those.
 /// `cargo kani` passes on a crate with no harness, and nothing runs the harness
 /// of a crate that the command does not name.
 #[test]
 fn the_full_list_proves_each_crate_with_a_harness() {
     let calls = cargo_calls_of_the_check_script(&["--full"]);
-    let call = calls.last().expect("the run starts cargo");
-    let words: Vec<&str> = call.split_whitespace().collect();
-    let proved: Vec<String> = words
-        .windows(2)
-        .filter(|pair| pair[0] == "-p")
-        .map(|pair| pair[1].to_owned())
-        .collect();
+    let proved = packages_of(calls.last().expect("the run starts cargo"));
 
     let with_harness: Vec<String> = repo_guards::kani_harnesses::crates(&repository_root())
         .expect("the guard reads the workspace")
@@ -2382,6 +2386,47 @@ const VERUS_CARGO_CALL: &str = "verus verify --locked --target-dir target/verus 
 
 /// The constant of the check script that holds the version of Verus.
 const VERUS_PIN: &str = "VERUS_VERSION";
+
+/// The call must name each crate that Verus proves, and only those. `cargo verus`
+/// passes on a crate whose manifest does not ask for proofs, and nothing proves a
+/// crate that the call does not name.
+#[test]
+fn the_full_list_names_each_crate_that_verus_proves() {
+    let calls = cargo_calls_of_the_check_script(&["--only-verus"]);
+    let named = packages_of(calls.last().expect("the run starts cargo"));
+
+    let proved: Vec<String> = repo_guards::verus_crates::crates(&repository_root())
+        .expect("the guard reads the workspace")
+        .into_iter()
+        .collect();
+    assert_eq!(
+        named, proved,
+        "run_verus of scripts/rust-checks.sh must name each crate whose Cargo.toml has \
+         `[package.metadata.verus]` with `verify = true`, in alphabetical order. Add the \
+         setting, or change the call."
+    );
+}
+
+/// `vstd` and the programs of Verus must come from one release. The version of
+/// each one holds the date of the release: `0.0.0-2026-09-06-0133` and
+/// `0.2026.09.06.8dea4a2`.
+#[test]
+fn vstd_and_the_pinned_verus_are_of_one_release() {
+    let manifest: toml::Table = fs::read_to_string(repository_root().join("Cargo.toml"))
+        .expect("read the root manifest")
+        .parse()
+        .expect("the root manifest is TOML");
+    let vstd = manifest["workspace"]["dependencies"]["vstd"]["version"]
+        .as_str()
+        .expect("vstd has a version");
+    let verus = pinned(VERUS_PIN);
+    let date: Vec<&str> = verus.split('.').skip(1).take(3).collect();
+    assert!(
+        vstd.starts_with(&format!("=0.0.0-{}-", date.join("-"))),
+        "vstd {vstd} of Cargo.toml is not of the release {verus} of scripts/rust-checks.sh. \
+         Change the two together."
+    );
+}
 
 /// The programs of an installed Verus, in alphabetical order.
 const VERUS_PROGRAMS: [&str; 4] = ["cargo-verus", "rust_verify", "verus", "z3"];
