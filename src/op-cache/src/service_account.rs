@@ -230,8 +230,15 @@ impl Credentials {
     }
 
     /// Gives the credentials to `op`, the command that runs `op`.
+    ///
+    /// With a token from the file, the two Connect variables are unset or
+    /// empty. `op` 2.44.0 uses Connect also when they are empty, and it then
+    /// ignores the token. Thus this function removes them.
     pub(crate) fn give_to(&self, op: &mut Command) {
         if let Self::TokenFile { token } = self {
+            for name in CONNECT_VARIABLES {
+                op.env_remove(name);
+            }
             op.env(TOKEN_VARIABLE, &token.0)
                 .env(DESKTOP_APP_VARIABLE, "false");
         }

@@ -1,7 +1,7 @@
 //! End-to-end tests of the 1Password service account token. Each test runs the
 //! real `op-cache` binary with a fake `op` that records its environment.
 
-use crate::support::{unique_token, Fixture, REFERENCE};
+use crate::support::{unique_token, Fixture, OP_MUST_NOT_RUN, REFERENCE};
 use gitscratch::testing::{child_ran, run_child_half};
 use shellquote::shell_quote;
 use std::fs;
@@ -430,4 +430,87 @@ fn an_empty_1password_variable_does_not_hide_the_token_file() {
             &format!("OP_SERVICE_ACCOUNT_TOKEN={token}"),
         ]
     );
+}
+
+/// `HOME=/dev/null` is usual for a daemon. No file can be below it, thus that
+/// is "no file" too, and not a file that op-cache cannot read.
+#[test]
+fn without_a_token_file_op_gets_no_new_variable() {
+    for home in [None, Some("/dev/null")] {
+        let fixture = Fixture::new();
+        install_recording_op(&fixture, "echo value");
+        let mut command = fixture.command();
+        if let Some(home) = home {
+            command.env_remove("XDG_CONFIG_HOME").env("HOME", home);
+        }
+
+        let output = command
+            .args(["read", REFERENCE])
+            .output()
+            .expect("run op-cache");
+
+        assert!(
+            output.status.success(),
+            "HOME={home:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            op_settings(&op_environment(&fixture)),
+            [NOTIFY_OFF],
+            "HOME={home:?} changed the environment of op"
+        );
+    }
+}
+
+#[test]
+fn a_read_that_needs_no_op_does_not_read_the_token_file() {
+    let fixture = Fixture::new();
+    install_recording_op(&fixture, "echo value");
+    let first = fixture.read(REFERENCE);
+    assert!(first.status.success(), "the first read failed");
+    fixture.install_fake_op(OP_MUST_NOT_RUN);
+    fixture.write_token_file(service_account_token("ignored"), OPEN_MODE);
+
+    let cache_hit = fixture.read(REFERENCE);
+    let override_variable = unique_token("ENVVAR").replace('-', "_");
+    let overridden = fixture
+        .command()
+        .args(["read", "op://Private/Item/other"])
+        .args(["--env-var", &override_variable])
+        .env(&override_variable, "from-env")
+        .output()
+        .expect("run op-cache");
+
+    for (case, output, value) in [
+        ("a cache hit", cache_hit, "value"),
+        ("an override", overridden, "from-env"),
+    ] {
+        assert!(
+            output.status.success(),
+            "{case} read the token file: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), value, "{case}");
+    }
+}
+
+/// The fake `op` removes the file on its first run, thus a second read of the
+/// file gives the later attempts no token.
+#[test]
+fn op_cache_reads_the_token_file_one_time_for_all_attempts() {
+    let fixture = Fixture::new();
+    let token = service_account_token("one-read");
+    fixture.write_token_file(&token, PRIVATE_MODE);
+    let file = shell_quote(&fixture.token_file().to_string_lossy());
+    install_recording_op(&fixture, &format!("rm -f {file}\nexit 1"));
+
+    let output = fixture.read(REFERENCE);
+
+    assert!(!output.status.success(), "op failed, but the read passed");
+    let environment = op_environment(&fixture);
+    let attempts = environment
+        .lines()
+        .filter(|line| *line == format!("OP_SERVICE_ACCOUNT_TOKEN={token}"))
+        .count();
+    assert_eq!(attempts, 3, "each attempt gets the token: {environment}");
 }
