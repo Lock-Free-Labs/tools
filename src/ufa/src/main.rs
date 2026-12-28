@@ -1170,6 +1170,119 @@ mod all_pages_tests {
     }
 }
 
+/// Pins the claim that each command either sorts or refuses `--sort`.
+///
+/// `tests/integration/sort.rs` runs some of these command lines through the
+/// binary. This module covers each command of the tool.
+#[cfg(test)]
+mod sort_flag_tests {
+    use super::{Args, SORTING_COMMANDS};
+    use crate::test_support::parse_args_for_test;
+    use clap::{Command, CommandFactory};
+    use std::collections::BTreeSet;
+
+    /// An id that each command takes.
+    const ID: &str = "00000000-0000-0000-0000-000000000001";
+
+    /// A command line of each command that does not sort. `ID` stands for
+    /// [`ID`].
+    const OTHER_COMMANDS: [&str; 18] = [
+        "ufa devices get ID",
+        "ufa devices stats",
+        "ufa devices stats ID",
+        "ufa devices restart ID",
+        "ufa devices power-cycle-port ID 1",
+        "ufa clients get ID",
+        "ufa clients authorize-guest ID",
+        "ufa clients unauthorize-guest ID",
+        "ufa vouchers get ID",
+        "ufa vouchers create --name n --time-limit-minutes 1",
+        "ufa vouchers delete ID",
+        "ufa vouchers delete-filtered --filter f",
+        "ufa vouchers delete-filtered --filter f --dry-run",
+        "ufa info",
+        "ufa config setup",
+        "ufa config path",
+        "ufa config cloud",
+        "ufa cloud host ID",
+    ];
+
+    /// What `--sort name` gives on a command line.
+    fn sort_by_name(command_line: &str) -> Result<(), String> {
+        let argv = command_line
+            .split(' ')
+            .map(|word| if word == "ID" { ID } else { word })
+            .chain(["--sort", "name"]);
+        let args = parse_args_for_test(argv)
+            .unwrap_or_else(|error| panic!("`{command_line} --sort name` must parse: {error}"));
+        args.command
+            .check_sort(&args.sort)
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    /// Add the path of each command under `command` that has no subcommand.
+    fn collect_leaves(command: &Command, path: &str, leaves: &mut BTreeSet<String>) {
+        if !command.has_subcommands() {
+            leaves.insert(path.to_string());
+        }
+        for subcommand in command.get_subcommands() {
+            let path = format!("{path} {}", subcommand.get_name());
+            collect_leaves(subcommand, &path, leaves);
+        }
+    }
+
+    /// The path of the command that a command line runs, without arguments.
+    fn command_path(command_line: &str) -> String {
+        let root = Args::command();
+        let mut words = command_line.split(' ');
+        let mut path = words.next().unwrap_or_default().to_string();
+        let mut command = &root;
+        for word in words {
+            let Some(subcommand) = command.find_subcommand(word) else {
+                break;
+            };
+            path = format!("{path} {word}");
+            command = subcommand;
+        }
+        path
+    }
+
+    /// The error of a command that does not sort sends the user to one of
+    /// these commands, so each one must take the flag.
+    #[test]
+    fn each_command_that_the_error_names_sorts() {
+        for command_line in SORTING_COMMANDS {
+            assert_eq!(sort_by_name(command_line), Ok(()), "`{command_line}`");
+        }
+    }
+
+    #[test]
+    fn each_other_command_refuses_the_flag_and_names_the_commands_that_sort() {
+        for command_line in OTHER_COMMANDS {
+            let error = sort_by_name(command_line)
+                .expect_err(&format!("`{command_line}` must refuse --sort"));
+            for sorting in SORTING_COMMANDS {
+                assert!(error.contains(sorting), "`{command_line}`: {error}");
+            }
+        }
+    }
+
+    /// A new command that is in neither list fails here.
+    #[test]
+    fn the_two_lists_hold_each_command_of_the_tool() {
+        let mut leaves = BTreeSet::new();
+        collect_leaves(&Args::command(), "ufa", &mut leaves);
+
+        let listed: BTreeSet<String> = SORTING_COMMANDS
+            .iter()
+            .chain(&OTHER_COMMANDS)
+            .map(|command_line| command_path(command_line))
+            .collect();
+
+        assert_eq!(listed, leaves);
+    }
+}
+
 /// Pins the claim that a run with certificate verification off says so,
 /// whatever turned it off.
 ///

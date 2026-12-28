@@ -909,6 +909,30 @@ mod tests {
         assert_eq!(order(&flags("-device state", false)), "adcb");
     }
 
+    /// An unstable sort keeps the order of a short list by accident, so this
+    /// list is long.
+    #[test]
+    fn a_long_list_of_equal_items_keeps_the_order_of_the_api() {
+        let plan = flags("device state", false)
+            .plan::<Probe>()
+            .expect("a probe has a state");
+        let load = |index: u32| f64::from(index);
+        let items: Vec<Probe> = (0..1000)
+            .map(|index| Probe {
+                name: "a probe",
+                state: if index % 3 == 0 { "online" } else { "offline" },
+                load: Some(load(index)),
+            })
+            .collect();
+
+        let loads: Vec<Option<f64>> = plan.apply(items).iter().map(|probe| probe.load).collect();
+
+        let offline = (0..1000).filter(|index| index % 3 != 0);
+        let online = (0..1000).filter(|index| index % 3 == 0);
+        let expected: Vec<Option<f64>> = offline.chain(online).map(|i| Some(load(i))).collect();
+        assert_eq!(loads, expected);
+    }
+
     #[test]
     fn a_blank_is_last_with_and_without_reverse() {
         assert_eq!(order(&flags("load avg 1m", false)), "cdab");
