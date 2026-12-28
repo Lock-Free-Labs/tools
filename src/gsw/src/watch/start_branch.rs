@@ -180,7 +180,7 @@ mod tests {
     /// Open the repository at `dir` the way the watch does: by path, with no
     /// search upward.
     fn open(dir: &std::path::Path) -> gix::Repository {
-        gix::open(dir).expect("open the fixture")
+        crate::repo::open_work_tree(dir).expect("open the fixture")
     }
 
     /// A HEAD on the start branch is on it.

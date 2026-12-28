@@ -32,7 +32,7 @@ use crate::pull::{
 };
 use crate::push::{PushCommand, PushUi};
 use crate::render::Snapshot;
-use crate::repo::{LogStart, RepoHandle};
+use crate::repo::{open_work_tree, LogStart, RepoHandle};
 use crate::worktrees::{
     head_label, list_worktrees, worktree_paths, WorktreeEntry, WorktreeList, WorktreePath,
 };
@@ -2246,12 +2246,13 @@ pub(crate) fn run(
 /// Whether the work tree at `path` is on `branch`: the question of the second
 /// press of Esc, for each worktree in turn.
 ///
-/// It opens the work tree with `gix::open`, and never with `gix::discover`,
-/// for the reason that [`crate::repo::held_operation`] states: a path that is
-/// no longer a work tree must not lead the search to a parent repository. A
-/// work tree that cannot be opened is not on the branch.
+/// It opens the work tree with [`open_work_tree`], and never with
+/// [`crate::repo::discover_repository`], for the reason that
+/// [`crate::repo::held_operation`] states: a path that is no longer a work tree
+/// must not lead the search to a parent repository. A work tree that cannot be
+/// opened is not on the branch.
 fn worktree_on_start_branch(branch: &StartBranch, path: &WorktreePath) -> bool {
-    gix::open(path.as_path()).is_ok_and(|repo| branch.is_checked_out_in(&repo))
+    open_work_tree(path.as_path()).is_ok_and(|repo| branch.is_checked_out_in(&repo))
 }
 
 /// Why watch mode does not start: no directory is at the root of the work tree
@@ -16469,12 +16470,6 @@ mod watched_tests {
     /// An index that gix reads and refuses: bytes that are not an index, and
     /// more of them than the checksum at the end of an index takes. gix checks
     /// that checksum first, finds it wrong, and gives an error.
-    ///
-    /// A shorter file makes gix-index 0.51 panic on an overflow of a
-    /// subtraction (`src/file/init.rs:73`), where it must give an error. So a
-    /// walk of a worktree whose index is shorter than 20 bytes ends watch mode.
-    /// That is a defect of gix. This fixture stays clear of it, because the
-    /// test is about a walk that fails, and not about a walk that panics.
     const SPOILED_INDEX: &[u8] = &[0xAB; 64];
 
     /// A switch whose walk fails leaves the old worktree in place, as a switch

@@ -13,9 +13,8 @@ use tempfile::TempDir;
 /// Every git and gsw invocation here routes through this, so the per-test
 /// tempdir is the target. Without it, a run from inside this repo's pre-commit
 /// hook aims both at the *real* repo whatever `current_dir(tempdir)` says —
-/// git reads the environment ahead of the directory it was pointed at, and
-/// `gsw` reaches the same variables through `gix::discover`. Fixture commits
-/// then land in the real repo, and `gsw` reports the real repo's status.
+/// git reads the environment ahead of the directory it was pointed at. Fixture
+/// commits then land in the real repo.
 ///
 /// **The rule is the `GIT_` prefix, and never a list of names.** This helper
 /// named three variables once — `GIT_DIR`, `GIT_WORK_TREE` and
