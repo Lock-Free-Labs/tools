@@ -215,6 +215,26 @@ mod tests {
     }
 
     #[test]
+    fn the_key_variable_of_the_compose_file_has_an_empty_default() {
+        // Compose puts variables in for each command. A variable with no
+        // default prints a warning for `down`, `ps`, and `logs`, and the
+        // required form `${VAR:?}` stops those commands.
+        let dir = tempfile::tempdir().unwrap();
+        let record = TunnelRecord {
+            op_path: op_cache::OpPath::new("op://Private/Item").unwrap(),
+            container: "b-gluetun".to_string(),
+            credential_field: None,
+        };
+        generate(dir.path(), None, "v3.40", &record, &[]).unwrap();
+
+        let compose = fs::read_to_string(dir.path().join("docker-compose.yml")).unwrap();
+        assert!(
+            compose.contains("\n      - WIREGUARD_PRIVATE_KEY=${WIREGUARD_PRIVATE_KEY:-}\n"),
+            "{compose}"
+        );
+    }
+
+    #[test]
     fn the_compose_file_pins_the_name_that_credential_selection_compares() {
         // Credential selection keeps a named credential when only a tunnel of
         // this name holds its key. That is sound only while docker gives the

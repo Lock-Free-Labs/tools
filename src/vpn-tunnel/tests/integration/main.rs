@@ -6,6 +6,7 @@
 //! CLAUDE.md.
 
 mod cache;
+mod compose_file;
 mod generate;
 mod restart;
 mod scripts;
