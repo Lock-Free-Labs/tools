@@ -13,4 +13,5 @@
 //! that calls it converts at its edge. The modules are public, because the spec of
 //! a kernel is its contract.
 
+pub mod line_bytes;
 pub mod shell_word;
