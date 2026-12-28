@@ -21,8 +21,11 @@ use std::ffi::{c_void, OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::mem::{self, MaybeUninit};
+use std::net::Shutdown;
+use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{symlink, OpenOptionsExt};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -2113,15 +2116,17 @@ fn a_copy_whose_device_never_closes_ends_and_releases_the_lock() {
 fn a_copy_that_cannot_report_ends_when_its_device_never_closes() {
     let temp = TestDir::new();
     let dir = temp.path().join("state");
-    // The reader is gone before the start, thus each write of the status lines
-    // fails.
-    let (reader, writer) = io::pipe().expect("a pipe");
-    drop(reader);
+    // Each write into a socket whose write side is shut fails. A pipe with no
+    // reader does not give this: a child of a parallel test can hold the reader.
+    let (stdout, _peer) = UnixStream::pair().expect("a pair of sockets");
+    stdout
+        .shutdown(Shutdown::Write)
+        .expect("shut the write side");
     let mut copy = Copy::start_with_stdout(
         with_a_double(start_of(PROGRAM, &[]), DeviceDouble::NeverCloses),
         &dir,
         &["--exit-after", EXIT_AFTER_SECONDS],
-        writer.into(),
+        OwnedFd::from(stdout).into(),
     );
 
     copy.wait_for_the_call_that_does_not_return();
