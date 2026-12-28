@@ -1829,7 +1829,7 @@ mod run_tests {
         update: BaseUpdate,
         dir: &Path,
     ) -> (PushOutcome, String) {
-        let walked = gix::open(dir).expect("open the work tree");
+        let walked = crate::repo::open_work_tree(dir).expect("open the work tree");
         let snapshot =
             crate::collect_snapshot(&walked, &walk_config(), 0).expect("walk the work tree");
         let command = ShellCommand::new(None, update.default_command()).expect("a name");
@@ -2397,7 +2397,7 @@ mod run_tests {
         // The watch loop walks the repository after every outcome of a run,
         // and this walk is the same walk. An operation on the snapshot is the
         // `⚠` row of the next frame.
-        let walked = gix::open(&linked).expect("open the linked worktree");
+        let walked = crate::repo::open_work_tree(&linked).expect("open the linked worktree");
         let snapshot =
             crate::collect_snapshot(&walked, &walk_config(), 0).expect("walk the worktree");
         assert_eq!(

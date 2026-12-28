@@ -10,13 +10,14 @@
 //! comment. `TERMINAL_ROWS` and `EXPECTED_ROWS` are two such names: one module
 //! measures a terminal that it made, and the other counts on a fallback.
 
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::process;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub mod emit;
 pub mod pty;
+
+use emit::Scratch;
 
 /// The escape byte that starts every escape sequence.
 pub const ESC: u8 = 0x1b;
@@ -189,10 +190,18 @@ pub fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 /// `ic`**, so the table names the exact process that reads it and no test has
 /// to guess a process id.
 ///
-/// The directory carries the process id and a nanosecond stamp, so two
-/// concurrent runs never name the same one, and [`Drop`] takes it away again.
+/// # Why the directory is a [`Scratch`]
+///
+/// Two tables must never share a directory. The first table to drop removes the
+/// directory, and the `ic` of the other test then finds no `ps`. It reads no
+/// process tree, thus it names no Mosh, and `ic --will-display` exits 0 and
+/// prints nothing. A name of the process id and the clock did not keep two tests
+/// of one process apart, because the clock of macOS moves in steps of one
+/// microsecond (issue #622). [`Scratch`] adds a count to the name, and it refuses
+/// a directory that exists.
 pub struct MoshProcessTable {
-    directory: PathBuf,
+    /// The directory that holds the `ps`. Its drop removes the directory.
+    scratch: Scratch,
 }
 
 impl MoshProcessTable {
@@ -207,17 +216,9 @@ impl MoshProcessTable {
     /// test that ran without them would report on the machine of the runner.
     #[must_use]
     pub fn new(target: &str) -> Self {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .expect("the clock must be after the epoch")
-            .as_nanos();
-        let directory =
-            std::env::temp_dir().join(format!("ic-{target}-ps-{}-{nanos}", process::id()));
-        fs::create_dir_all(&directory).expect("the fake ps needs a directory to stand in");
-
-        let script = directory.join("ps");
+        let scratch = Scratch::new(target, "ps");
         gitscratch::testing::executable::write_executable(
-            &script,
+            scratch.path("ps"),
             "#!/bin/sh\n\
              # The comm snapshot names mosh-server as the parent of whoever ran this\n\
              # script, which is `ic`. Every other question gets an empty table: only\n\
@@ -233,18 +234,12 @@ impl MoshProcessTable {
         )
         .expect("the fake ps must be written");
 
-        Self { directory }
+        Self { scratch }
     }
 
     /// The `PATH` that reaches this `ps` and reaches no other program.
     #[must_use]
     pub fn path(&self) -> &Path {
-        &self.directory
-    }
-}
-
-impl Drop for MoshProcessTable {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.directory);
+        &self.scratch.dir
     }
 }

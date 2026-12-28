@@ -28,6 +28,8 @@ core-foundation-sys.workspace = true
 io-kit-sys.workspace = true
 
 [dev-dependencies]
+# Runs the test of the processor time in a process of its own.
+gitscratch = { workspace = true, features = ["testing"] }
 testwait.workspace = true
 
 [lints]

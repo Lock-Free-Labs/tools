@@ -524,6 +524,25 @@ A raw spawn that is correct says so at its own site, with
 `#[expect(clippy::disallowed_methods, reason = "...")]`, so the exemption stays
 visible in the file it applies to.
 
+### Reads Through `gix`
+
+`gix` reads a repository in the process of the tool, thus `childenv` does not
+protect that read. `gix::open` and `gix::discover` obey `GIT_INDEX_FILE` and
+`GIT_WORK_TREE`. After the move to `gix` 0.91, a `gsw` that a hook started thus
+showed the index of the hook (issue #739).
+
+`gsw` opens each repository through `open_work_tree` or `discover_repository`
+in `src/gsw/src/repo.rs`, and `portplz-core` through `discover` in
+`src/portplz-core/src/lib.rs`. The three take their options from
+`clone_without_trust`, which turns these variables off, and which keeps the
+ones that a person states, such as `GIT_CONFIG_GLOBAL`.
+
+`clippy.toml` bans `gix::open` and `gix::discover` in each crate, and no crate
+states an exemption. Before `portplz-core` took these options, an empty
+`GIT_WORK_TREE` or a `GIT_NAMESPACE` changed its port. The ban does not name
+`gix::open_opts`, `gix::discover_opts`, or the functions of
+`gix::ThreadSafeRepository`.
+
 ### The Runners
 
 The ban covers the Rust code of this workspace. It does not cover code that
@@ -597,6 +616,9 @@ constructor or states an exemption at its site. It does not prove three things:
 
 - `clippy.toml` `disallowed-methods` — a raw `Command::new`,
   `tokio::process::Command::new` or `CommandBuilder::new` fails the build
+- `clippy.toml` `disallowed-methods` — a raw `gix::open` or `gix::discover`
+  fails the build too. `src/repo-guards/tests/integration/gix_open_ban.rs` runs
+  clippy on a fixture of each syntactic form
 - `src/repo-guards/tests/integration/pre_commit_hook.rs` — no cargo command of
   the hook, of the `scripts/rust-checks.sh` that the hook starts, or of
   `test.sh`, and no `claude` command of the `scripts/plugin-checks.sh` that the

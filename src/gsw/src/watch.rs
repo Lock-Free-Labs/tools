@@ -32,7 +32,7 @@ use crate::pull::{
 };
 use crate::push::{PushCommand, PushUi};
 use crate::render::Snapshot;
-use crate::repo::{LogStart, RepoHandle};
+use crate::repo::{open_work_tree, LogStart, RepoHandle};
 use crate::worktrees::{
     head_label, list_worktrees, worktree_paths, WorktreeEntry, WorktreeList, WorktreePath,
 };
@@ -2246,12 +2246,13 @@ pub(crate) fn run(
 /// Whether the work tree at `path` is on `branch`: the question of the second
 /// press of Esc, for each worktree in turn.
 ///
-/// It opens the work tree with `gix::open`, and never with `gix::discover`,
-/// for the reason that [`crate::repo::held_operation`] states: a path that is
-/// no longer a work tree must not lead the search to a parent repository. A
-/// work tree that cannot be opened is not on the branch.
+/// It opens the work tree with [`open_work_tree`], and never with
+/// [`crate::repo::discover_repository`], for the reason that
+/// [`crate::repo::held_operation`] states: a path that is no longer a work tree
+/// must not lead the search to a parent repository. A work tree that cannot be
+/// opened is not on the branch.
 fn worktree_on_start_branch(branch: &StartBranch, path: &WorktreePath) -> bool {
-    gix::open(path.as_path()).is_ok_and(|repo| branch.is_checked_out_in(&repo))
+    open_work_tree(path.as_path()).is_ok_and(|repo| branch.is_checked_out_in(&repo))
 }
 
 /// Why watch mode does not start: no directory is at the root of the work tree
@@ -2903,8 +2904,8 @@ fn build_ignore_matcher(repo: &gix::Repository) -> Gitignore {
 /// value wins, otherwise git's default of `$XDG_CONFIG_HOME/git/ignore`
 /// (falling back to `~/.config/git/ignore`). `None` when neither is locatable.
 fn global_excludes_path(repo: &gix::Repository) -> Option<PathBuf> {
-    if let Some(Ok(path)) = repo.config_snapshot().trusted_path("core.excludesFile") {
-        return Some(path.into_owned());
+    if let Ok(Some(path)) = repo.config_snapshot().trusted_path("core.excludesFile") {
+        return Some(path);
     }
     let config_home = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
@@ -5138,6 +5139,38 @@ mod tests {
             should_react(&churn, &ignore, &workdir, &git_dirs),
             "a .gitignore rule removed after watch started must stop filtering \
              without restarting gsw — those paths are rendered again",
+        );
+    }
+
+    /// A rule of the file that `core.excludesFile` names filters its paths.
+    ///
+    /// The configuration changes while gsw runs, so the test also covers the
+    /// open that reads the key again.
+    #[test]
+    fn walk_picks_up_an_excludes_file_configured_after_watch_started() {
+        let dir = testrepo::init_repo();
+        let p = dir.path();
+        std::fs::create_dir(p.join("build")).expect("create build/");
+        std::fs::write(p.join("build").join("out.o"), "obj\n").expect("write build/out.o");
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        let excludes = elsewhere.path().join("my-excludes");
+        std::fs::write(&excludes, "build/\n").expect("write the excludes file");
+
+        let (mut handle, ignore, workdir, git_dirs) = watching(p);
+        let churn = workdir.join("build").join("out.o");
+
+        assert!(
+            should_react(&churn, &ignore, &workdir, &git_dirs),
+            "no configuration names the excludes file yet, so its rule is not in force",
+        );
+
+        let excludes = excludes.to_str().expect("the path is UTF-8");
+        testrepo::git(p, &["config", "core.excludesFile", excludes]);
+        walk(&mut handle, &ignore, &walk_config(), WALK_LOG_LIMIT).expect("walk");
+
+        assert!(
+            !should_react(&churn, &ignore, &workdir, &git_dirs),
+            "the rule of the file that core.excludesFile names must filter build churn",
         );
     }
 
@@ -16437,12 +16470,6 @@ mod watched_tests {
     /// An index that gix reads and refuses: bytes that are not an index, and
     /// more of them than the checksum at the end of an index takes. gix checks
     /// that checksum first, finds it wrong, and gives an error.
-    ///
-    /// A shorter file makes gix-index 0.51 panic on an overflow of a
-    /// subtraction (`src/file/init.rs:73`), where it must give an error. So a
-    /// walk of a worktree whose index is shorter than 20 bytes ends watch mode.
-    /// That is a defect of gix. This fixture stays clear of it, because the
-    /// test is about a walk that fails, and not about a walk that panics.
     const SPOILED_INDEX: &[u8] = &[0xAB; 64];
 
     /// A switch whose walk fails leaves the old worktree in place, as a switch

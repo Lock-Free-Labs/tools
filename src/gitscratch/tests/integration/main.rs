@@ -23,3 +23,4 @@ mod pty_descriptors;
 mod replay_progress;
 mod repo;
 mod safety;
+mod sweep;
