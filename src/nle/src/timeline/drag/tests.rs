@@ -484,7 +484,7 @@ fn a_reorder_drag_past_the_middle_of_the_next_clip_puts_the_clip_after_it() {
     // The press is 5 s into clip 1, so the end of the clip is 5 s right of
     // the pointer, and 12.5 s is past the middle of clip 2.
     let drag = moved_to(reorder_press(&project, 1, 5.0), &project, 7.5);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 1));
     assert_close(place.time, 14.0);
     assert_eq!(
@@ -501,7 +501,7 @@ fn a_reorder_drag_past_the_last_clip_marks_the_end_of_the_last_clip() {
     let project = three_in_a_row();
     // The end of the clip is at 22.5 s, past the middle of clip 3.
     let drag = moved_to(reorder_press(&project, 1, 5.0), &project, 17.5);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 2));
     assert_close(place.time, 30.0);
     assert_eq!(
@@ -519,12 +519,12 @@ fn a_reorder_drag_past_the_middle_of_the_clip_before_puts_the_clip_before_it() {
     // The press is 6 s into clip 3. The start of the clip is at 11.9 s, before
     // the middle of clip 2 and after the middle of clip 1.
     let drag = moved_to(reorder_press(&project, 3, 20.0), &project, 17.9);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 1));
     assert_close(place.time, 10.0);
     // The start of the clip is at 4.9 s, before the middle of clip 1.
     let drag = moved_to(drag, &project, 10.9);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 0));
     assert_close(place.time, 0.0);
     assert_eq!(
@@ -544,7 +544,7 @@ fn a_reorder_drag_counts_the_play_order_of_the_track() {
         track.clips = vec![ClipId(3), ClipId(1), ClipId(2)];
     }
     let drag = moved_to(reorder_press(&project, 3, 20.0), &project, 17.9);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!(place.index, 1);
     assert_close(place.time, 10.0);
     assert_eq!(
@@ -571,12 +571,12 @@ fn a_reorder_drag_to_the_right_past_the_middle_of_a_clip_before_it_marks_no_plac
     let project = a_clip_inside_another();
     // The end of clip 2 moves to 14.5 s. No other middle is before it.
     let drag = moved_to(reorder_press(&project, 2, 12.0), &project, 12.5);
-    assert!(drag.insertion().is_none());
+    assert!(drag.insertion(&project).is_none());
     assert_eq!(drag.drop_edit(&project).expect("no error"), None);
     // The end moves to 25 s. The middle of clip 1 is before it, but clip 1
     // is already before clip 2.
     let drag = moved_to(drag, &project, 23.0);
-    assert!(drag.insertion().is_none());
+    assert!(drag.insertion(&project).is_none());
     assert_eq!(drag.drop_edit(&project).expect("no error"), None);
 }
 
@@ -586,7 +586,7 @@ fn a_reorder_drag_to_the_left_puts_a_clip_before_the_clip_that_holds_it() {
     // The start of clip 2 moves to 9.5 s. No other middle is before it, so
     // clip 2 goes before clip 1.
     let drag = moved_to(reorder_press(&project, 2, 12.0), &project, 11.5);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 0));
     assert_close(place.time, 0.0);
     assert_eq!(
@@ -604,7 +604,7 @@ fn a_reorder_drag_to_the_right_puts_a_clip_after_the_clip_that_lies_inside_it() 
     // The end of clip 1 moves to 40.5 s. The middle of clip 2 is before it,
     // so clip 1 goes after clip 2, and the mark is at the end of clip 2.
     let drag = moved_to(reorder_press(&project, 1, 20.0), &project, 20.5);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 1));
     assert_close(place.time, 14.0);
     assert_eq!(
@@ -633,17 +633,17 @@ fn a_reorder_drag_to_the_right_counts_the_other_middles_before_the_end() {
         frame().x_of(15.0) + DRAG_THRESHOLD,
         PRESS_Y,
     );
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 1));
     assert_close(place.time, 25.0);
     // A drag back past the press puts the start at 9.5 s. No other middle is
     // before the start, so the clip keeps its place.
     let drag = moved_to(drag, &project, 14.5);
-    assert!(drag.insertion().is_none());
+    assert!(drag.insertion(&project).is_none());
     assert_eq!(drag.drop_edit(&project).expect("no error"), None);
     // The end moves to 31.5 s. The middles of clip 2 and clip 3 are before it.
     let drag = moved_to(drag, &project, 26.5);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 2));
     assert_close(place.time, 35.0);
     assert_eq!(
@@ -673,17 +673,17 @@ fn a_reorder_drag_to_the_left_counts_the_other_middles_before_the_start() {
         frame().x_of(13.0) - DRAG_THRESHOLD,
         PRESS_Y,
     );
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 1));
     assert_close(place.time, 10.0);
     // A drag back past the press puts the end at 14.5 s. The middle of clip 2
     // is not before the end, so the clip keeps its place.
     let drag = moved_to(drag, &project, 13.5);
-    assert!(drag.insertion().is_none());
+    assert!(drag.insertion(&project).is_none());
     assert_eq!(drag.drop_edit(&project).expect("no error"), None);
     // The start moves to 2.5 s. No other middle is before it.
     let drag = moved_to(drag, &project, 3.5);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 0));
     assert_close(place.time, 0.0);
     assert_eq!(
@@ -701,7 +701,7 @@ fn a_reorder_drag_short_of_the_middle_gives_no_insertion_and_no_edit() {
     // The end of the clip is at 11.5 s, before the middle of clip 2.
     let drag = moved_to(reorder_press(&project, 1, 5.0), &project, 6.5);
     assert!(drag.placement(&project).is_some(), "the drag started");
-    assert_eq!(drag.insertion(), None);
+    assert_eq!(drag.insertion(&project), None);
     assert_eq!(drag.drop_edit(&project).expect("an edit"), None);
 }
 
@@ -717,7 +717,7 @@ fn a_reorder_drag_onto_another_track_gives_no_insertion_and_no_edit() {
     assert_eq!(placement(drag, &project).track, 1);
     let (_, down) = drag.offset(&project, 20.0).expect("an offset");
     assert_close(down, TRACK_HEIGHT);
-    assert_eq!(drag.insertion(), None);
+    assert_eq!(drag.insertion(&project), None);
     assert_eq!(drag.drop_edit(&project).expect("an edit"), None);
 }
 
@@ -727,7 +727,7 @@ fn a_reorder_drag_shorter_than_the_threshold_is_a_click() {
     let press = reorder_press(&project, 1, 5.0);
     let drag = moved(press, &project, frame().x_of(5.0) + 3.0, PRESS_Y);
     assert_eq!(drag.placement(&project), None);
-    assert_eq!(drag.insertion(), None);
+    assert_eq!(drag.insertion(&project), None);
     assert_eq!(drag.drop_edit(&project).expect("an edit"), None);
 }
 
@@ -746,7 +746,7 @@ fn a_move_drag_gives_no_insertion() {
     let press = press(&project, 1, frame().x_of(5.0), PRESS_Y);
     let drag = moved_to(press, &project, 7.5);
     assert_eq!(drag.kind(), DragKind::Move);
-    assert_eq!(drag.insertion(), None);
+    assert_eq!(drag.insertion(&project), None);
     assert!(matches!(
         drag.drop_edit(&project).expect("an edit"),
         Some(Edit::MoveClip { .. })

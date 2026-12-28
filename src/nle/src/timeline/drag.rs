@@ -533,7 +533,7 @@ impl ClipDrag {
     /// The new place that a reorder drag marks, or `None` while the press is
     /// a click, for a move drag or a trim, and when the drop gives no reorder.
     #[must_use]
-    pub fn insertion(&self) -> Option<Insertion> {
+    pub fn insertion(&self, _project: &EditProject) -> Option<Insertion> {
         self.insertion
     }
 

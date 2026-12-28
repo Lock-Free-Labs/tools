@@ -1149,7 +1149,7 @@ fn track_rows(
     drag: Option<ClipDrag>,
 ) -> Vec<TrackRow> {
     let clips = &project.clips;
-    let insertion = drag.and_then(|drag| drag.insertion());
+    let insertion = drag.and_then(|drag| drag.insertion(project));
     let pixels_per_second = frame.pixels_per_second();
     project
         .timeline
