@@ -35,9 +35,13 @@
 //! **That it is always released.** [`LockGuard`]'s [`Drop`] covers a region that
 //! returns and a region that panics; [`release_all_held_locks`] covers the third
 //! path, a process that exits from inside the region without unwinding anything.
-//! A process-global registry of the locks *this* process created is what makes
-//! that last one safe — a path that is not in the registry belongs to somebody
-//! else, and removing it would let two runs into one locked region.
+//! A process-global registry of the locks *this* process created is what that
+//! last one drains. The registry also holds the owner token of each lock,
+//! because a path can change its owner. A region that lasts longer than the
+//! staleness window loses its lock to a waiter, which then creates its own file
+//! at the same path. The release of a guard removes the file only while it still
+//! holds the token of this process. Without that check, two runs get into one
+//! locked region.
 //!
 //! **That a reap only ever removes the file it judged.** A lock older than the
 //! staleness window is presumed abandoned, and deleting it is the one place
@@ -55,7 +59,7 @@
 
 #[cfg(test)]
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -85,12 +89,13 @@ const TIMEOUT_MESSAGE: &str = "Timed out waiting for parent repo lock.\n";
 /// did not work" status, distinct from the `2` reserved for a usage error.
 const LOCK_FAILURE_EXIT_STATUS: i32 = 1;
 
-/// Lock files this process created and is still responsible for removing.
+/// Lock files this process created and is still responsible for removing, each
+/// with the owner token that the file held.
 ///
 /// Process-global because the responsibility is: teardown triggered from
 /// anywhere has to be able to find every lock this process owns, whichever call
-/// created it. It is also what makes removal *safe* — see [`release`].
-static HELD_LOCKS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+/// created it. The token is what makes removal *safe* — see [`release`].
+static HELD_LOCKS: Mutex<BTreeMap<PathBuf, Vec<u8>>> = Mutex::new(BTreeMap::new());
 
 /// Borrows the registry, ignoring poisoning.
 ///
@@ -99,22 +104,53 @@ static HELD_LOCKS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 /// behind until its reap — precisely the failure this module exists to prevent.
 /// There is no half-updated state to protect against either: every mutation is
 /// a single insert, removal or take.
-fn held_locks() -> MutexGuard<'static, BTreeSet<PathBuf>> {
+fn held_locks() -> MutexGuard<'static, BTreeMap<PathBuf, Vec<u8>>> {
     HELD_LOCKS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Gives up one lock: deregisters it and, only if it was still registered,
-/// removes the file.
+/// Gives up one lock: deregisters it and, only if it was still registered and
+/// the file still holds the token of this process, removes the file.
 ///
-/// The registry check is the whole safety property. [`release_all_held_locks`]
-/// may already have dropped this lock on the way out of the process, after which
-/// another `swt` is free to create its own file at the same path — removing that
-/// one would let two runs into one locked region.
+/// The two checks cover two successors. [`release_all_held_locks`] may already
+/// have dropped this lock on the way out of the process, after which another
+/// `swt` is free to create its own file at the same path. A waiter can also reap
+/// this lock after [`LockTimings::stale_after`], and then create its own file.
+/// Removing either file would let two runs into one locked region.
 fn release(path: &Path) {
-    let was_ours = held_locks().remove(path);
-    if was_ours {
-        // Best effort: a lock that is already gone is the state we wanted.
-        let _ = fs::remove_file(path);
+    let owner = held_locks().remove(path);
+    if let Some(owner) = owner {
+        // Best effort: a lock that stays is reaped after the staleness window.
+        remove_if_owned_by(path, &owner);
+    }
+}
+
+/// Removes the lock file at `lock_path`, but only while it holds the token
+/// `owner`.
+///
+/// Returns whether the path is now free — freed by this unlink, or already free
+/// because somebody else removed the file first. A file with a different token,
+/// or one that cannot be read, stays and the answer is `false`.
+fn remove_if_owned_by(lock_path: &Path, owner: &[u8]) -> bool {
+    match fs::read(lock_path) {
+        // Still the file of that owner. Fall through to the unlink.
+        Ok(current) if current == owner => {}
+        // A different lock stands at this path.
+        Ok(_) => return false,
+        // Gone rather than changed. The path is free, which is the whole of what
+        // this answer is asked, so saying so sends a reaping caller straight
+        // back to `O_EXCL` instead of waiting out a backoff on a lock that is no
+        // longer there.
+        Err(err) if err.kind() == ErrorKind::NotFound => return true,
+        // There but unreadable. Nothing about this file can be confirmed, so
+        // nothing about it is removed — the same refusal a `None` owner gets
+        // from [`reap_corpse`].
+        Err(_) => return false,
+    }
+    match fs::remove_file(lock_path) {
+        Ok(()) => true,
+        // Already gone: a competing removal, one syscall later. The path is free
+        // either way.
+        Err(err) => err.kind() == ErrorKind::NotFound,
     }
 }
 
@@ -143,8 +179,8 @@ fn release(path: &Path) {
 ///   exit hook — never from inside a raw `signal(2)` handler.
 pub fn release_all_held_locks() {
     // Latched by taking the paths out of the registry up front.
-    let paths = std::mem::take(&mut *held_locks());
-    for path in paths {
+    let locks = std::mem::take(&mut *held_locks());
+    for path in locks.into_keys() {
         // Best effort: the process is going down and there is nothing useful to
         // report to.
         let _ = fs::remove_file(&path);
@@ -172,9 +208,10 @@ struct LockGuard {
 impl LockGuard {
     /// Records a freshly created lock as this process's responsibility.
     ///
-    /// `path` must be a lock file this process just created with `O_EXCL`;
-    /// registering somebody else's would authorize deleting it.
-    fn hold(path: PathBuf) -> Self {
+    /// `path` must be a lock file this process just created with `O_EXCL`, and
+    /// `owner` the token that this process writes into it; registering somebody
+    /// else's would authorize deleting it.
+    fn hold(path: PathBuf, owner: Vec<u8>) -> Self {
         // Armed before the registration, never after: the other order leaves an
         // instant in which the registry names a lock and no thread is reading the
         // signals that would release it. Arming early is free — a signal arriving
@@ -184,7 +221,7 @@ impl LockGuard {
         // Past this insert there is something a signal would orphan, and this is
         // the more expensive of the two: a leaked lock blocks each run of the
         // repository that takes it.
-        held_locks().insert(path.clone());
+        held_locks().insert(path.clone(), owner);
         Self { path }
     }
 }
@@ -206,8 +243,11 @@ const NOTICE_AFTER: Duration = Duration::from_secs(2);
 /// window.
 #[derive(Debug, Clone, Copy)]
 struct LockTimings {
-    /// Age past which an existing lock is presumed abandoned and reaped. Long
-    /// enough that no live holder is ever mistaken for a corpse.
+    /// Age past which a waiting run presumes an existing lock abandoned, and reaps
+    /// it. The age is a guess. A live holder that needs more time than this loses
+    /// its lock to the waiter, and the two regions then overlap. The value is thus
+    /// much longer than the usual region. The late holder leaves the lock of its
+    /// successor in place, see [`release`].
     stale_after: Duration,
     /// How long to keep waiting for somebody else's lock before giving up.
     wait_at_most: Duration,
@@ -422,27 +462,10 @@ fn reap_corpse(lock_path: &Path, owner: Option<&[u8]>) -> bool {
     let Some(owner) = owner else {
         return false;
     };
-    match fs::read(lock_path) {
-        // Still the file that was judged. Fall through to the unlink.
-        Ok(current) if current == owner => {}
-        // Somebody stood a different lock up in the corpse's place between the
-        // staleness verdict and here. It is not a corpse; go back to waiting.
-        Ok(_) => return false,
-        // Gone rather than changed: a competing waiter reaped the same corpse.
-        // The path is free, which is the whole of what this answer is asked, so
-        // saying so sends the caller straight back to `O_EXCL` instead of
-        // waiting out a backoff on a lock that is no longer there.
-        Err(err) if err.kind() == ErrorKind::NotFound => return true,
-        // There but unreadable. Nothing about this file can be confirmed, so
-        // nothing about it is removed — the same refusal a `None` owner gets.
-        Err(_) => return false,
-    }
-    match fs::remove_file(lock_path) {
-        Ok(()) => true,
-        // Already gone: the same competing reap, one syscall later. The path is
-        // free either way.
-        Err(err) => err.kind() == ErrorKind::NotFound,
-    }
+    // A different token means that somebody stood a different lock up in the
+    // corpse's place between the staleness verdict and here. It is not a corpse.
+    // A file that is gone means that a competing waiter reaped the same corpse.
+    remove_if_owned_by(lock_path, owner)
 }
 
 /// Resolves the file of one lock of a repository.
@@ -500,13 +523,14 @@ fn acquire(
                 // release path, and a process that dies still leaves the file
                 // behind either way — which is what the staleness reap below is
                 // for, and what the token in it makes safe.
-                let guard = LockGuard::hold(lock_path.to_path_buf());
+                let owner = UniqueToken::mint().to_string();
+                let guard = LockGuard::hold(lock_path.to_path_buf(), owner.clone().into_bytes());
                 // Deliberately after the guard, and deliberately best effort. A
                 // token that could not be written costs this lock only its name
                 // in somebody's future reap — it still excludes, and it reads
                 // back as the old format, which is reapable. Failing out here
                 // instead would leak the lock and block the repository.
-                let _ = file.write_all(UniqueToken::mint().to_string().as_bytes());
+                let _ = file.write_all(owner.as_bytes());
                 drop(file);
                 return Ok(guard);
             }
