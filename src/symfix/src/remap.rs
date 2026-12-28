@@ -15,6 +15,7 @@ use std::fs;
 use std::io;
 use std::path::{is_separator, Component, Path, PathBuf};
 
+use crate::planned::Planned;
 use crate::repair::{Proposal, Strategy};
 
 /// Why the two directories that the caller names are not the roots of a tree
@@ -142,13 +143,21 @@ impl Roots {
     }
 
     /// Reads `target`, which the broken link at `link` holds, or gives `None`
-    /// when `target` does not sit under the old root.
-    pub(crate) fn stale<'a>(&'a self, link: &Path, target: &'a OsStr) -> Option<Stale<'a>> {
+    /// when `target` does not sit under the old root. A dry run answers with
+    /// the repairs in `planned` made.
+    pub(crate) fn stale<'a>(
+        &'a self,
+        link: &Path,
+        target: &'a OsStr,
+        planned: &Planned,
+    ) -> Option<Stale<'a>> {
         // The operating system resolves `..` from the real directory of the
-        // link, and not from the name that the walk has for it.
+        // link, and not from the name that the walk has for it. The walk never
+        // goes through a broken link, thus no planned repair changes this
+        // directory.
         let link_dir = place_of(link.parent()?);
         let target = Path::new(target);
-        let rest = self.rest_of(&link_dir.join(target))?;
+        let rest = self.rest_of(&link_dir.join(target), planned)?;
         Some(Stale {
             roots: self,
             link_dir,
@@ -164,12 +173,15 @@ impl Roots {
     /// spellings: `/tmp/old` and `/private/tmp/old` on macOS, or `links/../old`.
     /// The rest keeps its own spelling, `..` included, so the operating system
     /// resolves it in the new tree as it did in the old one.
-    fn rest_of(&self, path: &Path) -> Option<PathBuf> {
+    ///
+    /// The places are the places after the repairs in `planned`, because a
+    /// repaired link on the way along `path` can lead to the old root.
+    fn rest_of(&self, path: &Path, planned: &Planned) -> Option<PathBuf> {
         let mut starts: Vec<&Path> = path.ancestors().collect();
         starts.reverse();
         starts.into_iter().find_map(|start| {
             let rest = path.strip_prefix(start).ok()?;
-            (stays_below(rest) && place_of(start) == self.from).then(|| rest.to_path_buf())
+            (stays_below(rest) && planned.place_of(start) == self.from).then(|| rest.to_path_buf())
         })
     }
 }
@@ -240,17 +252,28 @@ impl Stale<'_> {
 /// taken away together with the name before it. That name leads nowhere, so
 /// there is no other place for the `..` to climb from. A broken link thus gives
 /// the place of the link.
+///
+/// This is the answer of the tree as it is now. [`Planned::place_of`] gives the
+/// answer after the planned repairs of a dry run.
 pub(crate) fn place_of(path: &Path) -> PathBuf {
-    if let Ok(real) = fs::canonicalize(path) {
+    place_with(path, &|path: &Path| fs::canonicalize(path))
+}
+
+/// [`place_of`], with `real` to resolve the part of the path that exists.
+///
+/// It asks `real` about the whole path first, and then about each shorter
+/// start of it, until `real` gives an answer.
+pub(crate) fn place_with(path: &Path, real: &dyn Fn(&Path) -> io::Result<PathBuf>) -> PathBuf {
+    if let Ok(real) = real(path) {
         return real;
     }
     match (path.parent(), path.components().next_back()) {
         (Some(parent), Some(Component::ParentDir)) => {
-            let mut place = place_of(parent);
+            let mut place = place_with(parent, real);
             place.pop();
             place
         }
-        (Some(parent), Some(name)) => place_of(parent).join(name),
+        (Some(parent), Some(name)) => place_with(parent, real).join(name),
         _ => path.to_path_buf(),
     }
 }

@@ -12,7 +12,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::remap::{ends_with_separator, place_of};
+use crate::remap::{ends_with_separator, place_of, place_with};
 use crate::repair::Repair;
 use crate::scan::{classify, LinkState};
 
@@ -52,6 +52,14 @@ impl Planned {
                 .join(name),
             _ => path.to_path_buf(),
         }
+    }
+
+    /// What [`place_of`] says about `path` after the planned repairs.
+    ///
+    /// It applies the plan at each step, and not only to the whole path,
+    /// because a planned link can be on the way to a name that does not exist.
+    pub(crate) fn place_of(&self, path: &Path) -> PathBuf {
+        place_with(path, &|path: &Path| fs::canonicalize(self.today(path)?))
     }
 
     /// A path that leads today to the place that `path` leads to after the

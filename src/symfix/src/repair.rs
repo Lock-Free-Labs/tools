@@ -249,7 +249,9 @@ impl<'a> Planner<'a> {
         target: &OsStr,
         err: &mut dyn Write,
     ) -> Result<Repair, Refusal> {
-        let stale = roots.stale(link, target).ok_or(Refusal::Outside)?;
+        let stale = roots
+            .stale(link, target, &self.planned)
+            .ok_or(Refusal::Outside)?;
 
         let missing = match Repair::check(self, link, target, stale.moved(), err) {
             Ok(repair) => return Ok(repair),
