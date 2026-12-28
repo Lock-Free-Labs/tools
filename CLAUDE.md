@@ -168,6 +168,7 @@ Benefits of the channel-based shutdown:
 - `ccviz` - the progress bar of the read of the transcripts (batch style)
 - `wb` - the width of the status line of a limit run (`TerminalWidth` and
   `str_display_width_as_u16`)
+- `wu` - the width that wraps its table (`TerminalWidth`)
 
 ## Colored Output in Tests
 
@@ -265,6 +266,8 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `rr` - the help test of the options that it shares with `nodenuke` and
   `cdknuke`, and the dry-run test
 - `swt` - the end-to-end helpers that read stdout and stderr of the binary
+- `vpn-tunnel` - the end-to-end helper that reads stdout and stderr of the
+  binary and of the generated scripts
 - `wb` - the help and usage-error tests of the binary, and the end-to-end
   tests that read the status line of a limit run on a pseudo-terminal
 - `wn` - row, plan, and graph render tests, and the end-to-end tests that read
@@ -332,8 +335,10 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   fake `ssh`, and the path of that `ssh` in `GIT_SSH_COMMAND`
 - `swt` - the path of a `.swt-check` override, and the command lines it prints
   for a person to paste
-- `vpn-tunnel` - the `--op-path` value in the `op-cache invalidate` command that
-  the all-in-use error prints
+- `vpn-tunnel` - the `--op-path` value in the `vpn-tunnel invalidate` command
+  that the all-in-use error prints, the `--dir` value in the commands that
+  `generate` and a failed health check print, and the paths that the tests put
+  into the fake `op` and the fake `docker`
 - `wb` - the name in each `wb --release` command that it prints, when the name
   needs quotes. `release::release_command` builds each of those commands. A
   plain name prints bare, because a person reads that output before they paste
@@ -1291,7 +1296,8 @@ code.
 `gitscratch`, `glance`, `gsw`, `ha`, `httpfile`, `ic`, `krt`, `lg`, `msgs`,
 `nle`, `nle-plugins`, `op-cache`, `popstop`, `prcp`, `prgz`, `repo-guards`,
 `runlimit`, `seescc`, `sirn`, `stopsignals`, `subito`, `swt`, `termbar`,
-`termgfx`, `termstate`, `termvideo`, `thermal-watch`, `ufa`, `wb`, `wdid`, `wn`.
+`termgfx`, `termstate`, `termvideo`, `thermal-watch`, `ufa`, `vpn-tunnel`, `wb`,
+`wdid`, `wn`.
 
 `repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
 crate takes `testwait` as a dev-dependency.
@@ -1798,7 +1804,8 @@ user just added.
 holds the working directory, and it fails outside a git repository. That suits
 a tool that runs in its own checkout. An installed tool runs from any
 directory, so it names the file with `OpCache::with_path`: `ufa` keeps it
-beside its configuration file. At the root of another repository, the file
+beside its configuration file, and `vpn-tunnel` keeps it in its own configuration
+directory. At the root of another repository, the file
 puts a plaintext key where nothing ignores it, and a `git add -A` stages it.
 
 ### The Trap: A Text Search Finds One Spelling

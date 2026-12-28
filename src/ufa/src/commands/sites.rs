@@ -3,6 +3,7 @@ use crate::{
     listing::{list_collection, Selection},
     models::Site,
     output::{OutputFormat, Report},
+    sorting::{Column, SortArgs, SortKey, SortPlan, Sortable},
 };
 use anyhow::Result;
 use clap::Args;
@@ -50,9 +51,22 @@ impl From<&Site> for SiteRow {
     }
 }
 
+impl Sortable for Site {
+    type Row = SiteRow;
+
+    const COLUMNS: &'static [Column<Self>] = &[
+        Column::new("ID", |site| SortKey::text(site.id.to_string().as_str())),
+        Column::new("Name", |site| SortKey::text(site.name.as_str())),
+        Column::new("Internal Reference", |site| {
+            SortKey::text(site.internal_reference.as_str())
+        }),
+    ];
+}
+
 pub async fn handle_sites_command(
     args: SitesArgs,
     client: &UnifiClient,
+    sort: &SortArgs,
     output_format: OutputFormat,
 ) -> Result<()> {
     let SitesArgs {
@@ -66,6 +80,7 @@ pub async fn handle_sites_command(
         client,
         Selection::from_flags(limit, offset, all),
         filter,
+        &sort.plan()?,
         output_format,
     )
     .await
@@ -79,6 +94,7 @@ pub async fn handle_sites_command(
 /// * `client` - The controller client to list the sites with.
 /// * `selection` - One page, or every site.
 /// * `filter` - The API's filter expression, if the user gave one.
+/// * `sort` - The order of the sites.
 /// * `output_format` - The output format the user asked for.
 ///
 /// # Returns
@@ -92,17 +108,51 @@ async fn list_sites(
     client: &UnifiClient,
     selection: Selection,
     filter: Option<String>,
+    sort: &SortPlan<Site>,
     output_format: OutputFormat,
 ) -> Result<Report> {
-    list_collection::<Site, SiteRow>(
+    list_collection(
         client,
         "sites",
         filter.as_deref(),
         "sites",
         selection,
+        sort,
         output_format,
     )
     .await
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use crate::sorting::testing::{assert_each_column_orders, column};
+
+    /// Three sites, in an order that no column gives. Site 2 has no
+    /// reference.
+    fn sites() -> Vec<Site> {
+        serde_json::from_str(
+            r#"[
+                {"id":"00000000-0000-0000-0000-000000000002","internalReference":"","name":"Alpha"},
+                {"id":"00000000-0000-0000-0000-000000000003","internalReference":"default","name":"gamma"},
+                {"id":"00000000-0000-0000-0000-000000000001","internalReference":"zeta","name":"beta"}
+            ]"#,
+        )
+        .expect("the sites are valid")
+    }
+
+    #[test]
+    fn each_column_of_the_sites_sorts_by_its_value() {
+        assert_each_column_orders(
+            sites,
+            |site| site.id.to_string().pop().expect("an id is not empty"),
+            &[
+                column("ID", "123", "321"),
+                column("Name", "213", "312"),
+                column("Internal Reference", "312", "132"),
+            ],
+        );
+    }
 }
 
 #[cfg(test)]
@@ -145,6 +195,7 @@ mod listing_tests {
                 offset: 0,
             },
             None,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -174,9 +225,15 @@ mod listing_tests {
         let client = UnifiClient::new(controller.origin(), API_KEY, false)
             .expect("a loopback URL must build a client");
 
-        let listing = list_sites(&client, Selection::All, None, OutputFormat::Table)
-            .await
-            .expect("the controller answered the listing");
+        let listing = list_sites(
+            &client,
+            Selection::All,
+            None,
+            &SortPlan::default(),
+            OutputFormat::Table,
+        )
+        .await
+        .expect("the controller answered the listing");
 
         assert_eq!(listing.document(), None, "an empty table has no document");
         assert_eq!(listing.notes(), ["No sites found."]);
