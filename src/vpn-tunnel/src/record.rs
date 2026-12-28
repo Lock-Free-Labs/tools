@@ -5,7 +5,7 @@
 //! that the last start selected. None of them is a secret, and no key is in the
 //! record.
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use op_cache::OpPath;
 use std::fs;
 use std::io::Write;
@@ -38,6 +38,36 @@ pub struct TunnelRecord {
 }
 
 impl TunnelRecord {
+    /// Reads the record of `dir`. It gives [`None`] when the directory has no
+    /// record of a 1Password item.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the file exists and cannot be read, and when a line
+    /// of the record holds no usable value.
+    pub fn read(dir: &Path) -> Result<Option<Self>> {
+        let path = dir.join(FILE_NAME);
+        let text = match fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", path.display()))
+            }
+        };
+        let Some(op_path) = value_of(&text, OP_PATH) else {
+            return Ok(None);
+        };
+        let op_path = OpPath::new(op_path)
+            .map_err(|error| anyhow!("the line {OP_PATH} of {}: {error}", path.display()))?;
+        let container = value_of(&text, CONTAINER)
+            .with_context(|| format!("{} has no line {CONTAINER}", path.display()))?;
+        Ok(Some(Self {
+            op_path,
+            container: container.to_owned(),
+            credential_field: value_of(&text, CREDENTIAL_FIELD).map(str::to_owned),
+        }))
+    }
+
     /// Writes the record to `dir`, in place of the complete `.env` file.
     ///
     /// An older version of this tool wrote the key into that file, thus no line

@@ -2,6 +2,7 @@ mod cities;
 mod credential;
 mod generator;
 mod record;
+mod start;
 mod user_dir;
 
 use anyhow::{bail, Context, Result};
@@ -199,7 +200,7 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Up { dir } => {
             ensure_compose_exists(&dir)?;
             println!("{}", "Starting VPN tunnel...".blue());
-            docker_compose(&dir, &["up", "-d"])?;
+            start::up(&dir)?;
             println!("{}", "Waiting for VPN to become healthy...".blue());
             wait_for_healthy(&dir)?;
             show_vpn_ip(&dir)?;
