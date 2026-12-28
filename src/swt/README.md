@@ -21,14 +21,17 @@
   remove the file by hand when no `swt` runs. A run that waits 2 s for a lock says so on stderr,
   and the message gives the command that removes the file.
 - A SIGHUP, SIGINT, or SIGTERM removes what the run holds: the unverified worktree and its branch of
-  `swt create`, or a lock file. The run then exits 128 + the signal (129, 130, or
-  143). A closed terminal window, a dropped SSH session, or a killed tmux pane sends SIGHUP. A
-  signal that arrives while `swt` holds nothing keeps its default action. If a signal arrives while
-  `swt` removes the worktree and the branch of a red check, `swt` finishes both removals first. The
-  run then exits 1 or ends by the signal. A signal that the parent set to ignore stays ignored, so
-  `nohup swt merge <path> &` survives a closed terminal. A signal to the whole process group also
-  stops the green check, and the run can then exit 1 in place of 128 + the signal. Nothing stays
-  behind in that case either.
+  `swt create`, or a lock file. The run then exits 128 + the signal (129, 130, or 143). A closed
+  terminal window, a dropped SSH session, or a killed tmux pane sends SIGHUP. A signal that arrives
+  while `swt` holds nothing keeps its default action. If a signal arrives during `git worktree add`,
+  `swt` sends a SIGTERM to that git, waits until it ends, and then removes the lock file. The branch
+  and a part of the directory can stay behind, and `swt list` does not always show them. To remove
+  them, run `rm -rf <directory>`, `git worktree prune`, and `git branch -D <branch>`. If a signal
+  arrives while `swt` removes the worktree and the branch of a red check, `swt` finishes both
+  removals first. The run then exits 1 or ends by the signal. A signal that the parent set to ignore
+  stays ignored, so `nohup swt merge <path> &` survives a closed terminal. A signal to the whole
+  process group also stops the green check, and the run can then exit 1 in place of 128 + the
+  signal. Nothing stays behind in that case either.
 - In a parent worktree on the branch `<branch>`, `swt create <name>` makes the branch
   `swt/<branch>/<name>-<token>` and the directory `<parent-worktree-name>--<name>-<token>.swt`
   beside the parent. One token keys both names, and `ls` shows each child next to its parent.

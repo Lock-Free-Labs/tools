@@ -53,8 +53,8 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::git::{
-    git, git_must, head_branch, validate_worktree_name, BranchName, HeadBranch, WorktreeName,
-    WORKTREE_NAME_RULE,
+    git_must, head_branch, stoppable_git, validate_worktree_name, BranchName, HeadBranch,
+    WorktreeName, WORKTREE_NAME_RULE,
 };
 use crate::green_check::is_green;
 use crate::lock::with_worktree_lock;
@@ -332,10 +332,11 @@ pub fn create(raw_name: &str) -> ExitCode {
     // would actually branch from rather than the parent's working tree.
     //
     // Only the add is under the worktree lock. The check below runs after the
-    // release, so the checks of parallel runs stay parallel. `git` and not
-    // `git_must`: an exit under the lock leaves the lock behind.
+    // release, so the checks of parallel runs stay parallel. Not `git_must`: an
+    // exit under the lock leaves the lock behind. `stoppable_git`: a signal must
+    // end this git before the lock goes.
     let added = with_worktree_lock(&root, || {
-        let added = git(
+        let added = stoppable_git(
             [
                 OsStr::new("worktree"),
                 OsStr::new("add"),

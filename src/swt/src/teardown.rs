@@ -29,7 +29,7 @@
 //! [`stopsignals::STOP_SIGNALS`] mean teardown first and then an exit with the
 //! conventional 128 + signal status. The signals are SIGHUP (129), SIGINT (130)
 //! and SIGTERM (143). A closed terminal window, a dropped SSH session and a
-//! killed tmux pane send SIGHUP. Four properties of that are load-bearing:
+//! killed tmux pane send SIGHUP. Five properties of that are load-bearing:
 //!
 //! - **It is scoped.** [`arm_signal_teardown`] is called only in the act of
 //!   taking a responsibility, or of trying to take a lock file — never at
@@ -54,6 +54,10 @@
 //!   [`remove_worktree`]), so the repeat a held-down Ctrl-C sends cannot kill
 //!   them either, and [`TEARDOWN_SEQUENCE`] keeps any other party from exiting
 //!   the process out from under a teardown in flight.
+//! - **A running `git worktree add` ends first.** The add runs under the worktree
+//!   lock. The signal thread stops that git and waits until it ended, and only
+//!   then releases the lock (see [`with_git_stopped`]). A lock that comes free
+//!   while its add still runs lets a different run add beside it.
 //!
 //! SIGKILL is the exception no program is allowed to handle, and `swt` does not
 //! pretend otherwise.
@@ -77,6 +81,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(unix)]
 use {
+    crate::git::with_git_stopped,
     crate::lock::{holds_any_lock, release_all_held_locks},
     signal_hook::low_level::emulate_default_handler,
     std::os::raw::c_int,
@@ -202,6 +207,9 @@ pub(crate) fn take_arming_witness() -> Option<bool> {
 /// The teardown sequence is taken before the question of what is at risk. A
 /// signal that arrives during a teardown in flight thus waits for both git
 /// commands of that teardown, then takes its own ending.
+///
+/// Before the teardown, a running `git worktree add` gets a SIGTERM, and the
+/// teardown waits until that git ended.
 #[cfg(unix)]
 fn handle_signal(signal: c_int) {
     // Taken before the question and held across both endings. A teardown in
@@ -215,11 +223,11 @@ fn handle_signal(signal: c_int) {
         // running, which is the same thing it would have done with a handler
         // that had nothing to do.
         Disposition::Default => drop(emulate_default_handler(signal)),
-        Disposition::Terminate(status) => {
+        Disposition::Terminate(status) => with_git_stopped(|| {
             drop(remove_held_worktree());
             release_all_held_locks();
             process::exit(status);
-        }
+        }),
     }
 }
 
