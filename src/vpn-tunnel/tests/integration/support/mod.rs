@@ -209,6 +209,14 @@ impl Fixture {
         .expect("a fake program");
     }
 
+    /// Removes the fake `docker`, and gives a `PATH` that holds only the other
+    /// fakes. No program on that path is a `docker`.
+    pub fn path_without_docker(&self) -> PathBuf {
+        let bin = self.root.path().join("bin");
+        std::fs::remove_file(bin.join("docker")).expect("the fake docker");
+        bin
+    }
+
     /// Writes an answer file of a fake.
     fn write(&self, name: &str, text: &str) {
         std::fs::write(self.root.path().join(name), text).expect("a fixture file");
