@@ -34,6 +34,7 @@ use colored::{ColoredString, Colorize};
 use unicode_width::UnicodeWidthStr;
 
 use crate::diffs::HaltDiffs;
+use crate::measurement::Operation;
 use crate::metrics::Uncommitted;
 use crate::scratch::Conflicts;
 
@@ -211,6 +212,13 @@ impl<'a> Report<'a> {
     #[must_use]
     pub fn for_tool(tool: &'a str) -> UnwordedReport<'a> {
         UnwordedReport { tool }
+    }
+
+    /// Name the stops of a result only where they are a measurement.
+    #[must_use]
+    pub fn naming_stops_of(self, operation: Operation<'_>) -> Self {
+        let _ = operation;
+        self
     }
 
     /// Drop the stop count from the summary, and the stop headings from the
@@ -772,6 +780,7 @@ mod tests {
 
     use super::{Report, FILE_INDENT};
     use crate::diffs::{HaltDiff, HaltDiffs};
+    use crate::measurement::Operation;
     use crate::metrics::{Stops, Uncommitted};
     use crate::scratch::Conflicts;
 
@@ -1243,6 +1252,28 @@ mod tests {
   src/lib.rs     3 hunks
   src/main.rs    1 hunk"
         );
+    }
+
+    /// The rule is [`Operation::names_stops`], and a report obeys it. `gsw`
+    /// words its own line from the same rule, so the two cannot disagree about
+    /// an operation.
+    #[test]
+    fn a_report_names_the_stops_of_an_operation_only_when_the_operation_does() {
+        let report = Report::for_tool("tool").describing("replaying HEAD");
+
+        for operation in [
+            Operation::Rebase,
+            Operation::RebaseOnto("main"),
+            Operation::Merge,
+        ] {
+            let verdict = report.naming_stops_of(operation).render(&sample());
+
+            assert_eq!(
+                verdict.contains("3 stops"),
+                operation.names_stops(),
+                "{operation:?}: {verdict}"
+            );
+        }
     }
 
     /// Both derives, exercised the way a consumer would.
