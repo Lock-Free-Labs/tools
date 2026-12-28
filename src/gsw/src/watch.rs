@@ -5141,6 +5141,38 @@ mod tests {
         );
     }
 
+    /// A rule of the file that `core.excludesFile` names filters its paths.
+    ///
+    /// The configuration changes while gsw runs, so the test also covers the
+    /// open that reads the key again.
+    #[test]
+    fn walk_picks_up_an_excludes_file_configured_after_watch_started() {
+        let dir = testrepo::init_repo();
+        let p = dir.path();
+        std::fs::create_dir(p.join("build")).expect("create build/");
+        std::fs::write(p.join("build").join("out.o"), "obj\n").expect("write build/out.o");
+        let elsewhere = tempfile::tempdir().expect("tempdir");
+        let excludes = elsewhere.path().join("my-excludes");
+        std::fs::write(&excludes, "build/\n").expect("write the excludes file");
+
+        let (mut handle, ignore, workdir, git_dirs) = watching(p);
+        let churn = workdir.join("build").join("out.o");
+
+        assert!(
+            should_react(&churn, &ignore, &workdir, &git_dirs),
+            "no configuration names the excludes file yet, so its rule is not in force",
+        );
+
+        let excludes = excludes.to_str().expect("the path is UTF-8");
+        testrepo::git(p, &["config", "core.excludesFile", excludes]);
+        walk(&mut handle, &ignore, &walk_config(), WALK_LOG_LIMIT).expect("walk");
+
+        assert!(
+            !should_react(&churn, &ignore, &workdir, &git_dirs),
+            "the rule of the file that core.excludesFile names must filter build churn",
+        );
+    }
+
     #[test]
     fn next_tick_boundaries_follow_the_fade_model() {
         use crate::age::FADE_DARKEST_AT;

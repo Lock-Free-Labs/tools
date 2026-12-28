@@ -199,6 +199,68 @@ fn shows_unstaged_modification() {
     assert!(out.contains('○'), "should mark unstaged with ○: {out}");
 }
 
+/// The glyph, the status and the name of each row that names a `.txt` file.
+fn text_file_rows(out: &str) -> Vec<String> {
+    out.lines()
+        .filter(|line| line.contains(".txt"))
+        .map(|line| {
+            let words: Vec<&str> = line.split_whitespace().take(3).collect();
+            words.join(" ")
+        })
+        .collect()
+}
+
+/// gsw reads the work tree that it starts in, and no variable of a hook changes
+/// what it shows.
+///
+/// Git exports variables of this kind into a hook, and a hook can start gsw.
+/// Each value here names a part of a second repository, whose only file is not
+/// in the first one. A gsw that obeys a value thus shows another row, or no row.
+#[test]
+fn a_repository_variable_of_a_hook_does_not_change_the_report() {
+    let dir = setup_repo();
+    let p = dir.path();
+    fs::write(p.join("a.txt"), "changed\n").unwrap();
+    let other = tempfile::tempdir().expect("tempdir");
+    let other = other.path();
+    run_git(other, &["init", "-q", "-b", "other"]);
+    fs::write(other.join("other.txt"), "other\n").unwrap();
+    run_git(other, &["add", "other.txt"]);
+    let git_dir = other.join(".git");
+
+    let expected = ["○ M a.txt"];
+    assert_eq!(
+        text_file_rows(&run_gsw(p)),
+        expected,
+        "with no variable, gsw shows the one change",
+    );
+
+    for (name, value) in [
+        ("GIT_DIR", git_dir.clone()),
+        ("GIT_COMMON_DIR", git_dir.clone()),
+        ("GIT_INDEX_FILE", git_dir.join("index")),
+        ("GIT_OBJECT_DIRECTORY", git_dir.join("objects")),
+        ("GIT_WORK_TREE", other.to_path_buf()),
+    ] {
+        let output = gsw_command(p)
+            .arg("--no-color")
+            .env(name, &value)
+            .output()
+            .expect("failed to invoke gsw");
+        assert!(
+            output.status.success(),
+            "gsw failed under {name}: {}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+        assert_eq!(
+            text_file_rows(&String::from_utf8_lossy(&output.stdout)),
+            expected,
+            "gsw obeyed {name}={}",
+            value.display(),
+        );
+    }
+}
+
 #[test]
 fn shows_untracked_file() {
     let dir = setup_repo();
