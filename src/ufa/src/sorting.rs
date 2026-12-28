@@ -35,7 +35,9 @@ const DESCENDING_MARK: char = '-';
 // `ufa --sort name sites --reverse`. `SortArgs::plan` holds the rule instead.
 #[derive(clap::Args, Debug, Clone, Default)]
 pub struct SortArgs {
-    /// Sort a list by these columns, for example "state,name" or "-cpu,name"
+    /// Sort a list by the names of its columns, for example "state,name". A "-"
+    /// before a name reverses that column. The sort orders only the items that
+    /// the command reads, so add --all to sort a whole collection
     #[clap(
         long,
         global = true,
@@ -44,7 +46,7 @@ pub struct SortArgs {
     )]
     sort: Option<String>,
 
-    /// Reverse the order that --sort gives
+    /// Reverse the whole order that --sort gives. An empty cell stays last
     #[clap(long, global = true)]
     reverse: bool,
 }

@@ -34,12 +34,19 @@ mod text;
 
 use anyhow::{Context, Result};
 use buildinfo::version_string;
-use clap::{Parser, Subcommand};
+use clap::{error::ErrorKind, CommandFactory, Parser, Subcommand};
 use client::UnifiClient;
-use commands::*;
+use commands::{
+    clients::ClientsCommand,
+    devices::{DeviceStatsOutcome, DevicesCommand},
+    vouchers::VouchersCommand,
+    *,
+};
 use config::{CachedOnePassword, Config, KeyStore, ResolvedKey};
+use models::{Client, Device, Site, Voucher};
 use reqwest::StatusCode;
 use secret::Secret;
+use site_manager::{models::Host, CloudCommand};
 use sorting::SortArgs;
 use std::future::Future;
 use std::io::Write;
@@ -408,6 +415,9 @@ struct Args {
     #[clap(long, global = true, value_enum, default_value = "table")]
     output: output::OutputFormat,
 
+    #[clap(flatten)]
+    sort: SortArgs,
+
     #[clap(subcommand)]
     command: Commands,
 }
@@ -471,6 +481,71 @@ enum Commands {
     },
 }
 
+/// Each command that takes `--sort`, as the user writes it.
+const SORTING_COMMANDS: [&str; 6] = [
+    "ufa sites",
+    "ufa devices list",
+    "ufa devices stats --all",
+    "ufa clients list",
+    "ufa vouchers list",
+    "ufa cloud hosts",
+];
+
+impl Commands {
+    /// Refuse `--sort` and `--reverse` when this command cannot obey them.
+    ///
+    /// `main` calls this function before it does anything else, so a wrong
+    /// name costs no request and no prompt of 1Password. The command makes its
+    /// order from the same flags later, through the same [`SortArgs::plan`].
+    ///
+    /// A new command that is not in the match refuses the flags, so nobody gets
+    /// an unsorted answer to a command line with `--sort`.
+    ///
+    /// # Arguments
+    ///
+    /// * `sort` - The flags that the user gave.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this command does not sort, and names the commands
+    /// that do. Returns the error of [`SortArgs::plan`] if the flags give no
+    /// order for the list of this command.
+    fn check_sort(&self, sort: &SortArgs) -> Result<()> {
+        if !sort.is_given() {
+            return Ok(());
+        }
+
+        match self {
+            Self::Sites { .. } => sort.plan::<Site>().map(drop),
+            Self::Devices {
+                command: DevicesCommand::List { .. },
+                ..
+            } => sort.plan::<Device>().map(drop),
+            Self::Devices {
+                command: DevicesCommand::Stats { all: true, .. },
+                ..
+            } => sort.plan::<DeviceStatsOutcome>().map(drop),
+            Self::Clients {
+                command: ClientsCommand::List { .. },
+                ..
+            } => sort.plan::<Client>().map(drop),
+            Self::Vouchers {
+                command: VouchersCommand::List { .. },
+                ..
+            } => sort.plan::<Voucher>().map(drop),
+            Self::Cloud {
+                command: CloudCommand::Hosts,
+                ..
+            } => sort.plan::<Host>().map(drop),
+            _ => anyhow::bail!(
+                "this command does not sort its answer, so it takes no `--sort` and no \
+                 `--reverse`. Remove the flag, or use a command that sorts: `{}`.",
+                SORTING_COMMANDS.join("`, `")
+            ),
+        }
+    }
+}
+
 #[derive(Subcommand, Debug, Clone)]
 enum ConfigCommand {
     /// Interactive configuration setup
@@ -513,6 +588,13 @@ async fn main() -> Result<()> {
 
     let args = Args::parse();
 
+    // A usage error, with the exit status and the shape of the errors of clap.
+    if let Err(error) = args.command.check_sort(&args.sort) {
+        Args::command()
+            .error(ErrorKind::ValueValidation, format!("{error:#}"))
+            .exit();
+    }
+
     // Handle config commands first (they don't need API connection)
     if let Commands::Config { command } = &args.command {
         match command {
@@ -548,6 +630,7 @@ async fn main() -> Result<()> {
         )?;
 
         let output = args.output;
+        let sort = &args.sort;
         return run_with_the_current_key(
             Credential::SiteManager,
             sm_api_key,
@@ -557,13 +640,7 @@ async fn main() -> Result<()> {
                 let command = command.clone();
                 async move {
                     let sm_client = site_manager::SiteManagerClient::new(key.expose())?;
-                    site_manager::handle_cloud_command(
-                        command,
-                        &sm_client,
-                        &SortArgs::default(),
-                        output,
-                    )
-                    .await
+                    site_manager::handle_cloud_command(command, &sm_client, sort, output).await
                 }
             },
         )
@@ -591,6 +668,7 @@ async fn main() -> Result<()> {
     let output = args.output;
     let command = args.command;
     let url = url.as_str();
+    let sort = &args.sort;
     run_with_the_current_key(
         Credential::Controller,
         api_key,
@@ -600,7 +678,7 @@ async fn main() -> Result<()> {
             let command = command.clone();
             async move {
                 let client = UnifiClient::new(url, key.expose(), insecure)?;
-                run_controller_command(command, &client, &SortArgs::default(), output).await
+                run_controller_command(command, &client, sort, output).await
             }
         },
     )
