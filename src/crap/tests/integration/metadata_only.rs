@@ -1,0 +1,104 @@
+//! End-to-end tests for an id that names only a metadata directory, driving the
+//! real binary.
+//!
+//! Claude Code writes a directory `<id>/` beside the transcript `<id>.jsonl` of
+//! a session. Some ids have the directory and no transcript. `crap` cannot
+//! resume such an id, but the id is on the disk, thus the message must not say
+//! that no session has it.
+//!
+//! Each test builds a `root/` that holds the current user (`home`) and, as
+//! siblings, the other accounts.
+
+use crate::common;
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+/// The session id that tests plant as a metadata directory.
+const ID: &str = "b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75";
+/// The project folder that holds the metadata directory.
+const FOLDER: &str = "-proj";
+
+/// The exit code for "no session with that id".
+const SESSION_NOT_FOUND_EXIT: i32 = 1;
+
+/// A temp directory of its own for one test. It removes itself on drop.
+fn unique_root(tag: &str) -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .prefix(&format!("crap-md-{tag}-"))
+        .tempdir()
+        .unwrap()
+}
+
+/// The projects tree of `account`.
+fn projects_of(root: &Path, account: &str) -> PathBuf {
+    root.join(account).join(".claude/projects")
+}
+
+/// Plants the metadata directory of [`ID`] in `projects`, with the record of one
+/// subagent and no transcript. Returns the path of the directory.
+fn plant_metadata(projects: &Path) -> PathBuf {
+    let dir = projects.join(FOLDER).join(ID);
+    let subagents = dir.join("subagents");
+    fs::create_dir_all(&subagents).unwrap();
+    fs::write(
+        subagents.join("agent-x.meta.json"),
+        "{\"agentType\":\"general-purpose\",\"spawnDepth\":1}\n",
+    )
+    .unwrap();
+    dir
+}
+
+/// Runs `crap <args>` with `HOME` set to `root/home`, from `root/work`. The run
+/// must be a miss. Returns its stderr without the ANSI codes.
+fn miss_stderr(root: &Path, args: &[&str]) -> String {
+    let work = root.join("work");
+    fs::create_dir_all(&work).unwrap();
+    fs::create_dir_all(projects_of(root, "home")).unwrap();
+    let out = common::crap_command(&root.join("home"))
+        .current_dir(&work)
+        .args(args)
+        .output()
+        .expect("crap binary should run");
+    let stderr = testcolor::strip_ansi(&String::from_utf8_lossy(&out.stderr));
+    assert_eq!(out.status.code(), Some(SESSION_NOT_FOUND_EXIT), "{stderr}");
+    assert!(
+        out.stdout.is_empty(),
+        "a miss must give the shell function nothing to run: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    stderr
+}
+
+/// Runs `crap <args>` for an id with only a metadata directory in the own tree,
+/// and asserts the whole message.
+fn assert_metadata_message(tag: &str, args: &[&str]) {
+    let tmp = unique_root(tag);
+    let root = tmp.path();
+    let own = projects_of(root, "home");
+    let metadata = plant_metadata(&own);
+
+    let stderr = miss_stderr(root, args);
+
+    assert_eq!(
+        stderr,
+        format!(
+            "Error: session '{ID}' has no transcript to resume\n\
+             \x20      found a metadata directory (usually of a subagent or a non-interactive session) but no {ID}.jsonl:\n\
+             \x20        {}\n\
+             \x20      looked under {}\n",
+            metadata.display(),
+            own.display()
+        )
+    );
+}
+
+#[test]
+fn a_resume_of_a_metadata_directory_says_there_is_no_transcript() {
+    assert_metadata_message("resume", &[ID]);
+}
+
+#[test]
+fn here_with_a_metadata_directory_says_there_is_no_transcript() {
+    assert_metadata_message("here", &["--here", ID]);
+}
