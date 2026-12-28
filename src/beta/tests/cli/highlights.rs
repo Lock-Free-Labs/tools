@@ -4,8 +4,8 @@ use image::{Rgb, RgbImage};
 use serde_json::{json, Value};
 
 use crate::annotations::{
-    below, cell_corner, color_box, frame_at_resolution, frames_of, note, pixel, recording,
-    with_fade, COLUMNS, RED, ROWS,
+    above, below, box_height, cell_corner, color_box, frame_at_resolution, frames_of, note,
+    overlay, pixel, recording, with_fade, BAND_GAP, BLUE, COLUMNS, RED, ROWS, YELLOW,
 };
 use crate::support::{export_frames, CELL_HEIGHT, CELL_WIDTH, HIDE_CURSOR, MARGIN};
 
@@ -427,4 +427,78 @@ fn an_arrow_scales_with_the_frame() {
             "({left}, {top}, {right}, {bottom}) is not at half of {natural:?}"
         );
     }
+}
+
+#[test]
+fn a_dim_area_is_under_each_box_and_each_arrow() {
+    let dim = highlight(rows(0, 0));
+    let border = highlight(boxed([2, 3, 3, 6], "#ff0000"));
+    let pointer = highlight(arrow(3, 9, "left"));
+    let dim_first = frame_with(&[dim.clone(), border.clone(), pointer.clone()]);
+    let dim_last = frame_with(&[border, pointer, dim]);
+    assert!(dim_first == dim_last, "a dim area covers a highlight");
+    assert_eq!(pixel(&dim_last, arrow_shaft(3, 9)), RED);
+}
+
+/// A pixel in the shaft of an arrow that points left at the cell at `row` and
+/// `column`.
+fn arrow_shaft(row: u32, column: u32) -> (u32, u32) {
+    let (left, top, _, _) = arrow_box(row, column, "left");
+    (left + 100, top + CELL_HEIGHT / 2)
+}
+
+#[test]
+fn a_later_box_or_arrow_goes_over_an_earlier_one() {
+    // The arrow from column 3 goes over the left line of the box at column 6.
+    let blue_box = highlight(boxed([2, 4, 6, 15], "#0000ff"));
+    let pointer = highlight(arrow(3, 3, "left"));
+    let crossing = (cell_corner(3, 6).0 - BORDER / 2, arrow_shaft(3, 3).1);
+    let frame = frame_with(&[blue_box.clone(), pointer.clone()]);
+    assert_eq!(pixel(&frame, crossing), RED);
+    let frame = frame_with(&[pointer, blue_box]);
+    assert_eq!(pixel(&frame, crossing), BLUE);
+}
+
+#[test]
+fn each_text_is_over_each_highlight() {
+    let marks = [
+        highlight(rows(0, 0)),
+        highlight(boxed([3, 3, 4, 8], "#ff0000")),
+        highlight(arrow(3, 9, "left")),
+        // The arrows go over the two bands.
+        highlight(arrow(0, 9, "down")),
+        highlight(arrow(ROWS - 1, 9, "up")),
+    ];
+    // The text over the terminal covers a part of the box and of its arrow.
+    let texts = [
+        note(1.0, 2.0, "Hello", &overlay(3, 7)),
+        note(1.0, 2.0, "Hello", &above()),
+        note(1.0, 2.0, "Hello", &below()),
+    ];
+    let only_texts = frame_with(&texts);
+    let mixed: Vec<Value> = texts.iter().chain(&marks).cloned().collect();
+    let frame = frame_with(&mixed);
+
+    let band_height = box_height(1) + 2 * BAND_GAP;
+    assert_eq!(frame.dimensions(), only_texts.dimensions());
+    // The arrow at the cell in column 9 starts at column 10.
+    let (on_arrow, _) = cell_corner(3, 11);
+    let middle = cell_corner(0, 9).0 + CELL_WIDTH / 2;
+    let below_terminal = MARGIN + band_height + ROWS * CELL_HEIGHT;
+    for (name, x, top) in [
+        ("over", on_arrow, MARGIN + band_height + 3 * CELL_HEIGHT),
+        ("above", middle, MARGIN + BAND_GAP),
+        ("below", middle, below_terminal + BAND_GAP),
+    ] {
+        // Each pixel of the box at the column `x`, from its top to its bottom.
+        let column = |frame: &RgbImage| -> Vec<Rgb<u8>> {
+            (top..top + box_height(1))
+                .map(|y| pixel(frame, (x, y)))
+                .collect()
+        };
+        assert!(column(&only_texts).contains(&YELLOW), "no text {name}");
+        assert_eq!(column(&frame), column(&only_texts), "the text {name}");
+    }
+    // The arrow shows between the terminal and the box of the band.
+    assert_eq!(pixel(&frame, (middle, below_terminal + 10)), RED);
 }

@@ -159,12 +159,12 @@ pub const BAND_GAP: u32 = 20;
 
 /// The height of a box with `lines` lines of text at the terminal text size:
 /// the lines, and a padding of 0.2 of the text size of 48 px at each end.
-fn box_height(lines: u32) -> u32 {
+pub fn box_height(lines: u32) -> u32 {
     lines * CELL_HEIGHT + 19
 }
 
 /// The position of an annotation above the terminal.
-fn above() -> Value {
+pub fn above() -> Value {
     json!({"kind": "above"})
 }
 
