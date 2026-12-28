@@ -91,6 +91,49 @@ impl TunnelRecord {
     }
 }
 
+/// Records `label` as the credential that a start of the tunnel in `dir`
+/// selected.
+///
+/// Each other line of the file stays as it is, because compose reads the file
+/// too, and a person can add a variable to it, for example `TZ`.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be read or written.
+pub fn record_credential_field(dir: &Path, label: &str) -> Result<()> {
+    let path = dir.join(FILE_NAME);
+    let text =
+        fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let updated = with_credential_field(&text, label);
+    if updated == text {
+        return Ok(());
+    }
+    replace_file(dir, &updated)
+}
+
+/// `text` with `label` as the value of its first `CREDENTIAL_FIELD` line. A
+/// text with no such line gets one at its end.
+fn with_credential_field(text: &str, label: &str) -> String {
+    let line = format!("{CREDENTIAL_FIELD}={label}\n");
+    let mut updated = String::with_capacity(text.len() + line.len());
+    let mut written = false;
+    for old in text.split_inclusive('\n') {
+        if !written && assigned(old, CREDENTIAL_FIELD).is_some() {
+            updated.push_str(&line);
+            written = true;
+        } else {
+            updated.push_str(old);
+        }
+    }
+    if !written {
+        if !updated.is_empty() && !updated.ends_with('\n') {
+            updated.push('\n');
+        }
+        updated.push_str(&line);
+    }
+    updated
+}
+
 /// The label of the credential that the last start of the tunnel in `dir`
 /// selected.
 ///
@@ -110,9 +153,14 @@ pub fn credential_field(dir: &Path) -> Option<String> {
 /// there.
 fn value_of<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     text.lines()
-        .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+        .find_map(|line| assigned(line, name))
         .map(str::trim)
         .filter(|value| !value.is_empty())
+}
+
+/// The text after `<name>=`, when `line` sets `name`.
+fn assigned<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+    line.strip_prefix(name)?.strip_prefix('=')
 }
 
 /// Puts `text` into the `.env` file of `dir` in one step, with mode 600.
@@ -145,6 +193,35 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join(".env"), content).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_new_label_replaces_only_the_first_label_line() {
+        assert_eq!(
+            with_credential_field("A=1\nCREDENTIAL_FIELD=credential\nB=2\n", "credential-2"),
+            "A=1\nCREDENTIAL_FIELD=credential-2\nB=2\n"
+        );
+        assert_eq!(
+            with_credential_field("CREDENTIAL_FIELD=\nCREDENTIAL_FIELD=x\n", "credential"),
+            "CREDENTIAL_FIELD=credential\nCREDENTIAL_FIELD=x\n"
+        );
+    }
+
+    #[test]
+    fn a_text_with_no_label_line_gets_one_on_a_line_of_its_own() {
+        assert_eq!(
+            with_credential_field("A=1", "credential"),
+            "A=1\nCREDENTIAL_FIELD=credential\n"
+        );
+        assert_eq!(
+            with_credential_field("", "credential"),
+            "CREDENTIAL_FIELD=credential\n"
+        );
+        // The name of a different variable that starts with the same text.
+        assert_eq!(
+            with_credential_field("CREDENTIAL_FIELD_OLD=x\n", "credential"),
+            "CREDENTIAL_FIELD_OLD=x\nCREDENTIAL_FIELD=credential\n"
+        );
     }
 
     #[test]

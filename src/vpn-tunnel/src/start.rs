@@ -2,7 +2,7 @@
 //! `docker compose up` through the environment of that process.
 
 use crate::credential;
-use crate::record::TunnelRecord;
+use crate::record::{self, TunnelRecord};
 use crate::user_dir::UserDirectory;
 use anyhow::{anyhow, bail, Context, Result};
 use colored::Colorize;
@@ -51,6 +51,7 @@ pub fn up(dir: &Path) -> Result<()> {
     if let Some(note) = selection_note(&selected, dir) {
         println!("{note}");
     }
+    record::record_credential_field(dir, &selected.field_label)?;
 
     let status = childenv::command("docker")
         .args(["compose", "up", "-d"])
