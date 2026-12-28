@@ -81,9 +81,10 @@ pub enum TokenFileError {
 
 /// The step that repairs a token file with an incorrect content. The command
 /// takes the token from the terminal, thus the token is on no command line.
+/// `>|` also replaces the file when the shell has `noclobber`.
 fn write_again(path: &Path) -> String {
     format!(
-        "write the token to the file again: run (umask 077; cat > {}), paste the token, press Enter, then press Ctrl-D",
+        "write the token to the file again: run (umask 077; cat >| {}), paste the token, press Enter, then press Ctrl-D",
         shell_quote(&path.to_string_lossy())
     )
 }

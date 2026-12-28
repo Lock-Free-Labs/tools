@@ -79,12 +79,14 @@ gets it from the environment.
    ```sh
    (
      case "${XDG_CONFIG_HOME-}" in /*) dir=$XDG_CONFIG_HOME/op-cache ;; *) dir=$HOME/.config/op-cache ;; esac
-     mkdir -p "$dir" && umask 077 && cat > "$dir/service-account-token"
+     file=$dir/service-account-token
+     umask 077 && mkdir -p "$dir" && touch "$file" && chmod 600 "$file" && cat >| "$file"
    )
    ```
 
-   The command makes the file with mode 0600. The token goes to `cat`, thus it is not in the shell
-   history and not on a command line, which each user of the host can read.
+   The file has mode 0600 before the token goes into it, also when it exists already. The token goes
+   to `cat`, thus it is not in the shell history and not on a command line, which each user of the
+   host can read.
 
 The file is `$XDG_CONFIG_HOME/op-cache/service-account-token`. When `XDG_CONFIG_HOME` is unset,
 empty, or relative, the file is `~/.config/op-cache/service-account-token`. To use the desktop app
@@ -122,7 +124,7 @@ Then make sure that the service account can read the vault.
   default `Shared` vault. `ufa`, `vpn-tunnel`, and `r2-bucket-cleaner` read the `Private` vault, thus
   their reads fail on a host that has the token file.
 - You cannot change the vaults or the permissions of a service account after you make it. Make a new
-  one, and write its token to the file.
+  one, and do step 2 of [Set it up](#set-it-up) again with its token.
 - 1Password [limits the requests](https://www.1password.dev/service-accounts/rate-limits/). All
   service accounts of an individual or a Families account together have 1,000 requests in 24 hours.
   One `op read` uses 3 requests, and op-cache tries a read that fails 3 times. A cache hit uses none.
