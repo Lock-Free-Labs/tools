@@ -209,6 +209,37 @@ fn up_stops_when_running_tunnels_hold_every_credential() {
 }
 
 #[test]
+fn an_item_that_lost_its_credential_fields_names_generate_as_the_next_step() {
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    fixture.item(ITEM, &[]);
+    fixture.run(&["invalidate"]).success();
+
+    for command in ["up", "restart"] {
+        let run = fixture.run(&[command, "--dir", "a"]).failure();
+
+        assert!(
+            run.stderr
+                .contains("Add a field with the name credential to that item"),
+            "{command}: {run:?}"
+        );
+        assert!(
+            run.stderr.contains(
+                "Or run 'vpn-tunnel generate' into this directory again, with a different \
+                 --op-path."
+            ),
+            "{command} names a step that the user can do: {run:?}"
+        );
+        assert!(
+            !run.stderr
+                .contains("Or name a different item with --op-path."),
+            "{command} has no --op-path option: {run:?}"
+        );
+    }
+    assert_eq!(fixture.starts_and_stops(), Vec::<String>::new());
+}
+
+#[test]
 fn up_stops_when_docker_cannot_report_the_running_tunnels() {
     let fixture = Fixture::new();
     fixture.generate("a");

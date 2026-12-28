@@ -82,6 +82,11 @@ fn an_item_with_no_credential_field_stops_generate_and_names_the_next_step() {
             .contains("Add a field with the name credential to that item"),
         "the error names the next step: {run:?}"
     );
+    assert!(
+        run.stderr
+            .contains("Or name a different item with --op-path."),
+        "generate has the --op-path option: {run:?}"
+    );
     assert_eq!(
         std::fs::read_to_string(&env_file).expect("the record"),
         before,
