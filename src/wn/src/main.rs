@@ -75,6 +75,7 @@ use colored::Colorize;
 use termwindow::{effective_terminal_width, should_force_colors};
 use thiserror::Error;
 
+use crate::build::DEFAULT_TIMEOUT_SECONDS;
 use crate::chain::{parse_chain, IssueNumber};
 use crate::declared::{LeftOut, Settled};
 use crate::github::Repo;
@@ -140,7 +141,7 @@ impl StartCommand {
     name = "wn",
     version = version_string!(),
     about = "What's next — walks a chain of GitHub issues in order and names the one to start",
-    long_about = "Reads a chain of issue numbers, such as \"#277 → #278 ∥ #279 → #280\", asks \
+    long_about = format!("Reads a chain of issue numbers, such as \"#277 → #278 ∥ #279 → #280\", asks \
 GitHub about every number in it, and names the first one that is still open.\n\n\
 Every separator means the same thing: the issue on the left comes before the issue on the right. \
 A double bar is read as an arrow, because the chain is a plan to walk in order.\n\n\
@@ -169,7 +170,7 @@ order of the work, and one line for each step somebody can take now.\n\n\
 A plan written as JSON is a fifth shape of input, and it is the shape a program hands back. `wn` \
 reads the `streams` of it for the answer: the order array of a stream is a chain, and the \
 waitsFor of a step names the work that comes before that step. JSON is tried first and claimed on \
-one character, because a text whose first character that is not a space is `{` is a JSON document \
+one character, because a text whose first character that is not a space is `{{` is a JSON document \
 and nothing else `wn` reads starts that way. A Markdown code fence around the document comes off \
 before that character is read, because a run of a model at a high level of effort writes one. A \
 document that does not parse is an error and never a walk on to the next reader.\n\n\
@@ -218,7 +219,7 @@ out. So a plan this run built is for the repository of the run, and the clipboar
 look at it.\n\n\
 Set WN_NO_CLAUDE to any value with a character in it to turn the run off, which gives back the \
 error a run with no chain printed before. Set WN_PLAN_TIMEOUT to a number of seconds to wait \
-something other than 600 for it.\n\n\
+something other than {DEFAULT_TIMEOUT_SECONDS} for it.\n\n\
 The answer names the command that starts the work: `si 278`. This tool ships no `si` — it is a \
 shell function you supply. Set WN_START_COMMAND to name a different one, for example \
 `export WN_START_COMMAND='gh issue develop'`.\n\n\
@@ -227,7 +228,7 @@ names no start command for it, and none for the issue it closes. It tells the re
 the pull request instead: `Finish PR #515 (closes #512) next: review it and merge it`. The \
 summary of a plan writes the same thing as `→ PR #515 (closes #512)  review it and merge it`. A \
 step that names only the issue of an open pull request, such as `#512`, gets the same answer, in \
-whichever stream it stands."
+whichever stream it stands.")
 )]
 struct Cli {
     /// The chain, for example "#277 → #278 ∥ #279", or a whole plan of
@@ -905,7 +906,7 @@ mod tests {
             .filter(|digits| !digits.is_empty())
             .map(|digits| digits.parse().expect("a run of digits is a number"))
             .collect();
-        assert_eq!(numbers, [build::DEFAULT_TIMEOUT_SECONDS], "{help}");
+        assert_eq!(numbers, [DEFAULT_TIMEOUT_SECONDS], "{help}");
     }
 
     /// A plan of two streams, written as a Markdown table.
