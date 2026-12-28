@@ -4,9 +4,10 @@
 //!
 //! `git worktree add` runs the `post-checkout` hook after it writes the files.
 //! When the hook exits non-zero, git exits with the status of the hook, but it
-//! keeps the worktree. The branch that `nwt` made stays too. `nwt` then stops with exit code 7.
-//! It prints no path, so the shell wrapper does not change directory. Its error
-//! line names the hook, the exit status, and the place of the kept worktree.
+//! keeps the worktree. The branch that `nwt` made stays too. `nwt` then stops
+//! with exit code 7. It prints no path, so the shell wrapper does not change
+//! directory. Its error line names the hook, the exit status, and the place of
+//! the kept worktree.
 //!
 //! This file is the contract for that failure. The `--sparse-exclude` path
 //! (issue #487) runs the hook itself with `git hook run` after a `--no-checkout`
@@ -747,9 +748,9 @@ fn a_stale_entry_in_the_worktree_listing_is_not_a_failed_hook() {
 /// `nwt` looks at the path before the add, so only a directory that arrives
 /// later gets here. The fixture makes it at a known moment: git runs the
 /// `reference-transaction` hook when `nwt` makes the branch, before the add,
-/// and that hook makes the directory with a file in it. Git then refuses the path, and it does
-/// not list it. So the directory alone does not prove that this run made a
-/// worktree.
+/// and that hook makes the directory with a file in it. Git then refuses the
+/// path, and it does not list it. So the directory alone does not prove that
+/// this run made a worktree.
 #[test]
 fn a_directory_that_git_does_not_list_is_not_a_failed_hook() {
     let (temp, repo) = init_repo();

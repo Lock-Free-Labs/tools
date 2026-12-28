@@ -2932,8 +2932,9 @@ fn has_checked_out(worktree: &Path, branch: &str) -> bool {
 /// [`run_post_checkout_hook`] then runs the hook that the add did not run. A
 /// hook that fails keeps the worktree, and the result is the same as for a
 /// plain add. A `git hook run` that a signal stops keeps the worktree too, and
-/// the result is [`WorktreeResult::HookRunStoppedBySignal`]. A `git hook run` that cannot start keeps the worktree too, and the
-/// result is [`WorktreeResult::PostCheckoutHookNotStarted`].
+/// the result is [`WorktreeResult::HookRunStoppedBySignal`]. A `git hook run`
+/// that cannot start keeps the worktree too, and the result is
+/// [`WorktreeResult::PostCheckoutHookNotStarted`].
 ///
 /// This function displays git's progress output (e.g., "Updating files: X%") in real-time
 /// while also capturing stderr for error classification. This is done by spawning a thread
@@ -6107,9 +6108,9 @@ mod tests {
     /// the lines with [`post_checkout_hook_failed_message`],
     /// [`add_stopped_by_signal_message`],
     /// [`add_stopped_without_worktree_message`], and
-    /// [`made_branch_stays_message`], and each document must hold each line as a line of its own. Change the
-    /// wording in the code alone, and this test fails and names the document
-    /// that did not change.
+    /// [`made_branch_stays_message`], and each document must hold each line as a
+    /// line of its own. Change the wording in the code alone, and this test fails
+    /// and names the document that did not change.
     ///
     /// The sample shows a Unix exit status, so the test runs on Unix only.
     #[cfg(unix)]
