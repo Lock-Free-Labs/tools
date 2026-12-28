@@ -539,6 +539,133 @@ mod tests {
         }
     }
 
+    /// The port of each of the [`four_processes`].
+    const ALL_PORTS: [u16; 4] = [80, 3000, 5432, 8080];
+
+    #[test]
+    fn test_esc_clears_the_filter_and_returns_to_the_normal_keys() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        keyboard.type_text("/node");
+        assert!(keyboard.press(KeyCode::Esc).is_continue());
+        assert_eq!(keyboard.shown_ports(), ALL_PORTS);
+
+        assert!(keyboard.press(KeyCode::Char('q')).is_break());
+    }
+
+    #[test]
+    fn test_enter_keeps_the_filter_and_esc_then_clears_it() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        keyboard.type_text("/node");
+        assert!(keyboard.press(KeyCode::Enter).is_continue());
+        assert!(!keyboard.asks(), "Enter must only end the filter mode");
+        assert_eq!(keyboard.shown_ports(), [3000, 8080]);
+
+        assert!(
+            keyboard.press(KeyCode::Esc).is_continue(),
+            "the first Esc must clear the filter, and not exit the app"
+        );
+        assert_eq!(keyboard.shown_ports(), ALL_PORTS);
+        assert!(keyboard.press(KeyCode::Esc).is_break());
+    }
+
+    #[test]
+    fn test_q_exits_the_app_with_a_kept_filter() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        keyboard.type_text("/node");
+        let _ = keyboard.press(KeyCode::Enter);
+        assert!(keyboard.press(KeyCode::Char('q')).is_break());
+    }
+
+    #[test]
+    fn test_enter_with_no_text_leaves_no_filter() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        keyboard.type_text("/");
+        assert!(keyboard.press(KeyCode::Enter).is_continue());
+        assert!(!keyboard.asks());
+        assert_eq!(keyboard.shown_ports(), ALL_PORTS);
+        assert!(keyboard.press(KeyCode::Esc).is_break());
+    }
+
+    #[test]
+    fn test_a_kill_key_after_a_kept_filter_kills_the_row_that_the_table_shows() {
+        // With the filter, the second row is the fourth process of the list.
+        let kills = KILL_KEYS.map(|key| (key, KillSignal::Term));
+        for (key, signal) in [&kills[..], &[(FORCE_KILL_KEY, KillSignal::Kill)]].concat() {
+            let mut keyboard = Keyboard::with_list(four_processes());
+            keyboard.type_text("/node");
+            let _ = keyboard.press(KeyCode::Enter);
+            keyboard.type_text("j");
+            let _ = keyboard.press(key);
+            assert!(keyboard.asks(), "{key:?} must open the dialog");
+            keyboard.type_text("y");
+
+            let node_helper = Pid::try_from(40_u32).unwrap();
+            assert_eq!(keyboard.sent(), [(node_helper, signal)], "{key:?}");
+            assert_eq!(keyboard.shown_ports(), [3000, 8080], "the filter stays");
+        }
+    }
+
+    #[test]
+    fn test_a_kill_key_sends_nothing_when_no_row_matches_the_filter() {
+        for key in KILL_KEYS.into_iter().chain([FORCE_KILL_KEY]) {
+            let mut keyboard = Keyboard::with_list(four_processes());
+            keyboard.type_text("/no such name");
+            let _ = keyboard.press(KeyCode::Enter);
+            assert!(keyboard.press(key).is_continue());
+            assert!(!keyboard.asks(), "{key:?} has no row to kill");
+            // A dialog needs this key to send the signal.
+            keyboard.type_text("y");
+            assert_eq!(keyboard.sent(), []);
+        }
+    }
+
+    #[test]
+    fn test_delete_opens_no_dialog_in_the_filter_mode() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        keyboard.type_text("/node");
+        assert!(keyboard.press(KeyCode::Delete).is_continue());
+        assert!(!keyboard.asks());
+        assert_eq!(keyboard.shown_ports(), [3000, 8080]);
+    }
+
+    #[test]
+    fn test_backspace_removes_the_last_character_of_the_filter() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        // `語` is one character of three bytes.
+        keyboard.type_text("/本x語");
+        assert_eq!(keyboard.shown_ports(), []);
+        let _ = keyboard.press(KeyCode::Backspace);
+        assert_eq!(keyboard.shown_ports(), []);
+        let _ = keyboard.press(KeyCode::Backspace);
+        assert_eq!(keyboard.shown_ports(), [5432]);
+        let _ = keyboard.press(KeyCode::Backspace);
+        assert_eq!(keyboard.shown_ports(), ALL_PORTS);
+
+        // With no text left, the filter mode continues, so a letter is text.
+        assert!(keyboard.press(KeyCode::Backspace).is_continue());
+        keyboard.type_text("q");
+        assert_eq!(keyboard.shown_ports(), []);
+    }
+
+    #[test]
+    fn test_slash_continues_a_kept_filter() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        keyboard.type_text("/node");
+        let _ = keyboard.press(KeyCode::Enter);
+        keyboard.type_text("/ h");
+        assert_eq!(keyboard.shown_ports(), [8080]);
+    }
+
+    #[test]
+    fn test_a_refresh_keeps_the_filter() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        keyboard.type_text("/node");
+        let _ = keyboard.press(KeyCode::Enter);
+        keyboard.listeners = vec![process(60, "nginx", 443), process(70, "node", 4000)];
+        keyboard.type_text("r");
+        assert_eq!(keyboard.shown_ports(), [4000]);
+    }
+
     /// Each key that opens the usual kill dialog.
     const KILL_KEYS: [KeyCode; 3] = [KeyCode::Char('d'), KeyCode::Enter, KeyCode::Delete];
 
