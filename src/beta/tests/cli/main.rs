@@ -20,3 +20,4 @@ mod record;
 mod support;
 mod terminal;
 mod video;
+mod zooms;
