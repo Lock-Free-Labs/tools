@@ -23,6 +23,9 @@ use crate::support::{
 /// The exit code `nwt` returns when git does not make the worktree.
 const WORKTREE_FAILED: i32 = 7;
 
+/// The exit code `nwt` returns when the directory of the worktree is taken.
+const NAME_COLLISION: i32 = 5;
+
 /// The name `nwt` gives the hook in its error line.
 const HOOK_NAME: &str = "post-checkout";
 
@@ -32,6 +35,9 @@ const OTHER_RUN_FAILED_STATUS: i32 = 98;
 /// The `case` pattern of `"$1 $2"` for the first command of `nwt` that can make
 /// the branch.
 const MAKES_THE_BRANCH: &str = "'branch '*|'worktree add'";
+
+/// The `case` pattern of `"$1 $2"` for the worktree add of `nwt`.
+const ADDS_THE_WORKTREE: &str = "'worktree add'";
 
 /// A branch name that no concurrent copy of this suite can also hold.
 fn unique_branch(label: &str) -> String {
@@ -43,8 +49,8 @@ fn branch_exists_line(branch: &str) -> String {
     format!("Error: Branch '{branch}' already exists.")
 }
 
-/// The path that `nwt` gives the worktree of `branch`, for the repository of
-/// [`init_repo`].
+/// The path that `nwt` gives the worktree of `branch`, for a repository at
+/// `<temp>/repo`.
 fn worktree_path(temp: &Path, branch: &str) -> PathBuf {
     std::fs::canonicalize(temp)
         .expect("resolve the temporary directory")
@@ -172,14 +178,72 @@ fn a_branch_that_another_run_makes_during_the_run_is_a_branch_that_exists() {
     assert_the_branch_is_there(&repo, &branch);
 }
 
-/// A repository with no commit has no `HEAD` commit for a new branch. Git makes
-/// an orphan worktree, and `nwt` prints its path.
+/// The other run made a worktree at the same path with a different branch, as
+/// `nwt -b a/b` and `nwt -b a-b` can do. This run made its branch, and it says
+/// so.
 #[test]
-fn a_repository_with_no_commit_gets_its_worktree() {
+fn another_worktree_at_the_path_is_not_a_failed_hook() {
+    let (temp, repo) = init_repo();
+    let branch = unique_branch("same-path");
+    let other_branch = format!("{branch}-other");
+    let worktree = worktree_path(temp.path(), &branch);
+    let stated = worktree.to_str().expect("a UTF-8 path");
+    let fake = git_with_another_run_before(
+        ADDS_THE_WORKTREE,
+        &["worktree", "add", stated, "-b", &other_branch],
+    );
+
+    let output = run_nwt_with(&repo, &fake, &branch);
+
+    assert_failed_without_the_hook(&output, WORKTREE_FAILED);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = made_branch_stays_line(&branch);
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+    assert_the_worktree_is_there(&repo, &worktree, &other_branch);
+}
+
+/// A repository with no commit at `HEAD`, at `<temp>/repo`.
+fn repo_with_no_commit() -> (tempfile::TempDir, PathBuf) {
     let temp = tempfile::TempDir::new().expect("create a temporary directory");
     let repo = temp.path().join("repo");
     std::fs::create_dir(&repo).expect("create the repository directory");
     assert!(run_git(&repo, &["init"]), "git init failed");
+    (temp, repo)
+}
+
+/// In a repository with no commit, git runs no hook. So a worktree that the
+/// other run made at the path is a directory that is taken.
+#[test]
+fn another_worktree_in_a_repository_with_no_commit_is_a_taken_directory() {
+    let (temp, repo) = repo_with_no_commit();
+    let branch = unique_branch("orphan-race");
+    let worktree = worktree_path(temp.path(), &branch);
+    let stated = worktree.to_str().expect("a UTF-8 path");
+    let fake = git_with_another_run_before(
+        ADDS_THE_WORKTREE,
+        &["worktree", "add", stated, "-b", &branch],
+    );
+
+    let output = run_nwt_with(&repo, &fake, &branch);
+
+    assert_failed_without_the_hook(&output, NAME_COLLISION);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = format!("Error: Directory '{stated}' already exists");
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+    assert!(worktree.is_dir(), "the worktree of the other run stays");
+}
+
+/// A repository with no commit has no `HEAD` commit for a new branch. Git makes
+/// an orphan worktree, and `nwt` prints its path.
+#[test]
+fn a_repository_with_no_commit_gets_its_worktree() {
+    let (temp, repo) = repo_with_no_commit();
     let branch = unique_branch("orphan");
 
     let output = nwt_command(&repo)
