@@ -1515,15 +1515,23 @@ fn add_stopped_by_signal_message(status: ExitStatus, worktree: &Path) -> String 
 }
 
 /// The one stderr line after a run whose `git worktree add` a signal stops,
-/// with `status`, when no worktree stays.
+/// with `status`, when no worktree stays. `made_branch` is the branch that the
+/// run made, if it stays.
+///
+/// The same command fails while that branch stays, so the line tells the user
+/// to run it again only when `made_branch` is `None`. Else
+/// [`made_branch_stays_message`] gives the next step.
 ///
 /// Git writes no reason then, so this line is the one reason. `--help` and the
 /// README of this crate show this line as a sample. `main` prints it for
 /// [`WorktreeResult::AddStoppedBySignal`].
-fn add_stopped_without_worktree_message(status: ExitStatus) -> String {
+fn add_stopped_without_worktree_message(status: ExitStatus, made_branch: Option<&str>) -> String {
+    let next_step = match made_branch {
+        Some(_) => "",
+        None => " Run the same command again.",
+    };
     format!(
-        "Error: a signal stopped 'git worktree add' ({status}), and no worktree stays. Run the \
-         same command again."
+        "Error: a signal stopped 'git worktree add' ({status}), and no worktree stays.{next_step}"
     )
 }
 
@@ -1889,7 +1897,9 @@ POST-CHECKOUT HOOK:
     signals, for example SIGTERM, let git remove the worktree before it stops. nwt then
     prints this line:
 
-        Error: a signal stopped 'git worktree add' (signal: 15 (SIGTERM)), and no worktree stays. Run the same command again.
+        Error: a signal stopped 'git worktree add' (signal: 15 (SIGTERM)), and no worktree stays.
+
+    A run that made no branch ends this line with 'Run the same command again.'
 
     Git can give no answer about the worktree, for example when it cannot list the
     worktrees. nwt then does not know what stays, and it prints this line:
@@ -4141,7 +4151,9 @@ fn main() {
                     AddLeftover::Unconfirmed => {
                         add_stopped_unconfirmed_message(status, &worktree_path)
                     }
-                    AddLeftover::Nothing => add_stopped_without_worktree_message(status),
+                    AddLeftover::Nothing => {
+                        add_stopped_without_worktree_message(status, made_branch.as_deref())
+                    }
                 };
                 error!(config.quiet, "{}", line);
                 if let Some(branch) = made_branch {
@@ -6209,12 +6221,28 @@ mod tests {
                 worktree,
             ),
             add_stopped_by_signal_message(ExitStatus::from_raw(9), worktree),
-            add_stopped_without_worktree_message(ExitStatus::from_raw(15)),
+            add_stopped_without_worktree_message(ExitStatus::from_raw(15), Some("issue-42")),
             add_stopped_unconfirmed_message(ExitStatus::from_raw(9), worktree),
             made_branch_stays_message("issue-42"),
         ];
 
         let (help_section, readme_section) = post_checkout_doc_sections();
+
+        // The words that only a run with no made branch adds to its line.
+        let without_branch = add_stopped_without_worktree_message(ExitStatus::from_raw(15), None);
+        let rerun = without_branch
+            .strip_prefix(&lines[2])
+            .expect("the line of a run with no made branch adds words at its end")
+            .trim_start();
+        for (document, section) in [
+            ("--help", help_section.as_str()),
+            ("src/nwt/README.md", readme_section),
+        ] {
+            assert!(
+                join_lines(section).contains(rerun),
+                "{document} must say which run ends its line with: {rerun}"
+            );
+        }
 
         for line in lines {
             assert!(

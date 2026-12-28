@@ -268,8 +268,10 @@ Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). The new worktr
 Git can keep a lock on such a worktree, so the command has two `--force` options. Some signals, for example SIGTERM, let git remove the worktree before it stops. nwt then prints this line:
 
 ```text
-Error: a signal stopped 'git worktree add' (signal: 15 (SIGTERM)), and no worktree stays. Run the same command again.
+Error: a signal stopped 'git worktree add' (signal: 15 (SIGTERM)), and no worktree stays.
 ```
+
+A run that made no branch ends this line with `Run the same command again.`
 
 Git can give no answer about the worktree, for example when it cannot list the worktrees. nwt then does not know what stays, and it prints this line:
 
