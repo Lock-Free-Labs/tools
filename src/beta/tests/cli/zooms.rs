@@ -294,11 +294,12 @@ fn the_view_cuts_a_text_that_starts_on_the_last_column() {
         pixels.any(|(_, _, color)| *color != BACKGROUND)
     };
     let zooms = [zoom_at((1.0, 2.0, 0.0), [4, 5, 16, 19])];
-    let recording = colored_cells(&[text.clone()], &zooms);
+    let texts = [text];
+    let recording = colored_cells(&texts, &zooms);
     let frame = &frames_of(&recording)[1];
     assert!(color_box(frame, YELLOW).is_some(), "the text shows");
     assert!(!in_margin(frame), "a part shows in the margin");
-    assert!(in_margin(&frames_of(&colored_cells(&[text], &[]))[1]));
+    assert!(in_margin(&frames_of(&colored_cells(&texts, &[]))[1]));
 }
 
 #[test]
