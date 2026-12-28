@@ -673,16 +673,10 @@ mod tests {
         }
     }
 
-    /// A state whose dialog asks to kill `row(100, 8080)`.
-    fn pending_kill_of_100() -> AppState {
-        let target = row(100, 8080);
-        let mut state = AppState::new(vec![target.clone()]);
-        state.kill_confirm = KillConfirm::Pending {
-            pid: target.pid,
-            name: target.name,
-            port: target.port,
-            signal: KillSignal::Term,
-        };
+    /// A state whose dialog asks to send `signal` to `row(100, 8080)`.
+    fn pending(signal: KillSignal) -> AppState {
+        let mut state = AppState::new(vec![row(100, 8080)]);
+        state.ask_to_kill(signal);
         state
     }
 
@@ -695,7 +689,7 @@ mod tests {
 
     #[test]
     fn test_confirm_kill_sends_nothing_when_the_process_exited() {
-        let mut state = pending_kill_of_100();
+        let mut state = pending(KillSignal::Term);
         let called = std::cell::Cell::new(false);
         let sent = state.confirm_kill(vec![row(200, 3000)], |_, _| {
             called.set(true);
@@ -713,7 +707,7 @@ mod tests {
 
     #[test]
     fn test_confirm_kill_sends_nothing_when_the_pid_has_a_new_owner() {
-        let mut state = pending_kill_of_100();
+        let mut state = pending(KillSignal::Term);
         let mut reused = row(100, 8080);
         reused.name = "other-program".to_string();
         let called = std::cell::Cell::new(false);
@@ -727,7 +721,7 @@ mod tests {
 
     #[test]
     fn test_confirm_kill_sends_the_signal_when_the_row_is_still_there() {
-        let mut state = pending_kill_of_100();
+        let mut state = pending(KillSignal::Term);
         let target = Pid::try_from(100_u32).unwrap();
         let called_with = std::cell::Cell::new(None);
         let sent = state.confirm_kill(vec![row(100, 8080)], |pid, signal| {
@@ -739,6 +733,16 @@ mod tests {
         let (message, is_error) = result_of(&state);
         assert!(!is_error);
         assert_eq!(message, "Sent SIGTERM to proc-100 (PID 100)");
+    }
+
+    #[test]
+    fn test_confirm_kill_names_sigkill_in_its_result() {
+        let mut state = pending(KillSignal::Kill);
+        assert!(state.confirm_kill(vec![row(100, 8080)], |_, _| Ok(())));
+        assert_eq!(
+            result_of(&state),
+            ("Sent SIGKILL to proc-100 (PID 100)".to_string(), false)
+        );
     }
 
     #[test]
