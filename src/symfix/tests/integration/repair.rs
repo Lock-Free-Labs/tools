@@ -16,7 +16,7 @@
 //! argument to the first, while the operating system resolves an absolute link
 //! target against the root and ignores the directory the link sits in. So the
 //! Go tool can check one file, write the name of another into the link, and
-//! report a repair it did not make. Each strategy carries a pair of tests that
+//! report a repair it did not make. Each text edit carries a pair of tests that
 //! pins both halves of the rule: a candidate the link would not resolve to is
 //! refused however plausible it looks from the directory of the link, and an
 //! absolute candidate that does resolve is accepted, because it is absence and
@@ -26,77 +26,32 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use symfix::{Options, Summary};
+use symfix::edit::Edit;
+use symfix::{Fix, Options, Summary};
 use tempfile::TempDir;
 
-/// The options every test starts from: this root, and nothing else asked for.
-fn options(root: &Path) -> Options {
+use crate::support::{broken_line, dir_at, link_at, options, run_in, run_with, NOTHING_FIXED};
+
+/// The options of a run that repairs by the text edits of `edit`.
+fn with_edit(root: &Path, edit: Edit) -> Options {
     Options {
-        root: root.to_path_buf(),
-        prepend: None,
-        remove: None,
-        dry_run: false,
-        verbose: false,
-        skip: Vec::new(),
+        fix: Fix::Edit(edit),
+        ..options(root)
     }
 }
 
 /// The options of a run that repairs by putting `prefix` in front of a target.
 fn with_prepend(root: &Path, prefix: impl Into<OsString>) -> Options {
-    Options {
-        prepend: Some(prefix.into()),
-        ..options(root)
-    }
-}
-
-/// Everything one run of the tool produced.
-struct Run {
-    /// The report, which the tool wrote to the output writer.
-    out: String,
-    /// The diagnostics, which the tool wrote to the error writer.
-    err: String,
-    /// The counts the tool gave back.
-    summary: Summary,
-}
-
-/// Runs the tool over `options` and collects both streams and the summary.
-fn run_with(options: &Options) -> Run {
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let summary = symfix::run(options, &mut out, &mut err);
-    Run {
-        out: String::from_utf8(out).unwrap(),
-        err: String::from_utf8(err).unwrap(),
-        summary,
-    }
-}
-
-/// Runs the tool over `root` with every other option left empty.
-fn run_in(root: &Path) -> Run {
-    run_with(&options(root))
-}
-
-/// Makes a symbolic link at `dir/name` that points at `target`, and gives back
-/// the path of the link.
-fn link_at(dir: &Path, name: &str, target: impl AsRef<Path>) -> PathBuf {
-    let link = dir.join(name);
-    symlink(target.as_ref(), &link).unwrap();
-    link
-}
-
-/// Makes the directory at `dir` and every directory above it, and gives it back.
-fn dir_at(root: &Path, name: &str) -> PathBuf {
-    let dir = root.join(name);
-    fs::create_dir_all(&dir).unwrap();
-    dir
-}
-
-/// The line the tool writes for one broken link.
-fn broken_line(link: &Path, target: &str) -> String {
-    format!("Broken symlink: {} -> {target}\n", link.display())
+    with_edit(
+        root,
+        Edit {
+            prepend: Some(prefix.into()),
+            remove: None,
+        },
+    )
 }
 
 /// The line the tool writes for one repair the prepend made.
@@ -106,9 +61,6 @@ fn prepended_line(link: &Path, target: &str) -> String {
         link.display()
     )
 }
-
-/// The line the tool writes when a fix flag was given and nothing came of it.
-const NOTHING_FIXED: &str = "No symlinks could be fixed with the provided options.\n";
 
 /// Builds the tree the repair tests share: a target one directory up from a
 /// link that names it without the step up.
@@ -134,6 +86,8 @@ fn a_prepend_that_resolves_repairs_the_link() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -196,6 +150,8 @@ fn a_prepend_that_does_not_resolve_makes_no_repair() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -269,6 +225,8 @@ fn an_absolute_candidate_the_link_would_not_resolve_to_is_refused() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -308,6 +266,8 @@ fn an_absolute_candidate_that_resolves_repairs_the_link() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -398,6 +358,8 @@ fn one_repair_among_two_broken_links_is_counted_alone() {
         Summary {
             broken: 2,
             fixed: 1,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -478,10 +440,13 @@ fn verbose_names_the_candidate_it_tried_and_the_one_that_was_not_there() {
 /// The options of a run that repairs by taking `prefix` off the front of a
 /// target.
 fn with_remove(root: &Path, prefix: impl Into<OsString>) -> Options {
-    Options {
-        remove: Some(prefix.into()),
-        ..options(root)
-    }
+    with_edit(
+        root,
+        Edit {
+            prepend: None,
+            remove: Some(prefix.into()),
+        },
+    )
 }
 
 /// The line the tool writes for one repair the remove made.
@@ -517,6 +482,8 @@ fn a_remove_that_resolves_repairs_the_link() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -568,6 +535,8 @@ fn a_target_without_the_prefix_gets_no_repair() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -609,11 +578,11 @@ fn the_prefix_comes_off_by_bytes_and_not_by_path_components() {
 
 #[test]
 fn the_prepend_is_tried_before_the_remove() {
-    // Both strategies would repair this link, so the report says which one the
-    // chain reached first. The tool this port replaces carries a `fixed`
-    // boolean that its prepend branch sets and its remove branch never does;
-    // here the order lives in one `or_else` chain and there is no flag beside
-    // it to fall out of step.
+    // Both text edits can repair this link, so the report says which one the run
+    // tried first. The tool this port replaces carries a `fixed` boolean that
+    // its prepend branch sets and its remove branch never does; here
+    // `Edit::proposals` gives the order and there is no flag beside it to fall
+    // out of step.
     let dir = TempDir::new().unwrap();
     let sub = dir_at(dir.path(), "sub");
     // The prepend candidate `../old/target.txt` resolves to `{T}/old/target.txt`.
@@ -622,10 +591,13 @@ fn the_prepend_is_tried_before_the_remove() {
     fs::write(sub.join("target.txt"), b"contents").unwrap();
     let link = link_at(&sub, "link", "old/target.txt");
 
-    let run = run_with(&Options {
-        remove: Some(OsString::from("old/")),
-        ..with_prepend(dir.path(), "../")
-    });
+    let run = run_with(&with_edit(
+        dir.path(),
+        Edit {
+            prepend: Some(OsString::from("../")),
+            remove: Some(OsString::from("old/")),
+        },
+    ));
 
     assert_eq!(run.summary.fixed, 1);
     assert!(
@@ -655,16 +627,21 @@ fn the_remove_runs_when_the_prepend_does_not_resolve() {
     fs::write(sub.join("target.txt"), b"contents").unwrap();
     let link = link_at(&sub, "link", "old/target.txt");
 
-    let run = run_with(&Options {
-        remove: Some(OsString::from("old/")),
-        ..with_prepend(dir.path(), "nowhere/")
-    });
+    let run = run_with(&with_edit(
+        dir.path(),
+        Edit {
+            prepend: Some(OsString::from("nowhere/")),
+            remove: Some(OsString::from("old/")),
+        },
+    ));
 
     assert_eq!(
         run.summary,
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -727,6 +704,8 @@ fn an_absolute_remove_candidate_the_link_would_not_resolve_to_is_refused() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -772,6 +751,8 @@ fn an_absolute_remove_candidate_that_resolves_repairs_the_link() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -897,6 +878,8 @@ fn a_remove_of_the_whole_target_makes_no_repair() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -993,6 +976,8 @@ fn a_dry_run_plans_a_prepend_and_changes_nothing() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -1038,6 +1023,8 @@ fn a_dry_run_plans_a_remove_and_changes_nothing() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -1088,6 +1075,8 @@ fn a_dry_run_plans_no_repair_for_a_remove_of_the_whole_target() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -1120,6 +1109,8 @@ fn a_dry_run_that_can_plan_nothing_says_so() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -1189,4 +1180,51 @@ fn the_same_fixture_repaired_for_real_reports_a_repair_that_happened() {
         run.out
     );
     assert_eq!(fs::read_link(&link).unwrap(), Path::new("../target.txt"));
+}
+
+#[test]
+fn a_replacement_that_fails_is_counted_as_unfixable() {
+    // The new target resolves, and the directory of the link takes no new
+    // entry, so the replacement itself fails. The link is still broken, thus
+    // the run did not fix it and says so.
+    let dir = TempDir::new().unwrap();
+    let link = moved_up_one_directory(dir.path());
+    let deeper = link.parent().unwrap();
+    fs::set_permissions(deeper, fs::Permissions::from_mode(0o500)).unwrap();
+    // A process that runs as root writes to such a directory, so the
+    // assertions only run when the mode took effect.
+    let probe = deeper.join("probe");
+    let still_writable = fs::write(&probe, b"").is_ok();
+    if still_writable {
+        fs::remove_file(&probe).unwrap();
+    }
+
+    let run = run_with(&with_prepend(dir.path(), "../"));
+
+    // The mode goes back before any assertion, else a failing assertion would
+    // leave a directory the temporary directory cannot delete.
+    fs::set_permissions(deeper, fs::Permissions::from_mode(0o700)).unwrap();
+
+    if !still_writable {
+        assert_eq!(
+            run.summary,
+            Summary {
+                broken: 1,
+                unfixable: 1,
+                ..Summary::default()
+            }
+        );
+        assert!(
+            run.err
+                .contains(&format!("Warning: cannot replace {}", link.display())),
+            "the failure is named on the error stream: {:?}",
+            run.err
+        );
+        assert!(
+            !run.out.contains("Fixed"),
+            "the report claims no repair: {:?}",
+            run.out
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("target.txt"));
+    }
 }
