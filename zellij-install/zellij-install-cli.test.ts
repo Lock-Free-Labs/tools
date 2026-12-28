@@ -377,4 +377,24 @@ describe("the report of the running servers", () => {
     assert.equal(outcome.status, 0, outcome.stderr);
     assert.match(outcome.stderr, /my-session\s+pid 4242\s+current/);
   });
+
+  it("gives the reason when ps fails, and does not say that no server runs", (t) => {
+    const fixture = makeFixture(t);
+    fixture.fake("ps", `echo 'ps: cannot read the process table' >&2\nexit 1`);
+    const outcome = fixture.run("--no-fetch");
+    assert.equal(outcome.status, 0, outcome.stderr);
+    assert.equal(readFileSync(fixture.dest, "utf8"), BUILD_CONTENT);
+    assert.ok(outcome.stderr.includes("ps: cannot read the process table"), outcome.stderr);
+    assert.doesNotMatch(outcome.stderr, /· none/);
+  });
+
+  it("gives the reason when lsof does not start, and calls no server stale", (t) => {
+    const fixture = makeFixture(t);
+    fixture.fake("ps", `echo '4242 tim ${fixture.dest} --server /tmp/zellij-501/my-session'`);
+    fixture.uninstall("lsof");
+    const outcome = fixture.run("--status");
+    assert.equal(outcome.status, 0, outcome.stderr);
+    assert.ok(outcome.stderr.includes("spawnSync lsof ENOENT"), outcome.stderr);
+    assert.doesNotMatch(outcome.stderr, /stale|kill-session/);
+  });
 });
