@@ -210,3 +210,21 @@ fn wu_wraps_a_long_path_at_the_width_of_the_terminal() {
     let stdout = String::from_utf8(output.stdout).expect("wu must print UTF-8");
     assert_fits_in_narrow(&stdout);
 }
+
+/// A wrapper such as `viddy` holds the terminal and gives wu a pipe. It states
+/// the width in `COLUMNS`.
+#[test]
+fn wu_wraps_a_long_path_at_a_stated_width_in_a_pipe() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let held = dir.path().join(LONG_NAME);
+    std::fs::write(&held, b"some bytes").expect("the held file must be written");
+    let _holder = Holder::start(&held);
+
+    let output = wu_table(&held)
+        .env(WIDTH_VARIABLE, NARROW.to_string())
+        .output()
+        .expect("wu must run");
+
+    let stdout = String::from_utf8(output.stdout).expect("wu must print UTF-8");
+    assert_fits_in_narrow(&stdout);
+}
