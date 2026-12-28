@@ -12,9 +12,10 @@
   two of them at the same time can stop one with `fatal: failed to read … commondir`. Thus `swt`
   runs each add under a second lock, `swt-worktrees.lock`, in the same shared git directory. The
   removal of a worktree, after a red check or at the end of `swt merge`, takes that lock too. If
-  `swt list` cannot read the worktrees, it reads them one more time under the lock. The
-  green checks are outside the lock, so they stay parallel. A `git worktree add` that you or a
-  different tool starts does not take the lock.
+  `swt list` cannot read the worktrees, it reads them one more time under the lock. The green checks
+  are outside the lock, so they stay parallel. The adds are serial, and each add includes the
+  checkout and the `post-checkout` hook. A `swt create` that waits 15 minutes for the lock stops with
+  an error. A `git worktree add` that you or a different tool starts does not take the lock.
 - If a SIGKILL stops a run under `swt-worktrees.lock`, the file stays. The next `swt create` waits
   until the file is 10 minutes old, and then it removes the file and continues. To continue at once,
   remove the file by hand when no `swt` runs. A run that waits 2 s for a lock says so on stderr,
