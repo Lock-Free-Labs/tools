@@ -323,30 +323,43 @@ mod tests {
 
     use super::{handle_key, pressed_key, Cli};
     use crate::process::{KillSignal, ListeningProcess, Pid};
-    use crate::ui::{AppState, KillConfirm};
+    use crate::ui::{self, AppState, KillConfirm};
 
-    /// The one process that [`Keyboard`] shows.
-    fn server() -> ListeningProcess {
+    /// A process that listens on `port` of one address.
+    fn process(pid: u32, name: &str, port: u16) -> ListeningProcess {
         ListeningProcess {
-            pid: Pid::try_from(100_u32).unwrap(),
-            name: "server".to_string(),
-            port: 8080,
+            pid: Pid::try_from(pid).unwrap(),
+            name: name.to_string(),
+            port,
             addresses: vec!["0.0.0.0".to_string()],
         }
     }
 
-    /// Presses keys on a state whose list holds [`server`], and records each
-    /// kill. No kill reaches a real process, and [`server`] always stays in
+    /// The one process that [`Keyboard::new`] shows.
+    fn server() -> ListeningProcess {
+        process(100, "server", 8080)
+    }
+
+    /// Presses keys on a state with a list of processes, and records each
+    /// kill. No kill reaches a real process, and each process always stays in
     /// the list, as a process does that ignores the signal.
     struct Keyboard {
         state: AppState,
+        /// The processes that each new read of the list gives.
+        listeners: Vec<ListeningProcess>,
         sent: RefCell<Vec<(Pid, KillSignal)>>,
     }
 
     impl Keyboard {
+        /// A list that holds only [`server`].
         fn new() -> Self {
+            Self::with_list(vec![server()])
+        }
+
+        fn with_list(listeners: Vec<ListeningProcess>) -> Self {
             Self {
-                state: AppState::new(vec![server()]),
+                state: AppState::new(listeners.clone()),
+                listeners,
                 sent: RefCell::new(Vec::new()),
             }
         }
@@ -365,12 +378,53 @@ mod tests {
             handle_key(
                 &mut self.state,
                 KeyEvent::new(code, modifiers),
-                || Ok(vec![server()]),
+                || Ok(self.listeners.clone()),
                 |pid, signal| {
                     self.sent.borrow_mut().push((pid, signal));
                     Ok(())
                 },
             )
+        }
+
+        /// Presses the key of each character of `text`. No key can exit the
+        /// app.
+        fn type_text(&mut self, text: &str) {
+            for c in text.chars() {
+                assert!(
+                    self.press(KeyCode::Char(c)).is_continue(),
+                    "{c:?} of {text:?} must not exit the app"
+                );
+            }
+        }
+
+        /// The lines of the screen, with no border and no space at the ends.
+        fn screen(&mut self) -> Vec<String> {
+            let backend = ratatui::backend::TestBackend::new(COLUMNS, ROWS);
+            let mut terminal = ratatui::Terminal::new(backend).unwrap();
+            terminal
+                .draw(|frame| ui::render(frame, &mut self.state))
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            (0..ROWS)
+                .map(|y| {
+                    let line: String = (0..COLUMNS).map(|x| buffer[(x, y)].symbol()).collect();
+                    line.trim_matches(['│', ' ']).to_string()
+                })
+                .collect()
+        }
+
+        /// The port of each row that the table shows, from top to bottom.
+        fn shown_ports(&mut self) -> Vec<u16> {
+            self.screen()
+                .iter()
+                .filter_map(|line| {
+                    line.trim_start_matches(SELECTED)
+                        .split_whitespace()
+                        .next()?
+                        .parse()
+                        .ok()
+                })
+                .collect()
         }
 
         fn sent(&self) -> Vec<(Pid, KillSignal)> {
@@ -379,6 +433,90 @@ mod tests {
 
         fn asks(&self) -> bool {
             matches!(self.state.kill_confirm, KillConfirm::Pending { .. })
+        }
+    }
+
+    /// The size of the screen that [`Keyboard::screen`] draws.
+    const COLUMNS: u16 = 80;
+    const ROWS: u16 = 12;
+
+    /// The marker before the selected row.
+    const SELECTED: &str = "> ";
+
+    /// Four processes, in the order of their ports.
+    fn four_processes() -> Vec<ListeningProcess> {
+        vec![
+            process(10, "nginx", 80),
+            process(20, "node", 3000),
+            process(30, "Café 日本語", 5432),
+            process(40, "Node Helper", 8080),
+        ]
+    }
+
+    #[test]
+    fn test_a_filter_shows_the_rows_that_match_the_name_or_the_port() {
+        for (text, ports) in [
+            ("", vec![80, 3000, 5432, 8080]),
+            // The case of the text and of the name makes no difference.
+            ("node", vec![3000, 8080]),
+            ("NODE", vec![3000, 8080]),
+            ("CAFÉ", vec![5432]),
+            ("本", vec![5432]),
+            // A space is text, because a name can hold a space.
+            ("node h", vec![8080]),
+            // A part of the port is sufficient.
+            ("80", vec![80, 8080]),
+            ("5432", vec![5432]),
+            // The PID and the address are not part of the filter.
+            ("20", vec![]),
+            ("0.0", vec![]),
+        ] {
+            let mut keyboard = Keyboard::with_list(four_processes());
+            keyboard.type_text("/");
+            keyboard.type_text(text);
+            assert_eq!(keyboard.shown_ports(), ports, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn test_each_key_of_a_filter_changes_the_table_at_once() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        let mut seen = Vec::new();
+        for c in "/ngi".chars() {
+            keyboard.type_text(&c.to_string());
+            seen.push(keyboard.shown_ports());
+        }
+        assert_eq!(
+            seen,
+            [
+                vec![80, 3000, 5432, 8080],
+                vec![80, 3000, 8080],
+                vec![80],
+                vec![80]
+            ]
+        );
+    }
+
+    #[test]
+    fn test_a_command_key_is_text_in_the_filter_mode() {
+        for c in ['q', 'j', 'k', 'r', 'd', 'D', '/', 'y'] {
+            let named = process(50, &format!("a {c} b"), 9000);
+            let mut keyboard = Keyboard::with_list(vec![server(), named]);
+            keyboard.type_text(&format!("/a {c}"));
+            assert_eq!(keyboard.shown_ports(), [9000], "{c:?} must be text");
+            assert!(!keyboard.asks(), "{c:?} must open no dialog");
+        }
+    }
+
+    #[test]
+    fn test_a_key_with_ctrl_or_alt_is_not_text_of_the_filter() {
+        for modifier in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            let mut keyboard = Keyboard::with_list(four_processes());
+            keyboard.type_text("/n");
+            assert!(keyboard
+                .press_with(KeyCode::Char('x'), modifier)
+                .is_continue());
+            assert_eq!(keyboard.shown_ports(), [80, 3000, 8080], "{modifier:?}");
         }
     }
 
