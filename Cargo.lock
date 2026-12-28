@@ -2482,6 +2482,7 @@ dependencies = [
  "chrono",
  "clap",
  "claude-transcript",
+ "clocktext",
  "colored",
  "comfy-table",
  "dirs",

@@ -936,6 +936,9 @@ let text = clocktext::clock_seconds(&at, &chrono::Local);
 | `date_clock` | `2026-12-03 3:45 PM` | `DATE_CLOCK_WIDTH` |
 | `date_clock_seconds` | `2026-12-03 3:45:12 PM` | `DATE_CLOCK_SECONDS_WIDTH` |
 
+For a time that arrives as RFC 3339 text, use `rfc3339_date_clock_seconds`. It
+writes the time as `date_clock_seconds` does, and other text stays unchanged.
+
 The hour has no leading zero and no leading space, thus the width of a text
 changes with the hour. A column of times pads each text on the right to its width
 constant.
@@ -958,7 +961,6 @@ signature, or the prompt of a model. Such a call says so at its site with
 - A `DateTime` that a tool prints with `{}`. The title of a `beta` recording is
   such a text.
 - A format that a tool writes by hand, for example `format!("{hour:02}:{minute:02}")`.
-  The table of `crap --status` is such a text.
 - A text that an API gave and a tool prints as it is. The `Connected At` and
   `Created At` columns of `ufa` are such texts.
 - The other methods of chrono that write a time, for example `format_with_items`
@@ -974,6 +976,7 @@ signature, or the prompt of a model. Such a call says so at its site with
 
 - `cctop` - the clock of the change log
 - `chf` - the date and the clock of each row
+- `crap` - the `STARTED` and `LAST` columns of `crap --status`
 - `faulte` - the clock of each watch line, and the clocks of `faulte tui`
 - `gitrdun` - the clock after the long date of the start and of the end
 - `gr8` - the reset times, and the time of the report

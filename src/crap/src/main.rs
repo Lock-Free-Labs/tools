@@ -1740,21 +1740,6 @@ fn transcript_time_span(contents: &str) -> (Option<String>, Option<String>) {
     (earliest, latest)
 }
 
-/// Prettifies an ISO 8601 UTC timestamp (`2026-05-25T18:43:05.109Z`) into a
-/// human `2026-05-25 18:43:05`, dropping the sub-second fraction and zone.
-///
-/// Input that does not match the expected shape is returned unchanged.
-fn format_timestamp(raw: &str) -> String {
-    let Some((date, rest)) = raw.split_once('T') else {
-        return raw.to_string();
-    };
-    let time = rest.split(['.', 'Z']).next().unwrap_or(rest);
-    if date.is_empty() || time.is_empty() {
-        return raw.to_string();
-    }
-    format!("{date} {time}")
-}
-
 /// Lists the status of every session whose transcript lives in `pwd`'s project
 /// folder under `projects_dir`.
 ///
@@ -1887,8 +1872,9 @@ fn format_dir_statuses_json(reports: &[SessionStatusReport]) -> String {
 /// Renders the per-directory `crap --status` listing for `pwd` as a table.
 ///
 /// An empty listing reports that nothing was found; otherwise a heading line is
-/// followed by a table with one row per session. A session with no recorded
-/// activity shows an em-dash in its time columns.
+/// followed by a table with one row per session. The time columns are in `zone`,
+/// the time zone of the reader. A session with no recorded activity shows an
+/// em-dash in those columns.
 fn format_dir_statuses<Tz: chrono::TimeZone>(
     pwd: &Path,
     reports: &[SessionStatusReport],
@@ -1906,8 +1892,9 @@ where
     format!("{count} {noun} for {}\n\n{table}\n", pwd.display())
 }
 
-/// Builds the session-status table — one row per report, timestamps prettified
-/// into the cells — ready for rendering.
+/// Builds the session-status table, with one row per report, ready for
+/// rendering. Each time cell shows the time in `zone`, the time zone of the
+/// reader, in the 12-hour format.
 ///
 /// Rendered with [`ContentArrangement::Disabled`] so each column is sized to its
 /// own content and the table is laid out at its natural width, **never wrapping
@@ -1926,20 +1913,18 @@ where
         .load_preset(UTF8_FULL)
         .set_content_arrangement(ContentArrangement::Disabled)
         .set_header(vec!["SESSION", "STATE", "STARTED", "LAST"]);
+    let cell = |time: Option<&str>| {
+        time.map_or_else(
+            || "—".to_string(),
+            |text| clocktext::rfc3339_date_clock_seconds(text, zone),
+        )
+    };
     for report in reports {
-        let started = report
-            .started
-            .as_deref()
-            .map_or_else(|| "—".to_string(), format_timestamp);
-        let last = report
-            .last
-            .as_deref()
-            .map_or_else(|| "—".to_string(), format_timestamp);
         table.add_row(vec![
             report.session_id.clone(),
             report.state.clone(),
-            started,
-            last,
+            cell(report.started.as_deref()),
+            cell(report.last.as_deref()),
         ]);
     }
     table
@@ -6867,27 +6852,6 @@ mod tests {
             transcript_time_span("{\"type\":\"last-prompt\"}\n"),
             (None, None)
         );
-    }
-
-    #[test]
-    fn format_timestamp_prettifies_iso8601() {
-        assert_eq!(
-            format_timestamp("2026-05-25T18:43:05.109Z"),
-            "2026-05-25 18:43:05"
-        );
-    }
-
-    #[test]
-    fn format_timestamp_handles_missing_subseconds() {
-        assert_eq!(
-            format_timestamp("2026-05-25T18:43:05Z"),
-            "2026-05-25 18:43:05"
-        );
-    }
-
-    #[test]
-    fn format_timestamp_passes_through_unexpected_input() {
-        assert_eq!(format_timestamp("not-a-timestamp"), "not-a-timestamp");
     }
 
     /// Writes a single-turn transcript (classifies as `waiting-for-user`) with

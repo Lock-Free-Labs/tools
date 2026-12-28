@@ -294,24 +294,24 @@ The tokens are stable and newline-terminated, so they script cleanly:
 
 ### List every session for the current directory
 
-Give `--status` **no id** and it lists every session recorded for the directory you're in — handy when a single project has several conversations going. Each row shows the state plus when the transcript was *started* and *last written*, read from the transcript's own timestamps (not file mtimes), so they reflect real activity:
+Give `--status` **no id** and it lists every session recorded for the directory you're in — handy when a single project has several conversations going. Each row shows the state plus when the transcript was *started* and *last written*, read from the transcript's own timestamps (not file mtimes), so they reflect real activity. The table shows these times in your local time zone, in the 12-hour format:
 
 ```text
 2 sessions for /Volumes/code/crap
 
-┌──────────────────────────────────────┬────────────────────────┬─────────────────────┬─────────────────────┐
-│ SESSION                              ┆ STATE                  ┆ STARTED             ┆ LAST                │
-╞══════════════════════════════════════╪════════════════════════╪═════════════════════╪═════════════════════╡
-│ c43eb4df-1ba3-4c42-84f2-ab76319a860c ┆ waiting-for-user       ┆ 2026-05-25 20:02:29 ┆ 2026-05-25 20:11:21 │
-│ 1c8aad51-26aa-416d-8da9-a0b586fd0632 ┆ busy (live, pid 98519) ┆ 2026-05-25 18:43:05 ┆ 2026-05-25 20:29:44 │
-└──────────────────────────────────────┴────────────────────────┴─────────────────────┴─────────────────────┘
+┌──────────────────────────────────────┬────────────────────────┬───────────────────────┬───────────────────────┐
+│ SESSION                              ┆ STATE                  ┆ STARTED               ┆ LAST                  │
+╞══════════════════════════════════════╪════════════════════════╪═══════════════════════╪═══════════════════════╡
+│ c43eb4df-1ba3-4c42-84f2-ab76319a860c ┆ waiting-for-user       ┆ 2026-05-25 4:02:29 PM ┆ 2026-05-25 4:11:21 PM │
+│ 1c8aad51-26aa-416d-8da9-a0b586fd0632 ┆ busy (live, pid 98519) ┆ 2026-05-25 2:43:05 PM ┆ 2026-05-25 4:29:44 PM │
+└──────────────────────────────────────┴────────────────────────┴───────────────────────┴───────────────────────┘
 ```
 
 Rows are ordered oldest-activity first, so the most recently used session sits at the bottom. Live sessions show their own status and pid; the rest show the inferred state. A session with no recorded activity shows `—` for its times.
 
 ### JSON output: `--json`
 
-Add `--json` (only valid with `--status`) for machine-readable output instead of text — a single object for one id, an array for the directory listing. Keys are camelCase and timestamps are the raw ISO 8601 values, so it pipes straight into `jq`:
+Add `--json` (only valid with `--status`) for machine-readable output instead of text — a single object for one id, an array for the directory listing. Keys are camelCase and timestamps are the raw ISO 8601 UTC values, so it pipes straight into `jq`:
 
 ```bash
 # Which sessions here are waiting on me?
