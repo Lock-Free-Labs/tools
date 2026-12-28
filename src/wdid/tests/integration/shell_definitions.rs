@@ -539,6 +539,28 @@ fn real_shell(path: &Path, home: &Path) -> Command {
     command
 }
 
+/// A bash with no terminal writes that fact before it reads `.bashrc`. The
+/// error gives only what comes after it, which is the cause.
+#[test]
+fn a_bash_that_fails_gives_the_cause_and_not_its_lack_of_a_terminal() {
+    let Some(bash) = find_shell("bash") else {
+        eprintln!("skipped: bash is not installed");
+        return;
+    };
+    let home = tempfile::tempdir().unwrap();
+    std::fs::write(
+        home.path().join(".bashrc"),
+        "echo 'bad config' >&2\nexit 3\n",
+    )
+    .unwrap();
+    let mut command = real_shell(&bash, home.path());
+    command.env("LC_ALL", "C");
+    match read(command, ShellKind::Bash, testwait::EVENT_BOUND) {
+        Err(ShellError::Failed { stderr, .. }) => assert_eq!(stderr, "bad config"),
+        other => panic!("{other:?}"),
+    }
+}
+
 /// A process that `.zshrc` starts in the background keeps the pipes of the
 /// shell open after the shell ends. The output is complete when the shell
 /// ends, so `read` gives it after a short grace and does not wait for that
