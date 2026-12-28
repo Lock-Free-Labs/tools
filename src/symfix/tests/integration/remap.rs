@@ -81,6 +81,12 @@ impl Moved {
     /// swaps the names and the order of creation. One of the four combinations
     /// fits each of those rules.
     fn walked_in_order(&self, first: &Path, second: &Path) -> Ordered {
+        self.walked_in_order_by_name(first, |_| second.to_path_buf())
+    }
+
+    /// The same, for a second link whose target depends on the name of the first
+    /// link. `second` gets that name.
+    fn walked_in_order_by_name(&self, first: &Path, second: impl Fn(&str) -> PathBuf) -> Ordered {
         for attempt in 0..ORDER_ATTEMPTS {
             let dir = dir_at(&self.links, &attempt.to_string());
             let (first_name, second_name) = if attempt & 1 == 0 {
@@ -88,7 +94,8 @@ impl Moved {
             } else {
                 ("b", "a")
             };
-            let mut links = [(first_name, first), (second_name, second)];
+            let second = second(first_name);
+            let mut links = [(first_name, first), (second_name, &second)];
             if attempt & 2 != 0 {
                 links.reverse();
             }
@@ -107,7 +114,7 @@ impl Moved {
                     .find(&broken_line(link, &target.display().to_string()))
                     .unwrap()
             };
-            if position(&ordered.first, first) < position(&ordered.second, second) {
+            if position(&ordered.first, first) < position(&ordered.second, &second) {
                 return ordered;
             }
         }
@@ -1376,13 +1383,19 @@ fn a_dry_run_finds_the_broken_link_that_is_behind_a_planned_one() {
 
 #[test]
 fn a_dry_run_keeps_the_separator_at_the_end_of_a_target_behind_a_planned_link() {
-    let tree = Moved::with_files(&["real.txt"]);
-    let links = tree.walked_in_order(&tree.old.join("real.txt"), &tree.old.join("hop.txt/"));
-    link_at(&tree.new, "hop.txt", &links.first);
+    // The directory of the two links is the new root, so the first link gets the
+    // bare name `real.txt`. No directory is then on the way from the separator
+    // to the file. With one there, the kernel of macOS 26 can forget the
+    // separator, and the real run then takes the file.
+    let tree = Moved::with_files(&[]);
+    let links = tree.walked_in_order_by_name(Path::new("../../old/real.txt"), |first| {
+        tree.old.join(first).join("")
+    });
+    fs::write(links.dir.join("real.txt"), b"contents").unwrap();
 
     let run = run_that_was_planned(&Options {
-        root: links.dir,
-        ..tree.options()
+        root: links.dir.clone(),
+        ..tree.options_to(&links.dir, false)
     });
 
     assert_eq!(
@@ -1396,6 +1409,9 @@ fn a_dry_run_keeps_the_separator_at_the_end_of_a_target_behind_a_planned_link() 
         "{}",
         run.out
     );
+    assert_eq!(fs::read_link(&links.first).unwrap(), Path::new("real.txt"));
+    let line = missing_line(&links.second, &links.first.join(""));
+    assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
 }
 
 #[test]

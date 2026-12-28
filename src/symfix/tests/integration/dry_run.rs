@@ -53,7 +53,24 @@ struct Tree {
     z: &'static str,
 }
 
-/// Each tree of the enumeration.
+impl Tree {
+    /// Whether `links/a` leads to the file `new/foo` through the separator at the
+    /// end of `hop`.
+    ///
+    /// That separator says "directory", so the system must refuse the path. The
+    /// kernel of macOS 26 forgets the separator when a directory on the rest of
+    /// the way is not in its name cache, and the path then works. The two runs
+    /// can thus get different answers, and `symfix` cannot change that.
+    ///
+    /// `a_dry_run_keeps_the_separator_at_the_end_of_a_target_behind_a_planned_link`
+    /// has no directory on the rest of the way, so it does the test of the
+    /// separator before a file.
+    fn leads_to_a_file_through_a_separator(&self) -> bool {
+        self.hop.ends_with('/') && self.a == "hop" && self.z == "{F}/foo"
+    }
+}
+
+/// Each tree of the enumeration that the system gives one answer for.
 fn trees() -> Vec<Tree> {
     let mut trees = Vec::new();
     for from in FROMS {
@@ -74,6 +91,7 @@ fn trees() -> Vec<Tree> {
             }
         }
     }
+    trees.retain(|tree| !tree.leads_to_a_file_through_a_separator());
     trees
 }
 
@@ -136,7 +154,8 @@ fn a_dry_run_reports_what_the_real_run_does_in_each_small_tree() {
         let made_out = made.out.replace(&system, planned_text);
         if planned_out != made_out || planned.summary != made.summary {
             different.push(format!(
-                "{tree:?}\n--- dry run\n{planned_out}--- real run\n{made_out}"
+                "{tree:?}\n--- dry run: {:?}\n{planned_out}{}--- real run: {:?}\n{made_out}{}",
+                planned.summary, planned.err, made.summary, made.err
             ));
         }
     }
