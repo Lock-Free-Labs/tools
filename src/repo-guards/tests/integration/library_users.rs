@@ -273,7 +273,7 @@ fn stale_in_readme(index: usize, name: &str) -> Violation {
 
 /// Each form of the entry of a library, with the users that its sentence names.
 /// The line of each name is the 0-based line of the entry.
-const SENTENCES: [(&str, &[(usize, &str)]); 11] = [
+const SENTENCES: [(&str, &[(usize, &str)]); 13] = [
     // One name.
     ("Used by `kite`.", &[(0, "kite")]),
     // Two names.
@@ -305,6 +305,15 @@ const SENTENCES: [(&str, &[(usize, &str)]); 11] = [
     // A sentence between two others. The code span of the first one is not a name.
     (
         "The type `Rope.` is long. Used by `kite` and `lamp` to climb. It holds well.",
+        &[(0, "kite"), (0, "lamp")],
+    ),
+    // A question mark and an exclamation mark before the sentence.
+    (
+        "A long rope? Used by `kite` and `lamp`.",
+        &[(0, "kite"), (0, "lamp")],
+    ),
+    (
+        "A long rope! Used by `kite` and `lamp`.",
         &[(0, "kite"), (0, "lamp")],
     ),
     // The sentence goes on to the end of its paragraph, thus the full stop of an
