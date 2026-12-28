@@ -60,7 +60,8 @@ Default output shows a table with:
 - **PID**: Process ID
 - **NAME**: Process name
 - **USER**: User running the process
-- **ACCESS**: Type of access (read, write, directory, etc.)
+- **ACCESS**: How the process uses the file. Linux gives `fd:<number>` or `mmap`, macOS gives the `TYPE` column of `lsof`
+  (for example `REG` or `DIR`), and Windows gives `exe` or `cwd`.
 - **FILE**: The specific file or directory being accessed
 
 ```
@@ -81,4 +82,4 @@ width, set `COLUMNS`:
 COLUMNS=100 wu /path/to/directory
 ```
 
-Verbose output groups processes by PID and shows all files each process has open, including file descriptors and detailed access modes.
+Verbose output groups processes by PID and shows all files each process has open. Each file has its ACCESS value and, if there is one, its file descriptor.
