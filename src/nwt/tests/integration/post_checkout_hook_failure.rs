@@ -461,14 +461,21 @@ fn run_nwt_with_default_signals(repo: &Path, arguments: &[&str]) -> Output {
 
 /// Demand that `output` is a run whose `git worktree add` a signal stopped, and
 /// that no worktree stays. `status` is the text of the exit status.
+/// `made_branch_stays` tells if a branch that the run made stays.
 ///
 /// The one error line of `nwt` names the signal, and no line names the hook.
-fn assert_the_signal_left_no_worktree(status: &str, output: &Output) {
+/// The same command fails while a made branch stays, so the error line tells
+/// the user to run it again only when no made branch stays.
+fn assert_the_signal_left_no_worktree(status: &str, made_branch_stays: bool, output: &Output) {
     assert_the_hook_is_not_blamed(output);
 
+    let next_step = if made_branch_stays {
+        ""
+    } else {
+        " Run the same command again."
+    };
     let expected = format!(
-        "Error: a signal stopped 'git worktree add' ({status}), and no worktree stays. Run the \
-         same command again."
+        "Error: a signal stopped 'git worktree add' ({status}), and no worktree stays.{next_step}"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
     let errors: Vec<&str> = stderr
@@ -496,8 +503,15 @@ fn assert_a_new_branch_run_names_the_signal(signal: &str, status: &str) {
         "the fixture must stop git with a signal that removes the worktree: {}",
         worktree.display()
     );
-    assert_the_signal_left_no_worktree(status, &output);
+    assert_the_signal_left_no_worktree(status, true, &output);
     assert_says_the_run_made(&branch, &output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line.contains("Run the same command again")),
+        "the same command fails while the branch stays:\n{stderr}"
+    );
 }
 
 /// SIGTERM lets git remove its worktree before it stops. The error line names
@@ -523,7 +537,7 @@ fn a_signal_that_removes_the_worktree_of_a_checkout_run_names_the_signal() {
 
     let output = run_nwt_with_default_signals(&repo, &["-c", &tag]);
 
-    assert_the_signal_left_no_worktree("signal: 15 (SIGTERM)", &output);
+    assert_the_signal_left_no_worktree("signal: 15 (SIGTERM)", false, &output);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
         !stderr
