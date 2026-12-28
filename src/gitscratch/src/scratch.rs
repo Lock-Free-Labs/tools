@@ -184,8 +184,9 @@ impl Scratch {
     ///
     /// Before it adds its own worktree, it removes each scratch worktree of
     /// `repo` in a private folder whose owner marker names a process that is
-    /// proven dead. The section "A replay that a signal stopped" of the README
-    /// of this crate gives the rule.
+    /// proven dead. It looks only at a linked worktree with the name
+    /// `worktree`. The section "A replay that a signal stopped" of the README of
+    /// this crate gives the rule.
     ///
     /// # Errors
     ///
@@ -200,7 +201,7 @@ impl Scratch {
         observer: Option<Box<dyn ReplayObserver>>,
     ) -> Result<Self> {
         let dir = crate::sweep::private_dir().context("could not create a scratch directory")?;
-        let worktree = dir.path().join("worktree");
+        let worktree = dir.path().join(crate::sweep::WORKTREE_DIR);
         let hooks_dir = dir.path().join("hooks");
         std::fs::create_dir(&hooks_dir).context("could not create the empty hooks directory")?;
         crate::sweep::write_marker(dir.path())

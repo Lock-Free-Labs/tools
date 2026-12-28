@@ -128,8 +128,10 @@ impl Repo {
     ///
     /// Before it adds its own worktree, the call removes each scratch worktree
     /// of this repository in a private folder whose owner marker names a process
-    /// that is proven dead. A signal leaves such a worktree behind. The section "A replay that
-    /// a signal stopped" of the README of this crate gives the rule.
+    /// that is proven dead. It looks only at a linked worktree with the name
+    /// `worktree`. A signal leaves such a worktree behind. The section "A
+    /// replay that a signal stopped" of the README of this crate gives the
+    /// rule.
     ///
     /// # Errors
     ///

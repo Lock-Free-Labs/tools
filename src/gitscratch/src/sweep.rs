@@ -6,16 +6,17 @@
 //! scratch worktree removes such a leftover before it starts.
 //!
 //! Each scratch directory holds a marker file that names the process that made
-//! it. The sweep reads that file only in a private folder: a real folder of the
-//! same user, with no write permission for the group or for other users. It
-//! removes a leftover
-//! only when the folder is private, the marker is valid, and the process is
-//! proven dead. Each other case keeps the entry.
+//! it. The sweep looks only at a linked worktree with the name `worktree`. It
+//! reads the marker only in a private folder: a real folder of the same user,
+//! with no write permission for the group or for other users. It removes a
+//! leftover only when the name is correct, the folder is private, the marker is
+//! valid, and the process is proven dead. Each other case keeps the entry.
 //!
 //! The sweep never runs `git worktree prune`. Pruning is repo-wide, and it
 //! deletes the state of a worktree whose folder is only missing for now, for
 //! example on an unmounted drive.
 
+use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,9 @@ use crate::git::{path_from_git, Git};
 
 /// The name of the marker file in the root of a scratch directory.
 const MARKER_FILE: &str = "owner";
+
+/// The name of the linked worktree in the root of a scratch directory.
+pub(crate) const WORKTREE_DIR: &str = "worktree";
 
 /// The first line of a marker. It names the format and its version.
 const MARKER_FORMAT_LINE: &str = "gitscratch-owner 1";
@@ -188,11 +192,11 @@ fn is_proven_dead(_pid: i32) -> bool {
 ///
 /// `repo_git` is a runner rooted in the repository. `own_root` is the folder of
 /// the new scratch of this run. This process made it just now, thus its owner
-/// is the user of this run. An entry goes only when
-/// the folder above it is private, its marker is valid, and its process is
-/// proven dead. The sweep reads no file in a folder that is not private. The
-/// folder goes only when git removed the worktree. This function ignores each failure, and it
-/// never fails a replay.
+/// is the user of this run. An entry goes only when its name is `worktree`, the
+/// folder above it is private, its marker is valid, and its process is proven
+/// dead. The sweep reads no file in a folder that is not private. The folder
+/// goes only when git removed the worktree. This function ignores each failure,
+/// and it never fails a replay.
 pub(crate) fn sweep(repo_git: &Git, own_root: &Path) {
     let Some(uid) = owner_of(own_root) else {
         return;
@@ -201,6 +205,9 @@ pub(crate) fn sweep(repo_git: &Git, own_root: &Path) {
         return;
     };
     for entry in linked_worktrees(&listing) {
+        if entry.file_name() != Some(OsStr::new(WORKTREE_DIR)) {
+            continue;
+        }
         let Some(root) = entry.parent() else {
             continue;
         };
