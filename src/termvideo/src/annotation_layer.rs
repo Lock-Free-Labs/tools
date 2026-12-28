@@ -141,7 +141,7 @@ impl AnnotationLayer {
                 item.draw(frame, time, layout, fonts, theme.foreground);
             }
         };
-        if view.scale > 1.0 {
+        if !view.is_full_screen() {
             draw(frame, over_terminal);
             *frame = zoom_layer::scaled(frame, layout, view, theme.background);
             draw(frame, in_bands);

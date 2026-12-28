@@ -98,7 +98,10 @@ impl ZoomTrack {
 
     /// The track of `zooms` for a `screen` of columns and rows, when the player
     /// shows only the columns and the rows of `view`, from the top-left cell.
-    pub fn in_view(zooms: &[Zoom], screen: (u16, u16), _view: (f64, f64)) -> Self {
+    ///
+    /// Each region fits into that view, and its center goes to the center of that
+    /// view. [`new`](Self::new) gives the rules of the zooms.
+    pub fn in_view(zooms: &[Zoom], screen: (u16, u16), view: (f64, f64)) -> Self {
         let (columns, rows) = screen;
         let mut shown: Vec<&Zoom> = zooms
             .iter()
@@ -114,7 +117,7 @@ impl ZoomTrack {
             Item {
                 time: (zoom.start, zoom.duration),
                 transition_duration: zoom.transition_duration,
-                target: Target::new(zoom.level, &region, (columns, rows)),
+                target: Target::new(zoom.level, &region, screen, view),
                 region,
             }
         });
@@ -123,9 +126,12 @@ impl ZoomTrack {
         }
     }
 
-    /// Tells if the view scales the screen at a time of the recording.
+    /// Tells if the view leaves the full screen at a time of the recording. It
+    /// can then scale the screen, move it, or both.
     pub fn moves(&self) -> bool {
-        self.items.iter().any(|item| item.target.scale > 1.0)
+        self.items
+            .iter()
+            .any(|item| !is_full_screen(item.target.scale, item.target.left, item.target.top))
     }
 
     /// The view at `time`, in seconds from the start of the recording.
@@ -174,33 +180,55 @@ impl Region {
 
 impl Target {
     /// The view of a zoom of `level` into `region` of a screen of `columns` and
-    /// `rows`.
+    /// `rows`, when the player shows `view_columns` and `view_rows` of it, from
+    /// the top-left cell.
     ///
-    /// The scale is the level, or less for a region that does not fit into the
-    /// view at the level. The center of the region goes to the center of the view,
-    /// but the view never shows a place outside the screen.
-    fn new(level: f64, region: &Region, (columns, rows): (u16, u16)) -> Self {
+    /// A level of 1 or less gives the full screen. Else the scale is the level,
+    /// or less for a region that does not fit into the view at the level, and it
+    /// is never below 1. The center of the region goes to the center of the view,
+    /// but the view never shows a place outside the screen. A region that is
+    /// larger than the view shows from its first row or its first column.
+    fn new(
+        level: f64,
+        region: &Region,
+        (columns, rows): (u16, u16),
+        (view_columns, view_rows): (f64, f64),
+    ) -> Self {
         let (lowest, highest) = LEVELS;
-        // The number of times that the region fits into the screen in one axis.
-        let fit = |count: u16, (start, end): (f64, f64)| f64::from(count) / (end - start);
+        if level <= lowest {
+            return Self {
+                scale: lowest,
+                left: 0.0,
+                top: 0.0,
+            };
+        }
+        // The number of times that the region fits into the view in one axis.
+        let fit = |view: f64, (start, end): (f64, f64)| view / (end - start);
         let (across, down) = (edges(&region.columns), edges(&region.rows));
         let scale = level
             .min(highest)
-            .min(fit(columns, across))
-            .min(fit(rows, down))
+            .min(fit(view_columns, across))
+            .min(fit(view_rows, down))
             .max(lowest);
-        let place = |count: u16, (start, end): (f64, f64)| {
-            let size = f64::from(count);
-            (size / 2.0 - scale * (start + end) / 2.0)
-                .max(size * (1.0 - scale))
+        // The limits are in this order: the first cell of the region, then the
+        // far edge of the screen, then the near edge of the screen.
+        let place = |view: f64, count: u16, (start, end): (f64, f64)| {
+            (view / 2.0 - scale * (start + end) / 2.0)
+                .max(-scale * start)
+                .max(view - scale * f64::from(count))
                 .min(0.0)
         };
         Self {
             scale,
-            left: place(columns, across),
-            top: place(rows, down),
+            left: place(view_columns, columns, across),
+            top: place(view_rows, rows, down),
         }
     }
+}
+
+/// Tells if a view with this scale and these edges shows the screen as it is.
+fn is_full_screen(scale: f64, left: f64, top: f64) -> bool {
+    scale <= 1.0 && left >= 0.0 && top >= 0.0
 }
 
 /// The place where the first cell of `cells` starts, and the place where the last
@@ -209,8 +237,9 @@ fn edges(cells: &RangeInclusive<u16>) -> (f64, f64) {
     (f64::from(*cells.start()), f64::from(*cells.end()) + 1.0)
 }
 
-/// What a player shows of the screen at one time. The view has the size of the
-/// screen, and it cuts the part of the scaled screen that is outside it.
+/// What a player shows of the screen at one time. The view starts at the top-left
+/// cell. It has the size of the screen, or of the part of the screen that the
+/// player shows, and it cuts the part of the scaled screen that is outside it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct View {
     /// The scale of the screen. It is 1 at the full screen, and never below 1.
@@ -227,6 +256,11 @@ pub struct View {
 }
 
 impl View {
+    /// Tells if the view shows the screen as it is, with no scale and no move.
+    pub fn is_full_screen(&self) -> bool {
+        is_full_screen(self.scale, self.left, self.top)
+    }
+
     /// The opacity of the black over the cell at `column` and `row`, from 0 to
     /// [`DIM_OPACITY`]. A cell outside the regions of two zooms gets the sum of the
     /// two opacities, thus it stays dim while the view goes from one region to the

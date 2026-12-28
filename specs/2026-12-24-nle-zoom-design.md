@@ -169,17 +169,28 @@ draws them.
 - **Order.** A frame gets the cells, the dim, the highlights, and the texts over the
   terminal. Then the area of the terminal gets the scale and the move of the view,
   and the result is cut to that area. The texts in the bands come last, thus the
-  scale does not change them. With a scale of 1, the order of the draw is the order
-  of a frame with no zoom, plus the dim.
+  scale does not change them. At the full screen, the order of the draw is the
+  order of a frame with no zoom, plus the dim.
 - **Scale.** The color of a pixel is a mix of the four nearest pixels before the
   scale (bilinear). The fonts are not drawn again at the larger size, thus a text
   is softer at a high level.
-- **Margin.** The margin gets the background of the theme while the view is scaled.
+- **Margin.** The margin gets the background of the theme while the view is not at
+  the full screen.
   A part of a mark that goes into the margin at the full screen is thus cut.
-- **`--resolution`.** A resolution can cut the terminal, and a zoom can show the
-  cells that it cuts. An export with a zoom above the level 1 thus draws the full
-  terminal, and it cuts the frame at the end. The export refuses a terminal whose
-  picture is larger than the largest frame of FFmpeg, before FFmpeg starts.
+- **`--resolution`.** A resolution can cut the terminal. The view is then the part
+  of the terminal that the frame shows, `Vw` by `Vh` pixels from the top left
+  corner of the screen. With no cut, `Vw` is `W` and `Vh` is `H`.
+  - The scale is `S = min(level, 8, Vw / region width, Vh / region height)`, and
+    `S` is never below 1.
+  - With the left edge of the region at `x0` and its center at `cx`:
+    `X = min(0, max(Vw / 2 - S * cx, -S * x0, Vw - S * W))`. `Y` has the same
+    rule. The term `-S * x0` shows a region that is larger than the view from its
+    first column.
+  - A zoom of the level 1 or below does not move the view. It only dims.
+  - A zoom can thus show cells that the frame cuts at the full screen. An export
+    with a zoom that moves the view draws the full terminal, and it cuts the
+    frame at the end. The export refuses a terminal whose picture is larger than
+    the largest frame of FFmpeg, before FFmpeg starts.
 - **Renderer plugins.** The hook gets the frame after the zoom, and the grid of the
   zoomed view (D-1017-1). `left` and `top` can be below 0, and a cell can be outside
   the area that shows. A renderer that needs a fixed place takes it from the size of

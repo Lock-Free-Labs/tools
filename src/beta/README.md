@@ -241,8 +241,11 @@ A video has these rules too:
 - **Size**: a zoom does not change the size of the frame. The terminal shows in the
   same area as with no zoom. While the view is not at the full screen, the margin
   around the terminal stays empty.
-- **`--resolution`**: when it cuts the frame, it cuts the frame after the zoom. Thus
-  a zoom can show cells that are outside the frame at the full screen.
+- **`--resolution`**: when it cuts the terminal, the view is the part of the
+  terminal that the frame shows. The zoom fits and centers the region in that
+  part, thus it can show cells that are outside the frame at the full screen. When
+  the region is larger than that part, the video shows the region from its first
+  row or its first column, and the frame cuts the rest.
 - **Limit**: a zoom needs a picture of the full terminal, also when `--resolution`
   cuts the frame. An export with a level above 1 thus fails when that picture is
   larger than about 268 million pixels.

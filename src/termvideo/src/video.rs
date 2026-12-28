@@ -359,7 +359,7 @@ struct FramePainter {
     layout: FrameLayout,
     /// The layout of the picture that the painter draws on, before it cuts the
     /// frame out of it. It is `layout`, or a layout with the full terminal when a
-    /// zoom scales the terminal.
+    /// zoom moves the view.
     picture: FrameLayout,
     annotations: AnnotationLayer,
     zooms: ZoomTrack,
@@ -383,7 +383,7 @@ impl FramePainter {
         }
         layout.check_frame_area()?;
 
-        let zooms = ZoomTrack::new(source.zooms, columns, rows);
+        let zooms = ZoomTrack::in_view(source.zooms, (columns, rows), layout.shown_cells());
         let picture = if zooms.moves() {
             layout.with_full_terminal()
         } else {

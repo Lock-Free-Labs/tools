@@ -169,9 +169,17 @@ impl FrameLayout {
     }
 
     /// The number of columns and of rows of the terminal that the frame shows,
-    /// from the top-left cell.
+    /// from the top-left cell. A cell that the frame cuts counts with the part
+    /// that is in the frame.
     pub fn shown_cells(&self) -> (f64, f64) {
-        (f64::from(self.columns), f64::from(self.rows))
+        let grid = self.grid();
+        let shown = |size: u32, start: f64, cell: f64, count: u16| {
+            ((f64::from(size) - start) / cell).clamp(0.0, f64::from(count))
+        };
+        (
+            shown(self.width, grid.left, grid.cell_width, self.columns),
+            shown(self.height, grid.top, grid.cell_height, self.rows),
+        )
     }
 
     /// This layout with a frame that holds the full terminal. A `resolution` can
