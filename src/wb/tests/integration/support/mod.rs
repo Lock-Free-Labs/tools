@@ -94,11 +94,13 @@ const NOT_KEPT: &str = "the test did not keep it";
 /// `directory`, and runs the copy one time to its end.
 ///
 /// The copy and its first run keep two faults of macOS away from the tests
-/// (issue #903):
+/// (issue #903 and issue #906):
 ///
 /// - **A hard link in place of the copy.** When processes run one file through
-///   different hard links at the same time, macOS sometimes ends one of them
-///   with `SIGKILL` at its start.
+///   different hard links at the same time, `syspolicyd` sometimes ends one of
+///   them with `SIGKILL` at its start. Its log then shows `Terminating process
+///   due to Malware rejection`, and frequently errno 2 for the file. The fault
+///   is more frequent when a test deletes its link at that time.
 /// - **No first run.** `syspolicyd` scans a new program file at its first run,
 ///   and it holds the process until the scan ends. A test that kills this
 ///   process and deletes the file in that time can crash `syspolicyd`. Each
