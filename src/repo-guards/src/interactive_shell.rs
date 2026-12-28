@@ -18,9 +18,8 @@
 //!   `-ic` and `-lic` have the flag.
 //! - **The flag of a script** is the letter `c` in a cluster, or `--command`.
 //! - **The two flags are together** when only flags are between them, in any
-//!   order. A value of `-o`, `-O`, `--rcfile` or `--init-file` does not divide
-//!   them. The two flags can be in one string, in one `args`, in two calls, or in
-//!   two statements of one function.
+//!   order. The two flags can be in one string, in one `args`, in two calls, or
+//!   in two statements of one function.
 //! - **Each other argument divides them**, and so does an argument with no string
 //!   literal. A shell reads no flag after its first operand. Thus
 //!   `docker exec -i -t job sh -c …` and `ffmpeg -i <file> -c copy` are clean.
@@ -49,6 +48,8 @@
 //! - A function that gives its own parameters to a command:
 //!   `run("zsh", &["-ic", script])`.
 //! - A command line in a string: `.arg("-c").arg("zsh -ic ls")`.
+//! - A value between the two flags: `.args(["-i", "-o", "pipefail", "-c"])`. The
+//!   guard does not know which flag takes a value.
 //!
 //! The guard does not read the name of the program. Thus it also reports a
 //! different program with the same letters, for example `grep -ic`. That failure
@@ -77,12 +78,6 @@ const INTERACTIVE: (char, &str) = ('i', "--interactive");
 
 /// The letter of the flag of a script in a cluster, and its long form.
 const SCRIPT: (char, &str) = ('c', "--command");
-
-/// The letters of a cluster that take the next argument as a value.
-const VALUE_LETTERS: [char; 2] = ['o', 'O'];
-
-/// The long flags that take the next argument as a value.
-const VALUE_FLAGS: [&str; 2] = ["--rcfile", "--init-file"];
 
 /// The name that a finding outside each function gets.
 const NO_FUNCTION: &str = "(no function)";
@@ -416,17 +411,12 @@ struct FlagRun {
     interactive: bool,
     /// A flag of the run is the flag of a script.
     script: bool,
-    /// The last flag takes the next argument as its value.
-    value_is_next: bool,
 }
 
 impl FlagRun {
     /// Take the next argument. Gives the flags of the run when this argument
     /// completes the pair, and starts a new run.
     fn take(&mut self, argument: &Argument) -> Option<String> {
-        if std::mem::take(&mut self.value_is_next) {
-            return None;
-        }
         let text = match argument {
             Argument::Text(text) if text.starts_with(['-', '+']) => text,
             Argument::Text(_) | Argument::Unknown => {
@@ -442,8 +432,6 @@ impl FlagRun {
         };
         self.interactive |= has(INTERACTIVE);
         self.script |= has(SCRIPT);
-        self.value_is_next =
-            letters.contains(VALUE_LETTERS) || VALUE_FLAGS.contains(&text.as_str());
         self.flags.push(text.clone());
 
         if self.interactive && self.script {

@@ -1293,8 +1293,8 @@ entry that matches nothing fails too.
 - The ban names `libc::setsid` only. The `setsid` of `nix` and of `rustix`, and
   the program `setsid`, stay open.
 - The guard does not see a flag in a constant or in a variable, a flag that code
-  builds, a function that gives its own parameters to a command, or a command
-  line in a string.
+  builds, a function that gives its own parameters to a command, a command line
+  in a string, or two flags with the value of a flag between them.
 - The guard does not read the name of the program, thus it also refuses
   `grep -ic`.
 - Neither one finds a child that must be detached and is not, for example a new
