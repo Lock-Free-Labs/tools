@@ -164,25 +164,59 @@ fn wu_table(held: &Path) -> Command {
     command
 }
 
+/// Runs `command` with its output in a pipe, and gives that output.
+///
+/// The controlling terminal has [`NARROW`] columns. A wu that measures that
+/// terminal thus wraps the table.
+fn run_in_a_pipe_of_a_narrow_terminal(mut command: Command) -> String {
+    let terminal = Pty::open(NARROW);
+    terminal.give_as_controlling_terminal(&mut command);
+    let output = command.output().expect("wu must run");
+    String::from_utf8(output.stdout).expect("wu must print UTF-8")
+}
+
+/// Tells if one line of `table` holds the pid of `holder` and all of
+/// [`LONG_NAME`].
+fn holds_the_row_on_one_line(table: &str, holder: &Holder) -> bool {
+    let pid = holder.pid().to_string();
+    table
+        .lines()
+        .any(|line| line.contains(&pid) && line.contains(LONG_NAME))
+}
+
 /// The terminal of the person can be narrow, but a pipe has no width. Each
 /// process thus stays on one line, and `wu file | grep name` finds it.
 #[test]
 fn wu_keeps_a_long_path_on_one_line_in_a_pipe() {
     let (_dir, held, holder) = hold_long_name();
 
-    let terminal = Pty::open(NARROW);
-    let mut command = wu_table(&held);
-    terminal.give_as_controlling_terminal(&mut command);
-    let output = command.output().expect("wu must run");
+    let stdout = run_in_a_pipe_of_a_narrow_terminal(wu_table(&held));
 
-    let stdout = String::from_utf8(output.stdout).expect("wu must print UTF-8");
-    let pid = holder.pid().to_string();
     assert!(
-        stdout
-            .lines()
-            .any(|line| line.contains(&pid) && line.contains(LONG_NAME)),
-        "no line holds the pid {pid} and the whole file name:\n{stdout}"
+        holds_the_row_on_one_line(&stdout, &holder),
+        "no line holds the pid {} and the whole file name:\n{stdout}",
+        holder.pid()
     );
+}
+
+/// `COLUMNS` states a width only when it holds a number from 1 to 65535. A pipe
+/// with a different value thus has no width, as a pipe with no `COLUMNS`.
+#[test]
+fn wu_keeps_a_long_path_on_one_line_in_a_pipe_when_columns_states_no_width() {
+    let (_dir, held, holder) = hold_long_name();
+
+    for value in ["", "0", "wide", "70000"] {
+        let mut command = wu_table(&held);
+        command.env(WIDTH_VARIABLE, value);
+        let stdout = run_in_a_pipe_of_a_narrow_terminal(command);
+
+        assert!(
+            holds_the_row_on_one_line(&stdout, &holder),
+            "with {WIDTH_VARIABLE}={value:?}, no line holds the pid {} and the whole file \
+             name:\n{stdout}",
+            holder.pid()
+        );
+    }
 }
 
 /// Gives the text of the last column, with the parts of a wrapped value joined.
