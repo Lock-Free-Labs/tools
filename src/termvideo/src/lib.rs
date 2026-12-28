@@ -7,7 +7,7 @@
 //! chapters of an MP4, and the pipe to FFmpeg.
 //!
 //! The module [`annotation`] holds the types of an annotation. It also holds
-//! the rules that the video shares with `beta play`, which draws the
+//! the rules that the video shares with `beta play`, which draws the text
 //! annotations into the cells of a terminal. The module [`zoom`] holds the type
 //! of a zoom, which only the web export of `beta` shows.
 //!
