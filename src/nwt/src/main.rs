@@ -442,7 +442,7 @@ mod exit_codes {
     pub const NAME_COLLISION: i32 = 5;
     /// Git command failed to execute
     pub const GIT_COMMAND_ERROR: i32 = 6;
-    /// Git worktree creation failed
+    /// Git worktree creation failed, or the `post-checkout` hook failed after it
     pub const WORKTREE_FAILED: i32 = 7;
     /// Path contains non-UTF8 characters
     pub const INVALID_PATH_ENCODING: i32 = 8;
@@ -1971,7 +1971,7 @@ EXIT CODES:
     3  Repository has no parent directory
     5  Could not find available directory name
     6  Git command failed to execute
-    7  Git worktree creation failed
+    7  Git worktree creation failed, or the post-checkout hook failed
     8  Path contains non-UTF8 characters
     9  Command specified with --run failed
     12 Config file error (invalid TOML, validation failed)
