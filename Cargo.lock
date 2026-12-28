@@ -1064,6 +1064,7 @@ dependencies = [
  "termbar",
  "testwait",
  "textfit",
+ "ttydetach",
  "unicode-width",
 ]
 
@@ -5933,6 +5934,7 @@ dependencies = [
  "testcolor",
  "testwait",
  "textfit",
+ "ttydetach",
  "unicode-width",
 ]
 
@@ -6416,6 +6418,7 @@ dependencies = [
  "termgfx",
  "termion",
  "testwait",
+ "ttydetach",
  "unicode-width",
 ]
 
@@ -9755,6 +9758,7 @@ dependencies = [
  "testcolor",
  "testwait",
  "tokio",
+ "ttydetach",
  "walkdir",
 ]
 

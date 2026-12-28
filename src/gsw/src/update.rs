@@ -845,7 +845,7 @@ fn abort_child(workdir: &Path, operation: &Operation) -> Command {
         .args([subcommand, "--abort"])
         .current_dir(workdir)
         .stdin(Stdio::null());
-    crate::child::detach_from_terminal(&mut command);
+    ttydetach::detach_from_terminal(&mut command);
     command
 }
 
