@@ -5869,7 +5869,6 @@ mod tests {
     /// The two documents of a failed `post-checkout` hook: the POST-CHECKOUT
     /// HOOK section of `--help`, and the `## Post-Checkout Hook` section of the
     /// README of this crate.
-    #[cfg(unix)]
     fn post_checkout_doc_sections() -> (String, &'static str) {
         use clap::CommandFactory;
 
@@ -5923,6 +5922,57 @@ mod tests {
                 has_sample_line(readme_section, &line),
                 "the ## Post-Checkout Hook section of src/nwt/README.md must hold the runtime \
                  line: {line}"
+            );
+        }
+    }
+
+    /// After a run with `-c <ref>`, the branch is the branch of the user. `-D`
+    /// removes the only ref to commits that are only on that branch. Thus each
+    /// document of a failed hook must give the caution before the delete
+    /// command, and must not put that command next to the remove command.
+    #[test]
+    fn test_help_and_readme_keep_the_branch_of_a_checkout_run() {
+        const CAUTION: &str = "do not delete the branch";
+        const REMOVE: &str = "git worktree remove --force /Users/me/code/repo-worktrees/issue-42";
+        const DELETE: &str = "git branch -D issue-42";
+
+        let (help_section, readme_section) = post_checkout_doc_sections();
+
+        for (document, section) in [
+            (
+                "the POST-CHECKOUT HOOK section of --help",
+                help_section.as_str(),
+            ),
+            (
+                "the ## Post-Checkout Hook section of src/nwt/README.md",
+                readme_section,
+            ),
+        ] {
+            let paragraph = paragraph_holding(section, CAUTION);
+            assert!(
+                paragraph.contains("-c"),
+                "{document} must say {CAUTION:?} about a run with -c: {paragraph:?}"
+            );
+
+            let lines: Vec<&str> = section.lines().map(str::trim).collect();
+            let delete_line = lines.iter().position(|line| *line == DELETE);
+            let caution_line = lines.iter().position(|line| line.contains(CAUTION));
+            assert!(
+                matches!((caution_line, delete_line), (Some(caution), Some(delete)) if caution < delete),
+                "{document} must say {CAUTION:?} before the line {DELETE:?}"
+            );
+
+            let remove_line = lines.iter().position(|line| *line == REMOVE);
+            assert!(
+                remove_line.is_some(),
+                "{document} must hold the line {REMOVE:?}"
+            );
+            assert!(
+                lines
+                    .windows(2)
+                    .all(|pair| pair != [REMOVE, DELETE] && pair != [DELETE, REMOVE]),
+                "{document} must not put {DELETE:?} next to {REMOVE:?}, because one copy then \
+                 takes the two commands"
             );
         }
     }
