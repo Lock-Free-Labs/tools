@@ -32,6 +32,9 @@ fn refusal(workdir: &Path, operation: Operation<'_>, named: Option<&str>) -> Str
     format!("{error:#}")
 }
 
+/// `main` is the name that almost every run means. `master` is the older name,
+/// and many repositories still have only that one. A repository with both names
+/// is one that somebody renamed, so the new name wins.
 #[test]
 fn prepare_chooses_the_default_branch_when_the_caller_named_none() {
     for (candidates, expected) in [
@@ -48,6 +51,8 @@ fn prepare_chooses_the_default_branch_when_the_caller_named_none() {
     }
 }
 
+/// The default saves the user a name, and it never replaces the name that they
+/// did give.
 #[test]
 fn prepare_keeps_the_branch_that_the_caller_named() {
     let repo = default_branch_choice_repo(&["main", "master"]);
@@ -58,6 +63,14 @@ fn prepare_keeps_the_branch_that_the_caller_named() {
     assert_eq!(measurement.branch(), "master");
 }
 
+/// The refusal names each candidate, because the default branch of this
+/// repository has a third name. It is not a fall back to HEAD: a replay of HEAD
+/// onto HEAD is clean in each repository, which is a wrong answer.
+///
+/// It also carries why the first candidate failed. A branch that is not there and
+/// a branch that git cannot read both fail to resolve. Without the cause, a
+/// person reads "no default branch resolves here" next to a `main` that
+/// `git branch` lists.
 #[test]
 fn prepare_refuses_a_repository_with_no_default_branch_and_names_each_candidate() {
     let repo = default_branch_choice_repo(&[]);
@@ -74,6 +87,11 @@ fn prepare_refuses_a_repository_with_no_default_branch_and_names_each_candidate(
             "the refusal does not name {candidate}: {refusal}"
         );
     }
+    let first = DEFAULT_BRANCHES[0];
+    assert!(
+        refusal.contains(&format!("could not resolve '{first}' to a commit")),
+        "the refusal lost the reason of the first candidate: {refusal}"
+    );
 }
 
 /// A typing error in a name gets an answer about that name. An answer about the
