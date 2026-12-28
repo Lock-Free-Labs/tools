@@ -143,9 +143,15 @@ pub struct Backoff {
 
 impl Backoff {
     /// Builds a policy that starts at `first` and doubles up to `longest`.
+    ///
+    /// A `first` that is longer than `longest` becomes `longest`. Thus no
+    /// policy holds a first wait that is too long.
     #[must_use]
-    pub const fn new(first: Duration, longest: Duration) -> Self {
-        Self { first, longest }
+    pub fn new(first: Duration, longest: Duration) -> Self {
+        Self {
+            first: first.min(longest),
+            longest,
+        }
     }
 }
 
@@ -864,6 +870,28 @@ fn qos_number(qos: QoS) -> u8 {
         QoS::AtMostOnce => QOS_AT_MOST_ONCE,
         QoS::AtLeastOnce => QOS_AT_LEAST_ONCE,
         QoS::ExactlyOnce => QOS_EXACTLY_ONCE,
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// No wait panics, and no wait is longer than the longest wait: each pair
+    /// of durations, and each number of failures.
+    ///
+    /// The proof is an induction. A policy can start at each wait up to the
+    /// longest one, so the first `take` covers each state that obeys the limit.
+    /// The state after that `take` obeys the limit too, and so does a reset.
+    #[kani::proof]
+    fn take_gives_at_most_the_longest_wait() {
+        let longest: Duration = kani::any();
+        let mut waits = Waits::new(Backoff::new(kani::any(), longest));
+
+        assert!(waits.take() <= longest);
+        assert!(waits.next <= longest);
+        waits.reset();
+        assert!(waits.next <= longest);
     }
 }
 
