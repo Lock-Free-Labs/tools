@@ -47,6 +47,15 @@ const EXIT_AFTER_SECONDS: &str = "600";
 /// copy takes about a tenth of this time.
 const SHORT_TIME_LIMIT: Duration = Duration::from_secs(3);
 
+/// The flag that gives popstop a double in place of the audio device.
+const DEVICE_DOUBLE_FLAG: &str = "--device-double";
+
+/// The double that opens at once, plays nothing, and stops at once.
+const PLAYS: &str = "plays";
+
+/// The name that each double gives as the name of its device.
+const DOUBLE_NAME: &str = "a double of the audio device";
+
 /// The flag that gives a background start the longest time that it waits for
 /// the report of its copy.
 const HANDSHAKE_BOUND_FLAG: &str = "--handshake-bound";
@@ -899,6 +908,54 @@ fn a_signal_stops_a_foreground_copy(signal: libc::c_int) {
     );
     assert_eq!(stderr, "", "a copy that stops says nothing on stderr");
     assert_eq!(holder(&dir), None, "the copy released the lock");
+}
+
+#[test]
+fn a_double_takes_the_place_of_the_device_in_each_mode_and_in_a_status() {
+    let turn = DeviceTurn::take();
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dir = temp.path().join("state");
+    let double = [DEVICE_DOUBLE_FLAG, PLAYS].map(str::to_owned);
+
+    let mut foreground = double.to_vec();
+    foreground.extend(["--exit-after", EXIT_AFTER_SECONDS].map(str::to_owned));
+    let foreground: Vec<&str> = foreground.iter().map(String::as_str).collect();
+    let mut copy = Copy::start(&turn, &dir, &foreground);
+    assert_eq!(
+        device_of_the_ready_lines(&mut copy),
+        DOUBLE_NAME,
+        "a foreground copy with a double opened another device"
+    );
+
+    let mut status = double.to_vec();
+    status.push("--status".to_owned());
+    let (_, report, errors) = ask_in(&turn, &dir, &status);
+    assert!(
+        report.contains(&format!("\"{DOUBLE_NAME}\"")),
+        "a status with a double read another device:\n{report}{errors}"
+    );
+    drop(copy);
+
+    let mut background = double.to_vec();
+    background.extend(background_start(HANDSHAKE_BOUND_OF_THE_TESTS));
+    let (ended, report, errors) = ask_in(&turn, &dir, &background);
+    assert_eq!(
+        ended.code(),
+        Some(0),
+        "a background start with a double works: {ended}. Its stderr:\n{errors}"
+    );
+    let record = holder(&dir).expect("the background copy holds the lock");
+    let device = device_of_the_background_lines(&report, record.pid, &dir);
+    let (stopped, _, errors) = ask_in(&turn, &dir, &["--stop"]);
+    assert_eq!(
+        device, DOUBLE_NAME,
+        "the copy of a background start with a double opened another device"
+    );
+    assert_eq!(
+        stopped.code(),
+        Some(0),
+        "the background copy stops: {stopped}. Its stderr:\n{errors}"
+    );
 }
 
 #[test]
@@ -1895,6 +1952,7 @@ fn the_help_lists_the_five_exit_statuses_and_hides_the_flags_of_the_tests() {
         "--exit-after",
         "--background-child",
         HANDSHAKE_BOUND_FLAG,
+        DEVICE_DOUBLE_FLAG,
     ] {
         assert!(
             !help.contains(hidden),
