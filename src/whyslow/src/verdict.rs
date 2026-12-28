@@ -453,6 +453,13 @@ mod tests {
     use crate::worktree::NO_WORKTREE;
     use std::path::PathBuf;
 
+    /// A part that is too large for the arithmetic gives the largest percent,
+    /// and it does not overflow.
+    #[test]
+    fn a_percent_of_the_largest_part_saturates() {
+        assert_eq!(percent_u128(u128::MAX, 1), u64::MAX);
+    }
+
     /// The change is the difference of each counter. A counter that went back
     /// gives 0 and does not wrap, and the other fields stay right.
     #[test]
