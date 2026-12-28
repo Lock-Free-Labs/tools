@@ -249,8 +249,11 @@ pub fn in_draw_order(annotations: &[Annotation]) -> Vec<TextAnnotation> {
 }
 
 /// The highlights that show, in the order of their draw.
+///
+/// A row range comes before each box and each arrow, thus its dim area goes under
+/// them.
 pub fn highlights_in_draw_order(annotations: &[Annotation]) -> Vec<HighlightAnnotation> {
-    annotations
+    let mut shown: Vec<HighlightAnnotation> = annotations
         .iter()
         .filter_map(|annotation| match annotation {
             Annotation::Highlight(mark) => Some(mark),
@@ -258,7 +261,10 @@ pub fn highlights_in_draw_order(annotations: &[Annotation]) -> Vec<HighlightAnno
         })
         .filter(|mark| Timing::from(*mark).shows())
         .cloned()
-        .collect()
+        .collect();
+    // The sort is stable, thus a later highlight stays over an earlier one.
+    shown.sort_by_key(|mark| !matches!(mark.highlight, Highlight::Rows { .. }));
+    shown
 }
 
 /// The opacity of `annotation` at `time`, from 0 to 1.
