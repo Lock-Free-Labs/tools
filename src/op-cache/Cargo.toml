@@ -28,6 +28,7 @@ tempfile = "3"
 
 [dev-dependencies]
 gitscratch = { workspace = true, features = ["testing"] }
+shellquote.workspace = true
 testwait.workspace = true
 
 [lints]

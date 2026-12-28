@@ -8898,6 +8898,7 @@ dependencies = [
  "gitscratch",
  "serde",
  "serde_json",
+ "shellquote",
  "sysinfo",
  "tempfile",
  "testwait",

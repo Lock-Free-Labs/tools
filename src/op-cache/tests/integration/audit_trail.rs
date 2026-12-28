@@ -2,117 +2,9 @@
 //! with a fake `op` on PATH and runs the real `op-cache` binary against it.
 //! The process environment of the test is never changed.
 
+use crate::support::{audit_text, records, unique_token, Fixture, OP_MUST_NOT_RUN, REFERENCE};
 use gitscratch::testing::executable::write_executable;
 use std::fs;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use tempfile::TempDir;
-
-const REFERENCE: &str = "op://Private/Item/field";
-
-/// One throwaway world: a git repo, a fake `op`, and private state directories.
-struct Fixture {
-    root: TempDir,
-}
-
-impl Fixture {
-    fn new() -> Self {
-        let root = tempfile::tempdir().expect("create fixture dir");
-        for dir in ["bin", "home", "state", "claude", "repo"] {
-            fs::create_dir_all(root.path().join(dir)).expect("create fixture subdir");
-        }
-        let status = childenv::fixture_command("git")
-            .args(["init", "-q"])
-            .current_dir(root.path().join("repo"))
-            .status()
-            .expect("run git init");
-        assert!(status.success(), "git init failed");
-        Self { root }
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.root.path().join(name)
-    }
-
-    /// Writes an executable `#!/bin/sh` script named `name` into `<fixture>/bin`.
-    fn install_script(&self, name: &str, body: &str) {
-        let script = self.path("bin").join(name);
-        write_executable(&script, format!("#!/bin/sh\n{body}\n")).expect("write script");
-    }
-
-    fn install_fake_op(&self, body: &str) {
-        self.install_script("op", body);
-    }
-
-    /// The audit file: `<fixture>/state/op-cache/audit.jsonl`.
-    fn audit_file(&self) -> PathBuf {
-        self.path("state").join("op-cache").join("audit.jsonl")
-    }
-
-    /// Writes `session` as the Claude session file of the test process:
-    /// `<fixture>/claude/sessions/<pid>.json`. The test process starts
-    /// `op-cache`, so it is an ancestor that a session file can name.
-    fn write_session_file(&self, session: &serde_json::Value) {
-        let sessions = self.path("claude").join("sessions");
-        fs::create_dir_all(&sessions).expect("create sessions dir");
-        fs::write(
-            sessions.join(format!("{}.json", std::process::id())),
-            session.to_string(),
-        )
-        .expect("write session file");
-    }
-
-    /// A command for the real binary with a hermetic environment.
-    fn command(&self) -> Command {
-        let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_op-cache"));
-        // /usr/bin holds `git`, and it can also hold a real `op`. Thus a test
-        // whose fake `op` cannot start sets PATH again. The PATH of the test
-        // process is never read.
-        let mut path = self.path("bin").into_os_string();
-        path.push(":/usr/bin:/bin");
-        command
-            .env("PATH", path)
-            .env("HOME", self.path("home"))
-            .env("XDG_STATE_HOME", self.path("state"))
-            .env("CLAUDE_CONFIG_DIR", self.path("claude"))
-            .env("OP_CACHE_NOTIFY", "0")
-            .env_remove("ZELLIJ_SESSION_NAME")
-            .env_remove("ZELLIJ_PANE_ID")
-            .env_remove("TERM_PROGRAM")
-            .current_dir(self.path("repo"));
-        command
-    }
-
-    fn read(&self, reference: &str) -> Output {
-        self.command()
-            .args(["read", reference])
-            .output()
-            .expect("run op-cache")
-    }
-}
-
-/// A token no other test shares, so a leak of the value is easy to see.
-fn unique_token(label: &str) -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_nanos();
-    format!("SENTINEL-{label}-{}-{nanos}", std::process::id())
-}
-
-/// The raw text of the audit file.
-fn audit_text(fixture: &Fixture) -> String {
-    let path = fixture.audit_file();
-    fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("no audit file at {}: {error}", path.display()))
-}
-
-/// Each line of the audit file, parsed as JSON.
-fn records(text: &str) -> Vec<serde_json::Value> {
-    text.lines()
-        .map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("bad JSON {line:?}: {e}")))
-        .collect()
-}
 
 /// True when `text` looks like `2026-11-06T15:38:24.333Z`.
 fn is_millisecond_utc_time(text: &str) -> bool {
@@ -620,8 +512,6 @@ fn list_fields_output_that_is_not_json_fails_at_once_with_no_second_attempt() {
     );
 }
 
-const OP_MUST_NOT_RUN: &str = "echo 'op must not run' >&2\nexit 1";
-
 #[test]
 fn cache_hit_writes_no_record() {
     let fixture = Fixture::new();
@@ -793,6 +683,8 @@ fn op_start_has_no_claude_without_a_session_file() {
 #[cfg(target_os = "macos")]
 mod notification {
     use super::*;
+    use std::path::PathBuf;
+    use std::process::Command;
 
     /// Where the fake `osascript` leaves one file for each call.
     fn record_dir(fixture: &Fixture) -> PathBuf {
