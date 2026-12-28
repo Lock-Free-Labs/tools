@@ -917,7 +917,8 @@ fails clippy.
 
 Each tool had its own format string, and the strings did not agree. Most tools
 gave the 24-hour format, `gitrdun` gave the 12-hour format with two spaces before
-an hour of one digit, and `crap` and `ufa` gave UTC with no label.
+an hour of one digit, `crap` and `ufa` gave UTC with no label, and `op-cache`
+gave the raw RFC 3339 text in UTC.
 
 ### Usage
 
@@ -961,8 +962,8 @@ signature, or the prompt of a model. Such a call says so at its site with
 
 - A `DateTime` that a tool prints with `{}`.
 - A format that a tool writes by hand, for example `format!("{hour:02}:{minute:02}")`.
-- A text that an API gave and a tool prints as it is. The `Field` and `Value`
-  table of `ufa clients get` shows the API document in this way.
+- A text that an API or a file gave and a tool prints as it is. The `Field` and
+  `Value` table of `ufa clients get` shows the API document in this way.
 - The other methods of chrono that write a time, for example `format_with_items`
   and `to_rfc2822`.
 
@@ -985,6 +986,7 @@ signature, or the prompt of a model. Such a call says so at its site with
 - `ha` - the started column, the stale time, and the time of the next refresh
 - `lg` - the started column of the list
 - `nle` - the record time of a recording
+- `op-cache` - the fetch time of each entry of `op-cache show`
 - `popstop` - the start time of a copy
 - `runat` - the current time and the target time
 - `seescc` - the clock of the header

@@ -2,7 +2,7 @@
 //!
 //! A person reads a time in their own time zone and in the 12-hour format, for
 //! example `3:45 PM`. Each tool of this workspace had its own format string,
-//! and the strings did not agree: most of them gave the 24-hour format, and two
+//! and the strings did not agree: most of them gave the 24-hour format, and three
 //! tools gave UTC. This crate holds the four formats once.
 //!
 //! # The caller gives the time zone

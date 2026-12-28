@@ -492,6 +492,10 @@ impl OpCache {
     /// Returns the cache contents for display purposes.
     /// Values are redacted.
     ///
+    /// Each pair is the path and the time of the fetch. The time is the RFC 3339
+    /// text in UTC that the cache file holds. A tool that shows it to a person
+    /// writes it with `clocktext`.
+    ///
     /// # Errors
     ///
     /// Returns an error if there's a cache IO error.

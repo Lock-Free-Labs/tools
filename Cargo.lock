@@ -8856,6 +8856,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "gitscratch",
  "serde",
  "serde_json",
