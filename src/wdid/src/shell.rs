@@ -1104,7 +1104,8 @@ fn child_variable(command: &Command, name: &str) -> Option<OsString> {
 
 /// Points zsh at a new temporary `ZDOTDIR` that holds the file of
 /// [`zshenv`], and gives that directory. The directory removes itself when
-/// the caller drops it.
+/// the caller drops it. A stop signal removes it too, after the caller gives
+/// it to [`crate::stop`].
 ///
 /// # Errors
 /// Gives [`ShellError::Zdotdir`] when the directory or its file cannot be
@@ -1149,7 +1150,7 @@ fn cause_of_failure(stderr: &str) -> &str {
 /// For zsh, `read` first makes a temporary `ZDOTDIR` with a unique name, and
 /// its `.zshenv` records the origin of each alias (see [`zshenv`]). The
 /// directory is gone when `read` returns, after an error and after a timeout
-/// too.
+/// too. When a stop signal ends `wdid`, [`crate::stop`] removes the directory.
 ///
 /// # Errors
 /// Gives [`ShellError::Zdotdir`] when the temporary `ZDOTDIR` cannot be made,
@@ -1162,22 +1163,24 @@ pub fn read(
     kind: ShellKind,
     timeout: Duration,
 ) -> Result<Definitions, ShellError> {
-    let _zdotdir = match kind {
-        ShellKind::Zsh => Some(wrap_zsh(&mut command)?),
-        ShellKind::Bash => None,
-    };
     let shell = command.get_program().to_string_lossy().into_owned();
     let marker = Marker::unique();
-    let mut command = ttydetach::interactive_shell(command, script(kind, &marker));
-    command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let (mut child, _running) =
-        RunningShell::spawn(&mut command).map_err(|source| ShellError::Spawn {
+    let (mut child, _running) = RunningShell::start(|| {
+        let zdotdir = match kind {
+            ShellKind::Zsh => Some(wrap_zsh(&mut command)?),
+            ShellKind::Bash => None,
+        };
+        let mut command = ttydetach::interactive_shell(command, script(kind, &marker));
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = command.spawn().map_err(|source| ShellError::Spawn {
             shell: shell.clone(),
             source,
         })?;
+        Ok::<_, ShellError>((child, zdotdir))
+    })?;
     let stdout = collect(child.stdout.take());
     let stderr = collect(child.stderr.take());
     let timed_out = ShellError::TimedOut {

@@ -23,7 +23,8 @@
 //! - [`shell`] gets the aliases and the functions of the interactive shell.
 //! - [`starts`] holds the code that the shell runs without a typed name: the
 //!   hooks, the traps, and the widgets.
-//! - [`stop`] ends the shell when a stop signal ends `wdid`.
+//! - [`stop`] ends the shell when a stop signal ends `wdid`, and removes the
+//!   temporary `ZDOTDIR`.
 //! - [`tally`] counts the uses of each tool.
 //! - [`tool`] holds the names of the tools of the workspace.
 //! - [`workspace`] finds the workspace to report on, and the step that found
