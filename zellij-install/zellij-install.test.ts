@@ -10,6 +10,7 @@ import {
   asInode,
   asPid,
   classifyServers,
+  parseOptions,
   parseZellijServers,
   remoteForRef,
   shellsOutToPs,
@@ -107,6 +108,87 @@ describe("entrypoint detection", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+describe("parseOptions", () => {
+  it("fetches and installs from upstream when no argument is given", () => {
+    const options = parseOptions([]);
+    assert.match(options.repo, /\/code\/zellij$/);
+    assert.match(options.dest, /\/\.local\/bin\/zellij$/);
+    assert.deepEqual(
+      { ...options, repo: "", dest: "" },
+      {
+        repo: "",
+        dest: "",
+        ref: "upstream/main",
+        fetch: true,
+        dryRun: false,
+        statusOnly: false,
+        force: false,
+      },
+    );
+  });
+
+  it("reads each option and each flag", () => {
+    const argv = ["--dry-run", "--repo", "/r", "--no-fetch", "--dest", "/d", "--status", "--ref", "origin/x", "--force"];
+    assert.deepEqual(parseOptions(argv), {
+      repo: "/r",
+      dest: "/d",
+      ref: "origin/x",
+      fetch: false,
+      dryRun: true,
+      statusOnly: true,
+      force: true,
+    });
+  });
+
+  for (const option of ["--repo", "--dest", "--ref"]) {
+    const needsValue = new RegExp(`${option} needs a value`);
+
+    it(`refuses ${option} at the end of the command, with no value`, () => {
+      assert.throws(() => parseOptions(["--dry-run", option]), needsValue);
+    });
+
+    // An empty --repo is the current directory, and the reset then runs there.
+    it(`refuses an empty value for ${option}`, () => {
+      assert.throws(() => parseOptions([option, ""]), needsValue);
+    });
+
+    for (const next of ["--no-fetch", "--dryrun", "-x"]) {
+      it(`refuses ${next} as the value of ${option}`, () => {
+        assert.throws(() => parseOptions([option, next]), needsValue);
+      });
+    }
+  }
+
+  for (const unknown of [
+    "--dryrun",
+    "--dry_run",
+    "-n",
+    "--nofetch",
+    "--no_fetch",
+    "--no-fetch=1",
+    "--dest=/d",
+    "--",
+    "-",
+  ]) {
+    it(`refuses the unknown option ${unknown}`, () => {
+      assert.throws(
+        () => parseOptions(["--force", unknown]),
+        (error: unknown) => error instanceof Error && error.message.includes(`unknown option: ${unknown}`),
+      );
+    });
+  }
+
+  for (const stray of ["dry-run", "upstream/main", ""]) {
+    it(`refuses the stray argument ${JSON.stringify(stray)}`, () => {
+      assert.throws(
+        () => parseOptions(["--no-fetch", stray]),
+        (error: unknown) =>
+          error instanceof Error && error.message.includes(`unexpected argument: ${JSON.stringify(stray)}`),
+      );
+    });
+  }
 });
 
 describe("remoteForRef", () => {

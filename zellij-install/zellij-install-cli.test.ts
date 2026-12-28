@@ -302,6 +302,35 @@ describe("a guard whose git command writes to stderr or fails", () => {
   });
 });
 
+describe("a command line that the tool cannot read", () => {
+  it("stops at a flag with a spelling error, and names the flag and --help", (t) => {
+    const fixture = makeFixture(t);
+    const { stderr } = assertRefused(fixture, () => fixture.run("--dryrun"));
+    assert.match(stderr, /--dryrun/);
+    assert.match(stderr, /zellij-install --help/);
+  });
+
+  it("does not install over the default destination when --dest has no value", (t) => {
+    const fixture = makeFixture(t);
+    const { stderr } = assertRefused(fixture, () => fixture.runRaw("--repo", fixture.repo, "--dest"));
+    assert.match(stderr, /--dest needs a value/);
+  });
+
+  it("does not install to a file with the name of the next flag", (t) => {
+    const fixture = makeFixture(t);
+    const { stderr } = assertRefused(fixture, () =>
+      fixture.runRaw("--repo", fixture.repo, "--dest", "--no-fetch"),
+    );
+    assert.match(stderr, /--dest needs a value/);
+  });
+
+  it("still prints the help beside an unknown flag", (t) => {
+    const outcome = makeFixture(t).runRaw("--dryrun", "--help");
+    assert.equal(outcome.status, 0, outcome.stderr);
+    assert.match(outcome.stdout, /--dry-run/);
+  });
+});
+
 describe("the report of the running servers", () => {
   // lsof writes warnings to stderr and exits 1 when it cannot read one of the
   // processes. The records of the other processes are still correct.
