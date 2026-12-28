@@ -2305,20 +2305,33 @@ enum WorktreeResult {
     /// this status. The hook can be incomplete. The sparse worktree and the
     /// branch stay.
     HookRunStoppedBySignal(ExitStatus),
-    /// A signal stopped `git worktree add`, with this status. `worktree_stays`
-    /// is the answer of [`failed_add_kept_worktree`]. A worktree that stays can
-    /// be incomplete or locked. `made_branch` names the branch that the run
-    /// made.
+    /// A signal stopped `git worktree add`, with this status. `left` is the
+    /// answer of [`what_a_failed_add_left`]. A worktree that stays can be
+    /// incomplete or locked. `made_branch` names the branch that the run made.
     AddStoppedBySignal {
         status: ExitStatus,
         made_branch: Option<String>,
-        worktree_stays: bool,
+        left: AddLeftover,
     },
     /// Git made the sparse worktree, but the `git hook run` of
     /// [`run_post_checkout_hook`] could not start, with this error. The
     /// worktree holds its sparse files, so the worktree and the branch stay,
     /// as they stay when the hook fails.
     PostCheckoutHookNotStarted(io::Error),
+}
+
+/// What a failed `git worktree add` left at the path of the new worktree. It is
+/// the answer of [`what_a_failed_add_left`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AddLeftover {
+    /// Nothing is at the path.
+    Nothing,
+    /// Git confirms that the new worktree is at the path.
+    Worktree,
+    /// Something is at the path, and git did not confirm that it is the new
+    /// worktree. Git gave no listing, or it does not list the path, or the
+    /// path does not have the branch of the run checked out.
+    Unconfirmed,
 }
 
 /// True when `branch` is already a branch of the repository at `repo_root`.
@@ -2841,7 +2854,7 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
     ))
 }
 
-/// True when a failed `git worktree add` kept the worktree at `worktree_path`.
+/// Find what a failed `git worktree add` left at `worktree_path`.
 ///
 /// Git runs the `post-checkout` hook as the last step of a plain add. When an
 /// earlier step fails, git removes the directory of the worktree and its entry
@@ -2852,10 +2865,10 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
 /// The answer comes from the disk and from `git worktree list`, and not from the
 /// stderr of git. That stderr also holds all that the hook wrote.
 ///
-/// Both halves are necessary. A person who removes a worktree with `rm -rf`
-/// leaves its entry in the listing, and git then refuses an add at that path. A
-/// directory that git does not list is not a worktree. The comparison uses
-/// canonical paths, because git lists the resolved path, and
+/// [`AddLeftover::Worktree`] needs both. A person who removes a worktree with
+/// `rm -rf` leaves its entry in the listing, and git then refuses an add at that
+/// path. A directory that git does not list is not a worktree. The comparison
+/// uses canonical paths, because git lists the resolved path, and
 /// [`WORKTREES_DIR_KEY`] can state a path through a symbolic link.
 ///
 /// When the run made a branch, `made_branch` names it, and the kept worktree
@@ -2863,14 +2876,17 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
 /// give one directory, so a worktree at the path can belong to another run. A
 /// `-c <ref>` run makes no such branch, and the listing alone gives the answer.
 ///
-/// A git that does not give the listing or the branch makes the answer false.
-fn failed_add_kept_worktree(
+/// A git that does not give the listing or the branch makes the answer
+/// [`AddLeftover::Unconfirmed`] when something is at the path.
+fn what_a_failed_add_left(
     repo_root: &Path,
     worktree_path: &Path,
     made_branch: Option<&str>,
-) -> bool {
-    let Ok(kept) = fs::canonicalize(worktree_path) else {
-        return false;
+) -> AddLeftover {
+    let kept = match fs::canonicalize(worktree_path) {
+        Ok(kept) => kept,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return AddLeftover::Nothing,
+        Err(_) => return AddLeftover::Unconfirmed,
     };
 
     let listed = children::worktree_paths(repo_root).is_ok_and(|listed| {
@@ -2879,7 +2895,11 @@ fn failed_add_kept_worktree(
             .any(|path| children::canonical_or_raw(path) == kept)
     });
 
-    listed && made_branch.is_none_or(|branch| has_checked_out(worktree_path, branch))
+    if listed && made_branch.is_none_or(|branch| has_checked_out(worktree_path, branch)) {
+        AddLeftover::Worktree
+    } else {
+        AddLeftover::Unconfirmed
+    }
 }
 
 /// True when git answers that `HEAD` of the worktree at `worktree` is the
@@ -2922,7 +2942,7 @@ fn has_checked_out(worktree: &Path, branch: &str) -> bool {
 /// A failed add with no exit code means that a signal stopped git, and the
 /// result is [`WorktreeResult::AddStoppedBySignal`]. A plain add runs the
 /// `post-checkout` hook itself. When a failed add has an exit code and
-/// [`failed_add_kept_worktree`] finds the worktree, the hook failed, and the
+/// [`what_a_failed_add_left`] finds the worktree, the hook failed, and the
 /// result is [`WorktreeResult::PostCheckoutHookFailed`].
 ///
 /// When `sparse_excludes` is not empty, the add runs with `--no-checkout`, and
@@ -3079,11 +3099,7 @@ fn try_create_worktree(
         let Some(failed) = ExitCodeStatus::of(status) else {
             return WorktreeResult::AddStoppedBySignal {
                 status,
-                worktree_stays: failed_add_kept_worktree(
-                    repo_root,
-                    Path::new(worktree_path),
-                    made_branch,
-                ),
+                left: what_a_failed_add_left(repo_root, Path::new(worktree_path), made_branch),
                 made_branch: made_branch.map(str::to_owned),
             };
         };
@@ -3092,7 +3108,12 @@ fn try_create_worktree(
         // before each read of the stderr. The stderr of git holds what the hook
         // wrote, so a hook can write the words that the checks below look for.
         // An orphan add runs no hook.
-        if !orphan && failed_add_kept_worktree(repo_root, Path::new(worktree_path), made_branch) {
+        if !orphan
+            && matches!(
+                what_a_failed_add_left(repo_root, Path::new(worktree_path), made_branch),
+                AddLeftover::Worktree
+            )
+        {
             return WorktreeResult::PostCheckoutHookFailed(failed);
         }
 
@@ -4052,19 +4073,20 @@ fn main() {
             WorktreeResult::AddStoppedBySignal {
                 status,
                 made_branch,
-                worktree_stays,
+                left,
             } => {
                 // A worktree that stays is as after a failed hook.
-                let line = if worktree_stays {
-                    add_stopped_by_signal_message(status, &worktree_path)
-                } else {
-                    add_stopped_without_worktree_message(status)
+                let line = match left {
+                    AddLeftover::Worktree => add_stopped_by_signal_message(status, &worktree_path),
+                    AddLeftover::Nothing | AddLeftover::Unconfirmed => {
+                        add_stopped_without_worktree_message(status)
+                    }
                 };
                 error!(config.quiet, "{}", line);
                 if let Some(branch) = made_branch {
                     error!(config.quiet, "{}", made_branch_stays_message(&branch));
                 }
-                if worktree_stays {
+                if matches!(left, AddLeftover::Worktree) {
                     print_tracking_notice(source, config.quiet);
                 }
                 exit(exit_codes::WORKTREE_FAILED);
