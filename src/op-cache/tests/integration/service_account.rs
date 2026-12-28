@@ -5,6 +5,10 @@ use crate::support::{unique_token, Fixture, REFERENCE};
 use gitscratch::testing::{child_ran, run_child_half};
 use shellquote::shell_quote;
 use std::fs;
+use std::os::unix::fs::symlink;
+use std::process::{Command, Output, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
 
 /// Tells a test that it runs as the child half of itself.
 const CHILD_MARKER: &str = "OP_CACHE_TEST_CHILD";
@@ -14,6 +18,9 @@ const DECOY: &str = "decoy-of-the-shell";
 
 /// The mode of a token file that op-cache accepts.
 const PRIVATE_MODE: u32 = 0o600;
+
+/// The pause between two looks at a child that runs.
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// One way to make op-cache run `op`.
 struct Request {
@@ -163,6 +170,83 @@ fn the_token_file_is_below_home_without_a_usable_xdg_config_home() {
             variable(&op_environment(&fixture), "OP_SERVICE_ACCOUNT_TOKEN"),
             Some(token.as_str()),
             "XDG_CONFIG_HOME={configured:?} hid the token file below HOME"
+        );
+    }
+}
+
+/// The output of `command`. A command that hangs is stopped, and the test
+/// fails.
+fn bounded_output(mut command: Command) -> Output {
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start op-cache");
+    let deadline = Instant::now() + testwait::EVENT_BOUND;
+    while child.try_wait().expect("look at op-cache").is_none() {
+        if Instant::now() > deadline {
+            child.kill().expect("stop op-cache");
+            child.wait().expect("reap op-cache");
+            panic!("op-cache hangs");
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+    child.wait_with_output().expect("read the output")
+}
+
+/// Reads a secret, and expects that op-cache refuses the token file before it
+/// starts `op`. Returns the message, which names the token file.
+fn refusal(fixture: &Fixture, case: &str) -> String {
+    install_recording_op(fixture, "echo value");
+    let mut command = fixture.command();
+    command.args(["read", REFERENCE]);
+
+    let output = bounded_output(command);
+
+    let message = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(!output.status.success(), "{case}: the read passed");
+    assert!(output.stdout.is_empty(), "{case}: something is on stdout");
+    assert!(
+        !fixture.path("op-environment").exists(),
+        "{case}: op ran: {message}"
+    );
+    assert!(
+        !fixture.audit_file().exists(),
+        "{case}: the audit trail has a run of op: {message}"
+    );
+    assert_eq!(message.lines().count(), 1, "{case}: a retry ran: {message}");
+    assert!(
+        message.contains(&*fixture.token_file().to_string_lossy()),
+        "{case}: the message has no path: {message}"
+    );
+    message
+}
+
+#[test]
+fn a_token_file_that_the_group_or_others_can_use_is_refused() {
+    for mode in [0o601, 0o602, 0o604, 0o610, 0o620, 0o640, 0o644] {
+        let case = format!("mode {mode:04o}");
+        let fixture = Fixture::new();
+        let token = service_account_token("open");
+        fixture.write_token_file(&token, mode);
+
+        let message = refusal(&fixture, &case);
+
+        let repair = format!(
+            "chmod 600 {}",
+            shell_quote(&fixture.token_file().to_string_lossy())
+        );
+        assert!(
+            message.contains(&repair),
+            "{case}: no command that repairs the mode: {message}"
+        );
+        assert!(
+            message.contains(&format!("{mode:04o}")),
+            "{case}: {message}"
+        );
+        assert!(
+            !message.contains(&token),
+            "{case}: the message shows the token: {message}"
         );
     }
 }
