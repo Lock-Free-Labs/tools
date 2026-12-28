@@ -1197,6 +1197,8 @@ states its exemption in the same way.
 - `prcp` - the final stop on SIGHUP and SIGTERM, and the cancel request on
   SIGINT, through `StopSignals`
 - `subito` - the end of a session, through `first_stop_signal`
+- `portcul` - the tests of its two signals, through
+  `testing::start_with_dispositions`
 
 ## Time Limits of Waits in Tests
 
