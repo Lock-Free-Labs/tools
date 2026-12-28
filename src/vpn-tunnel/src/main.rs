@@ -6,10 +6,11 @@ mod record;
 mod start;
 mod user_dir;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use buildinfo::version_string;
 use clap::{Parser, Subcommand};
 use colored::Colorize;
+use op_cache::OpPath;
 use record::TunnelRecord;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -153,7 +154,7 @@ fn run(cli: Cli) -> Result<()> {
 
             // Read the item now, so that a bad `--op-path` stops this command
             // and not the first start of the tunnel. The keys go nowhere.
-            let item = op_cache::OpPath::new(op_path.trim()).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let item = item_path(&op_path)?;
             let cache = UserDirectory::find()?.op_cache();
             let credentials = credential::read_credentials(&cache, &item)?;
 
@@ -239,17 +240,34 @@ fn run(cli: Cli) -> Result<()> {
             show_vpn_ip(&dir)?;
         }
         Commands::Invalidate { op_path } => {
-            let item = op_cache::OpPath::new(&op_path).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let item = item_path(&op_path)?;
             UserDirectory::find()?
                 .op_cache()
                 .invalidate(&item)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
-            println!("Forgot the cached credentials of {op_path}.");
+            println!("Forgot the cached credentials of {item}.");
             println!("The next start of a tunnel reads them from 1Password.");
         }
     }
 
     Ok(())
+}
+
+/// The 1Password item that the value of `--op-path` names.
+///
+/// # Errors
+///
+/// Returns an error when the value is not a 1Password path, and when it names a
+/// field of an item or only a vault.
+fn item_path(op_path: &str) -> Result<OpPath> {
+    let item = OpPath::new(op_path.trim()).map_err(|error| anyhow!("{error}"))?;
+    if item.vault_and_item().is_none() {
+        bail!(
+            "{item} is not the path of a 1Password item\n\
+             Give a path of the form op://vault/item, with no field."
+        );
+    }
+    Ok(item)
 }
 
 fn ensure_compose_exists(dir: &Path) -> Result<()> {
