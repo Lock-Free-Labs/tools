@@ -247,6 +247,15 @@ fn dead_pid() -> u32 {
 /// of 002, a new folder has mode 0775, and the sweep then keeps each entry for
 /// that reason alone.
 fn fabricated_leftover(repo: &TestRepo, shape: Shape) -> (tempfile::TempDir, PathBuf) {
+    fabricated_leftover_named(repo, shape, "worktree")
+}
+
+/// As [`fabricated_leftover`], with `name` as the name of the linked worktree.
+fn fabricated_leftover_named(
+    repo: &TestRepo,
+    shape: Shape,
+    name: &str,
+) -> (tempfile::TempDir, PathBuf) {
     let root = tempfile::TempDir::new().expect("make a root folder");
     set_mode(root.path(), 0o700);
     let write_owner = |contents: &str| {
@@ -261,7 +270,7 @@ fn fabricated_leftover(repo: &TestRepo, shape: Shape) -> (tempfile::TempDir, Pat
         Shape::Bare => {}
     }
     let before = linked_worktrees(repo);
-    let worktree = root.path().join("worktree");
+    let worktree = root.path().join(name);
     repo.git(&[
         "worktree",
         "add",
@@ -487,4 +496,25 @@ fn a_fifo_owner_file_in_a_shared_folder_does_not_block_a_scratch() {
     result.expect("build a later scratch");
     builder.join().expect("join the thread of the scratch");
     assert_leftovers_stay(&repo, &[("a FIFO owner", root, leftover)]);
+}
+
+/// A linked worktree whose folder does not have the name `worktree` stays. No
+/// scratch gives its worktree a different name, so such an entry is a worktree
+/// that a person made. It stays also in a private folder that holds a valid
+/// marker of a dead process.
+#[test]
+fn a_linked_worktree_with_a_different_name_stays() {
+    let repo = conflicting_repo();
+    let (root, leftover) =
+        fabricated_leftover_named(&repo, Shape::Marker(marker_for(dead_pid())), "my-work");
+
+    let scratch = Repo::open(repo.path())
+        .expect("open the fixture")
+        .scratch("main")
+        .expect("build a later scratch");
+    assert_leftovers_stay(
+        &repo,
+        &[("a worktree with the name my-work", root, leftover)],
+    );
+    drop(scratch);
 }
