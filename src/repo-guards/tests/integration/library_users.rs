@@ -13,7 +13,7 @@
 //! only "not compliant" still passes when its own check stops, because a
 //! different fault of the fixture can remain.
 
-use crate::support::write;
+use crate::support::{repository_root, write};
 use repo_guards::library_users::{self, Document, LibraryUsersError, Violation};
 use tempfile::TempDir;
 
@@ -596,4 +596,59 @@ fn a_clean_report_gives_the_number_of_the_lists() {
         report.to_string(),
         "each of the 2 lists of the users of a shared library agrees with cargo"
     );
+}
+
+// ---------------------------------------------------------------------------
+// This repository.
+// ---------------------------------------------------------------------------
+
+/// The libraries whose users each document must list. A list that leaves its
+/// document leaves the guard too, thus this test names each list one more time.
+/// A new list needs no entry here.
+const LISTS: [(Document, &[&str]); 2] = [
+    (
+        Document::Claude,
+        &[
+            "altscreen",
+            "ghrest",
+            "shellquote",
+            "shellsetup",
+            "stopsignals",
+            "sysclip",
+            "termbar",
+            "termvideo",
+            "testcolor",
+            "testwait",
+        ],
+    ),
+    (
+        Document::Readme,
+        &[
+            "clipboardmon",
+            "filewalker",
+            "gitscratch",
+            "modtree",
+            "nle-plugin-guest",
+            "nle-plugins",
+            "portplz-core",
+            "repowalker",
+            "runlimit",
+            "termvideo",
+        ],
+    ),
+];
+
+#[test]
+fn each_list_of_this_repository_agrees_with_cargo() {
+    let report = library_users::audit(&repository_root())
+        .unwrap_or_else(|error| panic!("the audit reaches no verdict: {error}"));
+    assert!(report.is_compliant(), "{report}");
+    for (document, libraries) in LISTS {
+        for library in libraries {
+            assert!(
+                report.lists().contains(&(document, (*library).to_owned())),
+                "{document} has no list of the users of `{library}`"
+            );
+        }
+    }
 }
