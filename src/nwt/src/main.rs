@@ -1515,8 +1515,8 @@ fn add_stopped_by_signal_message(status: ExitStatus, worktree: &Path) -> String 
 /// The same command fails again while the branch is there, so the line gives the
 /// command that deletes it. `--help` and the README of this crate show this line
 /// as a sample. `main` prints it when `made_branch` of
-/// [`WorktreeResult::GitError`] or [`WorktreeResult::AddStoppedBySignal`] has a
-/// value.
+/// [`WorktreeResult::GitError`], [`WorktreeResult::AddStoppedBySignal`], or
+/// [`WorktreeResult::CommandError`] has a value.
 fn made_branch_stays_message(branch: &str) -> String {
     format!(
         "This run made the branch '{branch}', and the branch stays. Before you run the same \
@@ -2245,8 +2245,12 @@ enum WorktreeResult {
         stderr: String,
         made_branch: Option<String>,
     },
-    /// Failed to execute git command
-    CommandError(std::io::Error),
+    /// A git command did not start or did not finish. `made_branch` names the
+    /// branch that the run made before that.
+    CommandError {
+        error: std::io::Error,
+        made_branch: Option<String>,
+    },
     /// Git made the `--no-checkout` worktree, but a step that writes its files
     /// through the sparse patterns failed. The run removed the worktree and
     /// what else it made. The value names the step and holds what git wrote to
@@ -2445,7 +2449,8 @@ fn run_showing_stderr(mut command: Command) -> io::Result<(ExitStatus, String)> 
 ///   branch is there.
 /// - [`WorktreeResult::GitError`] for each other failure. `made_branch` has a
 ///   value only when the run made the ref and could not set its upstream.
-/// - [`WorktreeResult::CommandError`] when git does not start.
+/// - [`WorktreeResult::CommandError`] when git does not start. `made_branch`
+///   has a value when the step that sets the upstream does not start.
 fn make_new_branch(
     repo_root: &Path,
     branch_name: &str,
@@ -2465,7 +2470,11 @@ fn make_new_branch(
         }
     };
 
-    let (status, stderr) = run_showing_stderr(create).map_err(WorktreeResult::CommandError)?;
+    let (status, stderr) =
+        run_showing_stderr(create).map_err(|error| WorktreeResult::CommandError {
+            error,
+            made_branch: None,
+        })?;
     if !status.success() {
         return Err(if branch_exists(repo_root, branch_name) {
             WorktreeResult::BranchExists(branch_name.to_string())
@@ -2485,7 +2494,11 @@ fn make_new_branch(
         .arg("branch")
         .arg(format!("--set-upstream-to={full_ref}"))
         .args(["--", branch_name]);
-    let (status, stderr) = run_showing_stderr(track).map_err(WorktreeResult::CommandError)?;
+    let (status, stderr) =
+        run_showing_stderr(track).map_err(|error| WorktreeResult::CommandError {
+            error,
+            made_branch: Some(branch_name.to_string()),
+        })?;
     if status.success() {
         Ok(())
     } else {
@@ -2955,7 +2968,12 @@ fn try_create_worktree(
 
     let (status, stderr) = match run_showing_stderr(cmd) {
         Ok(finished) => finished,
-        Err(e) => return WorktreeResult::CommandError(e),
+        Err(error) => {
+            return WorktreeResult::CommandError {
+                error,
+                made_branch: made_branch.map(str::to_owned),
+            }
+        }
     };
 
     if status.success() {
@@ -3928,8 +3946,11 @@ fn main() {
                 }
                 exit(exit_codes::WORKTREE_FAILED);
             }
-            WorktreeResult::CommandError(e) => {
-                error!(config.quiet, "Error running git command: {}", e);
+            WorktreeResult::CommandError { error, made_branch } => {
+                error!(config.quiet, "Error running git command: {}", error);
+                if let Some(branch) = made_branch {
+                    error!(config.quiet, "{}", made_branch_stays_message(&branch));
+                }
                 exit(exit_codes::GIT_COMMAND_ERROR);
             }
             WorktreeResult::SparseCheckoutFailed(message) => {
