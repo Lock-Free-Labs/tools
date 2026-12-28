@@ -16,7 +16,7 @@
 //! argument to the first, while the operating system resolves an absolute link
 //! target against the root and ignores the directory the link sits in. So the
 //! Go tool can check one file, write the name of another into the link, and
-//! report a repair it did not make. Each strategy carries a pair of tests that
+//! report a repair it did not make. Each text edit carries a pair of tests that
 //! pins both halves of the rule: a candidate the link would not resolve to is
 //! refused however plausible it looks from the directory of the link, and an
 //! absolute candidate that does resolve is accepted, because it is absence and
@@ -578,11 +578,11 @@ fn the_prefix_comes_off_by_bytes_and_not_by_path_components() {
 
 #[test]
 fn the_prepend_is_tried_before_the_remove() {
-    // Both strategies would repair this link, so the report says which one the
-    // chain reached first. The tool this port replaces carries a `fixed`
-    // boolean that its prepend branch sets and its remove branch never does;
-    // here the order lives in one `or_else` chain and there is no flag beside
-    // it to fall out of step.
+    // Both text edits can repair this link, so the report says which one the run
+    // tried first. The tool this port replaces carries a `fixed` boolean that
+    // its prepend branch sets and its remove branch never does; here
+    // `Edit::proposals` gives the order and there is no flag beside it to fall
+    // out of step.
     let dir = TempDir::new().unwrap();
     let sub = dir_at(dir.path(), "sub");
     // The prepend candidate `../old/target.txt` resolves to `{T}/old/target.txt`.
