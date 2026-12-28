@@ -35,8 +35,9 @@ env:
   # Debug information is most of the size of the target directory, and the
   # disk of a Linux runner is small. CI reads no debug symbols.
   CARGO_PROFILE_DEV_DEBUG: "0"
-  # The version of Node.js that each job installs. The tests of nle need 22.18
-  # or later, and the package of the claude CLI needs 22 or later.
+  # The version of Node.js that each job installs. The tests of nle and of
+  # zellij-install need 22.18 or later, and the package of the claude CLI needs
+  # 22 or later.
   NODE_VERSION: "24"
 
 jobs:
@@ -79,8 +80,9 @@ jobs:
       - name: Install Node.js
         # The tests of nle run its dev script and the unit tests of that
         # script under the real node, which must strip the TypeScript types
-        # itself. That needs Node.js 22.18 or later, and the version of the
-        # runner image can be older.
+        # itself. repo-guards runs the TypeScript tests of zellij-install in
+        # the same way. That needs Node.js 22.18 or later, and the version of
+        # the runner image can be older.
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ env.NODE_VERSION }}
