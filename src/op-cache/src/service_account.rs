@@ -194,8 +194,11 @@ pub(crate) enum Credentials {
     /// The environment holds a 1Password variable. `op` gets the environment
     /// as it is.
     Environment,
-    /// `op` gets the token of the token file.
-    TokenFile { token: ServiceAccountToken },
+    /// `op` gets the token of the token file at `path`.
+    TokenFile {
+        path: PathBuf,
+        token: ServiceAccountToken,
+    },
     /// `op` uses the desktop app.
     DesktopApp,
 }
@@ -218,15 +221,16 @@ impl Credentials {
         if is_set(TOKEN_VARIABLE) || CONNECT_VARIABLES.into_iter().any(is_set) {
             return Ok(Self::Environment);
         }
-        let path = token_path(
+        let Some(path) = token_path(
             variable("XDG_CONFIG_HOME").as_deref(),
             variable("HOME").as_deref(),
-        );
-        let token = match path {
-            Some(path) => ServiceAccountToken::read(&path)?,
-            None => None,
+        ) else {
+            return Ok(Self::DesktopApp);
         };
-        Ok(token.map_or(Self::DesktopApp, |token| Self::TokenFile { token }))
+        Ok(match ServiceAccountToken::read(&path)? {
+            Some(token) => Self::TokenFile { path, token },
+            None => Self::DesktopApp,
+        })
     }
 
     /// Gives the credentials to `op`, the command that runs `op`.
@@ -235,12 +239,19 @@ impl Credentials {
     /// empty. `op` 2.44.0 uses Connect also when they are empty, and it then
     /// ignores the token. Thus this function removes them.
     pub(crate) fn give_to(&self, op: &mut Command) {
-        if let Self::TokenFile { token } = self {
+        if let Self::TokenFile { token, .. } = self {
             for name in CONNECT_VARIABLES {
                 op.env_remove(name);
             }
             op.env(TOKEN_VARIABLE, &token.0)
                 .env(DESKTOP_APP_VARIABLE, "false");
+        }
+    }
+    /// The token file, if `op` gets its token from there.
+    pub(crate) fn token_file(&self) -> Option<&Path> {
+        match self {
+            Self::TokenFile { path, .. } => Some(path),
+            Self::Environment | Self::DesktopApp => None,
         }
     }
 }

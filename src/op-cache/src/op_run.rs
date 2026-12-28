@@ -164,6 +164,20 @@ impl<'a> OpRun<'a> {
         self.operation.gave_value(output)
     }
 
+    /// The error of a request for `what` whose last attempt gave no value.
+    ///
+    /// If `op` got the token of the token file, the error names that file. The
+    /// usual cause is then a vault that the service account cannot read.
+    pub(crate) fn read_failed(&self, what: String) -> crate::Error {
+        match self.credentials.token_file() {
+            Some(token_file) => crate::Error::OpReadFailedWithTokenFile {
+                reference: what,
+                token_file: token_file.to_path_buf(),
+            },
+            None => crate::Error::OpReadFailed(what),
+        }
+    }
+
     /// One attempt: writes `op_start`, starts the notification, runs `op`,
     /// reaps the notification, and writes `op_end`. Returns what
     /// `Command::output()` returned, unchanged.
