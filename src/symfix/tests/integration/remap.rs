@@ -1061,6 +1061,56 @@ fn a_dry_run_does_not_report_a_link_that_an_earlier_repair_makes_work() {
 }
 
 #[test]
+fn a_dry_run_sees_the_old_root_through_a_planned_link_that_leads_to_it() {
+    let mut tree = Moved::with_files(&["foo", "b/keep"]);
+    tree.old = tree.new.join("b");
+    let hop = tree.base.path().join("hop");
+    let links = tree.walked_in_order(&tree.old.join("b"), &hop.join("foo"));
+    link_at(tree.base.path(), "hop", &links.first);
+
+    let run = run_that_was_planned(&Options {
+        root: links.dir,
+        ..tree.options()
+    });
+
+    assert_eq!(
+        run.summary,
+        Summary {
+            broken: 2,
+            fixed: 2,
+            ..Summary::default()
+        },
+        "{}",
+        run.out
+    );
+}
+
+#[test]
+fn a_dry_run_sees_a_gone_old_root_through_a_planned_link_that_leads_above_it() {
+    let tree = Moved::with_files(&["foo.txt"]);
+    link_at(&tree.new, "up", tree.base.path());
+    let hop = tree.base.path().join("hop");
+    let links = tree.walked_in_order(&tree.old.join("up"), &hop.join("old/foo.txt"));
+    link_at(tree.base.path(), "hop", &links.first);
+
+    let run = run_that_was_planned(&Options {
+        root: links.dir,
+        ..tree.options()
+    });
+
+    assert_eq!(
+        run.summary,
+        Summary {
+            broken: 2,
+            fixed: 2,
+            ..Summary::default()
+        },
+        "{}",
+        run.out
+    );
+}
+
+#[test]
 fn a_dry_run_finds_the_broken_link_that_is_behind_a_planned_one() {
     let tree = Moved::with_files(&["other/foo.txt"]);
     let second = tree.old.join("hop/foo.txt");
