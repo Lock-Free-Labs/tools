@@ -265,9 +265,10 @@ fn finite_time(sample: &Sample) -> Option<f64> {
 
 #[cfg(test)]
 mod tests {
-    use super::plot;
+    use super::{plot, sample_index};
     use crate::stats::Sample;
     use image::{Rgba, RgbaImage};
+    use std::num::{NonZeroU32, NonZeroUsize};
 
     /// The pixel that stands where nothing is painted.
     ///
@@ -345,6 +346,17 @@ mod tests {
     /// The test spells the four numbers, and the module spells them again, for
     /// the reason that [`CLEAR`] states.
     const TEAL: Rgba<u8> = Rgba([64, 176, 192, 255]);
+
+    #[test]
+    fn a_column_past_the_width_draws_the_last_sample() {
+        // The place that the function gives is an index, and an index past the
+        // end of the history stops the run and takes the recording with it.
+        let width = NonZeroU32::new(2).expect("2 is not zero");
+        let count = NonZeroUsize::new(3).expect("3 is not zero");
+        assert_eq!(sample_index(1, width, count), 1);
+        assert_eq!(sample_index(2, width, count), 2);
+        assert_eq!(sample_index(u32::MAX, width, count), 2);
+    }
 
     #[test]
     fn a_bar_is_teal() {
