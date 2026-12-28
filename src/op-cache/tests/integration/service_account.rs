@@ -1,7 +1,7 @@
 //! End-to-end tests of the 1Password service account token. Each test runs the
 //! real `op-cache` binary with a fake `op` that records its environment.
 
-use crate::support::{audit_text, unique_token, Fixture, OP_MUST_NOT_RUN, REFERENCE};
+use crate::support::{audit_text, records, unique_token, Fixture, OP_MUST_NOT_RUN, REFERENCE};
 use gitscratch::testing::{child_ran, run_child_half};
 use shellquote::shell_quote;
 use std::fs;
@@ -533,6 +533,9 @@ fn error_line(output: &Output) -> String {
         .to_owned()
 }
 
+/// What `op` says when the service account cannot read the vault.
+const OP_REFUSAL: &str = "isn't a vault in this account";
+
 /// The threads run the operations at the same time, because each one waits
 /// between its attempts.
 #[test]
@@ -542,11 +545,16 @@ fn an_op_that_gives_no_value_for_the_token_of_the_file_names_the_file() {
             scope.spawn(move || {
                 let fixture = Fixture::new();
                 fixture.write_token_file(service_account_token("refused"), PRIVATE_MODE);
-                fixture.install_fake_op("echo 'isn\\'t a vault in this account' >&2\nexit 1");
+                fixture.install_fake_op(&format!("echo \"{OP_REFUSAL}\" >&2\nexit 1"));
 
                 let output = fixture.command().args(args).output().expect("run op-cache");
 
                 assert!(!output.status.success(), "{args:?} passed");
+                let said: Vec<_> = records(&audit_text(&fixture))
+                    .iter()
+                    .filter_map(|record| record.get("op_stderr").cloned())
+                    .collect();
+                assert_eq!(said, [OP_REFUSAL; 3], "{args:?}: the text of op");
                 let error = error_line(&output);
                 for part in [
                     args[1],
