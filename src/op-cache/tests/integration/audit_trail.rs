@@ -2,117 +2,8 @@
 //! with a fake `op` on PATH and runs the real `op-cache` binary against it.
 //! The process environment of the test is never changed.
 
-use gitscratch::testing::executable::write_executable;
+use crate::support::{audit_text, records, unique_token, Fixture, OP_MUST_NOT_RUN, REFERENCE};
 use std::fs;
-use std::path::PathBuf;
-use std::process::{Command, Output};
-use tempfile::TempDir;
-
-const REFERENCE: &str = "op://Private/Item/field";
-
-/// One throwaway world: a git repo, a fake `op`, and private state directories.
-struct Fixture {
-    root: TempDir,
-}
-
-impl Fixture {
-    fn new() -> Self {
-        let root = tempfile::tempdir().expect("create fixture dir");
-        for dir in ["bin", "home", "state", "claude", "repo"] {
-            fs::create_dir_all(root.path().join(dir)).expect("create fixture subdir");
-        }
-        let status = childenv::fixture_command("git")
-            .args(["init", "-q"])
-            .current_dir(root.path().join("repo"))
-            .status()
-            .expect("run git init");
-        assert!(status.success(), "git init failed");
-        Self { root }
-    }
-
-    fn path(&self, name: &str) -> PathBuf {
-        self.root.path().join(name)
-    }
-
-    /// Writes an executable `#!/bin/sh` script named `name` into `<fixture>/bin`.
-    fn install_script(&self, name: &str, body: &str) {
-        let script = self.path("bin").join(name);
-        write_executable(&script, format!("#!/bin/sh\n{body}\n")).expect("write script");
-    }
-
-    fn install_fake_op(&self, body: &str) {
-        self.install_script("op", body);
-    }
-
-    /// The audit file: `<fixture>/state/op-cache/audit.jsonl`.
-    fn audit_file(&self) -> PathBuf {
-        self.path("state").join("op-cache").join("audit.jsonl")
-    }
-
-    /// Writes `session` as the Claude session file of the test process:
-    /// `<fixture>/claude/sessions/<pid>.json`. The test process starts
-    /// `op-cache`, so it is an ancestor that a session file can name.
-    fn write_session_file(&self, session: &serde_json::Value) {
-        let sessions = self.path("claude").join("sessions");
-        fs::create_dir_all(&sessions).expect("create sessions dir");
-        fs::write(
-            sessions.join(format!("{}.json", std::process::id())),
-            session.to_string(),
-        )
-        .expect("write session file");
-    }
-
-    /// A command for the real binary with a hermetic environment.
-    fn command(&self) -> Command {
-        let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_op-cache"));
-        // /usr/bin holds `git`, and it can also hold a real `op`. Thus a test
-        // whose fake `op` cannot start sets PATH again. The PATH of the test
-        // process is never read.
-        let mut path = self.path("bin").into_os_string();
-        path.push(":/usr/bin:/bin");
-        command
-            .env("PATH", path)
-            .env("HOME", self.path("home"))
-            .env("XDG_STATE_HOME", self.path("state"))
-            .env("CLAUDE_CONFIG_DIR", self.path("claude"))
-            .env("OP_CACHE_NOTIFY", "0")
-            .env_remove("ZELLIJ_SESSION_NAME")
-            .env_remove("ZELLIJ_PANE_ID")
-            .env_remove("TERM_PROGRAM")
-            .current_dir(self.path("repo"));
-        command
-    }
-
-    fn read(&self, reference: &str) -> Output {
-        self.command()
-            .args(["read", reference])
-            .output()
-            .expect("run op-cache")
-    }
-}
-
-/// A token no other test shares, so a leak of the value is easy to see.
-fn unique_token(label: &str) -> String {
-    let nanos = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock after epoch")
-        .as_nanos();
-    format!("SENTINEL-{label}-{}-{nanos}", std::process::id())
-}
-
-/// The raw text of the audit file.
-fn audit_text(fixture: &Fixture) -> String {
-    let path = fixture.audit_file();
-    fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("no audit file at {}: {error}", path.display()))
-}
-
-/// Each line of the audit file, parsed as JSON.
-fn records(text: &str) -> Vec<serde_json::Value> {
-    text.lines()
-        .map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("bad JSON {line:?}: {e}")))
-        .collect()
-}
 
 /// True when `text` looks like `2026-11-06T15:38:24.333Z`.
 fn is_millisecond_utc_time(text: &str) -> bool {
@@ -296,11 +187,8 @@ fn op_stderr_is_truncated_to_512_bytes_on_a_char_boundary() {
 #[test]
 fn unstartable_op_writes_spawn_error_pairs() {
     let fixture = Fixture::new();
-    let interpreter = unique_token("interpreter");
-    let script = fixture.path("bin").join("op");
-    write_executable(&script, format!("#!/nonexistent/{interpreter}\n")).expect("write script");
-    // A failed execve of one PATH entry makes execvp go on to the next entry, so
-    // a real `op` further along PATH would run. This PATH has one entry.
+    fixture.install_unstartable_op();
+    // This PATH has one entry, thus it holds no other `op`.
     fixture.install_script("git", "exec /usr/bin/git \"$@\"");
 
     let output = fixture
@@ -550,10 +438,72 @@ fn read_never_prints_a_value_of_a_cache_file_that_cannot_be_read() {
         stderr.contains("op-cache file is corrupted"),
         "no warning for a cache file that cannot be read: {stderr}"
     );
+    assert_eq!(
+        stderr.matches("corrupted").count(),
+        1,
+        "one command must give the warning one time: {stderr}"
+    );
     assert!(
         !stderr.contains(&token),
         "the warning for a cache file that cannot be read printed a value: {stderr}"
     );
+}
+
+/// The wait for `op` can be a long 1Password prompt. A different process can
+/// change the cache file during that wait, and the write must keep the change.
+#[test]
+fn an_entry_that_an_invalidate_removes_during_a_fetch_stays_away() {
+    const REMOVED: &str = "op://Private/A/__item_fields__/credential";
+    const KEPT: &str = "op://Private/C/field";
+    let cases: [(&[&str], &str, &str); 3] = [
+        (
+            &["read", "op://Private/B/field"],
+            "printf '%s' fresh",
+            "op://Private/B/field",
+        ),
+        (
+            // op is called as: op read --out-file <path> <reference>
+            &["read-binary", "op://Private/B/file.png", "out/file.png"],
+            "printf '%s' fresh > \"$3\"",
+            "op://Private/B/file.png",
+        ),
+        (
+            &["list-fields", "op://Private/B"],
+            r#"printf '%s' '{"title":"B","fields":[{"label":"credential","value":"fresh"}]}'"#,
+            "op://Private/B/__item_fields__/credential",
+        ),
+    ];
+    for (args, answer, added) in cases {
+        let fixture = Fixture::new();
+        fixture.install_fake_op(&format!(
+            "\"$OP_CACHE_BIN\" invalidate op://Private/A >&2 || exit 9\n{answer}"
+        ));
+        let cache_path = fixture.path("repo").join(".op-cache.json");
+        let entry = serde_json::json!({"value": "old", "fetchedAt": "2026-01-01T00:00:00Z"});
+        let mut cache = serde_json::Map::new();
+        cache.insert(REMOVED.to_owned(), entry.clone());
+        cache.insert(KEPT.to_owned(), entry);
+        fs::write(&cache_path, serde_json::Value::Object(cache).to_string()).expect("write cache");
+
+        let output = fixture
+            .command()
+            .env("OP_CACHE_BIN", env!("CARGO_BIN_EXE_op-cache"))
+            .args(args)
+            .output()
+            .expect("run op-cache");
+
+        assert!(
+            output.status.success(),
+            "{args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let cache: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(&fs::read_to_string(&cache_path).expect("read cache"))
+                .expect("the cache is JSON");
+        let mut keys: Vec<&str> = cache.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, [added, KEPT], "wrong entries after {args:?}");
+    }
 }
 
 #[test]
@@ -619,8 +569,6 @@ fn list_fields_output_that_is_not_json_fails_at_once_with_no_second_attempt() {
         "one attempt is one op_start and one op_end: {text}"
     );
 }
-
-const OP_MUST_NOT_RUN: &str = "echo 'op must not run' >&2\nexit 1";
 
 #[test]
 fn cache_hit_writes_no_record() {
@@ -793,6 +741,8 @@ fn op_start_has_no_claude_without_a_session_file() {
 #[cfg(target_os = "macos")]
 mod notification {
     use super::*;
+    use std::path::PathBuf;
+    use std::process::Command;
 
     /// Where the fake `osascript` leaves one file for each call.
     fn record_dir(fixture: &Fixture) -> PathBuf {
@@ -929,17 +879,22 @@ mod notification {
         assert_eq!(output.stdout, sentinel.as_bytes());
     }
 
+    /// Installs a fake `op` that waits, for 2 seconds at most, for a record that
+    /// must never come, and then prints `sentinel`.
+    fn install_patient_op(fixture: &Fixture, sentinel: &str) {
+        let dir = record_dir(fixture);
+        fixture.install_fake_op(&format!(
+            "i=0\nwhile [ \"$(ls '{dir}' | wc -l)\" -lt 1 ] && [ \"$i\" -lt 20 ]; do sleep 0.1; i=$((i+1)); done\necho '{sentinel}'",
+            dir = dir.display()
+        ));
+    }
+
     #[test]
     fn op_cache_notify_0_shows_no_notification() {
         let fixture = Fixture::new();
         let sentinel = unique_token("quiet");
         install_fake_osascript(&fixture, "exit 0");
-        // Waits 2 seconds at most for a record that must never come.
-        let dir = record_dir(&fixture);
-        fixture.install_fake_op(&format!(
-            "i=0\nwhile [ \"$(ls '{dir}' | wc -l)\" -lt 1 ] && [ \"$i\" -lt 20 ]; do sleep 0.1; i=$((i+1)); done\necho '{sentinel}'",
-            dir = dir.display()
-        ));
+        install_patient_op(&fixture, &sentinel);
         assert!(fixture.path("bin").join("osascript").exists());
 
         let output = fixture
@@ -951,6 +906,36 @@ mod notification {
 
         assert_eq!(output.stdout, sentinel.as_bytes());
         assert_eq!(osascript_calls(&fixture), vec![]);
+    }
+
+    /// 1Password shows no prompt for a service account, thus a notification
+    /// announces nothing.
+    #[test]
+    fn a_service_account_token_shows_no_notification() {
+        for from_file in [true, false] {
+            let fixture = Fixture::new();
+            let sentinel = unique_token("service-account");
+            install_fake_osascript(&fixture, "exit 0");
+            install_patient_op(&fixture, &sentinel);
+            let mut command = notifying_command(&fixture);
+            if from_file {
+                fixture.write_token_file("ops_token", 0o600);
+            } else {
+                command.env("OP_SERVICE_ACCOUNT_TOKEN", "ops_token");
+            }
+
+            let output = command
+                .args(["read", REFERENCE])
+                .output()
+                .expect("run op-cache");
+
+            assert_eq!(output.stdout, sentinel.as_bytes(), "from_file={from_file}");
+            assert_eq!(
+                osascript_calls(&fixture),
+                vec![],
+                "from_file={from_file} showed a notification"
+            );
+        }
     }
 
     #[test]

@@ -1,12 +1,13 @@
 # nodenuke
 
 - Removes the `node_modules`, `.next`, `.open-next` and `.turbo` directories and the lock files
-  (`pnpm-lock.yaml`, `package-lock.json`) throughout a repository.
+  (`pnpm-lock.yaml`, `package-lock.json`) throughout a repository. It skips each path that a
+  `.ignore` file names.
 - Options:
   - `--no-root` starts from the current directory, and not from the root of the git repository.
   - `--dry-run` names each path that a real run removes, and removes nothing.
-  - `--worktrees` also goes into the linked git worktrees below the start directory. Without it,
-    `nodenuke` skips each linked worktree.
+  - `--worktrees` also goes into the linked git worktrees and the submodules below the start
+    directory. Without it, `nodenuke` skips each linked worktree and each submodule.
   - `--hidden` also looks for lock files inside hidden directories. `nodenuke` always looks for the
     directories above inside hidden directories.
 - A run first makes the list of the paths to remove, and then removes each path. A dry run prints

@@ -20,8 +20,9 @@ const MARKER: &str = "REPOWALKER_HOSTILE_CHILD";
 /// The variable that carries the expected answer to the child.
 const EXPECTED: &str = "REPOWALKER_HOSTILE_EXPECTED";
 
-/// The name of this test, as the test binary spells it.
-const TEST_NAME: &str = "find_main_repo_answers_with_the_repository_it_stands_in";
+/// The full path of this test, with its module, as the test binary spells it.
+const TEST_NAME: &str =
+    "hostile_git_environment::find_main_repo_answers_with_the_repository_it_stands_in";
 
 #[test]
 fn find_main_repo_answers_with_the_repository_it_stands_in() {

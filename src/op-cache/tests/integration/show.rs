@@ -7,9 +7,7 @@
 
 use std::fs;
 
-use gitscratch::testing::TestRepo;
-
-use crate::CACHE_FILENAME;
+use crate::support::{Fixture, CACHE_FILENAME};
 
 /// The zone of the reader, UTC-5 with no daylight saving time. The zone of the
 /// machine must not change the text, and the zone is not UTC, thus a text in UTC
@@ -18,8 +16,8 @@ const READER_ZONE: &str = "EST5";
 
 #[test]
 fn show_gives_the_fetch_time_in_the_zone_of_the_reader() {
-    let fixture = TestRepo::init();
-    let cache_path = fixture.path().join(CACHE_FILENAME);
+    let world = Fixture::new();
+    let cache_path = world.path("repo").join(CACHE_FILENAME);
     let cache = serde_json::json!({
         "op://Private/Item/field": {
             "value": "fake-secret-for-tests-only",
@@ -29,10 +27,10 @@ fn show_gives_the_fetch_time_in_the_zone_of_the_reader() {
     .to_string();
     fs::write(&cache_path, &cache).expect("write the cache file");
 
-    let output = childenv::fixture_command(env!("CARGO_BIN_EXE_op-cache"))
+    let output = world
+        .command()
         .arg("show")
         .env("TZ", READER_ZONE)
-        .current_dir(fixture.path())
         .output()
         .expect("run op-cache");
 

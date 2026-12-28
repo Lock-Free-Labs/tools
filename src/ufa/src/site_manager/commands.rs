@@ -1,6 +1,7 @@
 use crate::output::{render_output, render_vec_table, OutputFormat, Report};
 use crate::site_manager::models::{Host, ReportedState};
 use crate::site_manager::SiteManagerClient;
+use crate::sorting::{Column, SortArgs, SortKey, SortPlan, Sortable};
 use anyhow::Result;
 use clap::Subcommand;
 
@@ -77,6 +78,43 @@ impl HostRow {
     }
 }
 
+impl Sortable for Host {
+    type Row = HostRow;
+
+    const COLUMNS: &'static [Column<Self>] = &[
+        Column::new("ID", |host| SortKey::text(host.id.as_str())),
+        Column::new("Name", |host| {
+            SortKey::text(
+                host.reported_state
+                    .as_ref()
+                    .and_then(|state| state.name.as_deref()),
+            )
+        }),
+        Column::new("Model", |host| {
+            SortKey::text(
+                host.reported_state
+                    .as_ref()
+                    .and_then(|state| state.model.as_deref()),
+            )
+        }),
+        Column::new("Firmware", |host| {
+            SortKey::version(
+                host.reported_state
+                    .as_ref()
+                    .and_then(ReportedState::firmware),
+            )
+        }),
+        Column::new("IP Address", |host| {
+            SortKey::address(host.ip_address.as_deref())
+        }),
+        Column::new("Type", |host| SortKey::text(host.host_type.as_str())),
+        Column::new("Owner", |host| SortKey::flag(host.owner)),
+        Column::new("Last Seen", |host| {
+            SortKey::time(host.last_connection_state_change.as_deref())
+        }),
+    ];
+}
+
 /// Spell the time of a host's last state change for the listing.
 ///
 /// # Arguments
@@ -148,12 +186,14 @@ pub enum CloudCommand {
 pub async fn handle_cloud_command(
     command: CloudCommand,
     client: &SiteManagerClient,
+    sort: &SortArgs,
     output_format: OutputFormat,
 ) -> Result<()> {
     match command {
         CloudCommand::Hosts => {
-            let hosts = client.get_hosts().await?;
-            hosts_report(&hosts, output_format)?.print();
+            list_hosts(client, &sort.plan()?, output_format)
+                .await?
+                .print();
         }
 
         CloudCommand::Host { id } => {
@@ -163,6 +203,30 @@ pub async fn handle_cloud_command(
     }
 
     Ok(())
+}
+
+/// List every host of the account.
+///
+/// # Arguments
+///
+/// * `client` - The Site Manager client to list the hosts with.
+/// * `sort` - The order of the hosts.
+/// * `format` - The output format the user asked for.
+///
+/// # Returns
+///
+/// The rendered listing, ready to print.
+///
+/// # Errors
+///
+/// Returns an error if a request fails, or if the hosts cannot be serialized.
+async fn list_hosts(
+    client: &SiteManagerClient,
+    sort: &SortPlan<Host>,
+    format: OutputFormat,
+) -> Result<Report> {
+    let hosts = sort.apply(client.get_hosts().await?);
+    hosts_report(&hosts, format)
 }
 
 /// The report of `ufa cloud hosts`.
@@ -222,6 +286,84 @@ fn host_report(host: &Host, format: OutputFormat) -> Result<Report> {
             host.id
         )),
     })
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use crate::sorting::testing::{assert_each_column_orders, column, flags};
+    use crate::test_server::{json_response, TestServer};
+
+    /// The table and the JSON document of the hosts have the same order.
+    #[tokio::test]
+    async fn the_sorted_hosts_have_one_order_in_both_formats() {
+        let page = format!(r#"{{"data":{HOSTS}}}"#);
+        let server = TestServer::replying(&json_response(&page)).await;
+        let client = SiteManagerClient::talking_to(server.origin(), "a-key");
+        let sort = flags("firmware", false)
+            .plan()
+            .expect("a host has a firmware version");
+
+        let table = list_hosts(&client, &sort, OutputFormat::Table)
+            .await
+            .expect("the API answered the hosts");
+        let json = list_hosts(&client, &sort, OutputFormat::Json)
+            .await
+            .expect("the API answered the hosts");
+
+        let table = table.document().expect("a listing has a document");
+        let ids_in_table: Vec<&str> = table
+            .lines()
+            .filter_map(|line| line.split('│').nth(1))
+            .map(str::trim)
+            .collect();
+        assert_eq!(ids_in_table, ["ID", "C:3", "B:1", "a:2"], "got:\n{table}");
+
+        let json = json.document().expect("a listing has a document");
+        let hosts: Vec<Host> = serde_json::from_str(json).expect("the document holds hosts");
+        let ids_in_json: Vec<&str> = hosts.iter().map(|host| host.id.as_str()).collect();
+        assert_eq!(ids_in_json, ["C:3", "B:1", "a:2"], "got:\n{json}");
+    }
+
+    /// Three hosts, in an order that no column of values gives. Host 2
+    /// reported no state and no address, and the API sent an empty text for
+    /// its time. Host 3 spells the key of its firmware in snake case. The names
+    /// and the models have different orders, so a column that reads the other
+    /// field fails.
+    const HOSTS: &str = r#"[
+                {"id":"a:2","hardwareId":"h","type":"network-server","isBlocked":false,
+                 "owner":false,"lastConnectionStateChange":""},
+                {"id":"B:1","hardwareId":"h","type":"console","isBlocked":false,"owner":true,
+                 "ipAddress":"192.168.1.10","lastConnectionStateChange":"2026-04-20T13:45:06Z",
+                 "reportedState":{"name":"Office","model":"UDM-Pro","firmwareVersion":"4.0.10"}},
+                {"id":"C:3","hardwareId":"h","type":"console","isBlocked":false,"owner":true,
+                 "ipAddress":"192.168.1.9",
+                 "lastConnectionStateChange":"2026-04-20T10:00:00-05:00",
+                 "reportedState":{"name":"home","model":"UDR","firmware_version":"4.0.6"}}
+            ]"#;
+
+    /// The hosts of [`HOSTS`].
+    fn hosts() -> Vec<Host> {
+        serde_json::from_str(HOSTS).expect("the hosts are valid")
+    }
+
+    #[test]
+    fn each_column_of_the_hosts_sorts_by_its_value() {
+        assert_each_column_orders(
+            hosts,
+            |host| host.id.chars().last().expect("an id is not empty"),
+            &[
+                column("ID", "213", "312"),
+                column("Name", "312", "132"),
+                column("Model", "132", "312"),
+                column("Firmware", "312", "132"),
+                column("IP Address", "312", "132"),
+                column("Type", "132", "213"),
+                column("Owner", "213", "132"),
+                column("Last Seen", "132", "312"),
+            ],
+        );
+    }
 }
 
 #[cfg(test)]

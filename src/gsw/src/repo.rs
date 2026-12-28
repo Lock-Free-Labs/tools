@@ -51,7 +51,7 @@ impl RepoHandle {
     /// cwd-free form, which is also what the tests use since a parallel test
     /// runner shares one process-wide current directory.
     pub fn discover(path: &std::path::Path) -> Option<Self> {
-        Self::from_repo(gix::discover(path).ok()?)
+        Self::from_repo(discover_repository(path).ok()?)
     }
 
     /// Wrap an opened repository, rejecting one gsw can't render.
@@ -81,13 +81,13 @@ impl RepoHandle {
     /// [`repo`](Self::repo) so an upstream configured — or unset — in another
     /// pane shows up on the next tick rather than on the next process start.
     ///
-    /// The re-open goes through `gix::open` against the captured work-tree
-    /// root, deliberately **not** `gix::discover`: `open` resolves `path/.git`
-    /// (including the `.git` *file* a linked worktree uses) but never walks up
-    /// the directory tree, so if the git dir momentarily vanishes — mid-`git
-    /// gc`, mid-checkout, a worktree being pruned — it simply errors instead of
-    /// silently latching onto a *parent* repository and rendering someone
-    /// else's status.
+    /// The re-open goes through [`open_work_tree`] against the captured
+    /// work-tree root, deliberately **not** [`discover_repository`]: the first
+    /// resolves `path/.git` (including the `.git` *file* a linked worktree
+    /// uses) but never walks up the directory tree, so if the git dir
+    /// momentarily vanishes — mid-`git gc`, mid-checkout, a worktree being
+    /// pruned — it simply errors instead of silently latching onto a *parent*
+    /// repository and rendering someone else's status.
     ///
     /// A failed re-open, or one that comes back without a work tree, keeps the
     /// handle already in hand: a monitor that blanks out for one tick because
@@ -114,7 +114,7 @@ impl RepoHandle {
     /// ends watch mode outright, which is precisely the bug this pairing was
     /// written to close.
     pub fn reopened(&mut self) -> &gix::Repository {
-        if let Some(fresh) = gix::open(&self.workdir)
+        if let Some(fresh) = open_work_tree(&self.workdir)
             .ok()
             .filter(|repo| repo.workdir().is_some())
         {
@@ -122,6 +122,50 @@ impl RepoHandle {
         }
         &self.repo
     }
+}
+
+/// Open the repository of the work tree at `workdir`, and never the repository
+/// of a parent directory.
+///
+/// **The path alone picks what gsw reads.** Git exports variables such as
+/// `GIT_INDEX_FILE` into a hook, and a hook can start gsw. `gix::open` and
+/// `gix::discover` obey `GIT_INDEX_FILE` and `GIT_WORK_TREE` since the move to
+/// gix 0.91. Such a gsw then shows the files of the index of the hook, for each
+/// work tree that it opens. `childenv` sheds the same variables from each git
+/// child, and this function and [`discover_repository`] are that rule for the
+/// reads in this process. The two are the only entrances: `clippy.toml` bans
+/// `gix::open` and `gix::discover`.
+///
+/// `clone_without_trust` is how gix turns these variables off. It keeps the
+/// variables that a person states, such as `GIT_CONFIG_GLOBAL`. It also drops a
+/// trust level, and new options hold none, thus gix finds the trust as before.
+///
+/// # Errors
+///
+/// Returns an error when `workdir` holds no repository, or one that gix cannot
+/// open.
+pub fn open_work_tree(workdir: &std::path::Path) -> gix::Result<gix::Repository> {
+    gix::open_opts(workdir, gix::open::Options::default().clone_without_trust())
+}
+
+/// Open the repository that contains `path`. The search walks up from `path`,
+/// as git does.
+///
+/// No variable of a hook changes the answer, for the reason that
+/// [`open_work_tree`] gives. The options come from gix with the trust level of
+/// the repository that it found, as in `gix::discover`.
+///
+/// # Errors
+///
+/// Returns an error when no repository contains `path`, or when gix cannot open
+/// it.
+pub fn discover_repository(path: &std::path::Path) -> gix::Result<gix::Repository> {
+    gix::ThreadSafeRepository::discover_opts(
+        path,
+        gix::discover::upwards::Options::default(),
+        |options, _trust| options.clone_without_trust(),
+    )
+    .map(Into::into)
 }
 
 /// What [`branch_name`] reports when HEAD is detached, matching what
@@ -741,12 +785,12 @@ pub fn conflict_count(statuses: impl IntoIterator<Item = FileStatus>) -> u32 {
 /// count only when git holds an operation. A read that finds nothing thus
 /// costs only the check of the git dir, and the shell starts one walk sooner.
 ///
-/// **`gix::open`, and never `gix::discover`.** `open` reads `workdir/.git`,
-/// also the `.git` file of a linked worktree, and so it reads the git dir of
-/// that worktree, where git keeps the state of its operation. It never walks up
-/// the directory tree, so a work tree that vanished is an error here, and never
-/// the repository of a parent directory. See [`RepoHandle::reopened`] for the
-/// same rule.
+/// **[`open_work_tree`], and never [`discover_repository`].** The first reads
+/// `workdir/.git`, also the `.git` file of a linked worktree, and so it reads
+/// the git dir of that worktree, where git keeps the state of its operation. It
+/// never walks up the directory tree, so a work tree that vanished is an error
+/// here, and never the repository of a parent directory. See
+/// [`RepoHandle::reopened`] for the same rule.
 ///
 /// A repository that cannot be opened reads as `None`, the same as a git that
 /// cannot be run reads for the branch check of the run: the run then goes
@@ -755,7 +799,7 @@ pub fn conflict_count(statuses: impl IntoIterator<Item = FileStatus>) -> u32 {
 /// still read, because the operation is what a refusal is about, and the count
 /// is only a part of the words.
 pub fn held_operation(workdir: &std::path::Path) -> Option<Operation> {
-    let repo = gix::open(workdir).ok()?;
+    let repo = open_work_tree(workdir).ok()?;
     held_operation_in(&repo, |repo| {
         collect_changes(repo).map_or(0, |changes| {
             conflict_count(changes.entries.iter().map(|entry| entry.status))
@@ -907,10 +951,10 @@ pub struct OperationStart {
 /// operation. A ref outside `refs/heads/` is no branch either, and `detached
 /// HEAD` is not a ref.
 ///
-/// **`gix::open`, and never `gix::discover`**, for the reason that
-/// [`held_operation`] gives.
+/// **[`open_work_tree`], and never [`discover_repository`]**, for the reason
+/// that [`held_operation`] gives.
 pub fn operation_start(workdir: &std::path::Path, operation: &Operation) -> OperationStart {
-    let Ok(repo) = gix::open(workdir) else {
+    let Ok(repo) = open_work_tree(workdir) else {
         return OperationStart::default();
     };
     operation_start_of(&repo, operation)
@@ -972,10 +1016,10 @@ pub fn operation_start_of(repo: &gix::Repository, operation: &Operation) -> Oper
 /// tree by one rule. The branch check of the run is a git child for a reason
 /// of its own, and no comparison with this value depends on it.
 ///
-/// **`gix::open`, and never `gix::discover`**, for the reason that
-/// [`held_operation`] gives.
+/// **[`open_work_tree`], and never [`discover_repository`]**, for the reason
+/// that [`held_operation`] gives.
 pub fn head_commit(workdir: &std::path::Path) -> Option<gix::ObjectId> {
-    head_commit_of(&gix::open(workdir).ok()?)
+    head_commit_of(&open_work_tree(workdir).ok()?)
 }
 
 /// The commit that HEAD of `repo` holds, or `None` when it cannot be read. An
@@ -1260,7 +1304,7 @@ fn blob_bytes(repo: &gix::Repository, id: &gix::hash::oid) -> Vec<u8> {
 }
 
 /// Read a worktree file's bytes by repo-relative path (empty vec when there's
-/// no workdir or the read fails).
+/// no workdir, the platform cannot express the path, or the read fails).
 ///
 /// Resolves `rela_path` through gix's byte→path conversion rather than a strict
 /// UTF-8 `to_str()`. On Unix a path is arbitrary bytes, so a non-UTF-8 name must
@@ -1274,8 +1318,10 @@ fn worktree_bytes(repo: &gix::Repository, rela_path: &gix::bstr::BString) -> Vec
     let Some(wd) = repo.workdir() else {
         return Vec::new();
     };
-    let rel = gix::path::from_bstr(rela_path.as_bstr());
-    std::fs::read(wd.join(&*rel)).unwrap_or_default()
+    gix::path::from_bstr(rela_path.as_bstr())
+        .ok()
+        .and_then(|rel| std::fs::read(wd.join(rel)).ok())
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -2488,14 +2534,14 @@ mod tests {
         // (`nwt`), so that is where gsw's watch mode actually runs, and it is
         // the one layout whose work-tree root holds a `.git` *file* pointing at
         // `<repo>/.git/worktrees/<name>` rather than a `.git` directory.
-        // `reopened()` re-opens with `gix::open` — chosen over `gix::discover`
-        // precisely because it resolves that pointer without walking up — so if
-        // resolution ever regressed, `open` would simply fail, the handle would
-        // fall back to the stale repository it already holds, and every config
-        // change made mid-watch (`git push -u origin <branch>` above all) would
-        // go unseen until restart, with nothing on screen to say so. The rest
-        // of the re-open tests run against a plain repo or a clone, where a
-        // broken pointer costs nothing.
+        // `reopened()` re-opens with `open_work_tree` — chosen over
+        // `discover_repository` precisely because it resolves that pointer
+        // without walking up — so if resolution ever regressed, the open would
+        // simply fail, the handle would fall back to the stale repository it
+        // already holds, and every config change made mid-watch (`git push -u
+        // origin <branch>` above all) would go unseen until restart, with
+        // nothing on screen to say so. The rest of the re-open tests run against
+        // a plain repo or a clone, where a broken pointer costs nothing.
         //
         // This guard is not red-first: the property already holds. It exists so
         // a gix upgrade or a later refactor cannot turn the #334 fix into a

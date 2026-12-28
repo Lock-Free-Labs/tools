@@ -70,11 +70,8 @@ fn clone_not_a_clone_of_the_sidecar() {
     let place = fixture.main_clone(NAME);
     fs::create_dir_all(&place).unwrap();
     fixture.git(&place, &["init", "--quiet"]);
-    let other = fixture.remote("other-repository");
-    fixture.git(
-        &place,
-        &["remote", "add", "origin", &other.to_string_lossy()],
-    );
+    let other = fixture.url("other-repository");
+    fixture.git(&place, &["remote", "add", "origin", &other]);
     let run = fixture.run(&fixture.main_checkout(), &["status"]);
     assert_row(&run, 1, "not a clone of the sidecar", "missing");
 }
@@ -85,11 +82,8 @@ fn clone_did_not_end() {
     let place = fixture.main_clone(NAME);
     fs::create_dir_all(&place).unwrap();
     fixture.git(&place, &["init", "--quiet"]);
-    let remote = fixture.sidecar_remote(NAME);
-    fixture.git(
-        &place,
-        &["remote", "add", "origin", &remote.to_string_lossy()],
-    );
+    let url = fixture.sidecar_url(NAME);
+    fixture.git(&place, &["remote", "add", "origin", &url]);
     let run = fixture.run(&fixture.main_checkout(), &["status"]);
     assert_row(&run, 1, "clone did not end", "missing");
 }

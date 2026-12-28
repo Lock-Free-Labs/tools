@@ -2,11 +2,12 @@
 # Reject commits that fail formatting, linting, or the test suite. The gates
 # only run when a staged change touches a Rust file (see the trigger regex
 # below), so a commit that touches no Rust never pays for the Rust toolchain.
-# Two blocks below are the deliberate exceptions. A commit that stages
-# README.md, the README.md of a crate, or a file of plugins/ic-inline, and no
-# Rust file runs the tests of one Rust test target. The guard that protects the tool index,
-# and the test that holds the plugin to the output of ic, live in the Rust
-# suite.
+# Three blocks below are the deliberate exceptions. A commit that stages
+# README.md, the README.md of a crate, a file of plugins/ic-inline, or a file
+# of zellij-install, and no Rust file runs the tests of one Rust test target.
+# The guard that protects the tool index, the test that holds the plugin to the
+# output of ic, and the test that runs the TypeScript tests of zellij-install
+# live in the Rust suite.
 #
 # The Rust gates live in scripts/rust-checks.sh, and the checks of the Claude
 # Code plugins live in scripts/plugin-checks.sh. CI runs both scripts. This hook
@@ -41,8 +42,8 @@ set -eu
 # --name-only then prints only the new path of a move. --no-renames shows a
 # move as a deletion of the old path and an addition of the new path, so a
 # block that matches the old path sees a move out of it. The Rust block, the
-# index block, the msgs block, the plugin block and the ic-inline block below
-# read this list, each through staged_path_matches.
+# index block, the msgs block, the plugin block, the ic-inline block and the
+# zellij-install block below read this list, each through staged_path_matches.
 staged_paths_with_deletions() {
     git diff --cached --name-only --no-renames
 }
@@ -162,4 +163,16 @@ if [ "${rust_gate_ran:-}" != yes ] &&
     staged_path_matches '^plugins/ic-inline/'; then
     echo "pre-commit: running cargo test -p ic --test integration"
     without_git_environment cargo test -p ic --test integration
+fi
+
+# The tests of zellij-install are TypeScript that a Rust test starts. Without
+# this block, a commit that breaks the tool and stages no Rust file passes, and
+# the next commit that stages a Rust file fails in a change that did not cause
+# it. A test of pre_commit_hook.rs checks that the filter takes that test,
+# because a filter that matches no test passes. The rust_gate_ran guard and
+# staged_paths_with_deletions have the same reasons as in the blocks above.
+if [ "${rust_gate_ran:-}" != yes ] &&
+    staged_path_matches '^zellij-install/'; then
+    echo "pre-commit: running cargo test -p repo-guards --test integration zellij_install::"
+    without_git_environment cargo test -p repo-guards --test integration zellij_install::
 fi

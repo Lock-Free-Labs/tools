@@ -7,7 +7,8 @@
 //!
 //! The process that panics is a child: this test binary itself, started again
 //! with the name of an ignored helper test and an environment variable that
-//! tells the helper to run.
+//! tells the helper to run. Both open the real device, thus they are opt-in
+//! (see `shared/device_turn.rs`).
 
 // Core Audio exists on macOS only.
 #![cfg(target_os = "macos")]
@@ -104,6 +105,7 @@ fn wait_for_end(helper: &mut Helper, timeout: Duration) -> (ExitStatus, String) 
 }
 
 #[test]
+#[ignore = "opens the real audio device"]
 fn a_renderer_that_panics_aborts_the_process_and_says_why() {
     // The helper is another process, and it takes no turn: its lock would
     // wait for the lock of this test, which waits for the helper.

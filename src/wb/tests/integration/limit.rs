@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::support::{
-    helper_command, link_this_binary, orphan_the_run, pid_of, run_files, test_directory, time_of,
+    copy_this_binary, helper_command, orphan_the_run, pid_of, run_files, test_directory, time_of,
     unique_name, Event, Watched, BIN, BUSY_HELPER, DEADLINE_VARIABLE, EVENT_TIMEOUT,
     HELPER_VARIABLE, IDLE_HELPER,
 };
@@ -79,11 +79,13 @@ const OUTSIDE_STOPS: u32 = 10;
 const TINY_LIMIT: [&str; 2] = ["-p", "0.01"];
 
 /// The helper that keeps one core busy, and writes the CPU time that it used
-/// over its window, from its own `getrusage`, with the wall time of the
-/// window: `wb-measured <CPU microseconds> <wall microseconds>`.
+/// over its window, from its own `getrusage`, with the start and the end of the
+/// window on the clock of [`uptime`]: `wb-measured <CPU microseconds> <start
+/// microseconds> <end microseconds>`.
 ///
 /// It writes through `io::stdout`, not `println!`, because the test harness
-/// captures the output of `println!`.
+/// captures the output of `println!`. For the same reason, it writes the cause
+/// of an early exit through `io::stderr`.
 #[test]
 #[ignore = "the tests of the limit start this helper in a child process"]
 fn helper_measured() {
@@ -93,20 +95,22 @@ fn helper_measured() {
     let warmup = millis_of(WARMUP_VARIABLE);
     let window = millis_of(WINDOW_VARIABLE);
     thread::spawn(|| {
-        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        let end = io::copy(&mut io::stdin(), &mut io::sink());
+        let _ = writeln!(io::stderr(), "the standard input ended: {end:?}");
         process::exit(0);
     });
     let started = Instant::now();
     spin_until(started + warmup);
-    let (cpu_before, window_start) = (own_cpu(), Instant::now());
-    spin_until(window_start + window);
-    let (cpu_after, window_end) = (own_cpu(), Instant::now());
+    let (cpu_before, window_start) = (own_cpu(), uptime());
+    spin_until(Instant::now() + window);
+    let (cpu_after, window_end) = (own_cpu(), uptime());
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "{MEASURED_PREFIX}{} {}",
+        "{MEASURED_PREFIX}{} {} {}",
         cpu_after.saturating_sub(cpu_before).as_micros(),
-        window_end.duration_since(window_start).as_micros()
+        window_start.as_micros(),
+        window_end.as_micros()
     )
     .expect("write the measurement");
     out.flush().expect("flush the measurement");
@@ -135,6 +139,22 @@ fn own_cpu() -> Duration {
     // SAFETY: the call succeeded, thus it filled `usage`.
     let usage = unsafe { usage.assume_init() };
     time_of(usage.ru_utime) + time_of(usage.ru_stime)
+}
+
+/// Gives the time since the start of the machine. Each process reads the same
+/// clock, thus a test can compare the times of its helpers. An [`Instant`] does
+/// not leave its process.
+fn uptime() -> Duration {
+    let mut now = MaybeUninit::<libc::timespec>::zeroed();
+    // SAFETY: `now` is valid for writes.
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, now.as_mut_ptr()) };
+    assert_eq!(status, 0, "clock_gettime: {}", io::Error::last_os_error());
+    // SAFETY: the call succeeded, thus it filled `now`.
+    let now = unsafe { now.assume_init() };
+    Duration::new(
+        u64::try_from(now.tv_sec).expect("a time after zero"),
+        u32::try_from(now.tv_nsec).expect("less than one second"),
+    )
 }
 
 /// Gives the system directory of a run whose state directory is `state_dir`: a
@@ -225,7 +245,7 @@ fn a_run_under_a_private_umask_makes_a_readable_run_file_and_readable_directorie
     assert_eq!(wb.wait_for_end(), Some(0));
 }
 
-/// Starts the helper test `helper` from `program`, a link of this test
+/// Starts the helper test `helper` from `program`, a copy of this test
 /// binary.
 fn start_helper(program: &Path, helper: &str) -> Watched {
     let mut command = helper_command(program, helper);
@@ -236,47 +256,86 @@ fn start_helper(program: &Path, helper: &str) -> Watched {
     Watched::start(command)
 }
 
-/// Starts [`helper_measured`] from `program`, a link of this test binary.
-fn start_measured(program: &Path) -> Watched {
+/// Starts [`helper_measured`] from `program`, a copy of this test binary. Its
+/// standard error goes to the new file `errors`.
+fn start_measured(program: &Path, errors: PathBuf) -> Watched {
     let mut command = helper_command(program, MEASURED_HELPER);
     command
         .env(DEADLINE_VARIABLE, HELPER_DEADLINE.as_millis().to_string())
         .env(WARMUP_VARIABLE, WARMUP.as_millis().to_string())
         .env(WINDOW_VARIABLE, WINDOW.as_millis().to_string())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    Watched::start(command)
+        .stdout(Stdio::piped());
+    Watched::start_keeping_errors(command, errors)
 }
 
-/// Gives the CPU use, in cores, that the measured helper `helper` wrote.
-fn cores_of(helper: &Watched) -> f64 {
+/// What one measured helper wrote.
+#[derive(Debug)]
+struct Measured {
+    /// The CPU time that the helper used in its window.
+    cpu: Duration,
+    /// The start of the window, on the clock of [`uptime`].
+    start: Duration,
+    /// The end of the window, on the same clock.
+    end: Duration,
+}
+
+/// Reads the measurement that the measured helper `helper` wrote.
+fn measurement_of(helper: &Watched) -> Measured {
     let line = helper.line_with(MEASURED_PREFIX, WARMUP + WINDOW + EVENT_TIMEOUT);
-    let mut numbers = line.split(' ').map(|number| {
-        number
-            .parse::<u64>()
-            .unwrap_or_else(|_| panic!("a count of microseconds: {line:?}"))
+    let mut times = line.split(' ').map(|number| {
+        number.parse().map_or_else(
+            |_| panic!("a count of microseconds: {line:?}"),
+            Duration::from_micros,
+        )
     });
-    let cpu = Duration::from_micros(numbers.next().expect("the CPU time"));
-    let wall = Duration::from_micros(numbers.next().expect("the wall time"));
-    assert!(wall >= WINDOW, "the window of {line:?}");
-    cpu.as_secs_f64() / wall.as_secs_f64()
+    let mut next = |what| times.next().unwrap_or_else(|| panic!("{what}: {line:?}"));
+    let measured = Measured {
+        cpu: next("the CPU time"),
+        start: next("the start of the window"),
+        end: next("the end of the window"),
+    };
+    assert!(
+        measured.end.saturating_sub(measured.start) >= WINDOW,
+        "the window of {line:?}"
+    );
+    measured
+}
+
+/// Gives the CPU use of the group, in cores: the CPU time that the helpers
+/// used in their windows, over the time from the start of the first window to
+/// the end of the last one.
+///
+/// A helper can start late, and its window then covers a time in which another
+/// helper does not measure. A sum of the use of each helper counts such times
+/// two times, and it can be above the limit when the use of the group is not.
+fn group_cores(helpers: &[Measured]) -> f64 {
+    let cpu: Duration = helpers.iter().map(|helper| helper.cpu).sum();
+    let start = helpers.iter().map(|helper| helper.start).min();
+    let end = helpers.iter().map(|helper| helper.end).max();
+    let (start, end) = start.zip(end).expect("a measured helper");
+    cpu.as_secs_f64() / end.saturating_sub(start).as_secs_f64()
 }
 
 /// Runs `count` busy processes under `wb` with the limit `limit`, and asserts
-/// that together they used at most `most` cores over [`WINDOW`].
+/// that together they used at most `most` cores over their windows.
 fn assert_group_use(limit: &[&str], count: usize, most: f64) {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&directory.path().join("state"), &name, limit);
-    let helpers: Vec<Watched> = (0..count).map(|_| start_measured(&program)).collect();
+    let helpers: Vec<Watched> = (0..count)
+        .map(|index| {
+            let errors = directory.path().join(format!("helper-{index}.stderr"));
+            start_measured(&program, errors)
+        })
+        .collect();
 
-    let each: Vec<f64> = helpers.iter().map(cores_of).collect();
-    let together: f64 = each.iter().sum();
+    let each: Vec<Measured> = helpers.iter().map(measurement_of).collect();
+    let together = group_cores(&each);
     assert!(
         together <= most,
         "{count} busy processes under {limit:?} used {together:.3} cores together, and the bound \
-         is {most}: {each:.3?}"
+         is {most}: {each:?}"
     );
     drop(helpers);
     wb.signal(libc::SIGTERM);
@@ -305,7 +364,7 @@ fn two_busy_processes_under_50_percent_use_at_most_0_65_cores() {
 fn a_member_that_starts_while_the_group_is_stopped_is_stopped_at_once() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let first = start_helper(&program, BUSY_HELPER);
     let wb = start_limit(&directory.path().join("state"), &name, &TINY_LIMIT);
     first.wait_for(Event::Stopped);
@@ -340,7 +399,7 @@ fn a_member_that_starts_while_the_group_is_stopped_is_stopped_at_once() {
 fn assert_signal_resumes(signal: c_int) {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&directory.path().join("state"), &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -385,7 +444,7 @@ fn sigquit_resumes_each_process_that_wb_stopped() {
 fn a_hangup_that_the_parent_ignores_does_not_stop_wb() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit_ignoring(
         &directory.path().join("state"),
         &name,
@@ -412,7 +471,7 @@ fn a_hangup_that_the_parent_ignores_does_not_stop_wb() {
 fn ctrl_z_resumes_the_group_before_wb_stops_and_the_limit_continues_after() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&directory.path().join("state"), &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -441,7 +500,7 @@ fn ctrl_z_resumes_the_group_before_wb_stops_and_the_limit_continues_after() {
 fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&directory.path().join("state"), &name, &["-p", "0.5"]);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -477,7 +536,7 @@ fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
 fn wb_never_sends_sigcont_to_a_process_that_something_else_stopped() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&directory.path().join("state"), &name, &["-p", "50"]);
     // An idle member alone never spends the budget, thus the group runs.
     let other = start_helper(&program, IDLE_HELPER);
@@ -576,7 +635,7 @@ fn a_run_keeps_a_run_file_with_each_stopped_process_and_deletes_it_at_a_clean_ex
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&state, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -606,7 +665,7 @@ fn status_shows_a_live_run_with_its_stopped_and_its_skipped_processes() {
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let idle = start_helper(&program, IDLE_HELPER);
     idle.signal(libc::SIGSTOP);
     idle.wait_for(Event::Stopped);
@@ -641,7 +700,7 @@ fn status_after_a_sigkill_of_wb_and_its_guardian_shows_the_orphaned_run_and_the_
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&state, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -671,7 +730,7 @@ fn status_never_reports_a_recorded_pid_whose_start_time_differs() {
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let idle = start_helper(&program, IDLE_HELPER);
     idle.signal(libc::SIGSTOP);
     idle.wait_for(Event::Stopped);
@@ -795,7 +854,7 @@ fn release_stops_a_live_run_that_resumes_its_processes_and_deletes_its_file() {
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&state, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -824,7 +883,7 @@ fn release_resumes_each_stopped_process_of_an_orphaned_run_and_deletes_its_file(
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&state, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -858,7 +917,7 @@ fn release_never_signals_a_recorded_pid_whose_start_time_differs() {
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let idle = start_helper(&program, IDLE_HELPER);
     idle.signal(libc::SIGSTOP);
     idle.wait_for(Event::Stopped);
@@ -883,8 +942,8 @@ fn release_with_a_name_does_not_touch_the_runs_of_other_names() {
     let state = directory.path().join("state");
     let name_a = unique_name(false);
     let name_b = unique_name(false);
-    let program_a = link_this_binary(directory.path(), &name_a);
-    let program_b = link_this_binary(directory.path(), &name_b);
+    let program_a = copy_this_binary(directory.path(), &name_a);
+    let program_b = copy_this_binary(directory.path(), &name_b);
     let wb_a = start_limit(&state, &name_a, &TINY_LIMIT);
     let wb_b = start_limit(&state, &name_b, &TINY_LIMIT);
     let busy_a = start_helper(&program_a, BUSY_HELPER);
@@ -944,7 +1003,7 @@ fn a_second_run_for_a_name_that_a_live_run_limits_exits_2_and_names_the_live_run
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb1 = start_limit(&state, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -977,7 +1036,7 @@ fn a_second_run_for_a_name_that_a_live_run_limits_exits_2_and_names_the_live_run
 /// It gives the pid of the dead `wb`, the name, and the stopped helper.
 fn make_orphan(directory: &Path, state_dir: &Path) -> (u32, String, Watched) {
     let name = unique_name(false);
-    let program = link_this_binary(directory, &name);
+    let program = copy_this_binary(directory, &name);
     let wb = start_limit(state_dir, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -1022,7 +1081,7 @@ fn a_dry_run_is_never_refused_and_releases_no_orphaned_run() {
     let directory = test_directory();
     let state = directory.path().join("state");
     let name_live = unique_name(false);
-    let program_live = link_this_binary(directory.path(), &name_live);
+    let program_live = copy_this_binary(directory.path(), &name_live);
     let wb_live = start_limit(&state, &name_live, &TINY_LIMIT);
     let busy_live = start_helper(&program_live, BUSY_HELPER);
     busy_live.wait_for(Event::Stopped);

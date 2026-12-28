@@ -25,7 +25,13 @@ ufa cloud hosts
 
 # JSON format for programmatic use
 ufa cloud hosts --output json
+
+# The console that changed its state last comes first
+ufa cloud hosts --sort "last seen" --reverse
 ```
+
+`--sort` takes the name of each column that the table shows, and `--output json` has the same order
+as the table. See [README.md](README.md#sorting-a-list) for the rules.
 
 `--output` is a global option, so `ufa --output json cloud hosts` is the same command — put it
 wherever it reads best.

@@ -58,6 +58,8 @@ nothing real. It gives:
 - Pins that the arguments of a caller cannot undo: each argument comes after the subcommand, and each revision
   comes after `--end-of-options`
 - A teardown that removes only its own worktree, and never runs `git worktree prune`
+- A sweep before each new scratch that removes only a scratch worktree in a private folder whose owner marker names a
+  process that is proven dead, so the next scratch removes the worktree of a replay that a signal stopped
 - A shared `testing` module (`write_executable`, `git_shim`, and fixture repositories), which about 30 crates of
   this workspace take as a dev-dependency
 
@@ -151,7 +153,7 @@ See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guid
 - [pk](src/pk/README.md) — Process Killer — kills processes (incl. ones `ps`/`pkill` can't see) with dry-run, regex, and signal options.
 - [polish](src/polish/README.md) — Updates Rust dependencies across all `Cargo.toml` files in a repo.
 - [popstop](src/popstop/README.md) — Keeps the default audio output awake with an inaudible signal, so USB speakers do not pop or cut the start of a sound.
-- [portcul](src/portcul/README.md) — Shows the processes that listen on ports in an interactive table, and sends SIGTERM to the selected one after a confirmation.
+- [portcul](src/portcul/README.md) — Shows the processes that listen on ports in an interactive table, and sends SIGTERM or SIGKILL to the selected one after a confirmation.
 - [portplz](src/portplz/README.md) — Generates a consistent unprivileged port number from directory name, git branch, and an optional `--name`.
 - [prcp](src/prcp/README.md) — Copies files and directory trees (`-R`) with a Unicode progress bar; wildcards, multi-file, verified move mode, and a final check for changes by others.
 - [prgz](src/prgz/README.md) — Like `prcp` but gzip-compresses the file, with the same one-line progress bar and a closing report.
@@ -170,7 +172,7 @@ See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guid
 - [spv](src/spv/README.md) — Smart Process Viewer — find and view processes by PID/name/regex, with optional cwd, open files, environment, and network connections.
 - [subito](src/subito/README.md) — Subscribes to AWS IoT Core topics over a signed WebSocket and prints received messages, as text, indented JSON, or a hex dump.
 - [swt](src/swt/README.md) — Subagent Worktree — isolated-worktree helper for parallel TDD (create/merge with green checks, list the children of a branch).
-- [symfix](src/symfix/README.md) — Recursively finds broken symlinks and optionally repairs them, by prepending to or removing a prefix from the target, with a dry run.
+- [symfix](src/symfix/README.md) — Finds broken symlinks, and repairs them: from an old root to a new one (`--from`, `--to`), or by a prefix edit, with a dry run.
 - [tc](src/tc/README.md) — Token Count — counts estimated LLM tokens in files (multiple OpenAI tokenizers, stdin support).
 - [thermal-watch](src/thermal-watch/README.md) — Shows whether an Apple Silicon Mac decreases its clock under sustained load, measuring the P-cluster frequency against the DVFS table of the chip.
 - [tubeboard](src/tubeboard/README.md) — Extracts the video ID from a YouTube URL on the clipboard.

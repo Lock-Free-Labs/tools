@@ -144,9 +144,8 @@ enum Capture {
 /// ```
 pub struct Scratch {
     repo: PathBuf,
-    /// Never read: held solely so the temporary directory - and everything the
-    /// simulation wrote into it - is removed when the `Scratch` is dropped.
-    #[expect(dead_code, reason = "held only so the TempDir is removed on drop")]
+    /// Its drop removes the temporary directory, and everything that the
+    /// simulation wrote into it. The sweep reads its owner.
     dir: TempDir,
     worktree: PathBuf,
     /// Validated once in [`Scratch::create`] so every `Git` built from it can
@@ -183,20 +182,30 @@ impl Scratch {
     /// that arrives here is one [`Repo::open`](crate::Repo::open) has already
     /// checked.
     ///
+    /// Before it adds its own worktree, it removes each scratch worktree of
+    /// `repo` in a private folder whose owner marker names a process that is
+    /// proven dead. It looks only at a linked worktree with the name
+    /// `worktree`. The section "A replay that a signal stopped" of the README of
+    /// this crate gives the rule.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the temporary directory cannot be created, if its
-    /// path cannot be spelled for git as UTF-8, or if git refuses to add the
-    /// worktree - most commonly because `at` does not name a commit.
+    /// Returns an error if the temporary directory cannot be created, if the
+    /// owner marker cannot be written into it, if its path cannot be spelled
+    /// for git as UTF-8, or if git refuses to add the worktree - most commonly
+    /// because `at` does not name a commit. A failure of the removal of a dead
+    /// scratch worktree is not among them.
     pub(crate) fn create(
         repo: &Path,
         at: &str,
         observer: Option<Box<dyn ReplayObserver>>,
     ) -> Result<Self> {
-        let dir = TempDir::new().context("could not create a scratch directory")?;
-        let worktree = dir.path().join("worktree");
+        let dir = crate::sweep::private_dir().context("could not create a scratch directory")?;
+        let worktree = dir.path().join(crate::sweep::WORKTREE_DIR);
         let hooks_dir = dir.path().join("hooks");
         std::fs::create_dir(&hooks_dir).context("could not create the empty hooks directory")?;
+        crate::sweep::write_marker(dir.path())
+            .context("could not write the owner marker of the scratch directory")?;
         let hooks = hooks_dir
             .to_str()
             .context("scratch hooks path is not valid UTF-8")?
@@ -213,6 +222,10 @@ impl Scratch {
         // The report comes before the call, so a caller sees the phase while
         // git works and not after it ends.
         scratch.report(ReplayProgress::Phase(Phase::CreateScratch));
+
+        // A signal stops a process with no `Drop`, so an earlier scratch of a
+        // dead process can still be registered. Remove it now.
+        crate::sweep::sweep(&scratch.repo_git(), scratch.dir.path());
 
         // `--end-of-options` ahead of both positionals, because `at` arrives
         // from a caller and a caller can spell a revision that starts with a

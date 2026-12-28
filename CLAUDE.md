@@ -168,6 +168,7 @@ Benefits of the channel-based shutdown:
 - `ccviz` - the progress bar of the read of the transcripts (batch style)
 - `wb` - the width of the status line of a limit run (`TerminalWidth` and
   `str_display_width_as_u16`)
+- `wu` - the width that wraps its table (`TerminalWidth`)
 
 ## Colored Output in Tests
 
@@ -266,6 +267,8 @@ in a terminal that does not set `COLORTERM`, set it on the command:
   `cdknuke`, and the dry-run test
 - `seescc` - the test of the clock in the header of the one-shot frame
 - `swt` - the end-to-end helpers that read stdout and stderr of the binary
+- `vpn-tunnel` - the end-to-end helper that reads stdout and stderr of the
+  binary and of the generated scripts
 - `wb` - the help and usage-error tests of the binary, and the end-to-end
   tests that read the status line of a limit run on a pseudo-terminal
 - `wn` - row, plan, and graph render tests, and the end-to-end tests that read
@@ -326,12 +329,17 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   refuses its lock file
 - `nwt` - the worktree path and the branch in the cleanup commands it prints
   when it cannot remove a broken sparse worktree
+- `op-cache` - the token file in the `chmod` and `cat` commands that a refusal
+  prints
 - `popstop` - the state directory in the stop command that a refusal prints
-- `sidecar` - the fixture root that the tests put into the fake `gh`
+- `sidecar` - the fixture root that the tests put into the fake `gh` and the
+  fake `ssh`, and the path of that `ssh` in `GIT_SSH_COMMAND`
 - `swt` - the path of a `.swt-check` override, and the command lines it prints
   for a person to paste
-- `vpn-tunnel` - the `--op-path` value in the `op-cache invalidate` command that
-  the all-in-use error prints
+- `vpn-tunnel` - the `--op-path` value in the `vpn-tunnel invalidate` command
+  that the all-in-use error prints, the `--dir` value in the commands that
+  `generate` and a failed health check print, and the paths that the tests put
+  into the fake `op` and the fake `docker`
 - `wb` - the name in each `wb --release` command that it prints, when the name
   needs quotes. `release::release_command` builds each of those commands. A
   plain name prints bare, because a person reads that output before they paste
@@ -362,6 +370,9 @@ Take the crate with `ghrest.workspace = true`.
 - `GithubRepo::from_remote_url(url, extra_host)` - the host, the owner, and the
   name of a GitHub remote, or `None`. The caller passes `GH_HOST` as
   `extra_host`.
+- `GithubRepo::read_remote_url(url, extra_host)` - the same read, with the
+  reason (`NotGithub`) in place of `None`. Use it when a message must name the
+  host that the tool refuses.
 - `owner_and_name(url)` - `owner/name` of a remote on any host, or `None`. Use
   it only to name a repository in text.
 - `PullNumber` - the number of a pull request. It displays as `#547`.
@@ -379,15 +390,9 @@ Take the crate with `ghrest.workspace = true`.
 - `cwt` - the repository of `origin`, and the numbers of its pull requests
 - `gsw` - the pull-request indicator of the watch header
 - `ha` - every `gh api -i` reply, and its `ETag` cache
+- `sidecar` - the host and the owner of `origin`, for each `gh api` call of
+  `sidecar add`
 - `workit` - the name of each repository in the report of `workit audit`
-
-### Known Exception
-
-- `sidecar` - `owner` in `src/sidecar/src/remote.rs` reads the GitHub owner of
-  `origin` with its own parser. Its tests use local paths as `origin`, and
-  `GithubRepo::from_remote_url` refuses a local path, so the move needs new
-  fixtures. Issue #678 moves the owner and the host onto `ghrest` and removes
-  this exception.
 
 ## Spawning Git
 
@@ -525,6 +530,25 @@ A raw spawn that is correct says so at its own site, with
 `#[expect(clippy::disallowed_methods, reason = "...")]`, so the exemption stays
 visible in the file it applies to.
 
+### Reads Through `gix`
+
+`gix` reads a repository in the process of the tool, thus `childenv` does not
+protect that read. `gix::open` and `gix::discover` obey `GIT_INDEX_FILE` and
+`GIT_WORK_TREE`. After the move to `gix` 0.91, a `gsw` that a hook started thus
+showed the index of the hook (issue #739).
+
+`gsw` opens each repository through `open_work_tree` or `discover_repository`
+in `src/gsw/src/repo.rs`, and `portplz-core` through `discover` in
+`src/portplz-core/src/lib.rs`. The three take their options from
+`clone_without_trust`, which turns these variables off, and which keeps the
+ones that a person states, such as `GIT_CONFIG_GLOBAL`.
+
+`clippy.toml` bans `gix::open` and `gix::discover` in each crate, and no crate
+states an exemption. Before `portplz-core` took these options, an empty
+`GIT_WORK_TREE` or a `GIT_NAMESPACE` changed its port. The ban does not name
+`gix::open_opts`, `gix::discover_opts`, or the functions of
+`gix::ThreadSafeRepository`.
+
 ### The Runners
 
 The ban covers the Rust code of this workspace. It does not cover code that
@@ -538,8 +562,8 @@ starts each cargo command through `without_git_environment` in
 - `scripts/plugin-checks.sh` runs the checks of the claude CLI on the plugins
   under `plugins/`. The pre-commit hook and CI both start it, and it starts
   each `claude` command through the same function.
-- `.husky/pre-commit` itself starts only the cargo commands of the tool-index
-  guard and of the `ic-inline` block.
+- `.husky/pre-commit` itself starts only the cargo command of each block that
+  runs one test target. The header of the hook names these blocks.
 - `test.sh` runs the workspace tests.
 
 The hook is started by `sh`, so `without_git_environment` does not use
@@ -598,6 +622,9 @@ constructor or states an exemption at its site. It does not prove three things:
 
 - `clippy.toml` `disallowed-methods` — a raw `Command::new`,
   `tokio::process::Command::new` or `CommandBuilder::new` fails the build
+- `clippy.toml` `disallowed-methods` — a raw `gix::open` or `gix::discover`
+  fails the build too. `src/repo-guards/tests/integration/gix_open_ban.rs` runs
+  clippy on a fixture of each syntactic form
 - `src/repo-guards/tests/integration/pre_commit_hook.rs` — no cargo command of
   the hook, of the `scripts/rust-checks.sh` that the hook starts, or of
   `test.sh`, and no `claude` command of the `scripts/plugin-checks.sh` that the
@@ -1358,7 +1385,8 @@ code.
 `gitscratch`, `glance`, `gsw`, `ha`, `httpfile`, `ic`, `krt`, `lg`, `msgs`,
 `nle`, `nle-plugins`, `op-cache`, `popstop`, `prcp`, `prgz`, `repo-guards`,
 `runlimit`, `seescc`, `sirn`, `stopsignals`, `subito`, `swt`, `termbar`,
-`termgfx`, `termstate`, `termvideo`, `thermal-watch`, `ufa`, `wb`, `wdid`, `wn`.
+`termgfx`, `termstate`, `termvideo`, `thermal-watch`, `ufa`, `vpn-tunnel`, `wb`,
+`wdid`, `wn`.
 
 `repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
 crate takes `testwait` as a dev-dependency.
@@ -1865,7 +1893,8 @@ user just added.
 holds the working directory, and it fails outside a git repository. That suits
 a tool that runs in its own checkout. An installed tool runs from any
 directory, so it names the file with `OpCache::with_path`: `ufa` keeps it
-beside its configuration file. At the root of another repository, the file
+beside its configuration file, and `vpn-tunnel` keeps it in its own configuration
+directory. At the root of another repository, the file
 puts a plaintext key where nothing ignores it, and a `git add -A` stages it.
 
 ### The Trap: A Text Search Finds One Spelling
@@ -2155,7 +2184,8 @@ Each job of the Rust checks does these steps:
    4.1 and libxdo.
 2. Install Node.js, at the version that `NODE_VERSION` in the workflow names.
    The tests of `nle` run TypeScript under the real `node`, which needs
-   Node.js 22.18 or later.
+   Node.js 22.18 or later. The tests of `zellij-install` also run TypeScript
+   under the real `node`, through `repo-guards`.
 3. Install `pnpm`, and then the packages of the root `package.json`. A test of
    `ccviz` starts `node_modules/.bin/sculta`, at the version that `package.json`
    pins.
@@ -2256,9 +2286,9 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, the `README.md` of
      each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
      `.cargo/audit.toml`, `docs/build-cache.md`, `.husky/pre-commit`,
-     `.husky/pre-push`, the scripts that the hooks start, `test.sh`, and each file
-     in a `specs` or `plans` directory. Thus a change to Rust code also needs the
-     tests of `repo-guards`.
+     `.husky/pre-push`, the scripts that the hooks start, `test.sh`, each file
+     in `zellij-install/`, and each file in a `specs` or `plans` directory. Thus
+     a change to Rust code also needs the tests of `repo-guards`.
    - When the change touches `Cargo.lock` or `.cargo/audit.toml`, run
      `./scripts/rust-checks.sh --only-audit`.
    - When the change touches a file under `src/msgs/frontend/` or
