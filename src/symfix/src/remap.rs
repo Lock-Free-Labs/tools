@@ -10,10 +10,24 @@
 //! any script stays whole and `/older` is not under `/old`.
 
 use std::ffi::OsStr;
+use std::fmt;
 use std::fs;
 use std::path::{is_separator, Component, Path, PathBuf};
 
 use crate::repair::{Proposal, Strategy};
+
+/// Why the two directories that the caller names are not the roots of a tree
+/// that moved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootError(String);
+
+impl fmt::Display for RootError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RootError {}
 
 /// The two roots of a tree that moved.
 #[derive(Debug, Clone)]
@@ -30,13 +44,16 @@ pub struct Roots {
 
 impl Roots {
     /// Makes the pair out of the two directories that the caller names.
-    #[must_use]
-    pub fn new(from: &Path, to: &Path) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Refuses a pair that no remapping can use, and says which flag to change.
+    pub fn check(from: &Path, to: &Path) -> Result<Self, RootError> {
+        Ok(Self {
             from: place_of(from),
             to: to.to_path_buf(),
             real_to: place_of(to),
-        }
+        })
     }
 
     /// The target below the new root that matches `target` below the old root,

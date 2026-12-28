@@ -60,7 +60,7 @@ impl Moved {
     /// The options of a run that scans everything and remaps `old` to `new`.
     fn options(&self) -> Options {
         Options {
-            fix: Fix::Remap(Roots::new(&self.old, &self.new)),
+            fix: Fix::Remap(Roots::check(&self.old, &self.new).unwrap()),
             ..options(self.base.path())
         }
     }
@@ -351,4 +351,106 @@ fn a_target_of_multibyte_characters_moves_whole() {
         fs::read_link(&relative).unwrap(),
         Path::new("../new/日本語/café/🎉.txt")
     );
+}
+
+/// Asserts that the pair is refused, and that the refusal opens with `opening`
+/// and then names the path at fault.
+#[track_caller]
+fn assert_refused(from: &Path, to: &Path, opening: &str, at_fault: &Path) {
+    let error = Roots::check(from, to).expect_err("the pair is refused");
+    let expected = format!("{opening}: {}", at_fault.display());
+    assert!(
+        error.to_string().starts_with(&expected),
+        "{error:?} does not start with {expected:?}"
+    );
+}
+
+#[test]
+fn an_old_root_that_is_gone_is_accepted() {
+    // This is the normal case: the tree moved, so nothing is left at the old
+    // root. Each other test of this file has such a root, and this one says it.
+    let tree = Moved::with_files(&[]);
+    assert!(!tree.old.exists());
+
+    Roots::check(&tree.old, &tree.new).expect("the pair is accepted");
+}
+
+#[test]
+fn an_old_root_that_is_still_there_is_accepted_when_it_is_a_directory() {
+    // A part of the tree can stay behind.
+    let tree = Moved::with_files(&["foo.txt"]);
+    dir_at(&tree.old, "stayed");
+    let link = link_at(&tree.links, "link", tree.old.join("foo.txt"));
+
+    let run = run_with(&tree.options());
+
+    assert_eq!(run.summary.fixed, 1, "{}", run.out);
+    assert_eq!(fs::read_link(&link).unwrap(), tree.new.join("foo.txt"));
+}
+
+#[test]
+fn an_old_root_that_is_a_file_is_refused() {
+    let tree = Moved::with_files(&[]);
+    fs::write(&tree.old, b"contents").unwrap();
+
+    assert_refused(&tree.old, &tree.new, "--from is not a directory", &tree.old);
+}
+
+#[test]
+fn a_new_root_that_is_missing_is_refused() {
+    let tree = Moved::with_files(&[]);
+    let missing = tree.base.path().join("missing");
+
+    assert_refused(&tree.old, &missing, "Cannot read --to", &missing);
+}
+
+#[test]
+fn a_new_root_that_is_a_file_is_refused() {
+    let tree = Moved::with_files(&["file"]);
+    let file = tree.new.join("file");
+
+    assert_refused(&tree.old, &file, "--to is not a directory", &file);
+}
+
+#[test]
+fn an_empty_root_is_refused() {
+    // An empty path names no directory. A script gives one when its variable
+    // has no value.
+    let tree = Moved::with_files(&[]);
+    let empty = Path::new("");
+
+    assert_refused(empty, &tree.new, "Cannot read --from", empty);
+    assert_refused(&tree.old, empty, "Cannot read --to", empty);
+}
+
+#[test]
+fn a_new_root_that_is_spelled_with_dots_and_a_separator_gives_a_clean_target() {
+    // `--to ../new/` is what a shell completes. The dots belong to the working
+    // directory of the run and not to the target of a link.
+    let tree = Moved::with_files(&["foo.txt"]);
+    let file = link_at(&tree.links, "file", tree.old.join("foo.txt"));
+    let root = link_at(&tree.links, "root", &tree.old);
+    let real_new = fs::canonicalize(&tree.new).unwrap();
+    let mut with_separator = tree.new.clone().into_os_string();
+    with_separator.push("/");
+
+    for (to, expected) in [
+        (tree.links.join("../new"), &real_new),
+        (PathBuf::from(with_separator), &tree.new),
+    ] {
+        let run = run_with(&Options {
+            fix: Fix::Remap(Roots::check(&tree.old, &to).unwrap()),
+            dry_run: true,
+            ..tree.options()
+        });
+
+        for (link, target) in [(&file, expected.join("foo.txt")), (&root, expected.clone())] {
+            let line = format!(
+                "Would fix symlink by remapping: {} -> {}\n",
+                link.display(),
+                target.display()
+            );
+            assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
+        }
+    }
 }
