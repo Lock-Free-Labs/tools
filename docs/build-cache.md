@@ -137,7 +137,12 @@ A second pair of these two builds, on 2026-12-24, gave the same counts and the s
 - **`mbx` does not look up 78 calls for `aws-lc-sys`**, because it does not know the flag `-include<path>`. 72 of them are assembly files. They compile again only when the build script runs again, and a second worktree does not run it. The 72 files then cost less than 2.8 s, which is the time for 98 assembly files of the crate, one at a time. A `debug = false` section does not change this.
 - **`libz-sys` and `openssl-sys` compile no library on this host.** They use the library of the system. The first worktree had 394 objects of `aws-lc-sys`, 206 of `libgit2-sys`, 30 of `ring`, 26 of `zstd-sys` and 1 of `libsqlite3-sys`.
 
-The proof is true for this `mbx` on Linux. Nobody measured a Mac or a different `mbx`.
+The proof is true for this `mbx` on Linux. Nobody measured a Mac.
+
+Issue #739 moved `wasmtime` to 48.0.12 and `gix` to 0.91.0 on 2026-12-27, and it did the proof again for the packages that changed, with `mbx` 2.5.1-lfl.4:
+
+- **`wasmtime` and `wasmtime-internal-fiber`, with `MBX_BUILD_SCRIPT_EXECUTION=0`:** the 27 files of the libraries are `unconsulted` in the first worktree and hits in the second one. The second worktree had 199 hits and 8 misses, which are the 8 Rust crates of the list above.
+- **`gsw` and `portplz-core`, the two crates that use `gix`:** the second worktree had 215 hits and 0 misses. `gix` compiles no C code.
 
 ### Repeat the measurement
 
