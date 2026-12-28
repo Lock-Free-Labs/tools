@@ -64,3 +64,54 @@ fn compose_reads_the_file_with_no_key_and_prints_no_warning() {
 
     assert_eq!(run.stderr, "", "compose puts variables in for each command");
 }
+
+#[test]
+fn the_override_file_that_generate_prints_puts_a_service_behind_the_tunnel() {
+    let fixture = Fixture::new();
+    let printed = fixture
+        .run(&["generate", "--output-dir", "a", "--container-prefix", "a"])
+        .success()
+        .stdout;
+    let tunnel = fixture.work().join("a");
+    assert!(
+        printed.contains("a/docker-compose.override.yml:\n"),
+        "the text names the file: {printed}"
+    );
+    assert!(
+        printed.contains("vpn-tunnel up --dir a\n"),
+        "the text names the command that starts all services: {printed}"
+    );
+    let example: String = printed
+        .lines()
+        .skip_while(|line| *line != "  services:")
+        .map_while(|line| line.strip_prefix("  "))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+    let compose_file = std::fs::read_to_string(tunnel.join("docker-compose.yml"));
+    let commented: String = example
+        .lines()
+        .map(|line| format!("#   {line}\n"))
+        .collect();
+    assert!(
+        !example.is_empty() && compose_file.expect("the compose file").contains(&commented),
+        "the compose file holds the same example: {example}"
+    );
+
+    std::fs::write(tunnel.join("docker-compose.override.yml"), example).expect("the override");
+    // A new `generate` writes the compose file again, and not this file.
+    fixture.generate("a");
+    if !docker_compose_is_installed(&tunnel) {
+        return;
+    }
+    let run = run(&tunnel, &["config", "--format", "json"]).success();
+
+    let config: serde_json::Value = serde_json::from_str(&run.stdout).expect("JSON");
+    let service = config
+        .pointer("/services/my-service")
+        .expect("the service of the override file");
+    assert_eq!(service["network_mode"], "service:a-gluetun");
+    assert_eq!(
+        service["depends_on"]["a-gluetun"]["condition"],
+        "service_healthy"
+    );
+}
