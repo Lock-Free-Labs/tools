@@ -330,20 +330,22 @@ function printReport(verdicts: readonly ServerVerdict[], installPath: string): v
 
 /**
  * Prints the report of the running servers, or the reason why the tool cannot
- * make it. The exit status of the tool does not change, because the report
- * comes after the install.
+ * make it.
  *
  * @param installedInode Inode of the binary now at `installPath`.
  * @param installPath The install destination.
+ * @returns `true` if the tool made the report.
  */
-function reportServers(installedInode: Inode, installPath: string): void {
+function reportServers(installedInode: Inode, installPath: string): boolean {
   try {
     printReport(serverReport(installedInode, installPath), installPath);
+    return true;
   } catch (error) {
     if (!(error instanceof ReportError)) throw error;
     process.stderr.write(REPORT_HEADING);
     process.stderr.write(`    ${WARN} the state of the servers is unknown. ${error.message}\n`);
     process.stderr.write(`    Correct the problem, then run \`zellij-install --status --dest ${installPath}\`.\n`);
+    return false;
   }
 }
 
@@ -458,7 +460,7 @@ function main(): void {
 
   if (opts.statusOnly) {
     const inode = existsSync(opts.dest) ? asInode(statSync(opts.dest).ino) : asInode(-1);
-    reportServers(inode, opts.dest);
+    if (!reportServers(inode, opts.dest)) process.exitCode = 1;
     return;
   }
 
@@ -536,6 +538,7 @@ function main(): void {
   const installedInode = asInode(statSync(opts.dest).ino);
   process.stderr.write(`${TICK} installed ${opts.dest} (inode ${installedInode})\n`);
 
+  // The install succeeded, thus a report that failed does not change the status.
   reportServers(installedInode, opts.dest);
   process.stderr.write("\n");
 }
