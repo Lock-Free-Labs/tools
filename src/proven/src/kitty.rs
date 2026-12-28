@@ -1,4 +1,8 @@
 //! The payload budget of a transmission of the Kitty graphics protocol.
+//!
+//! Verus proves that [`kitty_payload_budget`] gives the largest payload that
+//! fits, for each `usize`. It also refuses arithmetic that can overflow, thus the
+//! function does not panic at `usize::MAX`.
 
 use vstd::prelude::*;
 
@@ -28,6 +32,12 @@ pub const KITTY_CHUNK_SIZE: usize = 4096;
 /// under one pixel of the picture, and one rule for every chunk is worth that.
 pub const KITTY_CHUNK_FRAMING: usize = 9;
 
+/// The characters of a payload together with the framing of each of its chunks.
+/// The last chunk counts as a chunk also when it is not full.
+pub open spec fn with_framing(payload: int) -> int {
+    payload + KITTY_CHUNK_FRAMING * ((payload + KITTY_CHUNK_SIZE - 1) / KITTY_CHUNK_SIZE as int)
+}
+
 /// The characters of payload that leave room for the framing of every chunk in
 /// a budget of `characters`.
 ///
@@ -38,7 +48,13 @@ pub const KITTY_CHUNK_FRAMING: usize = 9;
 /// the whole chunks divide out, and what is left holds one more chunk that pays
 /// its framing first.
 #[must_use]
-pub const fn kitty_payload_budget(characters: usize) -> (payload: usize) {
+pub const fn kitty_payload_budget(characters: usize) -> (payload: usize)
+    ensures
+        characters <= KITTY_CHUNK_SIZE ==> payload == characters,
+        characters > KITTY_CHUNK_SIZE ==> with_framing(payload as int) <= characters,
+        characters > KITTY_CHUNK_SIZE ==> forall|larger: int|
+            larger > payload ==> #[trigger] with_framing(larger) > characters,
+{
     if characters <= KITTY_CHUNK_SIZE {
         return characters;
     }
