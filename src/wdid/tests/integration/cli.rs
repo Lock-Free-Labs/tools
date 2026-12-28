@@ -7,10 +7,19 @@
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::time::Instant;
 
 use chrono::{Duration, Utc};
 use serde_json::Value;
+use wait_timeout::ChildExt;
+
+/// The pause between two looks for a file or for the end of a process.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// The file in the home directory that holds the process ids of the shell and
+/// of the command that hangs in its startup file.
+const PIDS_FILE: &str = "hung-pids";
 
 /// The path of the binary that cargo built for these tests.
 const BIN: &str = env!("CARGO_BIN_EXE_wdid");
@@ -1824,4 +1833,110 @@ fn defs_starts_one_git_log_for_each_origin_file_and_not_for_each_definition() {
         git.iter().all(|line| runs_subcommand(line, "log")),
         "{git:#?}"
     );
+}
+
+/// Kills `wdid`, and the processes of its shell, when a test fails.
+struct Leftovers {
+    /// The run of `wdid`.
+    wdid: Child,
+    /// The processes of the shell that can still run.
+    pids: Vec<libc::pid_t>,
+}
+
+impl Drop for Leftovers {
+    fn drop(&mut self) {
+        // Each call does nothing for a child that was reaped.
+        let _ = self.wdid.kill();
+        let _ = self.wdid.wait();
+        // The list is empty after the test saw the end of each process, thus
+        // this code signals a process only after a failure.
+        for &pid in &self.pids {
+            if runs_now(pid) {
+                send(pid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+/// Sends `signal` to the process `pid`. Tells if the system accepted it.
+fn send(pid: libc::pid_t, signal: libc::c_int) -> bool {
+    assert!(pid > 1, "{pid} is not the id of one process");
+    // SAFETY: `kill` takes both arguments by value and touches no memory.
+    unsafe { libc::kill(pid, signal) == 0 }
+}
+
+/// Tells if a process has the id `pid`.
+fn runs_now(pid: libc::pid_t) -> bool {
+    send(pid, 0) || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// Looks until `ready` gives a value. Fails after the time limit of an event.
+fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
+    let deadline = Instant::now() + testwait::EVENT_BOUND;
+    loop {
+        if let Some(value) = ready() {
+            return value;
+        }
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(POLL_INTERVAL);
+    }
+}
+
+#[test]
+fn a_stop_signal_ends_the_shell_and_the_command_that_hangs_in_its_startup_file() {
+    for signal in stopsignals::STOP_SIGNALS {
+        let setup = Setup::new(&Atuin::Rows(&[row(1, "ls")]));
+        let life = testwait::PARTNER_LIFE.as_secs();
+        // The move makes the file in one step, thus its presence says that
+        // both ids are in it. The PATH of the run holds only the stubs.
+        std::fs::write(
+            setup.home.path().join(".bashrc"),
+            format!(
+                "/bin/sleep {life} &\n\
+                 printf '%s %s\\n' \"$$\" \"$!\" > \"$HOME/{PIDS_FILE}.tmp\"\n\
+                 /bin/mv \"$HOME/{PIDS_FILE}.tmp\" \"$HOME/{PIDS_FILE}\"\n\
+                 wait\n"
+            ),
+        )
+        .unwrap();
+        let mut command = setup.command();
+        command
+            .arg("defs")
+            .env("SHELL", "/bin/bash")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        stopsignals::testing::start_with_dispositions(&mut command, &[]);
+        let mut run = Leftovers {
+            wdid: command.spawn().unwrap(),
+            pids: Vec::new(),
+        };
+        let pids_file = setup.home.path().join(PIDS_FILE);
+        let text = wait_for("the startup file of the shell did not run", || {
+            std::fs::read_to_string(&pids_file).ok()
+        });
+        run.pids = text
+            .split_whitespace()
+            .map(|pid| pid.parse().unwrap())
+            .collect();
+        assert_eq!(run.pids.len(), 2, "{text:?}");
+
+        let wdid = libc::pid_t::try_from(run.wdid.id()).unwrap();
+        assert!(send(wdid, signal), "signal {signal} did not reach wdid");
+        let status = run
+            .wdid
+            .wait_timeout(testwait::EVENT_BOUND)
+            .unwrap()
+            .unwrap_or_else(|| panic!("signal {signal} did not end wdid"));
+
+        wait_for(
+            &format!("the shell or its command runs after signal {signal} ended wdid"),
+            || (!run.pids.iter().any(|&pid| runs_now(pid))).then_some(()),
+        );
+        run.pids.clear();
+        assert_eq!(
+            status.code(),
+            Some(stopsignals::exit_status(signal)),
+            "signal {signal}: {status}"
+        );
+    }
 }
