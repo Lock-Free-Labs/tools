@@ -167,7 +167,8 @@ mod fork_scan;
 
 /// Exit codes for the different failure conditions.
 mod exit_codes {
-    /// No session file matched the given id. A metadata directory can match it.
+    /// No session file matched the given id (a metadata directory can match
+    /// it), or the file that matched cannot be read.
     pub const SESSION_NOT_FOUND: i32 = 1;
     /// The session file had no recorded working directory.
     pub const NO_CWD_IN_SESSION: i32 = 2;
@@ -199,13 +200,11 @@ mod exit_codes {
     pub const EXPAND_FAILED: i32 = 13;
 }
 
-/// Why a located session transcript could not be resolved to an existing
-/// directory. (Id validity is checked separately, before a transcript is even
-/// located, so it is not represented here.)
+/// Why a session transcript did not resolve to an existing directory. `crap`
+/// checks the id before the search, and reads the transcript with
+/// [`read_found_transcript`], so neither failure is here.
 #[derive(Debug)]
 enum ResolveError {
-    /// The transcript could not be read.
-    SessionNotFound,
     /// The session file exists but records no working directory.
     NoCwdInSession,
     /// The recorded working directory no longer exists on disk.
@@ -684,6 +683,32 @@ enum FoundSession {
     },
 }
 
+/// A transcript that the search found, and that `crap` cannot read.
+#[derive(Debug)]
+struct UnreadableTranscript {
+    /// The path of the transcript.
+    path: PathBuf,
+    /// The root that holds the transcript, which carries its owner.
+    root: UserProjects,
+    /// Why the read failed.
+    error: std::io::Error,
+}
+
+/// Reads the text of the transcript at `path`, which the search found under
+/// `root`.
+///
+/// # Errors
+///
+/// Returns an [`UnreadableTranscript`] when the file cannot be read, or when
+/// its bytes are not UTF-8.
+fn read_found_transcript(path: &Path, root: &UserProjects) -> Result<String, UnreadableTranscript> {
+    std::fs::read_to_string(path).map_err(|error| UnreadableTranscript {
+        path: path.to_path_buf(),
+        root: root.clone(),
+        error,
+    })
+}
+
 /// Searches an ordered list of roots for a session id, first match winning, and
 /// records every directory it was refused.
 ///
@@ -857,6 +882,30 @@ fn format_unreadable_backups(skipped: &[SkippedDir]) -> String {
     out
 }
 
+/// The four commands that copy the transcript of `session_id` from the tree of
+/// the account `owner` into your own tree, and then resume it.
+///
+/// `search_root` is the directory in which `find` looks for the transcript. The
+/// copy goes to the project folder of `pwd`. Each line has the indent of a
+/// command block and ends with a newline.
+fn format_copy_commands(session_id: &str, owner: &str, search_root: &Path, pwd: &Path) -> String {
+    /// Commands are indented one step further than the text, so they read as a
+    /// copy-paste block rather than as prose.
+    const COMMAND_INDENT: &str = "         ";
+
+    // The project folder for the current directory. An unavailable `pwd` encodes
+    // to the empty string, which leaves a still-runnable `mkdir -p` the user can
+    // point wherever they like.
+    let folder = encode_project_dir(pwd);
+    let search_root = search_root.display();
+    format!(
+        "{COMMAND_INDENT}SRC=$(sudo -u {owner} find {search_root} -name '{session_id}.jsonl')\n\
+         {COMMAND_INDENT}mkdir -p ~/.claude/projects/{folder}\n\
+         {COMMAND_INDENT}sudo -u {owner} cat \"$SRC\" > ~/.claude/projects/{folder}/{session_id}.jsonl\n\
+         {COMMAND_INDENT}crap --here {session_id}\n"
+    )
+}
+
 /// The actionable guidance for a miss whose scan was refused entry to owner-only
 /// project directories, indented to hang under the `Error:` line.
 ///
@@ -895,9 +944,6 @@ fn format_owner_only_guidance(
 ) -> String {
     /// The hanging indent that aligns a detail line under the `Error:` prefix.
     const INDENT: &str = "       ";
-    /// Commands are indented one step further so they read as a copy-paste block
-    /// rather than as prose.
-    const COMMAND_INDENT: &str = "         ";
 
     // Only an account can get a `sudo -u` command. A backup label is not one.
     let accounts: Vec<(&str, &SkippedDir)> = skipped
@@ -956,21 +1002,7 @@ fn format_owner_only_guidance(
         .iter()
         .find(|root| root.owner.account() == Some(owner))
         .map_or(first.dir.as_path(), |root| root.projects_dir.as_path());
-    // The project folder for the current directory. An unavailable `pwd` encodes
-    // to the empty string, which leaves a still-runnable `mkdir -p` the user can
-    // point wherever they like.
-    let folder = encode_project_dir(pwd);
-    out.push_str(&format!(
-        "{COMMAND_INDENT}SRC=$(sudo -u {owner} find {} -name '{session_id}.jsonl')\n",
-        search_root.display()
-    ));
-    out.push_str(&format!(
-        "{COMMAND_INDENT}mkdir -p ~/.claude/projects/{folder}\n"
-    ));
-    out.push_str(&format!(
-        "{COMMAND_INDENT}sudo -u {owner} cat \"$SRC\" > ~/.claude/projects/{folder}/{session_id}.jsonl\n"
-    ));
-    out.push_str(&format!("{COMMAND_INDENT}crap --here {session_id}\n"));
+    out.push_str(&format_copy_commands(session_id, owner, search_root, pwd));
     out
 }
 
@@ -1100,11 +1132,13 @@ fn classify_session_state(contents: &str) -> SessionState {
     state
 }
 
-/// Reads the existing directory a session ran in out of its located transcript.
+/// Gives the existing directory a session ran in, from the contents of its
+/// transcript.
 ///
 /// The transcript's first non-empty `cwd` is taken as the working directory; the
-/// call fails if the transcript cannot be read, records no `cwd`, or names a
-/// directory that no longer exists or cannot be entered.
+/// call fails if the contents record no `cwd`, or name a directory that no
+/// longer exists or cannot be entered. The caller reads the file with
+/// [`read_found_transcript`].
 ///
 /// "Gone" and "refused" are answered separately because they are separate
 /// realities, and the obvious `path.is_dir()` gets both of them wrong in a
@@ -1122,14 +1156,12 @@ fn classify_session_state(contents: &str) -> SessionState {
 ///
 /// # Errors
 ///
-/// Returns a [`ResolveError`] when the transcript cannot be read, records no
-/// working directory, or names a directory that no longer exists
+/// Returns a [`ResolveError`] when the contents record no working directory, or
+/// name a directory that no longer exists
 /// ([`ResolveError::DirectoryMissing`]) or cannot be entered from this account
 /// ([`ResolveError::DirectoryUnreadable`]).
-fn session_dir_from_transcript(transcript: &Path) -> Result<PathBuf, ResolveError> {
-    let contents =
-        std::fs::read_to_string(transcript).map_err(|_| ResolveError::SessionNotFound)?;
-    let cwd = extract_cwd(&contents).ok_or(ResolveError::NoCwdInSession)?;
+fn session_dir_from_transcript(contents: &str) -> Result<PathBuf, ResolveError> {
+    let cwd = extract_cwd(contents).ok_or(ResolveError::NoCwdInSession)?;
     let path = PathBuf::from(cwd);
 
     match std::fs::metadata(&path) {
@@ -1702,6 +1734,9 @@ enum StatusError {
         /// The owner-only directories skipped while searching, in scan order.
         skipped: Vec<SkippedDir>,
     },
+    /// The search found the transcript of a session that is not live, and `crap`
+    /// cannot read it.
+    TranscriptUnreadable(UnreadableTranscript),
 }
 
 /// Returns the state line for a session that is open in a live `claude`
@@ -1851,7 +1886,8 @@ where
 /// Unlike the bare token, this also carries the transcript's time span, so the
 /// JSON form of `crap --status <id>` can include start/last times. A live
 /// process's status still takes precedence for the `state` field; the
-/// transcript is read (best-effort) for the times either way.
+/// transcript is read for the times either way. A live session whose
+/// transcript cannot be read keeps its live state, with no times.
 ///
 /// Status only ever *reads*: it reports where a session left off without copying
 /// or forking, so a foreign hit under another user's root is simply classified
@@ -1862,9 +1898,10 @@ where
 ///
 /// # Errors
 ///
-/// Returns [`StatusError::InvalidSessionId`] for a malformed id, or
-/// [`StatusError::SessionNotFound`] when the id is not live and has no readable
-/// transcript.
+/// Returns [`StatusError::InvalidSessionId`] for a malformed id. For an id that
+/// is not live, returns [`StatusError::SessionNotFound`] when the search finds
+/// no transcript, and [`StatusError::TranscriptUnreadable`] when it finds one
+/// that cannot be read.
 fn resolve_status_report<F>(
     roots: &[UserProjects],
     sessions_dir: &Path,
@@ -1883,20 +1920,23 @@ where
     // place. The match is only ever read here — status copies and forks nothing.
     // A miss keeps the owner-only directories the scan stepped over, so a
     // not-found can carry the same guidance the resume forms print.
-    let (contents, skipped) = match find_session_across(roots, session_id) {
-        FoundSession::Found { path, .. } => (std::fs::read_to_string(&path).ok(), Vec::new()),
-        FoundSession::NotFound { skipped } => (None, skipped),
+    // Locate the transcript across the roots (self first, then siblings, or one
+    // sibling for `--user`), so a session under another user is reported in
+    // place. The match is only ever read here: status copies and forks nothing.
+    // The transcript is the only evidence for a session that is not live. Thus
+    // a missing or unreadable transcript is an `Err` that says why.
+    let transcript = match find_session_across(roots, session_id) {
+        FoundSession::Found { path, root } => {
+            read_found_transcript(&path, &root).map_err(StatusError::TranscriptUnreadable)
+        }
+        FoundSession::NotFound { skipped } => Err(StatusError::SessionNotFound { skipped }),
     };
-    let (started, last) = contents
+    let (started, last) = transcript
         .as_deref()
         .map_or((None, None), transcript_time_span);
     let state = match live {
         Some(line) => line,
-        None => {
-            // Not live: the transcript is the only evidence, so it must exist.
-            let contents = contents.ok_or(StatusError::SessionNotFound { skipped })?;
-            classify_session_state(&contents).as_token().to_string()
-        }
+        None => classify_session_state(&transcript?).as_token().to_string(),
     };
     Ok(SessionStatusReport {
         session_id: session_id.to_string(),
@@ -2483,14 +2523,14 @@ fn readable_qualifier(skipped: &[SkippedDir]) -> &'static str {
 /// with [`exit_codes::SESSION_NOT_FOUND`].
 ///
 /// Each not-found path goes through here, so that the message is assembled in
-/// one place. `lookup` selects only the words of the headline.
-/// The headline, the "where I looked" summary, the owner-only guidance, the
-/// list of unreadable backup directories, and the next step are facets of one answer, and splitting them across call sites is
-/// how they drift. The headline hedges — "no *readable* Claude
-/// session" — precisely when the scan was refused
-/// entry somewhere, because with an opaque directory in the way "it is not here"
-/// is a certainty `crap` does not have; a clean miss keeps the flat wording it
-/// has always had.
+/// one place. `lookup` selects only the words of the headline. The headline,
+/// the "where I looked" summary, the owner-only guidance, the list of
+/// unreadable backup directories, and the next step are facets of one answer,
+/// and splitting them across call sites is how they drift. The headline hedges
+/// — "no *readable* Claude session" — precisely when the scan was refused entry
+/// somewhere, because with an opaque directory in the way "it is not here" is a
+/// certainty `crap` does not have; a clean miss keeps the flat wording it has
+/// always had.
 ///
 /// When `--user` limited the search, the headline of a transcript miss names the
 /// account, because `crap` makes no claim about the other trees. The next lines
@@ -2968,7 +3008,9 @@ fn fork_time_now() -> String {
 /// anywhere. Prints the bare state token by default, or the full report as JSON
 /// when `json` is set. A miss goes through the shared not-found path, so an id
 /// that turned up in nothing readable while owner-only directories were skipped
-/// gets the same actionable guidance the resume forms print.
+/// gets the same actionable guidance the resume forms print. A transcript that
+/// the search found and that cannot be read gives the message of
+/// [`describe_unreadable_transcript`].
 fn run_status(search: &SearchRoots, session_id: &str, json: bool) -> ! {
     let sessions_dir = claude_sessions_dir().unwrap_or_default();
     match resolve_status_report(&search.roots, &sessions_dir, session_id, pid_is_alive) {
@@ -2989,6 +3031,14 @@ fn run_status(search: &SearchRoots, session_id: &str, json: bool) -> ! {
         }
         Err(StatusError::SessionNotFound { skipped }) => {
             exit_session_not_found(MissedLookup::Transcript, session_id, search, &skipped);
+        }
+        Err(StatusError::TranscriptUnreadable(unreadable)) => {
+            let pwd = std::env::current_dir().unwrap_or_default();
+            exit_with_failure(&describe_unreadable_transcript(
+                session_id,
+                &unreadable,
+                &pwd,
+            ));
         }
     }
 }
@@ -3039,15 +3089,50 @@ struct ResolveFailure {
     code: i32,
 }
 
+/// Gives the failure for a transcript that the search found, and that `crap`
+/// cannot read.
+///
+/// The session exists, so the message makes no claim that it does not. It names
+/// the file, the read error, and the next step. For a file that another account
+/// owns and that this account may not read, the step is the commands of
+/// [`format_copy_commands`], with `pwd` as the destination. The exit code is
+/// [`exit_codes::SESSION_NOT_FOUND`], because `crap` found nothing that it can
+/// resume.
+fn describe_unreadable_transcript(
+    session_id: &str,
+    unreadable: &UnreadableTranscript,
+    pwd: &Path,
+) -> ResolveFailure {
+    /// The hanging indent that aligns a detail line under the `Error:` prefix.
+    const INDENT: &str = "       ";
+
+    let UnreadableTranscript { path, root, error } = unreadable;
+    let next_step = match (error.kind(), &root.owner) {
+        (std::io::ErrorKind::PermissionDenied, Owner::Account(name)) => format!(
+            "{INDENT}the file is in the tree of user '{name}', and crap never runs sudo itself.\n\
+             {INDENT}copy it into your own tree first, for example:\n{}",
+            format_copy_commands(session_id, name, &root.projects_dir, pwd)
+        ),
+        (std::io::ErrorKind::PermissionDenied, _) => format!(
+            "{INDENT}give your account read permission for this file, then run the command again.\n"
+        ),
+        _ => format!("{INDENT}no fix is known for this read error.\n"),
+    };
+    ResolveFailure {
+        headline: format!("could not read the transcript of '{session_id}': {error}"),
+        detail: format!("{INDENT}{}\n{next_step}", path.display()),
+        code: exit_codes::SESSION_NOT_FOUND,
+    }
+}
+
 /// Maps a [`ResolveError`] to the failure it should produce, for the form of
 /// the command that failed.
 ///
 /// The two directory variants carry the `crap --here <id>` escape hatch because
 /// `--here` ignores the recorded directory entirely, so it succeeds in exactly
-/// the case that just failed. The two non-directory variants deliberately do
-/// not: a transcript that could not be read, or that records no cwd at all, is
-/// not something `--here` can route around, and dangling the hint there would
-/// be a false lead. That "only the directory failures get the hint" rule lives
+/// the case that just failed. The one non-directory variant deliberately does
+/// not: a transcript that records no cwd at all is not something `--here` can
+/// route around, and dangling the hint there would be a false lead. That "only the directory failures get the hint" rule lives
 /// here, in one place, precisely so it cannot be half-applied.
 ///
 /// With `expand`, the hint for a directory failure names `crap --here
@@ -3081,11 +3166,6 @@ fn describe_resolve_error_for(
     };
 
     match err {
-        ResolveError::SessionNotFound => ResolveFailure {
-            headline: format!("no Claude session found with id '{session_id}'"),
-            detail: String::new(),
-            code: exit_codes::SESSION_NOT_FOUND,
-        },
         ResolveError::NoCwdInSession => ResolveFailure {
             headline: format!("session '{session_id}' has no recorded working directory"),
             detail: String::new(),
@@ -3214,6 +3294,9 @@ fn exit_with_failure(failure: &ResolveFailure) -> ! {
 /// the cross-user shape with the import as the session to resume. The live
 /// check does not apply, because a fork never writes to the original. A session
 /// with no compaction continues as without `expand`.
+///
+/// A transcript that cannot be read gives the message of
+/// [`describe_unreadable_transcript`], with or without `expand`.
 fn run_resume(
     search: &SearchRoots,
     dest_projects_dir: &Path,
@@ -3237,12 +3320,24 @@ fn run_resume(
         }
     };
 
-    let dir = match session_dir_from_transcript(&path) {
+    let contents = match read_found_transcript(&path, &root) {
+        Ok(contents) => contents,
+        Err(unreadable) => {
+            let pwd = std::env::current_dir().unwrap_or_default();
+            exit_with_failure(&describe_unreadable_transcript(
+                session_id,
+                &unreadable,
+                &pwd,
+            ));
+        }
+    };
+
+    let dir = match session_dir_from_transcript(&contents) {
         Ok(dir) => dir,
         // One decision function owns which message, which detail, and which exit
         // code every resolve failure gets; the call site only colorizes the
         // `Error:` prefix and prints what it is handed. Keeping the mapping out of
-        // this `match` is what stops the four cases — and in particular the
+        // this `match` is what stops the three cases — and in particular the
         // `--here` hint that only two of them carry — from drifting apart.
         Err(err) => exit_with_failure(&describe_resolve_error_for(session_id, &err, expand)),
     };
@@ -5498,24 +5593,9 @@ mod tests {
     }
 
     #[test]
-    fn session_dir_from_transcript_errors_when_unreadable() {
-        let dir = tempdir().unwrap();
-        // A transcript that cannot be read resolves to SessionNotFound.
-        let missing = dir.path().join(format!("{SAMPLE_ID}.jsonl"));
-        assert!(matches!(
-            session_dir_from_transcript(&missing),
-            Err(ResolveError::SessionNotFound)
-        ));
-    }
-
-    #[test]
     fn session_dir_from_transcript_errors_when_no_cwd() {
-        let dir = tempdir().unwrap();
-        let file = dir.path().join(format!("{SAMPLE_ID}.jsonl"));
-        fs::write(&file, "{\"cwd\":null}\n").unwrap();
-
         assert!(matches!(
-            session_dir_from_transcript(&file),
+            session_dir_from_transcript("{\"cwd\":null}\n"),
             Err(ResolveError::NoCwdInSession)
         ));
     }
@@ -5523,11 +5603,9 @@ mod tests {
     #[test]
     fn session_dir_from_transcript_errors_when_directory_missing() {
         let dir = tempdir().unwrap();
-        let file = dir.path().join(format!("{SAMPLE_ID}.jsonl"));
         let missing = dir.path().join("gone");
-        fs::write(&file, cwd_line(missing.to_str().unwrap())).unwrap();
 
-        match session_dir_from_transcript(&file) {
+        match session_dir_from_transcript(&cwd_line(missing.to_str().unwrap())) {
             Err(ResolveError::DirectoryMissing(path)) => assert_eq!(path, missing),
             other => panic!("expected DirectoryMissing, got {other:?}"),
         }
@@ -5542,10 +5620,8 @@ mod tests {
         // function's `cd` would fail afterwards, with the binary that knew
         // better already gone.
         let tmp = tempdir().unwrap();
-        let file = tmp.path().join(format!("{SAMPLE_ID}.jsonl"));
         let locked = tmp.path().join("locked-cwd");
         fs::create_dir_all(&locked).unwrap();
-        fs::write(&file, cwd_line(locked.to_str().unwrap())).unwrap();
         if !lock_dir(&locked) {
             unlock_dir(&locked);
             return;
@@ -5553,32 +5629,13 @@ mod tests {
 
         // Capture first, unlock second, assert last — a panic before the unlock
         // would strand an undeletable directory inside the tempdir.
-        let resolved = session_dir_from_transcript(&file);
+        let resolved = session_dir_from_transcript(&cwd_line(locked.to_str().unwrap()));
         unlock_dir(&locked);
 
         match resolved {
             Err(ResolveError::DirectoryUnreadable(path)) => assert_eq!(path, locked),
             other => panic!("expected DirectoryUnreadable, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn describe_resolve_error_session_not_found_is_plain_with_no_hint() {
-        // A transcript that could not be read at all is not a problem `--here`
-        // can route around — it would fork the same unreadable session — so the
-        // hint would be a false lead. Exit code and headline only.
-        let failure = describe_resolve_error(SAMPLE_ID, &ResolveError::SessionNotFound);
-        assert_eq!(failure.code, exit_codes::SESSION_NOT_FOUND);
-        assert!(
-            failure.headline.contains(SAMPLE_ID),
-            "headline names the id: {}",
-            failure.headline
-        );
-        assert!(
-            failure.detail.is_empty(),
-            "no directory failed, so nothing points at --here: {:?}",
-            failure.detail
-        );
     }
 
     #[test]
@@ -5684,12 +5741,11 @@ mod tests {
     #[test]
     fn session_dir_from_transcript_returns_existing_directory() {
         let dir = tempdir().unwrap();
-        let file = dir.path().join(format!("{SAMPLE_ID}.jsonl"));
         let cwd = dir.path().join("real-cwd");
         fs::create_dir_all(&cwd).unwrap();
-        fs::write(&file, cwd_line(cwd.to_str().unwrap())).unwrap();
 
-        assert_eq!(session_dir_from_transcript(&file).unwrap(), cwd);
+        let contents = cwd_line(cwd.to_str().unwrap());
+        assert_eq!(session_dir_from_transcript(&contents).unwrap(), cwd);
     }
 
     /// A real session record as written by Claude Code.

@@ -244,6 +244,8 @@ That is where `crap` stops. It prints the escalation for you to read, weigh, and
 
 If nothing was skipped and you did not give `--user`, `crap` looked everywhere it can look. It then says plainly that no session has that id, or, for an id that has only a metadata directory, that [the session has no transcript](#when-a-session-has-no-transcript). With `--user`, `crap` looked in one account only. The message then names the account, and it tells you to run the command again without `--user`.
 
+Claude Code writes each transcript with mode `0600`. Thus a transcript can be unreadable in a folder that `crap` can read. `crap` then found the session, thus it does not say that the id is unknown. It names the file and the read error. For a file of another account that you do not have permission to read, it gives the same commands. The exit code is `1`.
+
 ## When the original directory is gone or sealed, or the account is wrong
 
 A cross-user resume lands you at the session's **original** recorded directory (`--here` is the exception — it deliberately ignores that directory and forks where you stand). When the original directory can't be used, `crap` refuses rather than silently dropping you in the current directory — the same contract a same-user resume has always had — and points you straight at the escape hatch that works precisely then:
@@ -309,7 +311,7 @@ The tokens are stable and newline-terminated, so they script cleanly:
 [ "$(crap --status "$id")" = waiting-for-user ] && echo "ready for you"
 ```
 
-`--status` exits non-zero for a malformed id, or for a session that is not live and has no transcript.
+`--status` exits non-zero for a malformed id, or for a session that is not live and has no transcript that `crap` can read.
 
 ### List every session for the current directory
 
@@ -566,7 +568,7 @@ The function sends `--status`, `--forks`, `--help`, `-h`, `--version`, `-V`, and
 ## Exit Codes
 
 - `0`: Success
-- `1`: No session found with that id, or [the id has no transcript](#when-a-session-has-no-transcript) (for `--forks`: no transcript and no line of the fork log has that id)
+- `1`: No session found with that id, or [the id has no transcript](#when-a-session-has-no-transcript) (for `--forks`: no transcript and no line of the fork log has that id), or `crap` found the transcript and [cannot read it](#when-a-project-directory-is-owner-only)
 - `2`: Session has no recorded working directory
 - `3`: The session's original directory no longer exists
 - `4`: Invalid session id
