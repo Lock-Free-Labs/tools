@@ -266,6 +266,8 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `rr` - the help test of the options that it shares with `nodenuke` and
   `cdknuke`, and the dry-run test
 - `swt` - the end-to-end helpers that read stdout and stderr of the binary
+- `vpn-tunnel` - the end-to-end helper that reads stdout and stderr of the
+  binary and of the generated scripts
 - `wb` - the help and usage-error tests of the binary, and the end-to-end
   tests that read the status line of a limit run on a pseudo-terminal
 - `wn` - row, plan, and graph render tests, and the end-to-end tests that read
@@ -329,11 +331,14 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `op-cache` - the token file in the `chmod` and `cat` commands that a refusal
   prints
 - `popstop` - the state directory in the stop command that a refusal prints
-- `sidecar` - the fixture root that the tests put into the fake `gh`
+- `sidecar` - the fixture root that the tests put into the fake `gh` and the
+  fake `ssh`, and the path of that `ssh` in `GIT_SSH_COMMAND`
 - `swt` - the path of a `.swt-check` override, and the command lines it prints
   for a person to paste
-- `vpn-tunnel` - the `--op-path` value in the `op-cache invalidate` command that
-  the all-in-use error prints
+- `vpn-tunnel` - the `--op-path` value in the `vpn-tunnel invalidate` command
+  that the all-in-use error prints, the `--dir` value in the commands that
+  `generate` and a failed health check print, and the paths that the tests put
+  into the fake `op` and the fake `docker`
 - `wb` - the name in each `wb --release` command that it prints, when the name
   needs quotes. `release::release_command` builds each of those commands. A
   plain name prints bare, because a person reads that output before they paste
@@ -364,6 +369,9 @@ Take the crate with `ghrest.workspace = true`.
 - `GithubRepo::from_remote_url(url, extra_host)` - the host, the owner, and the
   name of a GitHub remote, or `None`. The caller passes `GH_HOST` as
   `extra_host`.
+- `GithubRepo::read_remote_url(url, extra_host)` - the same read, with the
+  reason (`NotGithub`) in place of `None`. Use it when a message must name the
+  host that the tool refuses.
 - `owner_and_name(url)` - `owner/name` of a remote on any host, or `None`. Use
   it only to name a repository in text.
 - `PullNumber` - the number of a pull request. It displays as `#547`.
@@ -381,15 +389,9 @@ Take the crate with `ghrest.workspace = true`.
 - `cwt` - the repository of `origin`, and the numbers of its pull requests
 - `gsw` - the pull-request indicator of the watch header
 - `ha` - every `gh api -i` reply, and its `ETag` cache
+- `sidecar` - the host and the owner of `origin`, for each `gh api` call of
+  `sidecar add`
 - `workit` - the name of each repository in the report of `workit audit`
-
-### Known Exception
-
-- `sidecar` - `owner` in `src/sidecar/src/remote.rs` reads the GitHub owner of
-  `origin` with its own parser. Its tests use local paths as `origin`, and
-  `GithubRepo::from_remote_url` refuses a local path, so the move needs new
-  fixtures. Issue #678 moves the owner and the host onto `ghrest` and removes
-  this exception.
 
 ## Spawning Git
 
@@ -1294,7 +1296,8 @@ code.
 `gitscratch`, `glance`, `gsw`, `ha`, `httpfile`, `ic`, `krt`, `lg`, `msgs`,
 `nle`, `nle-plugins`, `op-cache`, `popstop`, `prcp`, `prgz`, `repo-guards`,
 `runlimit`, `seescc`, `sirn`, `stopsignals`, `subito`, `swt`, `termbar`,
-`termgfx`, `termstate`, `termvideo`, `thermal-watch`, `ufa`, `wb`, `wdid`, `wn`.
+`termgfx`, `termstate`, `termvideo`, `thermal-watch`, `ufa`, `vpn-tunnel`, `wb`,
+`wdid`, `wn`.
 
 `repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
 crate takes `testwait` as a dev-dependency.
@@ -1801,7 +1804,8 @@ user just added.
 holds the working directory, and it fails outside a git repository. That suits
 a tool that runs in its own checkout. An installed tool runs from any
 directory, so it names the file with `OpCache::with_path`: `ufa` keeps it
-beside its configuration file. At the root of another repository, the file
+beside its configuration file, and `vpn-tunnel` keeps it in its own configuration
+directory. At the root of another repository, the file
 puts a plaintext key where nothing ignores it, and a `git add -A` stages it.
 
 ### The Trap: A Text Search Finds One Spelling

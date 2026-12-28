@@ -21,6 +21,7 @@ mod prompt;
 mod secret;
 mod site_helper;
 mod site_manager;
+mod sorting;
 #[cfg(test)]
 mod spec_conformance;
 #[cfg(test)]
@@ -33,12 +34,20 @@ mod text;
 
 use anyhow::{Context, Result};
 use buildinfo::version_string;
-use clap::{Parser, Subcommand};
+use clap::{error::ErrorKind, CommandFactory, Parser, Subcommand};
 use client::UnifiClient;
-use commands::*;
+use commands::{
+    clients::ClientsCommand,
+    devices::{DeviceStatsOutcome, DevicesCommand},
+    vouchers::VouchersCommand,
+    *,
+};
 use config::{CachedOnePassword, Config, KeyStore, ResolvedKey};
+use models::{Client, Device, Site, Voucher};
 use reqwest::StatusCode;
 use secret::Secret;
+use site_manager::{models::Host, CloudCommand};
+use sorting::SortArgs;
 use std::future::Future;
 use std::io::Write;
 use uuid::Uuid;
@@ -406,6 +415,9 @@ struct Args {
     #[clap(long, global = true, value_enum, default_value = "table")]
     output: output::OutputFormat,
 
+    #[clap(flatten)]
+    sort: SortArgs,
+
     #[clap(subcommand)]
     command: Commands,
 }
@@ -469,6 +481,72 @@ enum Commands {
     },
 }
 
+/// Each command that takes `--sort`, as the user writes it.
+const SORTING_COMMANDS: [&str; 6] = [
+    "ufa sites",
+    "ufa devices list",
+    "ufa devices stats --all",
+    "ufa clients list",
+    "ufa vouchers list",
+    "ufa cloud hosts",
+];
+
+impl Commands {
+    /// Refuse `--sort` and `--reverse` when this command cannot obey them.
+    ///
+    /// `main` calls this function directly after the parse of the arguments, so
+    /// a wrong name costs no request and no prompt of 1Password. The command
+    /// makes its order from the same flags later, through the same
+    /// [`SortArgs::plan`].
+    ///
+    /// A new command that is not in the match refuses the flags, so nobody gets
+    /// an unsorted answer to a command line with `--sort`.
+    ///
+    /// # Arguments
+    ///
+    /// * `sort` - The flags that the user gave.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this command does not sort, and names the commands
+    /// that do. Returns the error of [`SortArgs::plan`] if the flags give no
+    /// order for the list of this command.
+    fn check_sort(&self, sort: &SortArgs) -> Result<()> {
+        if !sort.is_given() {
+            return Ok(());
+        }
+
+        match self {
+            Self::Sites { .. } => sort.plan::<Site>().map(drop),
+            Self::Devices {
+                command: DevicesCommand::List { .. },
+                ..
+            } => sort.plan::<Device>().map(drop),
+            Self::Devices {
+                command: DevicesCommand::Stats { all: true, .. },
+                ..
+            } => sort.plan::<DeviceStatsOutcome>().map(drop),
+            Self::Clients {
+                command: ClientsCommand::List { .. },
+                ..
+            } => sort.plan::<Client>().map(drop),
+            Self::Vouchers {
+                command: VouchersCommand::List { .. },
+                ..
+            } => sort.plan::<Voucher>().map(drop),
+            Self::Cloud {
+                command: CloudCommand::Hosts,
+                ..
+            } => sort.plan::<Host>().map(drop),
+            _ => anyhow::bail!(
+                "this command does not sort its answer, so it takes no `--sort` and no \
+                 `--reverse`. Remove the flag, or use a command that sorts: `{}`.",
+                SORTING_COMMANDS.join("`, `")
+            ),
+        }
+    }
+}
+
 #[derive(Subcommand, Debug, Clone)]
 enum ConfigCommand {
     /// Interactive configuration setup
@@ -511,6 +589,13 @@ async fn main() -> Result<()> {
 
     let args = Args::parse();
 
+    // A usage error, with the exit status and the shape of the errors of clap.
+    if let Err(error) = args.command.check_sort(&args.sort) {
+        Args::command()
+            .error(ErrorKind::ValueValidation, format!("{error:#}"))
+            .exit();
+    }
+
     // Handle config commands first (they don't need API connection)
     if let Commands::Config { command } = &args.command {
         match command {
@@ -546,6 +631,7 @@ async fn main() -> Result<()> {
         )?;
 
         let output = args.output;
+        let sort = &args.sort;
         return run_with_the_current_key(
             Credential::SiteManager,
             sm_api_key,
@@ -555,7 +641,7 @@ async fn main() -> Result<()> {
                 let command = command.clone();
                 async move {
                     let sm_client = site_manager::SiteManagerClient::new(key.expose())?;
-                    site_manager::handle_cloud_command(command, &sm_client, output).await
+                    site_manager::handle_cloud_command(command, &sm_client, sort, output).await
                 }
             },
         )
@@ -583,6 +669,7 @@ async fn main() -> Result<()> {
     let output = args.output;
     let command = args.command;
     let url = url.as_str();
+    let sort = &args.sort;
     run_with_the_current_key(
         Credential::Controller,
         api_key,
@@ -592,7 +679,7 @@ async fn main() -> Result<()> {
             let command = command.clone();
             async move {
                 let client = UnifiClient::new(url, key.expose(), insecure)?;
-                run_controller_command(command, &client, output).await
+                run_controller_command(command, &client, sort, output).await
             }
         },
     )
@@ -605,6 +692,7 @@ async fn main() -> Result<()> {
 ///
 /// * `command` - The command the user gave.
 /// * `client` - The client of the controller.
+/// * `sort` - The flags that order a listing.
 /// * `output` - The output format the user asked for.
 ///
 /// # Returns
@@ -622,18 +710,19 @@ async fn main() -> Result<()> {
 async fn run_controller_command(
     command: Commands,
     client: &UnifiClient,
+    sort: &SortArgs,
     output: output::OutputFormat,
 ) -> Result<()> {
     match command {
-        Commands::Sites { args } => sites::handle_sites_command(args, client, output).await,
+        Commands::Sites { args } => sites::handle_sites_command(args, client, sort, output).await,
         Commands::Devices { site_id, command } => {
-            devices::handle_devices_command(command, site_id, client, output).await
+            devices::handle_devices_command(command, site_id, client, sort, output).await
         }
         Commands::Clients { site_id, command } => {
-            clients::handle_clients_command(command, site_id, client, output).await
+            clients::handle_clients_command(command, site_id, client, sort, output).await
         }
         Commands::Vouchers { site_id, command } => {
-            vouchers::handle_vouchers_command(command, site_id, client, output).await
+            vouchers::handle_vouchers_command(command, site_id, client, sort, output).await
         }
         Commands::Info => info::handle_info_command(client, output).await,
         Commands::Config { .. } => unreachable!("Config commands handled above"),
@@ -914,6 +1003,7 @@ mod flag_position_tests {
 #[cfg(test)]
 mod all_pages_tests {
     use crate::client::UnifiClient;
+    use crate::sorting::SortArgs;
     use crate::test_server::{json_response, Answer, TestServer};
     use crate::test_support::parse_args_for_test;
 
@@ -1014,7 +1104,9 @@ mod all_pages_tests {
                 return Some(format!("`{}` must parse, got {error}", case.argv.join(" ")))
             }
         };
-        if let Err(error) = crate::run_controller_command(args.command, &client, args.output).await
+        if let Err(error) =
+            crate::run_controller_command(args.command, &client, &SortArgs::default(), args.output)
+                .await
         {
             return Some(format!("the command failed: {error:#}"));
         }
@@ -1076,6 +1168,119 @@ mod all_pages_tests {
             }
         }
         assert!(failures.is_empty(), "failed cases: {failures:#?}");
+    }
+}
+
+/// Pins the claim that each command either sorts or refuses `--sort`.
+///
+/// `tests/integration/sort.rs` runs some of these command lines through the
+/// binary. This module covers each command of the tool.
+#[cfg(test)]
+mod sort_flag_tests {
+    use super::{Args, SORTING_COMMANDS};
+    use crate::test_support::parse_args_for_test;
+    use clap::{Command, CommandFactory};
+    use std::collections::BTreeSet;
+
+    /// An id that each command takes.
+    const ID: &str = "00000000-0000-0000-0000-000000000001";
+
+    /// A command line of each command that does not sort. `ID` stands for
+    /// [`ID`].
+    const OTHER_COMMANDS: [&str; 18] = [
+        "ufa devices get ID",
+        "ufa devices stats",
+        "ufa devices stats ID",
+        "ufa devices restart ID",
+        "ufa devices power-cycle-port ID 1",
+        "ufa clients get ID",
+        "ufa clients authorize-guest ID",
+        "ufa clients unauthorize-guest ID",
+        "ufa vouchers get ID",
+        "ufa vouchers create --name n --time-limit-minutes 1",
+        "ufa vouchers delete ID",
+        "ufa vouchers delete-filtered --filter f",
+        "ufa vouchers delete-filtered --filter f --dry-run",
+        "ufa info",
+        "ufa config setup",
+        "ufa config path",
+        "ufa config cloud",
+        "ufa cloud host ID",
+    ];
+
+    /// What `--sort name` gives on a command line.
+    fn sort_by_name(command_line: &str) -> Result<(), String> {
+        let argv = command_line
+            .split(' ')
+            .map(|word| if word == "ID" { ID } else { word })
+            .chain(["--sort", "name"]);
+        let args = parse_args_for_test(argv)
+            .unwrap_or_else(|error| panic!("`{command_line} --sort name` must parse: {error}"));
+        args.command
+            .check_sort(&args.sort)
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    /// Add the path of each command under `command` that has no subcommand.
+    fn collect_leaves(command: &Command, path: &str, leaves: &mut BTreeSet<String>) {
+        if !command.has_subcommands() {
+            leaves.insert(path.to_string());
+        }
+        for subcommand in command.get_subcommands() {
+            let path = format!("{path} {}", subcommand.get_name());
+            collect_leaves(subcommand, &path, leaves);
+        }
+    }
+
+    /// The path of the command that a command line runs, without arguments.
+    fn command_path(command_line: &str) -> String {
+        let root = Args::command();
+        let mut words = command_line.split(' ');
+        let mut path = words.next().unwrap_or_default().to_string();
+        let mut command = &root;
+        for word in words {
+            let Some(subcommand) = command.find_subcommand(word) else {
+                break;
+            };
+            path = format!("{path} {word}");
+            command = subcommand;
+        }
+        path
+    }
+
+    /// The error of a command that does not sort sends the user to one of
+    /// these commands, so each one must take the flag.
+    #[test]
+    fn each_command_that_the_error_names_sorts() {
+        for command_line in SORTING_COMMANDS {
+            assert_eq!(sort_by_name(command_line), Ok(()), "`{command_line}`");
+        }
+    }
+
+    #[test]
+    fn each_other_command_refuses_the_flag_and_names_the_commands_that_sort() {
+        for command_line in OTHER_COMMANDS {
+            let error = sort_by_name(command_line)
+                .expect_err(&format!("`{command_line}` must refuse --sort"));
+            for sorting in SORTING_COMMANDS {
+                assert!(error.contains(sorting), "`{command_line}`: {error}");
+            }
+        }
+    }
+
+    /// A new command that is in neither list fails here.
+    #[test]
+    fn the_two_lists_hold_each_command_of_the_tool() {
+        let mut leaves = BTreeSet::new();
+        collect_leaves(&Args::command(), "ufa", &mut leaves);
+
+        let listed: BTreeSet<String> = SORTING_COMMANDS
+            .iter()
+            .chain(&OTHER_COMMANDS)
+            .map(|command_line| command_path(command_line))
+            .collect();
+
+        assert_eq!(listed, leaves);
     }
 }
 
@@ -2329,6 +2534,31 @@ mod help_text_tests {
             "`ufa -h` must describe the tool and nothing else: everything the \
              first paragraph of the doc comment on `Args` holds is printed here"
         );
+    }
+
+    /// What `--help` says about `--reverse`.
+    ///
+    /// Stated here rather than read from the doc comment, for the reason that
+    /// [`TOOL_DESCRIPTION`] gives.
+    const REVERSE_HELP: &str = "Reverse the whole order that --sort gives. A blank value, such as \
+                                N/A or unlimited, stays last";
+
+    /// The help of `--reverse` names the cells that stay last.
+    ///
+    /// Most of them hold text, so help that speaks of an empty cell lets a
+    /// user expect `unlimited` first in `--sort "guest limit" --reverse`.
+    #[test]
+    fn the_reverse_help_names_the_cells_that_stay_last() {
+        let command = Args::command();
+        let help = command
+            .get_arguments()
+            .find(|argument| argument.get_long() == Some("reverse"))
+            .expect("ufa must take --reverse")
+            .get_help()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+
+        assert_eq!(help, REVERSE_HELP);
     }
 
     /// What `--help` says about `--site-id`.

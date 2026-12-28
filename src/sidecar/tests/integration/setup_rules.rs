@@ -7,7 +7,7 @@ use std::process::Stdio;
 
 use base64::Engine;
 
-use crate::support::{self, Fixture};
+use crate::support::{self, Fixture, HOST};
 
 /// The name of the sidecar in these tests.
 const NAME: &str = "testdata";
@@ -31,13 +31,29 @@ fn rule_1_clones_a_missing_main_clone_on_main() {
         "main"
     );
     let origin = fixture.git(&clone, &["remote", "get-url", "origin"]);
-    assert_eq!(
-        canon(Path::new(&origin)),
-        canon(&fixture.sidecar_remote(NAME))
-    );
+    assert_eq!(origin, fixture.sidecar_url(NAME));
     assert!(clone.join("data.txt").is_file());
     assert!(run.stdout.contains("Cloned "), "{run:?}");
     assert!(run.stdout.contains("Linked data/testdata to "), "{run:?}");
+}
+
+#[test]
+fn rule_1_clones_from_a_local_path_when_origin_is_a_local_path() {
+    let fixture = Fixture::new(&[NAME]);
+    let host = fixture.main_checkout();
+    let local = fixture.remote(HOST);
+    fixture.git(
+        &host,
+        &["remote", "set-url", "origin", &local.to_string_lossy()],
+    );
+
+    let run = fixture.run(&host, &["setup"]);
+
+    assert_eq!(run.code, 0, "{run:?}");
+    let clone = fixture.main_clone(NAME);
+    let origin = fixture.git(&clone, &["remote", "get-url", "origin"]);
+    assert_eq!(Path::new(&origin), fixture.sidecar_remote(NAME));
+    assert!(clone.join("data.txt").is_file());
 }
 
 #[test]
@@ -270,7 +286,7 @@ fn rule_2_warns_about_a_clone_that_did_not_end() {
             "clone",
             "--quiet",
             "--no-checkout",
-            &fixture.sidecar_remote(NAME).to_string_lossy(),
+            &fixture.sidecar_url(NAME),
             &place.to_string_lossy(),
         ],
     );
