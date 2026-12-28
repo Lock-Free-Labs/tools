@@ -13,11 +13,12 @@
 
 use std::env;
 use std::ffi::c_int;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::mem::{self, MaybeUninit};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{self, Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
@@ -294,8 +295,9 @@ pub enum Event {
     /// must not wait for this event of a child that `wb` stops again. Two
     /// stops prove the continue between them.
     Continued,
-    /// The child ended, with its exit code when it exited.
-    Ended(Option<i32>),
+    /// The child ended, with the status that the wait gave: its exit code, or
+    /// the signal that ended it. It is `None` when the wait itself failed.
+    Ended(Option<ExitStatus>),
 }
 
 /// A child process of a test, with a thread that waits on it.
@@ -311,6 +313,8 @@ pub struct Watched {
     pub events: Receiver<Event>,
     /// The lines of the standard output, when the command gave a pipe.
     pub lines: Option<Receiver<String>>,
+    /// The file that holds the standard error, when the test keeps it.
+    pub errors: Option<PathBuf>,
     /// Whether the wait reaped the child.
     pub ended: Arc<AtomicBool>,
     /// The thread that waits on the child.
@@ -322,6 +326,22 @@ impl Watched {
     /// signal at its default action.
     pub fn start(command: Command) -> Self {
         Self::start_ignoring(command, &[])
+    }
+
+    /// Starts `command` as [`Watched::start`] does, and keeps its standard
+    /// error in the new file `errors`. A failed [`Watched::line_with`] shows
+    /// that text.
+    ///
+    /// The standard error goes to a file and not to a pipe. A file is complete
+    /// when the child ends. On macOS, a child that a different thread starts at
+    /// the same time can inherit the write end of a pipe, and the end of the
+    /// pipe then comes only when that child ends too.
+    pub fn start_keeping_errors(mut command: Command, errors: PathBuf) -> Self {
+        let file = File::create_new(&errors).expect("create the file of the standard error");
+        command.stderr(file);
+        let mut child = Self::start(command);
+        child.errors = Some(errors);
+        child
     }
 
     /// Starts `command` as [`Watched::start`] does, but with each signal of
@@ -371,7 +391,7 @@ impl Watched {
             } else if libc::WIFCONTINUED(status) {
                 Event::Continued
             } else {
-                Event::Ended(libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status)))
+                Event::Ended(Some(ExitStatus::from_raw(status)))
             };
             if matches!(event, Event::Ended(_)) {
                 reaped.store(true, Ordering::SeqCst);
@@ -385,6 +405,7 @@ impl Watched {
             input,
             events,
             lines,
+            errors: None,
             ended,
             waiter: Some(waiter),
         }
@@ -421,22 +442,23 @@ impl Watched {
                 _ => wanted == event,
             };
             if matched {
-                if let Event::Ended(code) = event {
-                    before.push(Event::Ended(code));
+                if let Event::Ended(_) = event {
+                    before.push(event);
                 }
                 return before;
             }
+            before.push(event);
             if let Event::Ended(_) = event {
                 panic!("pid {} ended before {wanted:?}: {before:?}", self.pid);
             }
-            before.push(event);
         }
     }
 
-    /// Waits until the child ends, and gives its exit code.
+    /// Waits until the child ends, and gives its exit code. It gives `None`
+    /// when a signal ended the child.
     pub fn wait_for_end(&self) -> Option<i32> {
         match self.wait_for(Event::Ended(None)).last() {
-            Some(Event::Ended(code)) => *code,
+            Some(Event::Ended(status)) => status.and_then(|status| status.code()),
             _ => None,
         }
     }
@@ -479,19 +501,71 @@ impl Watched {
 
     /// Gives the first line of the standard output that starts with
     /// `prefix`, without the prefix.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no such line comes within `timeout`, or when the child ends
+    /// first. The message holds [`Watched::report`].
     pub fn line_with(&self, prefix: &str, timeout: Duration) -> String {
         let lines = self.lines.as_ref().expect("the child has a pipe");
         let deadline = Instant::now() + timeout;
+        let mut others = Vec::new();
         loop {
             match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(line) => {
-                    if let Some(rest) = line.strip_prefix(prefix) {
-                        return rest.to_owned();
-                    }
+                Ok(line) => match line.strip_prefix(prefix) {
+                    Some(rest) => return rest.to_owned(),
+                    None => others.push(line),
+                },
+                Err(error) => {
+                    let events = match error {
+                        RecvTimeoutError::Disconnected => self.events_to_the_end(),
+                        RecvTimeoutError::Timeout => self.pending_events(),
+                    };
+                    panic!(
+                        "no line {prefix:?} of pid {}: {error}\n{}",
+                        self.pid,
+                        self.report(&events, &others)
+                    )
                 }
-                Err(error) => panic!("no line {prefix:?} of pid {}: {error}", self.pid),
             }
         }
+    }
+
+    /// Gives each event that no wait read yet, up to the end of the child. The
+    /// output of a child closes a short time before the wait reports its end,
+    /// thus this function waits for that end.
+    fn events_to_the_end(&self) -> Vec<Event> {
+        let deadline = Instant::now() + EVENT_TIMEOUT;
+        let mut events = Vec::new();
+        while !matches!(events.last(), Some(Event::Ended(_))) {
+            let Ok(event) = self
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            else {
+                break;
+            };
+            events.push(event);
+        }
+        events
+    }
+
+    /// Describes the child for the message of a failed test: how it ended, its
+    /// events `events`, the lines `output` of its standard output, and its
+    /// standard error.
+    fn report(&self, events: &[Event], output: &[String]) -> String {
+        let end = match events.last() {
+            Some(Event::Ended(Some(status))) => format!("it ended with {status}"),
+            Some(Event::Ended(None)) => "it ended, and the wait for it failed".to_owned(),
+            _ => "it did not end".to_owned(),
+        };
+        let errors = match &self.errors {
+            Some(file) => fs::read(file).map_or_else(
+                |error| format!("cannot read {}: {error}", file.display()),
+                |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+            ),
+            None => "the test did not keep it".to_owned(),
+        };
+        format!("{end}\nevents: {events:?}\nstandard output: {output:?}\nstandard error: {errors}")
     }
 }
 

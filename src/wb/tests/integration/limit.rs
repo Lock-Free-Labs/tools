@@ -83,7 +83,8 @@ const TINY_LIMIT: [&str; 2] = ["-p", "0.01"];
 /// window: `wb-measured <CPU microseconds> <wall microseconds>`.
 ///
 /// It writes through `io::stdout`, not `println!`, because the test harness
-/// captures the output of `println!`.
+/// captures the output of `println!`. For the same reason, it writes the cause
+/// of an early exit through `io::stderr`.
 #[test]
 #[ignore = "the tests of the limit start this helper in a child process"]
 fn helper_measured() {
@@ -93,7 +94,8 @@ fn helper_measured() {
     let warmup = millis_of(WARMUP_VARIABLE);
     let window = millis_of(WINDOW_VARIABLE);
     thread::spawn(|| {
-        let _ = io::copy(&mut io::stdin(), &mut io::sink());
+        let end = io::copy(&mut io::stdin(), &mut io::sink());
+        let _ = writeln!(io::stderr(), "the standard input ended: {end:?}");
         process::exit(0);
     });
     let started = Instant::now();
@@ -236,16 +238,16 @@ fn start_helper(program: &Path, helper: &str) -> Watched {
     Watched::start(command)
 }
 
-/// Starts [`helper_measured`] from `program`, a link of this test binary.
-fn start_measured(program: &Path) -> Watched {
+/// Starts [`helper_measured`] from `program`, a link of this test binary. Its
+/// standard error goes to the new file `errors`.
+fn start_measured(program: &Path, errors: PathBuf) -> Watched {
     let mut command = helper_command(program, MEASURED_HELPER);
     command
         .env(DEADLINE_VARIABLE, HELPER_DEADLINE.as_millis().to_string())
         .env(WARMUP_VARIABLE, WARMUP.as_millis().to_string())
         .env(WINDOW_VARIABLE, WINDOW.as_millis().to_string())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    Watched::start(command)
+        .stdout(Stdio::piped());
+    Watched::start_keeping_errors(command, errors)
 }
 
 /// Gives the CPU use, in cores, that the measured helper `helper` wrote.
@@ -269,7 +271,12 @@ fn assert_group_use(limit: &[&str], count: usize, most: f64) {
     let name = unique_name(false);
     let program = link_this_binary(directory.path(), &name);
     let wb = start_limit(&directory.path().join("state"), &name, limit);
-    let helpers: Vec<Watched> = (0..count).map(|_| start_measured(&program)).collect();
+    let helpers: Vec<Watched> = (0..count)
+        .map(|index| {
+            let errors = directory.path().join(format!("helper-{index}.stderr"));
+            start_measured(&program, errors)
+        })
+        .collect();
 
     let each: Vec<f64> = helpers.iter().map(cores_of).collect();
     let together: f64 = each.iter().sum();
