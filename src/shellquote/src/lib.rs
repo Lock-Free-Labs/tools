@@ -58,7 +58,8 @@
 /// line as it is, and add no quotes of your own.
 #[must_use]
 pub fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', r"'\''"))
+    let value: Vec<char> = value.chars().collect();
+    proven::quote(&value).into_iter().collect()
 }
 
 #[cfg(test)]
