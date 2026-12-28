@@ -287,13 +287,7 @@ pub fn repo_with_smudge_filter(filter: &str, smudge: &str) -> (TempDir, PathBuf)
         &format!("README.md filter={filter}\n"),
     );
     assert!(run_git(&repo, &["add", ".gitattributes"]), "git add failed");
-    assert!(
-        run_git(
-            &repo,
-            &["-c", "commit.gpgsign=false", "commit", "-m", "add filter"]
-        ),
-        "git commit failed"
-    );
+    commit(&repo, "add filter");
     assert!(
         run_git(
             &repo,
