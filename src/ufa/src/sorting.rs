@@ -795,6 +795,13 @@ mod tests {
                 SortKey::address("1-not-an-address"),
                 SortKey::address("10.0.0.1"),
             ),
+            (
+                "version",
+                SortKey::version(None),
+                SortKey::version("N/A"),
+                SortKey::version("Unknown"),
+                SortKey::version("4.0.6"),
+            ),
         ] {
             let values = [
                 ("blank", blank),
