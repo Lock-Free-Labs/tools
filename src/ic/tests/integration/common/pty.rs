@@ -104,10 +104,25 @@ const EXIT_BUDGET: Duration = testwait::EVENT_BOUND;
 /// [`Pty::hand_to`] is the other entrance, and it starts here: it takes the
 /// terminal away first and gives a pseudo-terminal back.
 ///
+/// # Why this call asks for the temporary directory
+///
+/// The closure below makes the standard library call `fork`. On macOS, the child
+/// then runs `_notify_fork_child`, and that function stops the child with
+/// SIGKILL if a different thread was in the middle of the first initialization
+/// of libnotify. If the environment holds no `TMPDIR`, `std::env::temp_dir` asks
+/// macOS for the directory, and the first such call starts that initialization.
+/// A test that makes a [`Scratch`](super::emit::Scratch) thus stopped the child
+/// of its neighbor: under `env -i`, 39 of 100 runs of `will_display` failed
+/// (issue #622). A call here returns after the initialization is complete, thus
+/// no fork of these tests occurs during it.
+///
 /// # Arguments
 /// * `command` - The command to start the child from. The caller sets every
 ///   other part of it.
 pub fn take_the_terminal_away(command: &mut Command) {
+    // The call is the purpose, and not its answer. The doc above says why.
+    let _ = std::env::temp_dir();
+
     // SAFETY: the closure runs in the child between the fork and the exec, and
     // it calls one function. `setsid` is async-signal-safe, it takes no
     // argument and it touches no memory of this process, so it is safe in that
