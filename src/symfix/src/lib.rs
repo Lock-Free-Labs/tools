@@ -71,7 +71,13 @@ pub enum Fix {
     /// The run edits the text of each broken target.
     Edit(Edit),
     /// The run moves each broken target from one root to another.
-    Remap(Roots),
+    Remap {
+        /// The two roots of the tree that moved.
+        roots: Roots,
+        /// Whether a target that is not at the same path below the new root is
+        /// repaired with the one file there that has its name.
+        match_basename: bool,
+    },
 }
 
 /// What one run of the tool did.

@@ -206,7 +206,10 @@ fn resolve_root(dir: &Path, err: &mut dyn Write) -> Option<PathBuf> {
 /// Gives back the refusal of a pair of roots that no remapping can use.
 fn fix_mode(cli: &Cli) -> Result<Fix, RootError> {
     if let (Some(from), Some(to)) = (&cli.from, &cli.to) {
-        return Roots::check(from, to).map(Fix::Remap);
+        return Roots::check(from, to).map(|roots| Fix::Remap {
+            roots,
+            match_basename: false,
+        });
     }
     if cli.prepend_to_fix.is_none() && cli.remove_to_fix.is_none() {
         return Ok(Fix::ReportOnly);

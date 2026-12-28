@@ -59,8 +59,21 @@ impl Moved {
 
     /// The options of a run that scans everything and remaps `old` to `new`.
     fn options(&self) -> Options {
+        self.options_to(&self.new, false)
+    }
+
+    /// The same, for a run that also looks for the name of a target.
+    fn options_with_basename(&self) -> Options {
+        self.options_to(&self.new, true)
+    }
+
+    /// The options of a run that scans everything and remaps `old` to `to`.
+    fn options_to(&self, to: &Path, match_basename: bool) -> Options {
         Options {
-            fix: Fix::Remap(Roots::check(&self.old, &self.new).unwrap()),
+            fix: Fix::Remap {
+                roots: Roots::check(&self.old, to).unwrap(),
+                match_basename,
+            },
             ..options(self.base.path())
         }
     }
@@ -439,9 +452,8 @@ fn a_new_root_that_is_spelled_with_dots_and_a_separator_gives_a_clean_target() {
         (PathBuf::from(with_separator), &tree.new),
     ] {
         let run = run_with(&Options {
-            fix: Fix::Remap(Roots::check(&tree.old, &to).unwrap()),
             dry_run: true,
-            ..tree.options()
+            ..tree.options_to(&to, false)
         });
 
         for (link, target) in [(&file, expected.join("foo.txt")), (&root, expected.clone())] {
@@ -453,4 +465,97 @@ fn a_new_root_that_is_spelled_with_dots_and_a_separator_gives_a_clean_target() {
             assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
         }
     }
+}
+
+/// The line the tool writes for one repair the search for a name made.
+fn matched_line(link: &Path, target: &Path) -> String {
+    format!(
+        "Fixed symlink by matching the basename: {} -> {}\n",
+        link.display(),
+        target.display()
+    )
+}
+
+#[test]
+fn the_one_file_with_the_name_of_the_target_repairs_the_link() {
+    let tree = Moved::with_files(&["reorganized/日本語.txt", "reorganized/other.txt"]);
+    let absolute = link_at(&tree.links, "absolute", tree.old.join("sub/日本語.txt"));
+    let relative = link_at(&tree.links, "relative", "../old/sub/日本語.txt");
+
+    let run = run_with(&tree.options_with_basename());
+
+    let expected = tree.new.join("reorganized/日本語.txt");
+    assert_eq!(run.summary.fixed, 2, "{}", run.out);
+    assert_eq!(fs::read_link(&absolute).unwrap(), expected);
+    assert_eq!(
+        fs::read_link(&relative).unwrap(),
+        Path::new("../new/reorganized/日本語.txt"),
+        "a relative target stays relative"
+    );
+    assert!(
+        run.out.contains(&matched_line(&absolute, &expected)),
+        "the repair is reported: {:?}",
+        run.out
+    );
+}
+
+#[test]
+fn a_run_that_does_not_ask_for_the_name_does_not_look_for_it() {
+    let tree = Moved::with_files(&["reorganized/foo.txt"]);
+    let target = tree.old.join("sub/foo.txt");
+    let link = link_at(&tree.links, "link", &target);
+
+    let run = run_with(&tree.options());
+
+    assert_eq!(run.summary.unfixable, 1, "{}", run.out);
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+}
+
+#[test]
+fn the_same_path_wins_over_the_same_name() {
+    let tree = Moved::with_files(&["sub/foo.txt", "other/foo.txt"]);
+    let link = link_at(&tree.links, "link", tree.old.join("sub/foo.txt"));
+
+    let run = run_with(&tree.options_with_basename());
+
+    let expected = tree.new.join("sub/foo.txt");
+    assert_eq!(fs::read_link(&link).unwrap(), expected);
+    assert!(
+        run.out.contains(&remapped_line(&link, &expected)),
+        "{}",
+        run.out
+    );
+}
+
+#[test]
+fn a_target_outside_the_old_root_is_not_looked_for_by_name() {
+    let tree = Moved::with_files(&["foo.txt"]);
+    let target = tree.base.path().join("elsewhere/foo.txt");
+    let link = link_at(&tree.links, "link", &target);
+
+    let run = run_with(&tree.options_with_basename());
+
+    assert_eq!(run.summary.outside, 1, "{}", run.out);
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+}
+
+#[test]
+fn a_dry_run_plans_the_match_of_a_name_and_changes_nothing() {
+    let tree = Moved::with_files(&["reorganized/foo.txt"]);
+    let target = tree.old.join("sub/foo.txt");
+    let link = link_at(&tree.links, "link", &target);
+
+    let run = run_with(&Options {
+        dry_run: true,
+        ..tree.options_with_basename()
+    });
+
+    assert_eq!(run.summary.fixed, 1, "{}", run.out);
+    assert!(
+        run.out
+            .contains("Would fix symlink by matching the basename: "),
+        "{}",
+        run.out
+    );
+    assert_eq!(fs::read_link(&link).unwrap(), target);
 }

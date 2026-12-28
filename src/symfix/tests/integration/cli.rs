@@ -63,6 +63,9 @@ const FROM: &str = "--from";
 /// The flag that names the directory that holds the tree now.
 const TO: &str = "--to";
 
+/// The flag that looks below the new root for the name of a target.
+const MATCH_BASENAME: &str = "--match-basename";
+
 /// The flag that plans every repair and touches nothing.
 const DRY_RUN: &str = "--dry-run";
 
@@ -249,7 +252,16 @@ fn the_help_flag_names_every_flag_on_standard_output() {
     // answers `--help` on standard output.
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let written = stdout(&output);
-    for flag in [DIR, FROM, TO, PREPEND, REMOVE, DRY_RUN, SKIP] {
+    for flag in [
+        DIR,
+        FROM,
+        TO,
+        MATCH_BASENAME,
+        PREPEND,
+        REMOVE,
+        DRY_RUN,
+        SKIP,
+    ] {
         assert!(written.contains(flag), "{flag} is missing from {written}");
     }
     assert_eq!(stderr(&output), "");
@@ -519,4 +531,34 @@ fn one_root_without_the_other_is_refused() {
         assert_refused_before_the_walk(&base, &output, INCOMPLETE);
         assert!(stderr(&output).contains(absent), "{}", stderr(&output));
     }
+}
+
+#[test]
+fn the_search_for_a_name_is_a_flag_of_its_own() {
+    let base = moved_tree();
+    let new = base.path().join(NEW_ROOT);
+    let sub = new.join(SUBDIRECTORY);
+    fs::create_dir(&sub).expect("the directory is made");
+    fs::rename(new.join(TARGET), sub.join(TARGET)).expect("the target moves");
+    let roots = [FROM, OLD_ROOT, TO, NEW_ROOT];
+    let link = base.path().join(LINK);
+
+    let exact = run_in(base.path(), &roots);
+
+    assert!(exact.status.success(), "stderr: {}", stderr(&exact));
+    fs::metadata(&link).expect_err("the exact mode leaves the link broken");
+
+    let by_name = run_in(base.path(), &[&roots[..], &[MATCH_BASENAME]].concat());
+
+    assert!(by_name.status.success(), "stderr: {}", stderr(&by_name));
+    fs::metadata(&link).expect("the repaired link resolves");
+}
+
+#[test]
+fn the_search_for_a_name_needs_the_two_roots() {
+    let base = moved_tree();
+
+    let output = run_in(base.path(), &[MATCH_BASENAME]);
+
+    assert_refused_before_the_walk(&base, &output, INCOMPLETE);
 }
