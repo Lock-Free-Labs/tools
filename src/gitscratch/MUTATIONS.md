@@ -1629,12 +1629,13 @@ error[E0624]: method `branch_or_default` is private
 They are not in the map, because a copy of the sequence gives no wrong answer on
 the day that somebody writes it. It gives a second place for the order to go
 wrong. The order itself is held by the tests in
-`tests/integration/measurement.rs`. Each line of the sequence was removed or
-changed one time, and the named test failed each time:
+`tests/integration/measurement.rs`. Each of these mutations was made one time,
+and the named test failed each time:
 
 | Mutation in `src/measurement.rs` or `src/scratch.rs` | Test that failed |
 | --- | --- |
 | `prepare` does not resolve HEAD | `prepare_refuses_an_empty_repository_in_the_words_of_the_operation` |
+| `prepare` takes `main` when the caller names no branch | `prepare_chooses_the_default_branch_when_the_caller_named_none` |
 | `prepare` does not resolve the branch | `prepare_refuses_a_named_branch_that_does_not_exist_by_its_name` |
 | `prepare` takes the count with `?` | `prepare_accepts_a_repository_with_no_working_tree` |
 | `replay_in` does not resolve the new base | `a_new_base_that_does_not_exist_is_refused_before_a_scratch_worktree_exists` |
