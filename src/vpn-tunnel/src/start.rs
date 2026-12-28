@@ -68,7 +68,11 @@ fn start(dir: &Path, before_up: impl FnOnce() -> Result<()>) -> Result<()> {
 
 /// Selects the credential for the tunnel of `record`, and prints its label.
 fn select(user: &UserDirectory, record: &TunnelRecord) -> Result<credential::SelectedCredential> {
-    let credentials = credential::read_credentials(&user.op_cache(), &record.op_path)?;
+    let credentials = credential::read_credentials(
+        &user.op_cache(),
+        &record.op_path,
+        "Or run 'vpn-tunnel generate' into this directory again, with a different --op-path.",
+    )?;
     let running = credential::find_running_tunnels()
         .context("could not determine which credentials running tunnels hold")?;
     let selected = credential::select_credential(

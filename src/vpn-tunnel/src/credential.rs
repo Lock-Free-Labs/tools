@@ -10,17 +10,25 @@ const FIELD_PREFIX: &str = "credential";
 
 /// Reads the WireGuard credentials of a 1Password item through `cache`.
 ///
+/// `other_item_step` is the sentence that tells the user of this caller how to
+/// use a different item. The error for an item with no credential field ends
+/// with it.
+///
 /// # Errors
 ///
 /// Returns an error when `item` is not the path of an item, when 1Password
 /// gives no item, and when the item has no credential field.
-pub fn read_credentials(cache: &OpCache, item: &OpPath) -> AnyResult<Vec<ItemField>> {
+pub fn read_credentials(
+    cache: &OpCache,
+    item: &OpPath,
+    other_item_step: &str,
+) -> AnyResult<Vec<ItemField>> {
     cache
         .read_item_fields(item, FIELD_PREFIX)
         .map_err(|error| match error {
             op_cache::Error::NoMatchingFields { .. } => anyhow!(
                 "{error}\nAdd a field with the name {FIELD_PREFIX} to that item, and put a \
-                 WireGuard private key into it. Or name a different item with --op-path."
+                 WireGuard private key into it. {other_item_step}"
             ),
             other => anyhow!("{other}"),
         })

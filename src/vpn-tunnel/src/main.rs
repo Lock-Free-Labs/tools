@@ -156,7 +156,11 @@ fn run(cli: Cli) -> Result<()> {
             // and not the first start of the tunnel. The keys go nowhere.
             let item = item_path(&op_path)?;
             let cache = UserDirectory::find()?.op_cache();
-            let credentials = credential::read_credentials(&cache, &item)?;
+            let credentials = credential::read_credentials(
+                &cache,
+                &item,
+                "Or name a different item with --op-path.",
+            )?;
 
             let record = TunnelRecord {
                 op_path: item,
