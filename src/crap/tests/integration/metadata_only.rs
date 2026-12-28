@@ -102,3 +102,17 @@ fn a_resume_of_a_metadata_directory_says_there_is_no_transcript() {
 fn here_with_a_metadata_directory_says_there_is_no_transcript() {
     assert_metadata_message("here", &["--here", ID]);
 }
+
+#[test]
+fn a_file_with_the_name_of_the_id_is_not_a_metadata_directory() {
+    let tmp = unique_root("file");
+    let root = tmp.path();
+    let folder = projects_of(root, "home").join(FOLDER);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(ID), "").unwrap();
+
+    let stderr = miss_stderr(root, &[ID]);
+
+    assert!(stderr.contains("no Claude session found"), "{stderr}");
+    assert!(!stderr.contains("metadata directory"), "{stderr}");
+}

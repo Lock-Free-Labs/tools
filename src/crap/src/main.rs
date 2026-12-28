@@ -258,19 +258,37 @@ fn recorded_cwd(transcript: &Path) -> Option<String> {
         .find_map(|line| cwd_of_line(&line))
 }
 
+/// The project folders of `projects_dir`: each immediate subdirectory. A
+/// `projects_dir` that cannot be listed gives none.
+fn project_folders(projects_dir: &Path) -> impl Iterator<Item = PathBuf> {
+    std::fs::read_dir(projects_dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|entry| entry.path())
+}
+
 /// Locates `<session_id>.jsonl` inside any immediate subdirectory of
 /// `projects_dir`, returning its full path if found.
 fn find_session_file(projects_dir: &Path, session_id: &str) -> Option<PathBuf> {
     let file_name = format!("{session_id}.jsonl");
-    for entry in std::fs::read_dir(projects_dir).ok()?.flatten() {
-        if entry.file_type().is_ok_and(|t| t.is_dir()) {
-            let candidate = entry.path().join(&file_name);
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-    None
+    project_folders(projects_dir)
+        .map(|folder| folder.join(&file_name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Finds the metadata directory of `session_id`: the directory with the name
+/// `<session_id>` in a project folder of `projects_dir`.
+///
+/// Claude Code writes this directory beside the transcript of a session, for the
+/// records of the subagents and for the large tool results. Some ids have the
+/// directory and no transcript, for example an extraction run of `graphify`.
+/// Such an id is on the disk, but Claude cannot resume it.
+fn find_metadata_dir(projects_dir: &Path, session_id: &str) -> Option<PathBuf> {
+    project_folders(projects_dir)
+        .map(|folder| folder.join(session_id))
+        .find(|candidate| candidate.is_dir())
 }
 
 /// Who owns a search root.
@@ -2384,6 +2402,13 @@ fn abort_if_session_live(session_id: &str, here: bool, force: bool) {
 /// is a certainty `crap` does not have; a clean miss keeps the flat wording it
 /// has always had.
 ///
+/// An id can also name a metadata directory with no transcript (see
+/// [`find_metadata_dir`]). "No session found" is then misleading, because the
+/// user can find the id on the disk. Thus the headline says that the session has
+/// no transcript to resume, and the next lines name the directory. The first
+/// root that holds the directory gives the path, in the order of the search. The
+/// exit code stays the same, because `crap` found nothing to resume.
+///
 /// The working directory is resolved here rather than threaded in from the
 /// callers, because it is only ever needed for the guidance. A failure is
 /// harmless: it costs the `mkdir` line its destination, while the count lines,
@@ -2392,10 +2417,20 @@ fn abort_if_session_live(session_id: &str, here: bool, force: bool) {
 fn exit_session_not_found(session_id: &str, roots: &[UserProjects], skipped: &[SkippedDir]) -> ! {
     let pwd = std::env::current_dir().unwrap_or_default();
     let qualifier = if skipped.is_empty() { "" } else { "readable " };
-    eprintln!(
-        "{} no {qualifier}Claude session found with id '{session_id}'",
-        "Error:".red().bold()
-    );
+    let prefix = "Error:".red().bold();
+    let metadata_dir = roots
+        .iter()
+        .find_map(|root| find_metadata_dir(&root.projects_dir, session_id));
+    if let Some(dir) = metadata_dir {
+        eprintln!("{prefix} session '{session_id}' has no transcript to resume");
+        eprintln!(
+            "       found a metadata directory (usually of a subagent or a non-interactive \
+             session) but no {session_id}.jsonl:"
+        );
+        eprintln!("         {}", dir.display());
+    } else {
+        eprintln!("{prefix} no {qualifier}Claude session found with id '{session_id}'");
+    }
     eprint!("{}", format_searched_roots(roots));
     eprint!(
         "{}",
