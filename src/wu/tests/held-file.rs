@@ -15,10 +15,11 @@
 #![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::io::{BufRead, BufReader};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
 use gitscratch::testing::pty::Pty;
+use tempfile::TempDir;
 use unicode_width::UnicodeWidthStr;
 
 /// Script of the holder. The shell opens the file named by its first argument
@@ -141,6 +142,18 @@ fn wu_reports_the_process_that_holds_a_file_open() {
     );
 }
 
+/// Starts a holder of a new file named [`LONG_NAME`].
+///
+/// Gives the directory of the file, the path of the file, and the holder. The
+/// file stays until the caller drops the directory.
+fn hold_long_name() -> (TempDir, PathBuf, Holder) {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let held = dir.path().join(LONG_NAME);
+    std::fs::write(&held, b"some bytes").expect("the held file must be written");
+    let holder = Holder::start(&held);
+    (dir, held, holder)
+}
+
 /// Gives the command that prints the table for `held`.
 ///
 /// The command states no width, because the shell of the person who runs the
@@ -155,10 +168,7 @@ fn wu_table(held: &Path) -> Command {
 /// process thus stays on one line, and `wu file | grep name` finds it.
 #[test]
 fn wu_keeps_a_long_path_on_one_line_in_a_pipe() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let held = dir.path().join(LONG_NAME);
-    std::fs::write(&held, b"some bytes").expect("the held file must be written");
-    let holder = Holder::start(&held);
+    let (_dir, held, holder) = hold_long_name();
 
     let terminal = Pty::open(NARROW);
     let mut command = wu_table(&held);
@@ -200,10 +210,7 @@ fn assert_fits_in_narrow(table: &str) {
 
 #[test]
 fn wu_wraps_a_long_path_at_the_width_of_the_terminal() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let held = dir.path().join(LONG_NAME);
-    std::fs::write(&held, b"some bytes").expect("the held file must be written");
-    let _holder = Holder::start(&held);
+    let (_dir, held, _holder) = hold_long_name();
 
     let output = Pty::open(NARROW).run_with_stdout_on_terminal(wu_table(&held));
 
@@ -215,10 +222,7 @@ fn wu_wraps_a_long_path_at_the_width_of_the_terminal() {
 /// the width in `COLUMNS`.
 #[test]
 fn wu_wraps_a_long_path_at_a_stated_width_in_a_pipe() {
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    let held = dir.path().join(LONG_NAME);
-    std::fs::write(&held, b"some bytes").expect("the held file must be written");
-    let _holder = Holder::start(&held);
+    let (_dir, held, _holder) = hold_long_name();
 
     let output = wu_table(&held)
         .env(WIDTH_VARIABLE, NARROW.to_string())
