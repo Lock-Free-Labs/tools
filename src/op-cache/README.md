@@ -77,7 +77,10 @@ gets it from the environment.
    then press Ctrl-D:
 
    ```sh
-   mkdir -p ~/.config/op-cache && (umask 077; cat > ~/.config/op-cache/service-account-token)
+   (
+     case "${XDG_CONFIG_HOME-}" in /*) dir=$XDG_CONFIG_HOME/op-cache ;; *) dir=$HOME/.config/op-cache ;; esac
+     mkdir -p "$dir" && umask 077 && cat > "$dir/service-account-token"
+   )
    ```
 
    The command makes the file with mode 0600. The token goes to `cat`, thus it is not in the shell
