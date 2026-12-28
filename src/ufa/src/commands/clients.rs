@@ -118,12 +118,20 @@ impl Sortable for Client {
     type Row = ClientRow;
 
     const COLUMNS: &'static [Column<Self>] = &[
-        Column::new("ID", |_| SortKey::text(None)),
-        Column::new("Name", |_| SortKey::text(None)),
-        Column::new("Type", |_| SortKey::text(None)),
-        Column::new("IP Address", |_| SortKey::text(None)),
-        Column::new("MAC Address", |_| SortKey::text(None)),
-        Column::new("Connected At", |_| SortKey::text(None)),
+        Column::new("ID", |client| {
+            SortKey::text(client.id().map(|id| id.to_string()).as_deref())
+        }),
+        Column::new("Name", |client| SortKey::text(client.name())),
+        Column::new("Type", |client| SortKey::text(client.kind())),
+        Column::new("IP Address", |client| {
+            SortKey::address(client.ip_address().map(ToString::to_string).as_deref())
+        }),
+        Column::new("MAC Address", |client| {
+            SortKey::text(client.mac_address().map(ToString::to_string).as_deref())
+        }),
+        Column::new("Connected At", |client| {
+            SortKey::time(client.connected_at())
+        }),
     ];
 }
 

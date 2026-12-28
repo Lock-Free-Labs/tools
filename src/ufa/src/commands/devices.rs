@@ -115,12 +115,18 @@ impl Sortable for Device {
     type Row = DeviceRow;
 
     const COLUMNS: &'static [Column<Self>] = &[
-        Column::new("ID", |_| SortKey::text(None)),
-        Column::new("Name", |_| SortKey::text(None)),
-        Column::new("Model", |_| SortKey::text(None)),
-        Column::new("MAC Address", |_| SortKey::text(None)),
-        Column::new("IP Address", |_| SortKey::text(None)),
-        Column::new("State", |_| SortKey::text(None)),
+        Column::new("ID", |device| SortKey::text(device.id.to_string().as_str())),
+        Column::new("Name", |device| SortKey::text(device.name.as_str())),
+        Column::new("Model", |device| SortKey::text(device.model.as_str())),
+        Column::new("MAC Address", |device| {
+            SortKey::text(device.mac_address.to_string().as_str())
+        }),
+        Column::new("IP Address", |device| {
+            SortKey::address(device.ip_address.to_string().as_str())
+        }),
+        Column::new("State", |device| {
+            SortKey::text(device.state.to_string().as_str())
+        }),
     ];
 }
 
@@ -273,18 +279,50 @@ pub struct DeviceStatsOutcome {
     statistics: Result<DeviceStatistics>,
 }
 
+impl DeviceStatsOutcome {
+    /// Read one figure of the statistics.
+    ///
+    /// # Arguments
+    ///
+    /// * `read` - Reads the figure from the statistics of the device.
+    ///
+    /// # Returns
+    ///
+    /// The figure, or `None` when the request failed or when the device gave
+    /// no such figure.
+    fn figure<F>(&self, read: impl FnOnce(&DeviceStatistics) -> Option<F>) -> Option<F> {
+        self.statistics.as_ref().ok().and_then(read)
+    }
+}
+
 impl Sortable for DeviceStatsOutcome {
     type Row = DeviceStatsRowWithName;
 
     const COLUMNS: &'static [Column<Self>] = &[
-        Column::new("Name", |_| SortKey::text(None)),
-        Column::new("Model", |_| SortKey::text(None)),
-        Column::new("Uptime", |_| SortKey::text(None)),
-        Column::new("CPU %", |_| SortKey::text(None)),
-        Column::new("Memory %", |_| SortKey::text(None)),
-        Column::new("Load Avg (1m)", |_| SortKey::text(None)),
-        Column::new("TX Rate", |_| SortKey::text(None)),
-        Column::new("RX Rate", |_| SortKey::text(None)),
+        Column::new("Name", |outcome| {
+            SortKey::text(outcome.device.name.as_str())
+        }),
+        Column::new("Model", |outcome| {
+            SortKey::text(outcome.device.model.as_str())
+        }),
+        Column::new("Uptime", |outcome| {
+            SortKey::count(outcome.figure(|s| s.uptime_sec))
+        }),
+        Column::new("CPU %", |outcome| {
+            SortKey::figure(outcome.figure(|s| s.cpu_utilization_pct))
+        }),
+        Column::new("Memory %", |outcome| {
+            SortKey::figure(outcome.figure(|s| s.memory_utilization_pct))
+        }),
+        Column::new("Load Avg (1m)", |outcome| {
+            SortKey::figure(outcome.figure(|s| s.load_average_1min))
+        }),
+        Column::new("TX Rate", |outcome| {
+            SortKey::count(outcome.figure(|s| s.uplink.as_ref()?.tx_rate_bps))
+        }),
+        Column::new("RX Rate", |outcome| {
+            SortKey::count(outcome.figure(|s| s.uplink.as_ref()?.rx_rate_bps))
+        }),
     ];
 }
 

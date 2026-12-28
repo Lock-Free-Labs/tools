@@ -138,14 +138,24 @@ impl Sortable for Voucher {
     type Row = VoucherRow;
 
     const COLUMNS: &'static [Column<Self>] = &[
-        Column::new("ID", |_| SortKey::text(None)),
-        Column::new("Name", |_| SortKey::text(None)),
-        Column::new("Code", |_| SortKey::text(None)),
-        Column::new("Time Limit (min)", |_| SortKey::text(None)),
-        Column::new("Guest Limit", |_| SortKey::text(None)),
-        Column::new("Guest Count", |_| SortKey::text(None)),
-        Column::new("Expired", |_| SortKey::text(None)),
-        Column::new("Created At", |_| SortKey::text(None)),
+        Column::new("ID", |voucher| {
+            SortKey::text(voucher.id.to_string().as_str())
+        }),
+        Column::new("Name", |voucher| SortKey::text(voucher.name.as_str())),
+        Column::new("Code", |voucher| SortKey::text(voucher.code.as_str())),
+        Column::new("Time Limit (min)", |voucher| {
+            SortKey::count(voucher.time_limit_minutes)
+        }),
+        Column::new("Guest Limit", |voucher| {
+            SortKey::count(voucher.authorized_guest_limit)
+        }),
+        Column::new("Guest Count", |voucher| {
+            SortKey::count(voucher.authorized_guest_count)
+        }),
+        Column::new("Expired", |voucher| SortKey::flag(voucher.expired)),
+        Column::new("Created At", |voucher| {
+            SortKey::time(voucher.created_at.as_str())
+        }),
     ];
 }
 

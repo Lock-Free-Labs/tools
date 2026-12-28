@@ -75,14 +75,36 @@ impl Sortable for Host {
     type Row = HostRow;
 
     const COLUMNS: &'static [Column<Self>] = &[
-        Column::new("ID", |_| SortKey::text(None)),
-        Column::new("Name", |_| SortKey::text(None)),
-        Column::new("Model", |_| SortKey::text(None)),
-        Column::new("Firmware", |_| SortKey::text(None)),
-        Column::new("IP Address", |_| SortKey::text(None)),
-        Column::new("Type", |_| SortKey::text(None)),
-        Column::new("Owner", |_| SortKey::text(None)),
-        Column::new("Last Seen", |_| SortKey::text(None)),
+        Column::new("ID", |host| SortKey::text(host.id.as_str())),
+        Column::new("Name", |host| {
+            SortKey::text(
+                host.reported_state
+                    .as_ref()
+                    .and_then(|state| state.name.as_deref()),
+            )
+        }),
+        Column::new("Model", |host| {
+            SortKey::text(
+                host.reported_state
+                    .as_ref()
+                    .and_then(|state| state.model.as_deref()),
+            )
+        }),
+        Column::new("Firmware", |host| {
+            SortKey::version(
+                host.reported_state
+                    .as_ref()
+                    .and_then(ReportedState::firmware),
+            )
+        }),
+        Column::new("IP Address", |host| {
+            SortKey::address(host.ip_address.as_deref())
+        }),
+        Column::new("Type", |host| SortKey::text(host.host_type.as_str())),
+        Column::new("Owner", |host| SortKey::flag(host.owner)),
+        Column::new("Last Seen", |host| {
+            SortKey::time(host.last_connection_state_change.as_deref())
+        }),
     ];
 }
 

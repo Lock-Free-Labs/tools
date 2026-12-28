@@ -55,9 +55,11 @@ impl Sortable for Site {
     type Row = SiteRow;
 
     const COLUMNS: &'static [Column<Self>] = &[
-        Column::new("ID", |_| SortKey::text(None)),
-        Column::new("Name", |_| SortKey::text(None)),
-        Column::new("Internal Reference", |_| SortKey::text(None)),
+        Column::new("ID", |site| SortKey::text(site.id.to_string().as_str())),
+        Column::new("Name", |site| SortKey::text(site.name.as_str())),
+        Column::new("Internal Reference", |site| {
+            SortKey::text(site.internal_reference.as_str())
+        }),
     ];
 }
 
