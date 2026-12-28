@@ -47,13 +47,6 @@ use tempfile::TempDir;
 /// the waits of one test together, thus no copy ends by itself in a wait.
 const EXIT_AFTER_SECONDS: &str = "600";
 
-/// The time limit of a copy that must open its device before the limit passes,
-/// as `--exit-after` takes it.
-///
-/// The limit starts before the open. A copy opens a double in some
-/// milliseconds, thus a machine with a heavy load reaches the open in time.
-const LIMIT_AFTER_THE_OPEN_SECONDS: &str = "10";
-
 /// A time limit that ends a copy soon, as `--exit-after` takes it.
 const SHORT_LIMIT_SECONDS: &str = "1";
 
@@ -1970,17 +1963,24 @@ fn the_version_names_the_build_that_runs() {
 fn a_copy_with_a_time_limit_stops_by_itself() {
     let temp = TestDir::new();
     let dir = temp.path().join("state");
-    let mut copy = Copy::start(&dir, &["--exit-after", LIMIT_AFTER_THE_OPEN_SECONDS]);
+    let mut copy = Copy::start(&dir, &["--exit-after", SHORT_LIMIT_SECONDS]);
 
-    read_the_ready_lines(&mut copy);
     let (status, stderr) = copy.finish();
 
+    // The limit starts before the open. On a machine with a heavy load, it can
+    // pass before the device is open, and that copy never says that it plays.
+    let played = copy.stdout.iter().count() > 0;
+    let correct_end = if played {
+        (Some(0), String::new())
+    } else {
+        let reason = stopped_before_the_device_opened("the time limit passed");
+        (Some(1), reason)
+    };
     assert_eq!(
-        status.code(),
-        Some(0),
-        "a copy that reaches its time limit stops with success: {status}. Its stderr:\n{stderr}"
+        (status.code(), stderr),
+        correct_end,
+        "a copy reaches its time limit (it played: {played})"
     );
-    assert_eq!(stderr, "", "a copy that stops says nothing on stderr");
     assert_eq!(holder(&dir), None, "the copy released the lock");
 }
 
