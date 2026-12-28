@@ -146,7 +146,7 @@ impl AppState {
         match kill(pid, signal) {
             Ok(()) => {
                 self.kill_confirm = KillConfirm::Result {
-                    message: format!("Sent SIGTERM to {name} (PID {pid})"),
+                    message: format!("Sent {signal} to {name} (PID {pid})"),
                     is_error: false,
                 };
                 true
