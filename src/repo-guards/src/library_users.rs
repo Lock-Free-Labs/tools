@@ -297,7 +297,7 @@ impl fmt::Display for Report {
         }
         write!(
             f,
-            "{} names in the lists of the users of the shared libraries do not agree with cargo:",
+            "disagreements between the lists of the users of the shared libraries and cargo: {}",
             self.violations.len()
         )?;
         for violation in &self.violations {
