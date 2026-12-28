@@ -757,6 +757,27 @@ mod tests {
     }
 
     #[test]
+    fn test_a_key_that_changes_no_row_does_not_move_a_table_that_scrolled() {
+        // Each process is a `server`, thus the filter `s` hides no row.
+        for key in [KeyCode::Esc, KeyCode::Backspace, KeyCode::Char('s')] {
+            let listeners = (1..40)
+                .map(|n| process(n, "server", 2000 + u16::try_from(n).unwrap()))
+                .collect();
+            let mut keyboard = Keyboard::with_list(listeners);
+            let _ = keyboard.press(KeyCode::Up); // wraps to the last row
+            let view = keyboard.shown_ports();
+            let _ = keyboard.press(KeyCode::Up);
+            assert_eq!(keyboard.shown_ports(), view, "the last row stays visible");
+            assert_eq!(keyboard.selected_port(), Some(2038));
+
+            keyboard.type_text("/");
+            let _ = keyboard.press(key);
+            assert_eq!(keyboard.shown_ports(), view, "{key:?}");
+            assert_eq!(keyboard.selected_port(), Some(2038), "{key:?}");
+        }
+    }
+
+    #[test]
     fn test_the_title_shows_the_filter() {
         let mut keyboard = Keyboard::with_list(four_processes());
         assert_eq!(keyboard.title(), "Listening Ports");
