@@ -2088,7 +2088,8 @@ Each job of the Rust checks does these steps:
    4.1 and libxdo.
 2. Install Node.js, at the version that `NODE_VERSION` in the workflow names.
    The tests of `nle` run TypeScript under the real `node`, which needs
-   Node.js 22.18 or later.
+   Node.js 22.18 or later. The tests of `zellij-install` also run TypeScript
+   under the real `node`, through `repo-guards`.
 3. Install `pnpm`, and then the packages of the root `package.json`. A test of
    `ccviz` starts `node_modules/.bin/sculta`, at the version that `package.json`
    pins.
@@ -2189,9 +2190,9 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, the `README.md` of
      each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
      `.cargo/audit.toml`, `docs/build-cache.md`, `.husky/pre-commit`,
-     `.husky/pre-push`, the scripts that the hooks start, `test.sh`, and each file
-     in a `specs` or `plans` directory. Thus a change to Rust code also needs the
-     tests of `repo-guards`.
+     `.husky/pre-push`, the scripts that the hooks start, `test.sh`, each file
+     in `zellij-install/`, and each file in a `specs` or `plans` directory. Thus
+     a change to Rust code also needs the tests of `repo-guards`.
    - When the change touches `Cargo.lock` or `.cargo/audit.toml`, run
      `./scripts/rust-checks.sh --only-audit`.
    - When the change touches a file under `src/msgs/frontend/` or

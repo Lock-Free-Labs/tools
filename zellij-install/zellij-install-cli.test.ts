@@ -3,6 +3,9 @@
 // fakes, so no test builds zellij or reads the processes of this machine.
 //
 //   node --test zellij-install/
+//
+// The Rust test in src/repo-guards/tests/integration/zellij_install.rs starts
+// these tests, thus the pre-push hook and CI run them.
 
 import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";
