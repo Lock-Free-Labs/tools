@@ -168,6 +168,7 @@ Benefits of the channel-based shutdown:
 - `ccviz` - the progress bar of the read of the transcripts (batch style)
 - `wb` - the width of the status line of a limit run (`TerminalWidth` and
   `str_display_width_as_u16`)
+- `wu` - the width that wraps its table (`TerminalWidth`)
 
 ## Colored Output in Tests
 

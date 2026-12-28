@@ -1,25 +1,28 @@
 //! The table of `wu`: one row for each process and each file that it has open.
 
-use comfy_table::{presets::UTF8_FULL, ContentArrangement, Table};
+use comfy_table::{presets::UTF8_FULL, ColumnConstraint, ContentArrangement, Table};
 
 use crate::{ProcessInfo, UNKNOWN};
 
 /// The name of each column of the table, in order.
 const COLUMNS: [&str; 5] = ["PID", "NAME", "USER", "ACCESS", "FILE"];
 
+/// The place of the PID column in [`COLUMNS`].
+const PID_COLUMN: usize = 0;
+
 /// Gives the table of `processes`, one row for each entry in the given order.
 ///
 /// Each value is complete, because a path that the table cuts opens no file.
 /// `width` wraps the table at that many columns of the terminal. `None` keeps
-/// each entry on one line.
+/// each entry on one line. The PID never wraps.
 pub(crate) fn render(processes: &[ProcessInfo], width: Option<u16>) -> String {
     let mut table = Table::new();
     table
         .load_preset(UTF8_FULL)
         .set_content_arrangement(ContentArrangement::Dynamic)
-        // The caller gives the width. `comfy_table` reads the terminal through `crossterm::terminal::size`,
-        // which this workspace bans: a terminal that carries no window answers
-        // that call with zero columns.
+        // The caller gives the width. `comfy_table` reads the terminal through
+        // `crossterm::terminal::size`, which this workspace bans: a terminal
+        // that carries no window answers that call with zero columns.
         .force_no_tty()
         .set_header(COLUMNS);
     if let Some(width) = width {
@@ -41,6 +44,9 @@ pub(crate) fn render(processes: &[ProcessInfo], width: Option<u16>) -> String {
                 .to_string(),
             file,
         ]);
+    }
+    if let Some(column) = table.column_mut(PID_COLUMN) {
+        column.set_constraint(ColumnConstraint::ContentWidth);
     }
     table.to_string()
 }
