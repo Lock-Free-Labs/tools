@@ -132,7 +132,7 @@ pub fn plan(
                 .find_map(|proposal| check(proposal).ok())
                 .ok_or(Refusal::NoEdit),
         ),
-        Fix::Remap(roots) => Some(match roots.proposal(target) {
+        Fix::Remap(roots) => Some(match roots.proposal(link, target) {
             Some(proposal) => check(proposal).map_err(Refusal::Missing),
             None => Err(Refusal::Outside),
         }),
