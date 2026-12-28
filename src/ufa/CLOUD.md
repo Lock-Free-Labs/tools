@@ -19,9 +19,16 @@ ufa config setup
 ufa config cloud
 ```
 
-Both prompts accept either the key itself or a 1Password secret reference
-(anything starting with `op://`), and neither shows what you paste. A
-reference is recommended: the key stays in 1Password and out of the config
+Both commands first ask how you want to give the credential:
+
+1. **A 1Password reference** (recommended), for example
+   `op://Private/ufa/site manager key`. It shows on the screen while you type
+   it, so you can see a typing error. If the answer is not a reference to a
+   field, setup refuses it and asks again.
+2. **The key itself.** It does not show on the screen while you paste it.
+3. **Skip.** The current credential stays. An empty answer also skips.
+
+With a reference, the key stays in 1Password and out of the config
 file, and `ufa` reads it on demand through `op-cache`. `op-cache` keeps a
 plaintext copy of the key in `.op-cache.json` beside the config file, at mode
 `0600` on Unix — see [README.md](./README.md#1password-storage-recommended).
