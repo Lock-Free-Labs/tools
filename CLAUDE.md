@@ -1221,8 +1221,8 @@ and it sent SIGTTIN to its whole process group. That group also held
 stopped. `zsh` takes the foreground from the person in the same condition.
 
 Before `ttydetach`, `gsw`, `bibibi`, `ic` and `prcp` each held a copy of the same
-`setsid`, and the copy of `gsw` ignored its error. A child that keeps the terminal with no
-message is the defect.
+`setsid`, and the copy of `gsw` ignored its error. A child then keeps the terminal
+with no message.
 
 ### Usage
 
