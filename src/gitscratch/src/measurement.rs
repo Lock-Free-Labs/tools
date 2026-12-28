@@ -104,6 +104,40 @@ impl Operation<'_> {
 ///
 /// The value holds the answer to each question that comes before a replay. The
 /// module documentation says why the sequence has two steps.
+///
+/// # A tool cannot write a second copy
+///
+/// Two questions belong to this sequence and to nothing else: which branch the
+/// user meant, and how many files are uncommitted. The two methods of
+/// [`Repo`] that answer them are crate-private. So a tool that builds the
+/// sequence from the parts again does not compile, and this type is its one
+/// way to the answers.
+///
+/// This block compiles:
+///
+/// ```no_run
+/// let workdir = std::path::Path::new(".");
+/// let repo = gitscratch::Repo::open(workdir).expect("a repository");
+/// let measurement =
+///     gitscratch::Measurement::prepare(workdir, gitscratch::Operation::Rebase, None)
+///         .expect("a branch to measure against");
+/// let branch = measurement.branch();
+/// let uncommitted = measurement.uncommitted();
+/// ```
+///
+/// Each of these two is the same setup with one line that asks the repository:
+///
+/// ```compile_fail
+/// let workdir = std::path::Path::new(".");
+/// let repo = gitscratch::Repo::open(workdir).expect("a repository");
+/// let branch = repo.branch_or_default(None);
+/// ```
+///
+/// ```compile_fail
+/// let workdir = std::path::Path::new(".");
+/// let repo = gitscratch::Repo::open(workdir).expect("a repository");
+/// let uncommitted = repo.uncommitted_files();
+/// ```
 #[derive(Debug)]
 pub struct Measurement {
     repo: Repo,
