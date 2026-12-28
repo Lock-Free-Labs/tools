@@ -136,6 +136,7 @@ fn export_with(
         events,
         chapters: &[],
         annotations,
+        zooms: &[],
     };
     let settings = Settings {
         output: &dir.join("out.mp4"),
@@ -410,6 +411,7 @@ fn a_frame_with_too_many_pixels_fails_the_export_before_ffmpeg_starts() {
             events: &[],
             chapters: &[],
             annotations,
+            zooms: &[],
         };
         let settings = Settings {
             output: &output,

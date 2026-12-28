@@ -328,6 +328,7 @@ fn a_video_has_each_part_of_the_recording_and_each_setting() {
         events: &events,
         chapters: &chapters,
         annotations: &annotations,
+        zooms: &[],
     };
 
     let machine = FakeMachine::that_keeps_frames();

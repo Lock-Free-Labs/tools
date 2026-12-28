@@ -2,6 +2,7 @@
 //! over or beside the terminal for a time.
 
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
+use termstate::TerminalTheme;
 
 use super::highlight_layer::HighlightLayer;
 use super::layout::{
@@ -10,10 +11,12 @@ use super::layout::{
 };
 use super::text::draw_line;
 use super::video::FontManager;
+use super::zoom_layer;
 use crate::annotation::{
     columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines, Annotation,
     AnnotationPosition, AnnotationStyle, TextAnnotation,
 };
+use crate::zoom::View;
 
 /// The space to the left and to the right of the text, in units of the
 /// annotation text size, as in the CSS of the web export.
@@ -112,8 +115,11 @@ impl AnnotationLayer {
         )
     }
 
-    /// Draws onto `frame` each annotation that shows at `time`. Each highlight is
-    /// under each text. `text_color` is the color of a text whose own color is not
+    /// Draws onto `frame` each annotation that shows at `time`, and shows the
+    /// terminal in `view`. Each highlight is under each text. The highlights and the
+    /// texts over the terminal scale with it, and a text in a band does not move.
+    ///
+    /// The foreground of `theme` is the color of a text whose own color is not
     /// `#rrggbb`.
     pub fn draw(
         &mut self,
@@ -121,32 +127,27 @@ impl AnnotationLayer {
         time: f64,
         layout: &FrameLayout,
         fonts: &mut FontManager,
-        text_color: (u8, u8, u8),
+        theme: &TerminalTheme,
+        view: &View,
     ) {
         self.highlights.draw(frame, time, layout);
-        for Item {
-            annotation,
-            text,
-            image,
-        } in &mut self.items
-        {
-            let opacity = opacity(&*annotation, time);
-            if opacity <= 0.0 {
-                *image = None;
-                continue;
+        // `in_draw_order` puts the texts in the bands first.
+        let first_over = self
+            .items
+            .partition_point(|item| !matches!(item.text.place, Place::Cell { .. }));
+        let (in_bands, over_terminal) = self.items.split_at_mut(first_over);
+        let mut draw = |frame: &mut RgbImage, items: &mut [Item]| {
+            for item in items {
+                item.draw(frame, time, layout, fonts, theme.foreground);
             }
-            let area = layout.annotation(text.place, text.width, text.height);
-            let image = image.get_or_insert_with(|| {
-                text.paint(
-                    area.size(),
-                    layout.visible_size(area),
-                    layout.scale(),
-                    &annotation.style,
-                    fonts,
-                    text_color,
-                )
-            });
-            blend(frame, image, (area.left, area.top), opacity);
+        };
+        if view.scale > 1.0 {
+            draw(frame, over_terminal);
+            *frame = zoom_layer::scaled(frame, layout, view, theme.background);
+            draw(frame, in_bands);
+        } else {
+            draw(frame, in_bands);
+            draw(frame, over_terminal);
         }
     }
 }
@@ -159,6 +160,42 @@ struct Item {
     /// from its first draw to its end. Its colors are premultiplied by its
     /// alpha.
     image: Option<RgbaImage>,
+}
+
+impl Item {
+    /// Draws the text onto `frame` at the opacity that it has at `time`.
+    /// `text_color` is the color of a text whose own color is not `#rrggbb`.
+    fn draw(
+        &mut self,
+        frame: &mut RgbImage,
+        time: f64,
+        layout: &FrameLayout,
+        fonts: &mut FontManager,
+        text_color: (u8, u8, u8),
+    ) {
+        let Self {
+            annotation,
+            text,
+            image,
+        } = self;
+        let opacity = opacity(&*annotation, time);
+        if opacity <= 0.0 {
+            *image = None;
+            return;
+        }
+        let area = layout.annotation(text.place, text.width, text.height);
+        let image = image.get_or_insert_with(|| {
+            text.paint(
+                area.size(),
+                layout.visible_size(area),
+                layout.scale(),
+                &annotation.style,
+                fonts,
+                text_color,
+            )
+        });
+        blend(frame, image, (area.left, area.top), opacity);
+    }
 }
 
 /// The box of an annotation, with its text in lines.
@@ -332,6 +369,7 @@ mod tests {
     use std::path::PathBuf;
 
     use image::{RgbImage, RgbaImage};
+    use termstate::TerminalTheme;
 
     use super::AnnotationLayer;
     use crate::annotation::{
@@ -339,6 +377,7 @@ mod tests {
     };
     use crate::layout::FrameLayout;
     use crate::video::FontManager;
+    use crate::zoom::ZoomTrack;
 
     /// The size of the terminal of each test.
     const COLUMNS: u16 = 20;
@@ -374,7 +413,10 @@ mod tests {
         let mut fonts = FontManager::new(Some(&font)).expect("the fixture font loads");
         let mut frame = RgbImage::new(780, 638);
 
-        layer.draw(&mut frame, 0.0, &layout, &mut fonts, (255, 255, 255));
+        let full_screen = ZoomTrack::new(&[], COLUMNS, ROWS).view_at(0.0);
+
+        let theme = TerminalTheme::dracula();
+        layer.draw(&mut frame, 0.0, &layout, &mut fonts, &theme, &full_screen);
 
         // The corner of the last cell is at (517, 345).
         let image = layer.items[0].image.as_ref().map(RgbaImage::dimensions);

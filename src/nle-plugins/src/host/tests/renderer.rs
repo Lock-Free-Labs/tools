@@ -86,6 +86,7 @@ fn on_a_frame<T>(
         events: &events,
         chapters: &[],
         annotations: &[],
+        zooms: &[],
     };
     let settings = Settings {
         output: &folder.path().join("out.mp4"),

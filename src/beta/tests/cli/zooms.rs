@@ -247,6 +247,18 @@ fn red_box([first_row, last_row, first_column, last_column]: Region) -> Value {
     })
 }
 
+/// Asserts that the edges of a box of one color are at `expected`. The scale mixes
+/// the colors at an edge, thus the pure color can start 1 px after the edge.
+fn assert_box(shown: Option<(u32, u32, u32, u32)>, expected: (u32, u32, u32, u32), case: &str) {
+    let shown = shown.unwrap_or_else(|| panic!("{case} does not show"));
+    let edges = |(left, top, right, bottom)| [left, top, right, bottom];
+    let mut pairs = edges(shown).into_iter().zip(edges(expected));
+    assert!(
+        pairs.all(|(shown, expected)| shown.abs_diff(expected) <= 1),
+        "{case} is at {shown:?}, and not at {expected:?}"
+    );
+}
+
 /// The marks are outside the region, thus the dim is under them.
 #[test]
 fn the_highlights_and_the_texts_over_the_terminal_scale_with_it_and_are_not_dim() {
@@ -254,25 +266,21 @@ fn the_highlights_and_the_texts_over_the_terminal_scale_with_it_and_are_not_dim(
     let plain = &frames_of(&colored_cells(&marks, &[]))[1];
     let frame = &frames_of(&colored_cells(&marks, &[zoom()]))[1];
 
-    let size = |(left, top, right, bottom)| (right - left, bottom - top);
     let (left, top) = zoomed_corner(5, 7);
-    let shown = color_box(frame, YELLOW).expect("the text shows");
-    // The view cuts the box at the bottom of the terminal.
-    assert_eq!((shown.0, shown.1), (left, top));
-    assert_eq!(shown.3, MARGIN + ROWS * CELL_HEIGHT);
-    let (width, _) = size(color_box(plain, YELLOW).expect("the text shows"));
-    assert_eq!(size(shown).0, 2 * width);
+    let plain = color_box(plain, YELLOW).expect("the text shows");
+    let (width, height) = (plain.2 - plain.0, plain.3 - plain.1);
+    let expected = (left, top, left + 2 * width, top + 2 * height);
+    assert_box(color_box(frame, YELLOW), expected, "the text");
 
     // The border is 8 px wide, and it is outside the cell.
     let (left, top) = zoomed_corner(3, 14);
-    let shown = color_box(frame, RED).expect("the border shows");
     let expected = (
         left - 16,
         top - 16,
         left + 2 * CELL_WIDTH + 16,
         top + 2 * CELL_HEIGHT + 16,
     );
-    assert_eq!(shown, expected);
+    assert_box(color_box(frame, RED), expected, "the border");
 }
 
 /// At the full screen, a text can show in the margin. During a zoom, the view cuts
@@ -312,13 +320,23 @@ fn a_text_in_a_band_does_not_move_and_the_terminal_does_not_go_over_it() {
             assert_eq!(pixel, plain.get_pixel(x, y), "({x}, {y})");
         }
     }
-    let size = (COLUMNS * CELL_WIDTH + 320, ROWS * CELL_HEIGHT);
-    let part = |frame: &RgbImage, top| crop_imm(frame, 0, top, size.0, size.1).to_image();
+
+    // The height of the band is 112.2 px, thus the terminal starts 0.2 px below a
+    // full pixel. At the level 2, a color at an edge takes 0.1 more of its neighbor.
+    let mix = 0.1 * 255.0 + 1.0;
     let with_no_band = &frames_of(&colored_cells(&texts[2..], &[zoom()]))[1];
-    assert!(
-        part(frame, terminal.start) == part(with_no_band, MARGIN),
-        "the view of the terminal is different with a band"
-    );
+    for y in 0..ROWS * CELL_HEIGHT {
+        for x in 0..frame.width() {
+            let shown = frame.get_pixel(x, terminal.start + y).0;
+            let expected = with_no_band.get_pixel(x, MARGIN + y).0;
+            let mut pairs = shown.into_iter().zip(expected);
+            assert!(
+                pairs.all(|(shown, expected)| f64::from(shown.abs_diff(expected)) <= mix),
+                "the pixel ({x}, {y}) of the terminal is {shown:?}, and with no band it is \
+                 {expected:?}"
+            );
+        }
+    }
 }
 
 /// `--resolution` cuts the frame of a recording with no band. The view can then

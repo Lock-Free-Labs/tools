@@ -136,6 +136,7 @@ fn write(
         events: &events,
         chapters: &chapters,
         annotations: &annotations,
+        zooms: &[],
     };
     let settings = termvideo::Settings {
         output: file.path(),

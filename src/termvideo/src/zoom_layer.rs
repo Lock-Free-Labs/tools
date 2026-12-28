@@ -1,0 +1,102 @@
+//! The draw of a zoom: the dim of the cells outside its region, and the scale of
+//! the terminal. The module [`zoom`](crate::zoom) holds the rules of the view.
+
+use std::ops::Range;
+
+use image::{Rgb, RgbImage};
+
+use super::highlight_layer::{cover, with_opacity, DIM_COLOR};
+use super::layout::{to_pixels, FrameLayout};
+use crate::annotation::to_channel;
+use crate::zoom::View;
+
+/// Puts black over each cell of the terminal that `view` makes dim.
+pub fn dim(frame: &mut RgbImage, layout: &FrameLayout, view: &View) {
+    let (columns, rows) = layout.screen();
+    for row in 0..rows {
+        for column in 0..columns {
+            let opacity = view.dim(column, row);
+            if opacity > 0.0 {
+                let cell = layout.cell(usize::from(column), usize::from(row));
+                cover(frame, cell, with_opacity(DIM_COLOR, opacity), |_, _| 1.0);
+            }
+        }
+    }
+}
+
+/// The picture of `frame` with its terminal in `view`. The view has the area of
+/// the terminal, and it cuts each part outside that area. `background` fills the
+/// other pixels, thus a mark that goes into the margin of `frame` does not show.
+///
+/// `frame` must hold the full area of the terminal, as a frame of
+/// [`FrameLayout::with_full_terminal`] does.
+pub fn scaled(
+    frame: &RgbImage,
+    layout: &FrameLayout,
+    view: &View,
+    (red, green, blue): (u8, u8, u8),
+) -> RgbImage {
+    let (area, grid) = (layout.terminal(), layout.grid());
+    let left = view.left * grid.cell_width;
+    let top = view.top * grid.cell_height;
+    let columns = samples(area.left..area.right, (grid.left, left), view.scale);
+    let rows = samples(area.top..area.bottom, (grid.top, top), view.scale);
+
+    let (width, height) = frame.dimensions();
+    let mut shown = RgbImage::from_pixel(width, height, Rgb([red, green, blue]));
+    for row in &rows {
+        for column in &columns {
+            let [upper, lower] = [row.first, row.second].map(|y| {
+                let Rgb(first) = *frame.get_pixel(column.first, y);
+                let Rgb(second) = *frame.get_pixel(column.second, y);
+                (first, second)
+            });
+            let color = [0, 1, 2].map(|channel| {
+                let across = |(first, second): ([u8; 3], [u8; 3])| {
+                    mix(first[channel].into(), second[channel].into(), column.part)
+                };
+                to_channel(mix(across(upper), across(lower), row.part))
+            });
+            shown.put_pixel(column.place, row.place, Rgb(color));
+        }
+    }
+    shown
+}
+
+/// Where the color of one column or one row of a scaled picture comes from: two
+/// columns or rows of the picture before the scale, which are next to each other.
+struct Sample {
+    /// The place in the scaled picture.
+    place: u32,
+    first: u32,
+    second: u32,
+    /// How much of the color comes from `second`, from 0 to 1.
+    part: f64,
+}
+
+/// The sample of each place of `area` in one axis. The screen starts at `origin`,
+/// and it moves by `shift` pixels. A place outside `area` gives its nearest place
+/// inside, thus no color comes from the margin.
+fn samples(area: Range<u32>, (origin, shift): (f64, f64), scale: f64) -> Vec<Sample> {
+    let start = area.start;
+    let last = area.end.saturating_sub(1).max(start);
+    area.map(|place| {
+        // The color of a pixel is the color at its middle.
+        let middle = f64::from(place) + 0.5;
+        let source = (middle - origin - shift) / scale + origin - 0.5;
+        let source = source.clamp(start.into(), last.into());
+        let first = to_pixels(source.floor());
+        Sample {
+            place,
+            first,
+            second: first.saturating_add(1).min(last),
+            part: source - source.floor(),
+        }
+    })
+    .collect()
+}
+
+/// The value that is at `part` of the way from `first` to `second`.
+fn mix(first: f64, second: f64, part: f64) -> f64 {
+    first + (second - first) * part
+}
