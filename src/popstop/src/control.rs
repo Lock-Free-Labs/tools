@@ -11,7 +11,6 @@ use crate::exit_status;
 use crate::life_cycle::{Failure, Settings};
 use crate::lock::{self, HolderRecord, Release, StateDir};
 use crate::message;
-use crate::output;
 use crate::process::{self, Identity};
 
 /// The longest time that a stop waits for the copy to release the lock.
@@ -74,7 +73,7 @@ pub fn status(settings: &Settings) -> Result<Report, Failure> {
     };
     // The default output unit follows the default output device, thus the
     // device that popstop reads here is the device that the copy keeps awake.
-    let text = match output::default_output_device_name() {
+    let text = match settings.device.name() {
         Ok(name) => message::status_lines(&record, &name),
         Err(problem) => message::status_lines_without_device_name(&record, &problem),
     };

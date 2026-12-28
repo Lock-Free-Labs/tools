@@ -5,6 +5,7 @@
 //! platform it says so and exits with status 1.
 
 use clap::Parser;
+use popstop::device_double::DeviceDouble;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -50,6 +51,11 @@ struct Cli {
     /// together does not fail them.
     #[arg(long, hide = true, value_name = "SECONDS", value_parser = clap::value_parser!(u64).range(1..))]
     handshake_bound: Option<u64>,
+    /// Use a double in place of the audio device. The tests of the command
+    /// line give it, so they open no real device. A double needs a state
+    /// directory of its own, because it must not take the lock of the user.
+    #[arg(long, hide = true, value_name = "DOUBLE", requires = "state_dir")]
+    device_double: Option<DeviceDouble>,
 }
 
 fn main() -> ExitCode {
@@ -93,7 +99,7 @@ fn run(cli: &Cli) -> ExitCode {
         cli.exit_after.map(Duration::from_secs),
         cli.handshake_bound.map(HandshakeBound::from_secs),
     ) {
-        Ok(settings) => settings,
+        Ok(settings) => settings.with_device_double(cli.device_double),
         Err(failure) => return report(Err(failure)),
     };
     if cli.background {
@@ -133,6 +139,7 @@ fn run(cli: &Cli) -> ExitCode {
         &cli.state_dir,
         &cli.exit_after,
         &cli.handshake_bound,
+        &cli.device_double,
     );
     let _ = writeln!(
         std::io::stderr(),

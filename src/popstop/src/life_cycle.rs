@@ -29,8 +29,9 @@ use std::time::Duration;
 use signal_hook::iterator::Handle;
 
 use crate::background::HandshakeBound;
+use crate::device::Device;
+use crate::device_double::DeviceDouble;
 use crate::exit_status;
-use crate::keepalive::Keepalive;
 use crate::lock::{self, AcquireError, HolderRecord, LockGuard, Mode, StateDir};
 use crate::message;
 use crate::process;
@@ -58,6 +59,9 @@ pub struct Settings {
     /// copy, from `--handshake-bound`. The bound of a user
     /// ([`crate::background::HANDSHAKE_BOUND`]), when it is `None`.
     pub handshake_bound: Option<HandshakeBound>,
+    /// The device that the copy keeps awake: the default output device, or the
+    /// double from `--device-double`.
+    pub(crate) device: Device,
 }
 
 impl Settings {
@@ -124,7 +128,18 @@ impl Settings {
             state_dir,
             exit_after,
             handshake_bound,
+            device: Device::DefaultOutput,
         })
+    }
+
+    /// Gives these settings with `double` in place of the audio device. When
+    /// `double` is `None`, the device stays the default output device.
+    #[must_use]
+    pub fn with_device_double(self, double: Option<DeviceDouble>) -> Self {
+        Self {
+            device: double.map_or(self.device, Device::Double),
+            ..self
+        }
     }
 
     /// Gives the state directory that these settings name.
@@ -288,9 +303,12 @@ pub fn run(
         let _ = writeln!(io::stderr(), "{}", message::warning_line(&problem));
     }
 
-    let keepalive = Keepalive::start().map_err(|problem| Failure::error(&problem))?;
+    let device = settings
+        .device
+        .open()
+        .map_err(|problem| Failure::error(&problem))?;
     let ready = Ready {
-        device_name: keepalive.device_name(),
+        device_name: device.name(),
         pid: record.pid,
     };
     let ran = report_ready(&ready)
@@ -299,8 +317,8 @@ pub fn run(
         })
         .and_then(|()| signals.wait_for_stop(settings.exit_after));
 
-    // The keepalive stops on every path, and the lock goes only after it.
-    let stopped = keepalive.stop().map_err(|problem| Failure::error(&problem));
+    // The device stops on every path, and the lock goes only after it.
+    let stopped = device.stop().map_err(|problem| Failure::error(&problem));
     drop(guard);
     // A run that failed already reports its own problem. A stop that failed
     // after a good run is the problem that the user reads.

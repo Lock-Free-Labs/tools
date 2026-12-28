@@ -12,6 +12,9 @@
 //!   of such a copy. It compiles on macOS only.
 //! - `control` holds the commands that act on the copy that runs, for
 //!   `--status` and `--stop`. It compiles on macOS only.
+//! - `device` is the audio device of a copy, or a double of it. It compiles on
+//!   macOS only.
+//! - [`device_double`] names the doubles of the audio device, for the tests.
 //! - [`exit_status`] names the exit statuses and lists them for `--help`.
 //! - [`handshake`] holds the report that a background copy sends to the
 //!   parent that started it.
@@ -33,6 +36,9 @@
 pub mod background;
 #[cfg(target_os = "macos")]
 pub mod control;
+#[cfg(target_os = "macos")]
+pub mod device;
+pub mod device_double;
 pub mod exit_status;
 pub mod handshake;
 #[cfg(target_os = "macos")]

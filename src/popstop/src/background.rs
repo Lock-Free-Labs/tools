@@ -32,6 +32,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::control::Report;
+use crate::device::Device;
+use crate::device_double;
 use crate::exit_status;
 use crate::handshake::Handshake;
 use crate::life_cycle::{self, Failure, Ready, Settings};
@@ -403,6 +405,9 @@ fn make_the_copy(settings: &Settings, log: File) -> Result<Child, Failure> {
         command
             .arg(EXIT_AFTER_FLAG)
             .arg(limit.as_secs().to_string());
+    }
+    if let Device::Double(double) = settings.device {
+        command.arg(device_double::FLAG).arg(double.flag_value());
     }
     command
         .current_dir(ROOT_DIRECTORY)
