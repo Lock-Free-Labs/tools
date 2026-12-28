@@ -855,6 +855,7 @@ fn exit_status(every_number_is_known: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
 
     #[test]
     fn an_environment_that_names_no_command_gives_the_default() {
@@ -884,6 +885,27 @@ mod tests {
     #[test]
     fn the_space_around_a_command_is_dropped() {
         assert_eq!(StartCommand::new(Some("  start  ")).as_str(), "start");
+    }
+
+    /// The help once said 600 after the default changed to 1560, because the
+    /// number was text that nothing connected to the constant.
+    ///
+    /// The test compares every number of the paragraph, so a second number
+    /// that a later edit writes beside the correct one fails too.
+    #[test]
+    fn the_long_help_names_the_default_timeout_that_the_run_uses() {
+        let help = Cli::command()
+            .get_long_about()
+            .expect("wn has a long help")
+            .to_string();
+        let numbers: Vec<u64> = help
+            .split("\n\n")
+            .filter(|paragraph| paragraph.contains(build::TIMEOUT_ENV))
+            .flat_map(|paragraph| paragraph.split(|letter: char| !letter.is_ascii_digit()))
+            .filter(|digits| !digits.is_empty())
+            .map(|digits| digits.parse().expect("a run of digits is a number"))
+            .collect();
+        assert_eq!(numbers, [build::DEFAULT_TIMEOUT_SECONDS], "{help}");
     }
 
     /// A plan of two streams, written as a Markdown table.
