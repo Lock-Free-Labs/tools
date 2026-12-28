@@ -692,3 +692,45 @@ fn one_match_in_a_tree_that_was_not_read_whole_repairs_nothing() {
         assert_eq!(fs::read_link(&link).unwrap(), candidate);
     }
 }
+
+#[test]
+fn a_broken_link_at_the_new_path_is_not_replaced_by_a_file_with_its_name() {
+    // `new/sub/chain.txt` is the right target, and it is a broken link itself
+    // until a run repairs it. `backup/chain.txt` only has the same name.
+    let tree = Moved::with_files(&["real.txt", "backup/chain.txt"]);
+    let stale = tree.old.join("sub/chain.txt");
+    let link = link_at(&tree.links, "link", &stale);
+    let chain = link_at(
+        &dir_at(&tree.new, "sub"),
+        "chain.txt",
+        tree.old.join("real.txt"),
+    );
+    // The walk does not reach the second link in this run, so the answer does
+    // not depend on the order of the walk.
+    let links_only = Options {
+        root: tree.links.clone(),
+        ..tree.options_with_basename()
+    };
+
+    let run = run_with(&links_only);
+
+    assert_eq!(run.summary.unfixable, 1, "{}", run.out);
+    assert_eq!(fs::read_link(&link).unwrap(), stale);
+    let line = format!(
+        "Cannot fix, the new target is a broken link too. Repair that link, then run symfix \
+         again: {} -> {}\n",
+        link.display(),
+        chain.display()
+    );
+    assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
+
+    // After the second link works, the first one gets the right target.
+    let repair_of_the_chain = run_with(&Options {
+        root: tree.new.clone(),
+        ..tree.options_with_basename()
+    });
+    assert_eq!(repair_of_the_chain.summary.fixed, 1);
+    let run = run_with(&links_only);
+    assert_eq!(run.summary.fixed, 1, "{}", run.out);
+    assert_eq!(fs::read_link(&link).unwrap(), chain);
+}
