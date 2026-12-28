@@ -2724,6 +2724,24 @@ fn the_full_answer_of_a_run_that_no_reader_can_read_goes_to_standard_error() {
 }
 
 #[test]
+fn the_full_answer_of_a_run_gives_the_terminal_no_control_character() {
+    // The skill reads the text of each issue, and anybody can write an issue in
+    // a public repository. So an answer can hold a sequence that clears the
+    // screen or changes the title of the window. The reader gets each control
+    // character as text, and only a line feed and a tab keep their work.
+    let answer = "日本語 🎉\u{1b}[2J\u{7}\n\tcafé\rgone\u{9b}31m";
+    let gh = FakeGh::new(JSON_ISSUES).with_claude(&prints(answer));
+    let output = run_building(&gh, &["--repo", REPO], &[]);
+    assert_eq!(output.status.code(), Some(2), "the run could not answer");
+    let message = stderr(&output);
+    let shown = "日本語 🎉\\u{1b}[2J\\u{7}\n\tcafé\\rgone\\u{9b}31m";
+    assert!(
+        message.contains(&format!("{FULL_ANSWER}\n\n{shown}\n\n")),
+        "{message:?}"
+    );
+}
+
+#[test]
 fn a_run_that_outlives_its_deadline_is_killed_and_says_so() {
     // The fake `claude` replaces itself with the sleep, so the process the
     // tool kills is the process that waits. A run that left a sleep behind
