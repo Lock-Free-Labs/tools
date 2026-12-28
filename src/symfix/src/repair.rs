@@ -21,7 +21,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::files::{Files, Named};
 use crate::planned::Planned;
 use crate::remap::{place_of, Roots};
-use crate::scan::LinkState;
+use crate::scan::{proves_absence, LinkState};
 use crate::{line, Fix, Options};
 
 /// How many names the replacement tries before it gives the collision back.
@@ -301,10 +301,9 @@ impl Repair {
     ///
     /// The check asks about the path that the new link will resolve to, as
     /// [`resolved`] names it. [`Planner::classify`] gives the answer. The walk
-    /// never rewrites a link that it does not understand. For a new target, the
-    /// error [`io::ErrorKind::NotADirectory`] proves that nothing is there,
-    /// because a file is on the way. Thus the target is absent, as it is when
-    /// the classification is [`LinkState::Broken`].
+    /// never rewrites a link that it does not understand. For a new target, an
+    /// error that [`proves_absence`] accepts says that the target is absent, as
+    /// [`LinkState::Broken`] does.
     ///
     /// A target with no bytes in it is refused before that question, because the
     /// question cannot answer for it. The directory that holds the link, joined
@@ -357,7 +356,7 @@ impl Repair {
                 target,
                 strategy,
             }),
-            LinkState::Unresolvable(error) if error.kind() != io::ErrorKind::NotADirectory => {
+            LinkState::Unresolvable(error) if !proves_absence(&error) => {
                 debug(format_args!(
                     "{} cannot be read: {} -> {}: {error}",
                     strategy.candidate(),

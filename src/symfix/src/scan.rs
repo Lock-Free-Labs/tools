@@ -26,6 +26,17 @@ pub enum LinkState {
     Unresolvable(io::Error),
 }
 
+/// Whether `error` proves that nothing is at the path that gave it.
+///
+/// A file on the way proves that nothing is below it. [`classify`] does not use
+/// this rule, because the walk never rewrites a link that goes through a file.
+pub(crate) fn proves_absence(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 /// Asks the operating system to resolve the link at `path`.
 ///
 /// `fs::metadata` follows the link, so its answer is about the target and not

@@ -17,6 +17,7 @@ use std::path::{is_separator, Component, Path, PathBuf};
 
 use crate::planned::Planned;
 use crate::repair::{Proposal, Strategy};
+use crate::scan::proves_absence;
 
 /// Why the two directories that the caller names are not the roots of a tree
 /// that moved.
@@ -107,12 +108,14 @@ impl Roots {
     ///
     /// Refuses a pair that no remapping can use, and says which flag to change.
     /// The new root must be a directory. The old root can be missing, because a
-    /// tree that moved leaves none behind, but a file there says that the caller
-    /// named the wrong path.
+    /// tree that moved leaves none behind, and a path below a file is missing
+    /// too. A file at the old root says that the caller named the wrong path.
     pub fn check(from: &Path, to: &Path) -> Result<Self, RootError> {
-        let from = OLD_ROOT.absolute(from)?;
+        // With a separator at the end, a file gives the same error as a path
+        // below a file. A collect of the components drops that separator.
+        let from: PathBuf = OLD_ROOT.absolute(from)?.components().collect();
         match fs::metadata(&from) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) if proves_absence(&error) => {}
             found => OLD_ROOT.expect_directory(&from, found)?,
         }
 
