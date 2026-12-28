@@ -27,6 +27,22 @@ const SESSION_NOT_FOUND_EXIT: i32 = 1;
 const NEXT_STEP: &str = "       no fix is known, because there is no transcript of this id.\n\
                          \x20      'crap --status' lists the sessions of the current directory.\n";
 
+/// A flat claim that no transcript of the id exists. A message must not make
+/// such a claim when the search skipped a folder. The hedged forms "no readable
+/// Claude session" and "has no readable transcript" do not match, on purpose.
+#[cfg(unix)]
+const ABSENCE_CLAIMS: &[&str] = &["no Claude session", "has no transcript", "no fix is known"];
+
+/// The options of each command form that looks an id up.
+#[cfg(unix)]
+const MISS_FORMS: &[&[&str]] = &[
+    &[],
+    &["--here"],
+    &["--expand"],
+    &["--here", "--expand"],
+    &["--status"],
+];
+
 /// A temp directory of its own for one test. It removes itself on drop.
 fn unique_root(tag: &str) -> tempfile::TempDir {
     tempfile::Builder::new()
@@ -229,4 +245,44 @@ fn a_metadata_directory_and_a_sealed_folder_give_a_hedged_headline() {
         "{forks_stderr}"
     );
     assert!(!forks_stderr.contains("no fix is known"), "{forks_stderr}");
+}
+
+/// Runs `crap <options>` for [`ID`], which must fail. Asserts that no line of
+/// its stderr holds an entry of [`ABSENCE_CLAIMS`].
+#[cfg(unix)]
+fn assert_no_flat_claim(root: &Path, options: &[&str]) {
+    let mut args = options.to_vec();
+    args.push(ID);
+    let out = run_crap(root, &args);
+    let stderr = testcolor::strip_ansi(&String::from_utf8_lossy(&out.stderr));
+    assert!(!out.status.success(), "{options:?}: {stderr}");
+    assert!(
+        out.stdout.is_empty(),
+        "{options:?}: a miss must give the shell function nothing to run: {}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    for line in stderr.lines() {
+        assert!(
+            !ABSENCE_CLAIMS.iter().any(|claim| line.contains(claim)),
+            "{options:?} makes a flat claim:\n{stderr}"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_miss_that_skipped_a_folder_makes_no_flat_claim() {
+    let tmp = unique_root("claim");
+    let root = tmp.path();
+    plant_metadata(&projects_of(root, "home"));
+    let locked = projects_of(root, "other").join("-locked");
+    fs::create_dir_all(&locked).unwrap();
+    let Some(seal) = common::Sealed::new(std::slice::from_ref(&locked)) else {
+        return;
+    };
+
+    for options in MISS_FORMS {
+        assert_no_flat_claim(root, options);
+    }
+    drop(seal);
 }
