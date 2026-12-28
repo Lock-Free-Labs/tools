@@ -381,6 +381,19 @@ mod tests {
     }
 
     #[test]
+    fn the_help_of_worktrees_names_each_kind_of_checkout_that_the_flag_adds() {
+        let help = Tool::command()
+            .get_arguments()
+            .find(|arg| arg.get_long() == Some("worktrees"))
+            .and_then(|arg| arg.get_help().map(ToString::to_string))
+            .expect("--worktrees has a help text");
+
+        for kind in ["worktrees", "submodules"] {
+            assert!(help.contains(kind), "{help:?} does not name the {kind}");
+        }
+    }
+
+    #[test]
     fn the_flag_list_is_the_list_that_clap_builds() {
         let command = Tool::command();
         let built: Vec<(String, String)> = command
