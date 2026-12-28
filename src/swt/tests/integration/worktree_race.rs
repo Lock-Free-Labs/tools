@@ -226,3 +226,54 @@ fn the_teardown_of_a_red_check_waits_for_the_worktree_add_of_a_concurrent_create
         first.stderr_text()
     );
 }
+
+// `swt merge` ends with the same two git commands. It runs them after the work
+// landed in the parent, so a merge that loses the race reports a failure for work
+// that is already merged, and it leaves the worktree behind.
+#[test]
+fn the_removal_at_the_end_of_a_merge_waits_for_the_worktree_add_of_a_create() {
+    let repo = TestRepo::new();
+    write_swt_check(repo.path(), &exiting_check(0));
+    let subagent = repo.add_worktree("merged");
+    let scratch = scratch();
+    let held = add_held_in_its_window(&repo, scratch.path());
+    let first_name = unique("first");
+
+    let mut first = RunningSwt::spawn(repo.path(), &["create", &first_name], Some(&held.dir));
+    first.wait_for(&held.sentinel, "the worktree add to start");
+    let mut merge = SecondRun::start(
+        repo.path(),
+        &["merge", subagent.path.to_str().expect("utf-8 fixture path")],
+    );
+    // The first query is for the merge lock, and the second is for the removal.
+    let overlapped = merge.starts_in_the_window(&REMOVE, 2);
+    held.release();
+
+    let first_status = first.wait();
+    let merge_status = merge.run.wait();
+    assert_eq!(
+        merge_status.code(),
+        Some(0),
+        "the merge failed because of the add of a different run:\n{}",
+        merge.run.stderr_text()
+    );
+    assert!(
+        !overlapped,
+        "the merge started its removal inside the add of a different run"
+    );
+    assert!(
+        !subagent.path.exists(),
+        "the merge left the worktree behind"
+    );
+    assert_eq!(
+        repo.branches(&subagent.branch),
+        Vec::<String>::new(),
+        "the merge left the branch behind"
+    );
+    assert_eq!(
+        first_status.code(),
+        Some(0),
+        "the create failed:\n{}",
+        first.stderr_text()
+    );
+}
