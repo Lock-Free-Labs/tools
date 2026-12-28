@@ -323,21 +323,82 @@ export interface Options {
   readonly force: boolean;
 }
 
+/** Each option that takes a value, with the value of a run that does not give it.
+ *  This table and {@link FLAGS} are the whole vocabulary of the command line. */
+const VALUE_OPTIONS = {
+  "--repo": DEFAULT_REPO,
+  "--dest": DEFAULT_DEST,
+  "--ref": DEFAULT_REF,
+} as const;
+
+/** Each option that takes no value. */
+const FLAGS = ["--no-fetch", "--dry-run", "--status", "--force"] as const;
+
+type ValueOption = keyof typeof VALUE_OPTIONS;
+type Flag = (typeof FLAGS)[number];
+
+const isValueOption = (token: string): token is ValueOption => Object.hasOwn(VALUE_OPTIONS, token);
+const isFlag = (token: string): token is Flag => (FLAGS as readonly string[]).includes(token);
+
+/** A command line that the tool cannot read. */
+export class UsageError extends Error {}
+
+/**
+ * Reads the command line.
+ *
+ * A run with no flag discards commits and replaces the installed binary, so a
+ * token that this function does not know is never ignored: `--dryrun` must not
+ * become the full run. If an option occurs two times, the last value wins.
+ *
+ * @param argv The arguments after the name of the script, without `--help`.
+ * @returns The options of the run.
+ * @throws {UsageError} For an unknown option, for a stray argument, and for an
+ *   option whose value is missing, is empty, or starts with a dash. Git reads a
+ *   ref that starts with a dash as an option.
+ */
 export function parseOptions(argv: readonly string[]): Options {
-  const flag = (name: string): boolean => argv.includes(name);
-  const value = (name: string, fallback: string): string => {
-    const i = argv.indexOf(name);
-    return i === -1 ? fallback : (argv[i + 1] ?? fallback);
-  };
+  const values: Record<ValueOption, string> = { ...VALUE_OPTIONS };
+  const flags = new Set<Flag>();
+
+  const tokens = argv.values();
+  for (const token of tokens) {
+    if (isFlag(token)) {
+      flags.add(token);
+    } else if (isValueOption(token)) {
+      const value = tokens.next().value;
+      if (value === undefined) {
+        throw new UsageError(`${token} needs a value, and the command line ends after it.`);
+      }
+      if (value === "" || value.startsWith("-")) {
+        throw new UsageError(`${token} needs a value, and ${JSON.stringify(value)} is not one.`);
+      }
+      values[token] = value;
+    } else if (token.startsWith("-")) {
+      throw new UsageError(`unknown option: ${token}`);
+    } else {
+      throw new UsageError(`unexpected argument: ${JSON.stringify(token)}`);
+    }
+  }
+
   return {
-    repo: value("--repo", DEFAULT_REPO),
-    dest: value("--dest", DEFAULT_DEST),
-    ref: value("--ref", DEFAULT_REF),
-    fetch: !flag("--no-fetch"),
-    dryRun: flag("--dry-run"),
-    statusOnly: flag("--status"),
-    force: flag("--force"),
+    repo: values["--repo"],
+    dest: values["--dest"],
+    ref: values["--ref"],
+    fetch: !flags.has("--no-fetch"),
+    dryRun: flags.has("--dry-run"),
+    statusOnly: flags.has("--status"),
+    force: flags.has("--force"),
   };
+}
+
+/** Reads the command line, and stops the tool when that is not possible. */
+function optionsOrDie(argv: readonly string[]): Options {
+  try {
+    return parseOptions(argv);
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    return die(`${error.message}\n\nNothing was changed. Run \`zellij-install --help\` to see the options.`);
+  }
 }
 
 const USAGE = `zellij-install — build zellij from upstream and install it, only if the build carries the ps fix
@@ -357,7 +418,7 @@ function main(): void {
     process.stdout.write(USAGE);
     return;
   }
-  const opts = parseOptions(argv);
+  const opts = optionsOrDie(argv);
 
   if (opts.statusOnly) {
     const inode = existsSync(opts.dest) ? asInode(statSync(opts.dest).ino) : asInode(-1);
