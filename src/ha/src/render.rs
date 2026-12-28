@@ -1222,7 +1222,7 @@ where
 /// A stale target is a repository whose last read failed or was suspect, or an
 /// owner whose last list failed or was suspect. A cut owner list is not stale.
 /// The text counts the stale targets and says since when they are stale, for
-/// example `💤 stale since 11:42 (2 repos, 1 owner)`. The time is the earliest
+/// example `💤 stale since 11:42 AM (2 repos, 1 owner)`. The time is the earliest
 /// last good read or list among the stale targets, in the time zone `tz`. When
 /// no stale target has such a time, the text has no time. The part does not
 /// depend on a live message.
