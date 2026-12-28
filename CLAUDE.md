@@ -168,6 +168,14 @@ Benefits of the channel-based shutdown:
 - `ccviz` - the progress bar of the read of the transcripts (batch style)
 - `wb` - the width of the status line of a limit run (`TerminalWidth` and
   `str_display_width_as_u16`)
+- `bibibi` - the width that each progress line fits (`TerminalWidth`)
+- `bm` - the progress bar of each file that it moves (copy style)
+- `gitscratch` - the `Console` that `grind` and `grime` use (feature `progress`)
+- `prgz` - the progress bar of the compression (copy style)
+- `r2-bucket-cleaner` - the progress bar of the deletion (custom template with
+  dynamic width)
+- `whyslow` - the display width of each label (`str_display_width_as_u16`)
+- `zth` - the progress bar of the scan (custom template with dynamic width)
 
 ## Colored Output in Tests
 
@@ -269,6 +277,7 @@ in a terminal that does not set `COLORTERM`, set it on the command:
   binary and of the generated scripts
 - `wb` - the help and usage-error tests of the binary, and the end-to-end
   tests that read the status line of a limit run on a pseudo-terminal
+- `whyslow` - the end-to-end tests that read the output of the binary
 - `wn` - row, plan, and graph render tests, and the end-to-end tests that read
   the rows through a wrapper and the progress line on a terminal
 
@@ -334,6 +343,8 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   fake `ssh`, and the path of that `ssh` in `GIT_SSH_COMMAND`
 - `swt` - the path of a `.swt-check` override, and the command lines it prints
   for a person to paste
+- `sysclip` - the message in the script of the `pbpaste` that refuses, which
+  `testing::FakeShims` writes
 - `vpn-tunnel` - the `--op-path` value in the `vpn-tunnel invalidate` command
   that the all-in-use error prints, the `--dir` value in the commands that
   `generate` and a failed health check print, and the paths that the tests put
@@ -345,6 +356,7 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `wdid` - the crate directory in the `cargo install --path` command of the
   workspace line, each shared word of a duplicate that needs quotes, and the
   paths and the history rows that the tests put into stub scripts
+- `wn` - the paths that a test puts into the script of the fake `claude`
 - `workit` - the path in the `workit audit` command that an error prints, when
   the directory of the run does not hold the root manifest
 
@@ -804,6 +816,7 @@ nothing is reported, so a stale entry fails too. The list holds eight entries:
 - `ha` - the full-screen view, through the ratatui session
 - `ic` - the video player, with raw mode off, because termion holds raw mode
 - `krt` - the live view
+- `portcul` - the table of the processes, through the ratatui session
 - `runat` - the countdown view, through the ratatui session, with mouse capture
 - `seescc` - the watch view
 
@@ -1291,15 +1304,48 @@ code.
 
 ### Crates Currently Using testwait
 
-`beta`, `bibibi`, `cctop`, `ccviz`, `chf`, `cwt`, `drun`, `faulte`,
-`gitscratch`, `glance`, `gsw`, `ha`, `httpfile`, `ic`, `krt`, `lg`, `msgs`,
-`nle`, `nle-plugins`, `op-cache`, `popstop`, `prcp`, `prgz`, `repo-guards`,
-`runlimit`, `seescc`, `sirn`, `stopsignals`, `subito`, `swt`, `termbar`,
-`termgfx`, `termstate`, `termvideo`, `thermal-watch`, `ufa`, `vpn-tunnel`, `wb`,
-`wdid`, `wn`.
+Each crate but `repo-guards` takes `testwait` as a dev-dependency.
 
-`repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
-crate takes `testwait` as a dev-dependency.
+- `beta`
+- `bibibi`
+- `cctop`
+- `ccviz`
+- `chf`
+- `cwt`
+- `drun`
+- `faulte`
+- `gitscratch`
+- `glance`
+- `gsw`
+- `ha`
+- `httpfile`
+- `ic`
+- `krt`
+- `lg`
+- `msgs`
+- `nle`
+- `nle-plugins`
+- `op-cache`
+- `popstop`
+- `prcp`
+- `prgz`
+- `repo-guards` - the value of `testwait::EVENT_BOUND`, for the guard
+- `runlimit`
+- `seescc`
+- `sirn`
+- `stopsignals`
+- `subito`
+- `swt`
+- `termbar`
+- `termgfx`
+- `termstate`
+- `termvideo`
+- `thermal-watch`
+- `ufa`
+- `vpn-tunnel`
+- `wb`
+- `wdid`
+- `wn`
 
 ## Version Information
 
@@ -1341,7 +1387,8 @@ compares the line with the commit of the checkout.
 
 ### Rust Tools
 
-Use the `buildinfo` library crate located at `src/buildinfo/`:
+All Rust tools use buildinfo for version information. Use the `buildinfo`
+library crate located at `src/buildinfo/`:
 
 ```rust
 use buildinfo::version_string;
@@ -1372,10 +1419,6 @@ fn main() {
     // ...
 }
 ```
-
-### Tools Currently Using buildinfo
-
-All Rust tools use buildinfo for version information.
 
 ## Lint Configuration
 
