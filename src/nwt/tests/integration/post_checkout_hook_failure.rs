@@ -799,6 +799,20 @@ fn a_hook_that_detaches_head_and_fails_is_a_failed_hook() {
     assert_a_detach_is_a_failed_hook(HOOK_EXIT_STATUS);
 }
 
+/// A hook that switches to two new branches and then fails is a failed hook.
+///
+/// The branch before `HEAD` is then the first of the two, and the branch of the
+/// run is still there. So only the exit code tells that git kept the worktree of
+/// this run.
+#[test]
+fn a_hook_that_moves_head_two_times_and_fails_is_a_failed_hook() {
+    let branch = unique_branch("switches-twice");
+    let first = shellquote::shell_quote(&unique_branch("first"));
+    let second = shellquote::shell_quote(&unique_branch("second"));
+    let move_head = format!("{SWITCH_IN_HOOK} -c {first}\n{SWITCH_IN_HOOK} -c {second}");
+    assert_a_hook_that_moves_head_is_a_failed_hook(&branch, &move_head, HOOK_EXIT_STATUS);
+}
+
 /// A rename, then the exit code of a git that refuses.
 #[test]
 fn a_hook_that_renames_the_branch_and_exits_128_is_a_failed_hook() {
