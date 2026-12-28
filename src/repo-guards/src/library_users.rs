@@ -20,7 +20,8 @@
 //!   name of the crate.
 //! - **[`Document::Readme`]:** a heading below `## Shared Libraries` that is the
 //!   name of the library. The entry has a sentence that starts with `Used by`,
-//!   and each code span of that sentence is the name of a crate.
+//!   and each code span from there to the end of the paragraph is the name of a
+//!   crate.
 //!
 //! # Which dependency makes a user
 //!
@@ -247,7 +248,7 @@ impl fmt::Display for Violation {
                     "{document}:{line}: the list of `{library}` names `{name}`, and `{name}` is not a crate of this workspace that depends on `{library}`. "
                 )?;
                 if !document.counts(Some(DEV_KIND)) {
-                    write!(f, "Each code span of the `{USED_BY}` sentence is the name of a user, and a dev-dependency makes no user here. ")?;
+                    write!(f, "Each code span from `{USED_BY}` to the end of the paragraph is the name of a user, and a dev-dependency makes no user here. ")?;
                 }
                 write!(f, "Remove `{name}` from the list.")
             }
@@ -477,7 +478,7 @@ impl Document {
             Self::Readme => section
                 .sentences
                 .into_iter()
-                .filter(|sentence| sentence.text.starts_with(USED_BY))
+                .filter(Sentence::is_used_by)
                 .flat_map(|sentence| sentence.names)
                 .collect(),
         };
@@ -525,7 +526,10 @@ impl Section {
     }
 
     /// Add `text` to the last sentence. White space after a full stop, a
-    /// question mark or an exclamation mark starts a new sentence.
+    /// question mark or an exclamation mark starts a new sentence. The `Used by`
+    /// sentence is different: it goes on to the end of its paragraph. A full
+    /// stop can also end an abbreviation, and the names after it must not leave
+    /// the list.
     fn push_prose(&mut self, text: &str) {
         for character in text.chars() {
             let Some(sentence) = self.sentences.last_mut() else {
@@ -533,7 +537,7 @@ impl Section {
             };
             if !character.is_whitespace() {
                 sentence.text.push(character);
-            } else if sentence.text.ends_with(['.', '?', '!']) {
+            } else if sentence.text.ends_with(['.', '?', '!']) && !sentence.is_used_by() {
                 self.sentences.push(Sentence::default());
             } else if !sentence.text.is_empty() {
                 sentence.text.push(' ');
@@ -562,13 +566,22 @@ struct Item {
 /// that the content of a code span is neither the start nor the end of one.
 const CODE_SPAN: char = '`';
 
-/// One sentence of a paragraph.
+/// One sentence of a paragraph. The `Used by` sentence holds the rest of its
+/// paragraph.
 #[derive(Default)]
 struct Sentence {
     /// The text, with [`CODE_SPAN`] in place of each code span.
     text: String,
     /// Each code span.
     names: Vec<Name>,
+}
+
+impl Sentence {
+    /// True when the text starts with [`USED_BY`], thus its code spans are the
+    /// names of the users.
+    fn is_used_by(&self) -> bool {
+        self.text.starts_with(USED_BY)
+    }
 }
 
 /// The part of a [`Section`] that the scan reads at this moment.

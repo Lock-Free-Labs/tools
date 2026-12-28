@@ -1826,8 +1826,8 @@ lacked 27 users in total.
 
 - **In `README.md`**, each heading below `## Shared Libraries` is the name of one
   library. The entry has one paragraph with a sentence that starts with
-  `Used by`. Each code span of that sentence is the name of a user, thus no other
-  code span can be in it:
+  `Used by`. Each code span from `Used by` to the end of the paragraph is the
+  name of a user, thus no other code span can be there:
 
   ```markdown
   Used by `portplz`, which prints the port, and `sirn`, which serves on it.
