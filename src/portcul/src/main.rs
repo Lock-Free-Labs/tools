@@ -1,7 +1,8 @@
 //! portcul - A pretty TUI for viewing and killing processes listening on ports.
 //!
 //! Displays an interactive table of all processes with open listening sockets.
-//! Navigate with arrow keys, kill with 'd' or Enter, refresh with 'r'.
+//! Navigate with arrow keys, kill with 'd' or Enter, force kill (SIGKILL) with
+//! 'D', refresh with 'r'.
 
 use std::io::{self, Write};
 use std::ops::ControlFlow;
