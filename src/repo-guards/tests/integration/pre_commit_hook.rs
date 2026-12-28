@@ -371,9 +371,10 @@ fn run_hook(dir: &Path) -> HookRun {
     run_hook_configured(dir, |_| {})
 }
 
-/// The line the hook prints before it runs the tool-index guard.
+/// The line the hook prints before it runs the guards of the Markdown lists: the
+/// tool index, and the users of the shared libraries.
 const INDEX_GUARD_ANNOUNCEMENT: &str =
-    "pre-commit: running cargo test -p repo-guards --test integration tool_index_coverage::";
+    "pre-commit: running cargo test -p repo-guards --test integration -- tool_index_coverage:: library_users::";
 
 /// The line `scripts/rust-checks.sh` prints before it runs `cargo fmt`. Together
 /// with [`MACHETE_ANNOUNCEMENT`], it proves that the script started and stopped
@@ -505,9 +506,13 @@ fn staged_unnamed_file_skips_every_gate() {
 /// to a README that does not exist.
 const CRATE_README: &str = "src/aa/README.md";
 
-/// Each file that the tool-index guard reads as Markdown or needs to exist:
-/// the index itself, and the README of a crate.
-const INDEX_GUARD_FILES: [&str; 2] = ["README.md", CRATE_README];
+/// The file that holds most lists of the users of a shared library.
+const CLAUDE_MD: &str = "CLAUDE.md";
+
+/// Each file that a guard of the Markdown lists reads or needs to exist: the
+/// index itself, which also lists the users of the shared libraries, the README
+/// of a crate, and `CLAUDE.md`.
+const INDEX_GUARD_FILES: [&str; 3] = ["README.md", CRATE_README, CLAUDE_MD];
 
 /// Staging the tool index alone, or the README of a crate alone, must run the
 /// tool-index guard.
@@ -1297,39 +1302,49 @@ fn removed_ic_inline_file_runs_the_integration_tests_of_ic() {
     }
 }
 
-/// The cargo call of the tool-index block. Its last word is a filter that takes
-/// the tests of one module of this binary.
-const INDEX_GUARD_CARGO_CALL: &str = "test -p repo-guards --test integration tool_index_coverage::";
+/// The cargo call of the tool-index block. Each word after `--` is a filter that
+/// takes the tests of one module of this binary.
+const INDEX_GUARD_CARGO_CALL: &str =
+    "test -p repo-guards --test integration -- tool_index_coverage:: library_users::";
 
-/// Assert that the filter at the end of `cargo_call` takes `test`.
+/// The words of a cargo call before its filters.
+const INTEGRATION_TARGET: &str = "--test integration ";
+
+/// Assert that a filter at the end of `cargo_call` takes `test`.
 ///
 /// A run whose filter matches no test passes. After a rename of the module, the
 /// block of the hook then checks nothing, and it says nothing. The list comes
 /// from this binary itself, because cargo builds the target `integration` from
 /// it.
 fn assert_filter_takes(cargo_call: &str, test: &str) {
-    let (_, filter) = cargo_call
-        .rsplit_once(' ')
-        .expect("the call ends in a filter");
+    let (_, filters) = cargo_call
+        .split_once(INTEGRATION_TARGET)
+        .expect("the call names the test target");
+    let filters: Vec<&str> = filters.split(' ').filter(|word| *word != "--").collect();
+    assert!(!filters.is_empty(), "the call has no filter: {cargo_call}");
     let program = std::env::current_exe().expect("the path of this test binary");
     let output = childenv::fixture_command(program)
-        .args([filter, "--list"])
+        .args(&filters)
+        .arg("--list")
         .output()
         .expect("list the tests of this binary");
     let listed = String::from_utf8_lossy(&output.stdout);
     assert!(
         listed.contains(&format!("{test}: test")),
-        "the filter `{filter}` does not take the test {test}:\n{listed}"
+        "the filters {filters:?} do not take the test {test}:\n{listed}"
     );
 }
 
-/// The filter of the tool-index block must take the audit of the real index.
+/// The filters of the tool-index block must take the audit of the real index and
+/// the audit of the real lists of the users.
 #[test]
-fn the_filter_of_the_index_block_takes_the_audit_of_the_real_index() {
-    assert_filter_takes(
-        INDEX_GUARD_CARGO_CALL,
+fn the_filters_of_the_index_block_take_the_two_audits_of_this_repository() {
+    for audit in [
         "tool_index_coverage::every_binary_of_this_repository_has_one_entry_in_the_index",
-    );
+        "library_users::each_list_of_this_repository_agrees_with_cargo",
+    ] {
+        assert_filter_takes(INDEX_GUARD_CARGO_CALL, audit);
+    }
 }
 
 /// Run the real hook in `dir` with a fake `cargo` and the planted `GIT_`
@@ -1369,6 +1384,7 @@ fn removed_tool_index_runs_the_index_guard() {
     for (committed, destination) in [
         ("README.md", "docs/README.md"),
         (CRATE_README, "src/aa/GUIDE.md"),
+        (CLAUDE_MD, "docs/CLAUDE.md"),
     ] {
         for removal in each_removal(destination) {
             let dir = unique_fixture_dir();

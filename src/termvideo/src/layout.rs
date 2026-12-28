@@ -1,14 +1,17 @@
 //! The geometry of a video frame: where the terminal, its cells, and the
 //! annotations go.
 
+use std::ops::RangeInclusive;
+
 use ab_glyph::PxScale;
 use termstate::CursorShape;
 
 use crate::video::Grid;
 
 /// The number of pixels for one unit of the frame design. The frames are at 4
-/// times the design size, for sharp text.
-const SCALE: u32 = 4;
+/// times the design size, for sharp text. A CSS pixel of the web export is about
+/// one unit.
+pub const SCALE: u32 = 4;
 
 /// The width of a cell, in pixels: 0.25 units tighter than the design.
 pub const CELL_WIDTH: u32 = 6 * SCALE - 1;
@@ -206,6 +209,19 @@ impl FrameLayout {
         )
     }
 
+    /// The box of the cells in `columns` and `rows`, which hold their two ends. Its
+    /// edges are the edges of [`cell`](Self::cell) for the cells at its corners.
+    pub fn region(&self, columns: RangeInclusive<u16>, rows: RangeInclusive<u16>) -> PixelBox {
+        let first = self.cell(usize::from(*columns.start()), usize::from(*rows.start()));
+        let last = self.cell(usize::from(*columns.end()), usize::from(*rows.end()));
+        PixelBox {
+            left: first.left,
+            top: first.top,
+            right: last.right,
+            bottom: last.bottom,
+        }
+    }
+
     /// The box of the underline of the cell at `column` and `row`. It is at
     /// least 1 pixel high.
     pub fn underline(&self, column: usize, row: usize) -> PixelBox {
@@ -316,11 +332,11 @@ fn band_height(tallest: f64) -> f64 {
     }
 }
 
-/// Rounds a length to whole pixels.
+/// Rounds a length to whole pixels. A length below 0 gives 0.
 #[expect(
     clippy::cast_possible_truncation,
     clippy::cast_sign_loss,
-    reason = "the float cast saturates, and no length is below zero"
+    reason = "the float cast saturates, thus a length below zero gives 0"
 )]
 pub fn to_pixels(length: f64) -> u32 {
     length.round() as u32

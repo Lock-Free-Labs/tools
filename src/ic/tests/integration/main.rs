@@ -13,4 +13,5 @@ mod emit_rgba;
 mod kitty_refusal;
 mod mosh_budget;
 mod protocol_override;
+mod video_frames;
 mod will_display;

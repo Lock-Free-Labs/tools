@@ -484,7 +484,7 @@ fn a_reorder_drag_past_the_middle_of_the_next_clip_puts_the_clip_after_it() {
     // The press is 5 s into clip 1, so the end of the clip is 5 s right of
     // the pointer, and 12.5 s is past the middle of clip 2.
     let drag = moved_to(reorder_press(&project, 1, 5.0), &project, 7.5);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 1));
     assert_close(place.time, 14.0);
     assert_eq!(
@@ -501,7 +501,7 @@ fn a_reorder_drag_past_the_last_clip_marks_the_end_of_the_last_clip() {
     let project = three_in_a_row();
     // The end of the clip is at 22.5 s, past the middle of clip 3.
     let drag = moved_to(reorder_press(&project, 1, 5.0), &project, 17.5);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 2));
     assert_close(place.time, 30.0);
     assert_eq!(
@@ -519,12 +519,12 @@ fn a_reorder_drag_past_the_middle_of_the_clip_before_puts_the_clip_before_it() {
     // The press is 6 s into clip 3. The start of the clip is at 11.9 s, before
     // the middle of clip 2 and after the middle of clip 1.
     let drag = moved_to(reorder_press(&project, 3, 20.0), &project, 17.9);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 1));
     assert_close(place.time, 10.0);
     // The start of the clip is at 4.9 s, before the middle of clip 1.
     let drag = moved_to(drag, &project, 10.9);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 0));
     assert_close(place.time, 0.0);
     assert_eq!(
@@ -544,7 +544,7 @@ fn a_reorder_drag_counts_the_play_order_of_the_track() {
         track.clips = vec![ClipId(3), ClipId(1), ClipId(2)];
     }
     let drag = moved_to(reorder_press(&project, 3, 20.0), &project, 17.9);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!(place.index, 1);
     assert_close(place.time, 10.0);
     assert_eq!(
@@ -571,12 +571,12 @@ fn a_reorder_drag_to_the_right_past_the_middle_of_a_clip_before_it_marks_no_plac
     let project = a_clip_inside_another();
     // The end of clip 2 moves to 14.5 s. No other middle is before it.
     let drag = moved_to(reorder_press(&project, 2, 12.0), &project, 12.5);
-    assert!(drag.insertion().is_none());
+    assert!(drag.insertion(&project).is_none());
     assert_eq!(drag.drop_edit(&project).expect("no error"), None);
     // The end moves to 25 s. The middle of clip 1 is before it, but clip 1
     // is already before clip 2.
     let drag = moved_to(drag, &project, 23.0);
-    assert!(drag.insertion().is_none());
+    assert!(drag.insertion(&project).is_none());
     assert_eq!(drag.drop_edit(&project).expect("no error"), None);
 }
 
@@ -586,7 +586,7 @@ fn a_reorder_drag_to_the_left_puts_a_clip_before_the_clip_that_holds_it() {
     // The start of clip 2 moves to 9.5 s. No other middle is before it, so
     // clip 2 goes before clip 1.
     let drag = moved_to(reorder_press(&project, 2, 12.0), &project, 11.5);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 0));
     assert_close(place.time, 0.0);
     assert_eq!(
@@ -604,7 +604,7 @@ fn a_reorder_drag_to_the_right_puts_a_clip_after_the_clip_that_lies_inside_it() 
     // The end of clip 1 moves to 40.5 s. The middle of clip 2 is before it,
     // so clip 1 goes after clip 2, and the mark is at the end of clip 2.
     let drag = moved_to(reorder_press(&project, 1, 20.0), &project, 20.5);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 1));
     assert_close(place.time, 14.0);
     assert_eq!(
@@ -633,17 +633,17 @@ fn a_reorder_drag_to_the_right_counts_the_other_middles_before_the_end() {
         frame().x_of(15.0) + DRAG_THRESHOLD,
         PRESS_Y,
     );
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 1));
     assert_close(place.time, 25.0);
     // A drag back past the press puts the start at 9.5 s. No other middle is
     // before the start, so the clip keeps its place.
     let drag = moved_to(drag, &project, 14.5);
-    assert!(drag.insertion().is_none());
+    assert!(drag.insertion(&project).is_none());
     assert_eq!(drag.drop_edit(&project).expect("no error"), None);
     // The end moves to 31.5 s. The middles of clip 2 and clip 3 are before it.
     let drag = moved_to(drag, &project, 26.5);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 2));
     assert_close(place.time, 35.0);
     assert_eq!(
@@ -673,17 +673,17 @@ fn a_reorder_drag_to_the_left_counts_the_other_middles_before_the_start() {
         frame().x_of(13.0) - DRAG_THRESHOLD,
         PRESS_Y,
     );
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 1));
     assert_close(place.time, 10.0);
     // A drag back past the press puts the end at 14.5 s. The middle of clip 2
     // is not before the end, so the clip keeps its place.
     let drag = moved_to(drag, &project, 13.5);
-    assert!(drag.insertion().is_none());
+    assert!(drag.insertion(&project).is_none());
     assert_eq!(drag.drop_edit(&project).expect("no error"), None);
     // The start moves to 2.5 s. No other middle is before it.
     let drag = moved_to(drag, &project, 3.5);
-    let place = drag.insertion().expect("an insertion");
+    let place = drag.insertion(&project).expect("an insertion");
     assert_eq!((place.track, place.index), (0, 0));
     assert_close(place.time, 0.0);
     assert_eq!(
@@ -701,7 +701,7 @@ fn a_reorder_drag_short_of_the_middle_gives_no_insertion_and_no_edit() {
     // The end of the clip is at 11.5 s, before the middle of clip 2.
     let drag = moved_to(reorder_press(&project, 1, 5.0), &project, 6.5);
     assert!(drag.placement(&project).is_some(), "the drag started");
-    assert_eq!(drag.insertion(), None);
+    assert_eq!(drag.insertion(&project), None);
     assert_eq!(drag.drop_edit(&project).expect("an edit"), None);
 }
 
@@ -717,7 +717,7 @@ fn a_reorder_drag_onto_another_track_gives_no_insertion_and_no_edit() {
     assert_eq!(placement(drag, &project).track, 1);
     let (_, down) = drag.offset(&project, 20.0).expect("an offset");
     assert_close(down, TRACK_HEIGHT);
-    assert_eq!(drag.insertion(), None);
+    assert_eq!(drag.insertion(&project), None);
     assert_eq!(drag.drop_edit(&project).expect("an edit"), None);
 }
 
@@ -727,7 +727,7 @@ fn a_reorder_drag_shorter_than_the_threshold_is_a_click() {
     let press = reorder_press(&project, 1, 5.0);
     let drag = moved(press, &project, frame().x_of(5.0) + 3.0, PRESS_Y);
     assert_eq!(drag.placement(&project), None);
-    assert_eq!(drag.insertion(), None);
+    assert_eq!(drag.insertion(&project), None);
     assert_eq!(drag.drop_edit(&project).expect("an edit"), None);
 }
 
@@ -746,7 +746,7 @@ fn a_move_drag_gives_no_insertion() {
     let press = press(&project, 1, frame().x_of(5.0), PRESS_Y);
     let drag = moved_to(press, &project, 7.5);
     assert_eq!(drag.kind(), DragKind::Move);
-    assert_eq!(drag.insertion(), None);
+    assert_eq!(drag.insertion(&project), None);
     assert!(matches!(
         drag.drop_edit(&project).expect("an edit"),
         Some(Edit::MoveClip { .. })
@@ -1775,7 +1775,7 @@ fn a_drop_of_a_trim_is_one_undo() {
 fn a_drop_of_a_move_that_is_not_a_valid_time_is_refused() {
     let project = one_clip();
     let mut drag = moved(grab_one_clip(&project), &project, 658.0, PRESS_Y);
-    drag.change = Some(Change::To {
+    drag.change = Some(Change {
         pointed: Pointed {
             time: f64::INFINITY,
             playhead: 0.0,
@@ -1991,16 +1991,16 @@ fn a_trim_after_an_undo_changes_only_the_gripped_edge_of_the_clip() {
     }
 }
 
-/// A started drag of each part of clip 1 of `one_clip`.
-fn started_drags(project: &EditProject) -> [ClipDrag; 3] {
-    [Grip::Body, Grip::Start, Grip::End].map(|grip| {
-        moved(
-            press_at_edge(project, grip, frame()),
-            project,
-            700.0,
-            PRESS_Y,
-        )
-    })
+/// A started drag of each part of clip 1 of `one_clip`, and a started reorder
+/// drag of that clip.
+fn started_drags(project: &EditProject) -> [ClipDrag; 4] {
+    [
+        press_at_edge(project, Grip::Body, frame()),
+        press_at_edge(project, Grip::Start, frame()),
+        press_at_edge(project, Grip::End, frame()),
+        reorder_press(project, 1, 25.0),
+    ]
+    .map(|press| moved(press, project, 700.0, PRESS_Y))
 }
 
 /// The tracks of `one_clip` with no clip.
@@ -2017,9 +2017,11 @@ fn a_drop_of_a_clip_that_the_project_lost_is_refused() {
                 &refused,
                 Err(NleError::EditError(message)) if message.contains("clip 1 does not exist")
             ),
-            "{:?}: {refused:?}",
+            "{:?}, {:?}: {refused:?}",
+            drag.kind(),
             drag.grip()
         );
+        assert_eq!(drag.insertion(&no_clip()), None);
     }
 }
 
@@ -2029,7 +2031,8 @@ fn a_move_of_the_pointer_after_the_project_lost_the_clip_changes_nothing() {
         assert_eq!(
             moved(drag, &no_clip(), 800.0, PRESS_Y),
             drag,
-            "{:?}",
+            "{:?}, {:?}",
+            drag.kind(),
             drag.grip()
         );
     }
@@ -2085,4 +2088,265 @@ fn a_reorder_after_an_undo_goes_from_the_place_that_the_project_holds() {
         PRESS_Y - TRACK_HEIGHT,
     );
     assert_eq!(drag.drop_edit(&undone).expect("no error"), expected);
+}
+
+/// An editor of `three_in_a_row` after one reorder of clip 1 to index 1. Clip 2
+/// is from 0 s to 4 s, clip 1 is from 4 s to 14 s, and clip 3 is from 14 s to
+/// 30 s. One undo gives `three_in_a_row` again.
+fn after_a_reorder() -> crate::editor::Editor {
+    let mut editor =
+        crate::editor::Editor::new(three_in_a_row(), Arc::new(crate::filters::registry()))
+            .expect("an editor");
+    editor
+        .apply(Edit::ReorderClip {
+            id: ClipId(1),
+            index: 1,
+        })
+        .expect("the edit applies");
+    editor
+}
+
+/// The time of the insertion mark of `drag` on `project`, in seconds, and the
+/// index of its place, or `None` for no mark.
+fn mark(drag: ClipDrag, project: &EditProject) -> Option<(f64, usize)> {
+    drag.insertion(project)
+        .map(|place| (place.time, place.index))
+}
+
+/// Presses on clip 1 of `after_a_reorder` at 9 s for a reorder, starts the drag,
+/// and moves the pointer to `time` seconds. The mark must then be `shown`. After
+/// an undo with the button held, the mark must be `after` with no new move of
+/// the pointer. The release at the same place must give the reorder to the index
+/// of `after`, or no edit for no mark. The editor then applies that edit. The
+/// redo of the undo stays only when the drop gives no edit.
+fn assert_a_reorder_after_an_undo(
+    time: f64,
+    shown: Option<(f64, usize)>,
+    after: Option<(f64, usize)>,
+) {
+    let mut editor = after_a_reorder();
+    let pressed = editor.project().clone();
+    let away = moved_to(reorder_press(&pressed, 1, 9.0), &pressed, 10.0);
+    let drag = moved_to(away, &pressed, time);
+    assert_eq!(mark(drag, &pressed), shown, "{time} s, before the undo");
+
+    assert!(editor.undo(), "one undo");
+
+    let undone = editor.project().clone();
+    assert_eq!(mark(drag, &undone), after, "{time} s, after the undo");
+    let released = moved_to(drag, &undone, time);
+    assert_eq!(mark(released, &undone), after, "{time} s, at the release");
+    let dropped = released.drop_edit(&undone).expect("no error");
+    assert_eq!(
+        dropped,
+        after.map(|(_, index)| Edit::ReorderClip {
+            id: ClipId(1),
+            index
+        }),
+        "{time} s"
+    );
+    if let Some(edit) = dropped {
+        editor.apply(edit).expect("the edit applies");
+    }
+    assert_eq!(
+        editor.can_redo(),
+        after.is_none(),
+        "{time} s, the redo after the release"
+    );
+}
+
+#[test]
+fn the_mark_of_a_reorder_after_an_undo_is_a_place_on_the_project_of_the_undo() {
+    // The end of the clip is at 19.5 s. Before the undo, clip 1 is already after
+    // clip 2. After the undo, the end is past the middle of clip 2 at 12 s.
+    assert_a_reorder_after_an_undo(14.5, None, Some((14.0, 1)));
+    // The start of the clip is at 1.5 s. Before the undo, it is before the middle
+    // of clip 2 at 2 s. After the undo, the clip is the first one, and its end at
+    // 11.5 s is before the middle of clip 2.
+    assert_a_reorder_after_an_undo(6.5, Some((0.0, 0)), None);
+}
+
+/// The ids of the clips of the first track of `project`, in the play order.
+fn play_order(project: &EditProject) -> Vec<ClipId> {
+    let track = project.timeline.first().expect("a track");
+    project
+        .track_order(track)
+        .iter()
+        .map(|clip| clip.id)
+        .collect()
+}
+
+/// The play order that a mark at `time` seconds shows for clip 1 on the first
+/// track of `project`: clip 1 is before the first other clip that does not start
+/// before the mark. No two clips of the track overlap.
+fn order_at_mark(project: &EditProject, time: f64) -> Vec<ClipId> {
+    let track = project.timeline.first().expect("a track");
+    let (mut order, after): (Vec<_>, Vec<_>) = project
+        .track_order(track)
+        .into_iter()
+        .filter(|clip| clip.id != ClipId(1))
+        .partition(|clip| clip.timeline_offset.get() < time - TOLERANCE);
+    let moved = project.clips.iter().find(|clip| clip.id == ClipId(1));
+    order.extend(moved);
+    order.extend(after);
+    order.iter().map(|clip| clip.id).collect()
+}
+
+/// Drags clip 1 of `pressed` for a reorder to `time` seconds and `rows` tracks
+/// down. Then an undo gives the project `undone`, and the release moves the
+/// pointer to the same place again. The answer tells whether a mark shows after
+/// the undo. It is the failure text when the drop is refused, or when the drop
+/// does not put the clip at the mark that shows before the release.
+fn reorder_after_undo(
+    pressed: &EditProject,
+    undone: &EditProject,
+    time: f64,
+    rows: f64,
+) -> Result<bool, String> {
+    let [_, start, _] = held_block(pressed);
+    let (x, y) = (frame().x_of(time), PRESS_Y + rows * TRACK_HEIGHT);
+    let away = moved_to(reorder_press(pressed, 1, start), pressed, start + 8.0);
+    let before = moved(away, pressed, x, y);
+    let shown = before.insertion(undone).map(|place| place.time);
+    let released = moved(before, undone, x, y);
+    let mut editor =
+        crate::editor::Editor::new(undone.clone(), Arc::new(crate::filters::registry()))
+            .expect("an editor");
+    released
+        .drop_edit(undone)
+        .and_then(|edit| edit.map_or(Ok(()), |edit| editor.apply(edit).map(drop)))
+        .map_err(|error| format!("the drop is refused: {error}"))?;
+    let agrees = match shown {
+        Some(time) => {
+            play_order(editor.project()) == order_at_mark(undone, time)
+                && play_order(undone) != order_at_mark(undone, time)
+        }
+        None => editor.project() == undone,
+    };
+    if agrees {
+        Ok(shown.is_some())
+    } else {
+        Err(format!(
+            "the mark before the release is at {shown:?}, and the drop gives the order {:?}",
+            play_order(editor.project())
+        ))
+    }
+}
+
+#[test]
+fn the_drop_after_an_undo_puts_the_clip_at_the_mark_that_the_reorder_shows() {
+    let undone = three_in_a_row();
+    // The name of each undo, and the project of the press.
+    let undos = [
+        ("a reorder", after_a_reorder().project().clone()),
+        (
+            "a move in time",
+            arranged(vec![
+                vec![clip(1, 32.0, 10.0), clip(2, 10.0, 4.0), clip(3, 14.0, 16.0)],
+                Vec::new(),
+            ]),
+        ),
+        (
+            "a move to another track",
+            arranged(vec![
+                vec![clip(2, 10.0, 4.0), clip(3, 14.0, 16.0)],
+                vec![clip(1, 5.0, 10.0)],
+            ]),
+        ),
+        (
+            "a trim of the clip",
+            arranged(vec![
+                vec![clip(1, 0.0, 3.0), clip(2, 10.0, 4.0), clip(3, 14.0, 16.0)],
+                Vec::new(),
+            ]),
+        ),
+        (
+            "a move of another clip",
+            arranged(vec![
+                vec![clip(1, 0.0, 10.0), clip(2, 40.0, 4.0), clip(3, 14.0, 16.0)],
+                Vec::new(),
+            ]),
+        ),
+    ];
+    let mut failures = Vec::new();
+    for (name, pressed) in &undos {
+        let mut marks = 0;
+        for rows in [-1.0, 0.0, 1.0] {
+            // Each half second from 0 s to 50 s.
+            for time in (0..=100_u32).map(|half| f64::from(half) / 2.0) {
+                match reorder_after_undo(pressed, &undone, time, rows) {
+                    Ok(shown) => marks += usize::from(shown),
+                    Err(failure) => {
+                        failures.push(format!("{name}, {time} s, {rows} rows: {failure}"));
+                    }
+                }
+            }
+        }
+        if marks == 0 {
+            failures.push(format!("{name}: no mark shows after the undo"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "the mark and its drop do not agree in {} cases, first:\n{}",
+        failures.len(),
+        failures.into_iter().take(10).collect::<Vec<_>>().join("\n")
+    );
+}
+
+#[test]
+fn a_reorder_drag_back_at_the_press_after_an_undo_gives_no_mark_and_no_edit() {
+    // The start of the clip is at 4 s, its time at the press. After the undo,
+    // the project holds the clip at 0 s, and the end of the block at 14 s is past
+    // the middle of clip 2 at 12 s.
+    assert_a_reorder_after_an_undo(9.0, None, None);
+}
+
+#[test]
+fn a_reorder_drag_back_at_the_press_removes_the_mark_where_clips_overlap() {
+    // Clip 2 lies inside clip 1. Thus the end of clip 1 is past the middle of
+    // clip 2 at the press, and the mark shows at the start of the drag. The
+    // second start goes up to the next whole millisecond, thus the block is a
+    // little to the right of the clip also at the press.
+    for start in [10.0, 10.0006] {
+        let project = arranged(vec![vec![
+            clip(1, start, 10.0),
+            clip(2, 12.0, 2.0),
+            clip(3, 25.0, 10.0),
+        ]]);
+        let press = reorder_press(&project, 1, 15.0);
+        let x = frame().x_of(15.0);
+        let drag = moved(press, &project, x + DRAG_THRESHOLD, PRESS_Y);
+        assert_eq!(mark(drag, &project), Some((25.0, 1)), "{start} s");
+
+        let back = moved(drag, &project, x, PRESS_Y);
+
+        assert_eq!(mark(back, &project), None, "{start} s");
+        assert_eq!(back.drop_edit(&project).expect("no error"), None);
+    }
+}
+
+#[test]
+fn a_reorder_drag_that_stops_at_time_zero_of_a_clip_at_zero_gives_no_mark() {
+    // Clip 2 lies inside clip 1, which starts at 0 s. A drag to the left cannot
+    // move the start of clip 1.
+    let project = a_clip_inside_another();
+    let drag = moved_to(reorder_press(&project, 1, 20.0), &project, 15.0);
+    assert_eq!(mark(drag, &project), None);
+    assert_eq!(drag.drop_edit(&project).expect("no error"), None);
+}
+
+#[test]
+fn a_reorder_at_the_start_of_the_press_on_a_different_track_marks_the_place() {
+    // The undo puts clip 1 back on the first track at 0 s. The block is on that
+    // track at 5 s, its start at the press, and its end at 15 s is past the
+    // middle of clip 2.
+    let pressed = arranged(vec![
+        vec![clip(2, 10.0, 4.0), clip(3, 14.0, 16.0)],
+        vec![clip(1, 5.0, 10.0)],
+    ]);
+    let undone = three_in_a_row();
+    let press = reorder_press(&pressed, 1, 9.0);
+    let up = moved(press, &pressed, frame().x_of(9.0), PRESS_Y - TRACK_HEIGHT);
+    assert_eq!(mark(up, &undone), Some((14.0, 1)));
 }
