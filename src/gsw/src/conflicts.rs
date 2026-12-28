@@ -221,8 +221,8 @@ fn reason(err: &anyhow::Error) -> String {
 ///
 /// A quit is the one time gsw waits for a run. `Scratch` removes its worktree
 /// in `Drop`, and a process that exits while a thread holds a `Scratch` never
-/// runs that `Drop`. The repository of the user then keeps a registered
-/// worktree that points at a deleted directory.
+/// runs that `Drop`. The registered worktree and its folder then stay until the
+/// next replay in the repository of the user removes them.
 ///
 /// The watch loop keeps `m` to one run at a time. The worker does not refuse a
 /// second run, and it keeps each thread until that thread ends. So a broken
@@ -891,9 +891,9 @@ mod tests {
     /// and check that the quit waited for that replay and started no other.
     ///
     /// `Scratch` removes its worktree in `Drop`. A process that exits while a
-    /// thread holds one never runs that `Drop`, and the repository of the user
-    /// keeps a registered worktree that points at a deleted directory. So a
-    /// quit must wait for the replay in flight.
+    /// thread holds one never runs that `Drop`. The registered worktree and its
+    /// folder then stay until the next replay in the repository. So a quit must
+    /// wait for the replay in flight.
     ///
     /// The [`Probe`] holds the run in the middle: the scratch worktree exists and
     /// the replay has not started. It waits there for the stop flag, and then

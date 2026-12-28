@@ -280,7 +280,7 @@
     overlaps shows no line. A quit during a run shows
     `Waiting for grind and grime to finish…` and waits for the replay in flight to remove its
     scratch worktree. The second replay does not start. A scratch worktree that a quit abandoned
-    would stay registered in your repository and point at a deleted directory.
+    would stay registered, with its folder, until the next replay in your repository removes it.
 - `R` rebases the branch onto the base and pushes it, and `M` merges the base into the branch
   and pushes it. They are the two answers to the behind count the header already shows. Neither
   act is gsw's own: each key runs one command that you supply, in your own interactive shell,
