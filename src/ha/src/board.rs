@@ -16,6 +16,7 @@
 //! all the sections in that order.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
@@ -609,24 +610,11 @@ impl Board {
     pub fn view(&mut self, now: DateTime<Utc>, height: usize) -> View<'_> {
         self.settle(now);
         self.height = height;
-        if height > 0 {
+        if let Some(height) = NonZeroUsize::new(height) {
             let rows = self.build_rows(now);
-            let selected_row = rows.iter().position(Row::is_selected);
-            let on_item_row = selected_row.is_some_and(|row| rows[row].is_item());
-            let header_above = on_item_row
-                && selected_row.is_some_and(|row| {
-                    row > 0 && matches!(rows.get(row - 1), Some(Row::Header(_)))
-                });
+            let focus = Focus::of(&rows);
             let len = rows.len();
-            let below = selected_row.filter(|_| on_item_row).map_or(0, |row| {
-                rows[row + 1..]
-                    .iter()
-                    .take_while(|next| {
-                        !matches!(next, Row::Header(_) | Row::Empty(_)) && !next.is_item()
-                    })
-                    .count()
-            });
-            self.offset = scroll(self.offset, height, len, selected_row, header_above, below);
+            self.offset = scroll(self.offset, height, len, focus);
         }
         let rows = self
             .build_rows(now)
@@ -1447,38 +1435,78 @@ fn marks_item(selected: Option<&Selection>, position: usize) -> bool {
     selected.is_some_and(|selection| selection.item.1 == position && selection.job.is_none())
 }
 
+/// The rows that a view keeps inside: the selected row and its neighbors.
+struct Focus {
+    /// The selected row.
+    row: FocusRow,
+    /// The number of rows below the selected row that belong to the block of
+    /// the selected run.
+    below: usize,
+}
+
+/// The position of the selected row, with or without a header above it.
+enum FocusRow {
+    /// The row has no header directly above it, or it does not keep one.
+    Alone(usize),
+    /// The row has its header directly above it. Thus it is not the first row,
+    /// and the type cannot hold the position 0.
+    UnderHeader(NonZeroUsize),
+}
+
+impl Focus {
+    /// Finds the selected row in `rows`, or `None` when no row is selected.
+    ///
+    /// An item row keeps its header and its block. A job row keeps only itself.
+    fn of(rows: &[Row<'_>]) -> Option<Self> {
+        let (row, selected) = rows.iter().enumerate().find(|(_, row)| row.is_selected())?;
+        if !selected.is_item() {
+            return Some(Self {
+                row: FocusRow::Alone(row),
+                below: 0,
+            });
+        }
+        let under_header = NonZeroUsize::new(row)
+            .filter(|row| matches!(rows.get(row.get() - 1), Some(Row::Header(_))));
+        let below = rows
+            .iter()
+            .skip(row)
+            .skip(1)
+            .take_while(|next| !matches!(next, Row::Header(_) | Row::Empty(_)) && !next.is_item())
+            .count();
+        Some(Self {
+            row: under_header.map_or(FocusRow::Alone(row), FocusRow::UnderHeader),
+            below,
+        })
+    }
+}
+
 /// Finds the scroll offset for a view of `height` rows over `len` rows.
 ///
-/// The offset changes as little as possible to put `selected_row` inside the
-/// view. With a `header_above` the selected row and also that header stay
-/// inside, when the view has two rows or more. Then the offset moves as far as
-/// it can to show the `below` rows of the block of the selected run, and the
-/// top row stays inside. The offset never goes past the last full view.
-/// `height` is at least 1.
-fn scroll(
-    offset: usize,
-    height: usize,
-    len: usize,
-    selected_row: Option<usize>,
-    header_above: bool,
-    below: usize,
-) -> usize {
+/// The offset changes as little as possible to put the row of `focus` inside
+/// the view. A header above that row also stays inside, when the view has two
+/// rows or more. Then the offset moves as far as it can to show the rows of
+/// the block below, and the top row stays inside. The offset never goes past
+/// the last full view.
+///
+/// Each argument is legal: the types hold no height of 0, and no header above
+/// the first row. The Kani harness `proofs::scroll_keeps_the_row_inside`
+/// covers all of them.
+fn scroll(offset: usize, height: NonZeroUsize, len: usize, focus: Option<Focus>) -> usize {
     let mut offset = offset;
-    if let Some(row) = selected_row {
-        let top = if header_above && height >= 2 {
-            row - 1
-        } else {
-            row
+    if let Some(Focus { row, below }) = focus {
+        let (row, top) = match row {
+            FocusRow::UnderHeader(row) if height.get() >= 2 => (row.get(), row.get() - 1),
+            FocusRow::UnderHeader(row) => (row.get(), row.get()),
+            FocusRow::Alone(row) => (row, row),
         };
-        offset = offset.min(top);
-        if row >= offset + height {
-            offset = row + 1 - height;
-        }
-        if row + below >= offset + height {
-            offset = (row + below + 1 - height).min(top);
-        }
+        // The smallest offset whose view reaches down to `last`.
+        let reach = |last: usize| last.saturating_sub(height.get() - 1);
+        offset = offset
+            .min(top)
+            .max(reach(row))
+            .max(reach(row.saturating_add(below)).min(top));
     }
-    offset.min(len.saturating_sub(height))
+    offset.min(len.saturating_sub(height.get()))
 }
 
 /// The header row of the section of the finished runs, with the count of each
@@ -1632,6 +1660,45 @@ fn push_jobs<'a>(
                 remaining: estimates.remaining(run, job, view.now),
             }));
             rows.push(Row::JobsError(error));
+        }
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    impl kani::Arbitrary for Focus {
+        fn any() -> Self {
+            let row = if kani::any() {
+                FocusRow::UnderHeader(kani::any())
+            } else {
+                FocusRow::Alone(kani::any())
+            };
+            Self {
+                row,
+                below: kani::any(),
+            }
+        }
+    }
+
+    /// No view panics, and the selected row is inside the view: each offset,
+    /// each height, each length, and each focus that the types can hold.
+    #[kani::proof]
+    fn scroll_keeps_the_row_inside() {
+        let height: NonZeroUsize = kani::any();
+        let len: usize = kani::any();
+        let focus: Option<Focus> = kani::any();
+        let row = focus.as_ref().map(|focus| match focus.row {
+            FocusRow::Alone(row) => row,
+            FocusRow::UnderHeader(row) => row.get(),
+        });
+
+        let offset = scroll(kani::any(), height, len, focus);
+
+        if let Some(row) = row.filter(|row| *row < len) {
+            assert!(offset <= row);
+            assert!(row - offset < height.get());
         }
     }
 }
