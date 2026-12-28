@@ -6,10 +6,10 @@ use gitscratch::testing::{child_ran, run_child_half};
 use shellquote::shell_quote;
 use std::ffi::OsStr;
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::symlink;
 use std::path::Path;
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, ExitStatus, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -234,6 +234,57 @@ fn readme_command() -> String {
     block.strip_prefix("sh").unwrap_or(block).to_owned()
 }
 
+/// Runs `script` in `sh` as a person runs a command that writes the token file,
+/// and gives it `token` on its standard input. The option `-C` sets
+/// `noclobber`, which some people set in their shell.
+fn run_token_command(
+    fixture: &Fixture,
+    script: &str,
+    configured: Option<&OsStr>,
+    token: &str,
+) -> ExitStatus {
+    let mut shell = childenv::fixture_command("sh");
+    shell
+        .args(["-C", "-c", script])
+        .env("HOME", fixture.path("home"))
+        .current_dir(fixture.path("repo"))
+        .stdin(Stdio::piped());
+    set_config_home(&mut shell, configured);
+    let mut child = shell.spawn().expect("start sh");
+    let written = child
+        .stdin
+        .take()
+        .expect("sh has a standard input")
+        .write_all(format!("{token}\n").as_bytes());
+    // A shell that refuses the redirection can end before it reads the token.
+    // The caller then judges the exit status.
+    if let Err(error) = written {
+        assert_eq!(error.kind(), ErrorKind::BrokenPipe, "give sh the token");
+    }
+    child.wait().expect("wait for sh")
+}
+
+/// Reads a secret, and expects that `op` gets `token` from the token file.
+fn assert_op_gets(fixture: &Fixture, configured: Option<&OsStr>, token: &str, case: &str) {
+    let mut command = fixture.command();
+    set_config_home(&mut command, configured);
+    let output = command
+        .args(["read", REFERENCE])
+        .output()
+        .expect("run op-cache");
+
+    assert!(
+        output.status.success(),
+        "{case}: op-cache failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        variable(&op_environment(fixture), "OP_SERVICE_ACCOUNT_TOKEN"),
+        Some(token),
+        "{case}: op-cache did not read the file that the command wrote"
+    );
+}
+
 /// A person runs the command of the README in a shell that can have its own
 /// `XDG_CONFIG_HOME`. op-cache must read the file that the command writes.
 #[test]
@@ -251,41 +302,45 @@ fn the_command_of_the_readme_writes_the_token_file_that_op_cache_reads() {
         let token = service_account_token("readme");
         install_recording_op(&fixture, "echo value");
 
-        let mut shell = childenv::fixture_command("sh");
-        shell
-            .args(["-c", &script])
-            .env("HOME", fixture.path("home"))
-            .current_dir(fixture.path("repo"))
-            .stdin(Stdio::piped());
-        set_config_home(&mut shell, configured);
-        let mut child = shell.spawn().expect("start sh");
-        child
-            .stdin
-            .take()
-            .expect("sh has a standard input")
-            .write_all(format!("{token}\n").as_bytes())
-            .expect("give sh the token");
-        let status = child.wait().expect("wait for sh");
+        let status = run_token_command(&fixture, &script, configured, &token);
         assert!(status.success(), "{case}: the command of the README failed");
 
-        let mut command = fixture.command();
-        set_config_home(&mut command, configured);
-        let output = command
-            .args(["read", REFERENCE])
-            .output()
-            .expect("run op-cache");
-
-        assert!(
-            output.status.success(),
-            "{case}: op-cache failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            variable(&op_environment(&fixture), "OP_SERVICE_ACCOUNT_TOKEN"),
-            Some(token.as_str()),
-            "{case}: op-cache did not read the file that the command wrote"
-        );
+        assert_op_gets(&fixture, configured, &token, case);
     }
+}
+
+#[test]
+fn the_command_of_the_readme_replaces_a_token_file_that_others_can_read() {
+    let fixture = Fixture::new();
+    fixture.write_token_file(service_account_token("old"), OPEN_MODE);
+    install_recording_op(&fixture, "echo value");
+    let configured = fixture.path("config").into_os_string();
+    let token = service_account_token("new");
+
+    let status = run_token_command(&fixture, &readme_command(), Some(&configured), &token);
+
+    assert!(status.success(), "the command of the README failed");
+    assert_op_gets(&fixture, Some(&configured), &token, "a file of mode 0644");
+}
+
+#[test]
+fn the_repair_of_a_refusal_replaces_the_token_file() {
+    let fixture = Fixture::new();
+    fixture.write_token_file("", PRIVATE_MODE);
+    let message = refusal(&fixture, "an empty file");
+    let Some((script, _)) = message
+        .split_once("run ")
+        .and_then(|(_, rest)| rest.split_once(", paste the token"))
+    else {
+        panic!("the message has no command: {message}");
+    };
+    let configured = fixture.path("config").into_os_string();
+    let token = service_account_token("repair");
+
+    let status = run_token_command(&fixture, script, Some(&configured), &token);
+
+    assert!(status.success(), "the command of the message failed");
+    assert_op_gets(&fixture, Some(&configured), &token, "the repair");
 }
 
 /// The output of `command`. A command that hangs is stopped, and the test
