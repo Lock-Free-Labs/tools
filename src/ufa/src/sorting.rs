@@ -518,8 +518,83 @@ impl Read {
     }
 }
 
+/// Helpers for the tests of a listing that a user can sort.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::{SortArgs, Sortable};
+
+    /// The flags `--sort <sort>` and, when `reverse` is true, `--reverse`.
+    pub(crate) fn flags(sort: &str, reverse: bool) -> SortArgs {
+        SortArgs {
+            sort: Some(sort.to_string()),
+            reverse,
+        }
+    }
+
+    /// What the test of a listing expects of one column.
+    pub(crate) struct ColumnOrder {
+        /// The header of the column, as the table shows it.
+        pub(crate) header: &'static str,
+        /// The labels of the items after `--sort <header>`.
+        pub(crate) ascending: &'static str,
+        /// The labels of the items after `--sort <header> --reverse`.
+        pub(crate) descending: &'static str,
+    }
+
+    /// Assert that each column of `T` orders `items` by its value.
+    ///
+    /// The failure names each wrong column, not only the first one.
+    ///
+    /// # Arguments
+    ///
+    /// * `items` - Makes the items, in the order of the API.
+    /// * `label` - Gives the one character that names an item.
+    /// * `expected` - One entry for each column of the table, in the order of
+    ///   the table. A column with no entry fails the test.
+    pub(crate) fn assert_each_column_orders<T: Sortable>(
+        items: impl Fn() -> Vec<T>,
+        label: impl Fn(&T) -> char,
+        expected: &[ColumnOrder],
+    ) {
+        let headers: Vec<&str> = expected.iter().map(|column| column.header).collect();
+        let columns: Vec<&str> = T::COLUMNS.iter().map(|column| column.name).collect();
+        assert_eq!(headers, columns, "each column needs an expected order");
+
+        let mut failures = Vec::new();
+        for column in expected {
+            for (reverse, wanted) in [(false, column.ascending), (true, column.descending)] {
+                let plan = flags(column.header, reverse)
+                    .plan::<T>()
+                    .unwrap_or_else(|error| panic!("a header must be a column: {error:#}"));
+                let order: String = plan.apply(items()).iter().map(&label).collect();
+                if order != wanted {
+                    failures.push(format!(
+                        "--sort {:?}, reverse {reverse}: expected {wanted}, got {order}",
+                        column.header
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "wrong orders: {failures:#?}");
+    }
+
+    /// Short form of a [`ColumnOrder`].
+    pub(crate) const fn column(
+        header: &'static str,
+        ascending: &'static str,
+        descending: &'static str,
+    ) -> ColumnOrder {
+        ColumnOrder {
+            header,
+            ascending,
+            descending,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testing::flags;
     use super::*;
 
     /// Sort labelled values in both directions, and read the labels back.
@@ -769,14 +844,6 @@ mod tests {
         .into_iter()
         .map(|(name, state, load)| Probe { name, state, load })
         .collect()
-    }
-
-    /// The flags `--sort <sort>` and, when `reverse` is true, `--reverse`.
-    fn flags(sort: &str, reverse: bool) -> SortArgs {
-        SortArgs {
-            sort: Some(sort.to_string()),
-            reverse,
-        }
     }
 
     /// The names of the probes, one letter each, in the order of the flags.

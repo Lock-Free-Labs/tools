@@ -9,6 +9,7 @@ use crate::{
     models::{Client, ClientAction},
     output::{print_output, OutputFormat, Report},
     site_helper::get_site_id_or_prompt,
+    sorting::{Column, SortKey, Sortable},
 };
 
 /// Shown in place of a value the client kind does not have at all, such as
@@ -72,7 +73,7 @@ pub enum ClientsCommand {
 }
 
 #[derive(Tabled, serde::Serialize)]
-struct ClientRow {
+pub struct ClientRow {
     #[tabled(rename = "ID")]
     id: String,
     #[tabled(rename = "Name")]
@@ -111,6 +112,19 @@ impl From<&Client> for ClientRow {
             connected_at: client.connected_at().unwrap_or_default().to_string(),
         }
     }
+}
+
+impl Sortable for Client {
+    type Row = ClientRow;
+
+    const COLUMNS: &'static [Column<Self>] = &[
+        Column::new("ID", |_| SortKey::text(None)),
+        Column::new("Name", |_| SortKey::text(None)),
+        Column::new("Type", |_| SortKey::text(None)),
+        Column::new("IP Address", |_| SortKey::text(None)),
+        Column::new("MAC Address", |_| SortKey::text(None)),
+        Column::new("Connected At", |_| SortKey::text(None)),
+    ];
 }
 
 pub async fn handle_clients_command(
@@ -557,6 +571,54 @@ mod row_tests {
         assert_eq!(
             row.mac_address, NO_ADDRESS,
             "an unrecognized kind is not known to have a hardware address"
+        );
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use crate::sorting::testing::{assert_each_column_orders, column};
+
+    /// Four clients, in an order that no column gives. Client 0 is of a kind
+    /// that this build does not know, and it gave no id and no name. Client 2
+    /// is a VPN client, which has no hardware address. Client 3 gave no
+    /// network address and no time.
+    fn clients() -> Vec<Client> {
+        serde_json::from_str(
+            r#"[
+                {"type":"WIRELESS","id":"00000000-0000-0000-0000-000000000003","name":"phone",
+                 "macAddress":"00:11:22:33:44:10",
+                 "uplinkDeviceId":"00000000-0000-0000-0000-0000000000aa",
+                 "access":{"type":"DEFAULT"}},
+                {"type":"VPN","id":"00000000-0000-0000-0000-000000000002","name":"Laptop",
+                 "ipAddress":"192.168.1.9","connectedAt":"2026-01-01T23:00:00-05:00",
+                 "access":{"type":"DEFAULT"}},
+                {"type":"FUTURE_KIND","ipAddress":"10.0.0.1",
+                 "connectedAt":"2026-01-01T00:00:00Z"},
+                {"type":"WIRED","id":"00000000-0000-0000-0000-000000000001","name":"nas",
+                 "ipAddress":"192.168.1.10","macAddress":"00:11:22:33:44:20",
+                 "connectedAt":"2026-01-02T00:00:00Z",
+                 "uplinkDeviceId":"00000000-0000-0000-0000-0000000000aa",
+                 "access":{"type":"DEFAULT"}}
+            ]"#,
+        )
+        .expect("the clients are valid")
+    }
+
+    #[test]
+    fn each_column_of_the_clients_sorts_by_its_value() {
+        assert_each_column_orders(
+            clients,
+            |client| client.id().map_or('0', |id| id.to_string().pop().unwrap()),
+            &[
+                column("ID", "1230", "3210"),
+                column("Name", "2130", "3120"),
+                column("Type", "0213", "3120"),
+                column("IP Address", "0213", "1203"),
+                column("MAC Address", "3120", "1320"),
+                column("Connected At", "0123", "2103"),
+            ],
         );
     }
 }

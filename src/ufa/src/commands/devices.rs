@@ -14,6 +14,7 @@ use crate::{
     },
     pagination::fetch_all,
     site_helper::get_site_id_or_prompt,
+    sorting::{Column, SortKey, Sortable},
 };
 
 /// Shown in place of a figure the controller did not report.
@@ -108,6 +109,19 @@ impl From<&Device> for DeviceRow {
             state: device.state.to_string(),
         }
     }
+}
+
+impl Sortable for Device {
+    type Row = DeviceRow;
+
+    const COLUMNS: &'static [Column<Self>] = &[
+        Column::new("ID", |_| SortKey::text(None)),
+        Column::new("Name", |_| SortKey::text(None)),
+        Column::new("Model", |_| SortKey::text(None)),
+        Column::new("MAC Address", |_| SortKey::text(None)),
+        Column::new("IP Address", |_| SortKey::text(None)),
+        Column::new("State", |_| SortKey::text(None)),
+    ];
 }
 
 #[derive(Tabled, serde::Serialize)]
@@ -251,12 +265,27 @@ impl DeviceStatsRowWithName {
 }
 
 /// One device of a site, together with the outcome of its statistics request.
-struct DeviceStatsOutcome {
+pub struct DeviceStatsOutcome {
     /// The device, as the device list gave it.
     device: Device,
     /// `Err` means the request itself failed. That is a different thing from
     /// a device that answered with no figures to report.
     statistics: Result<DeviceStatistics>,
+}
+
+impl Sortable for DeviceStatsOutcome {
+    type Row = DeviceStatsRowWithName;
+
+    const COLUMNS: &'static [Column<Self>] = &[
+        Column::new("Name", |_| SortKey::text(None)),
+        Column::new("Model", |_| SortKey::text(None)),
+        Column::new("Uptime", |_| SortKey::text(None)),
+        Column::new("CPU %", |_| SortKey::text(None)),
+        Column::new("Memory %", |_| SortKey::text(None)),
+        Column::new("Load Avg (1m)", |_| SortKey::text(None)),
+        Column::new("TX Rate", |_| SortKey::text(None)),
+        Column::new("RX Rate", |_| SortKey::text(None)),
+    ];
 }
 
 /// One device in the JSON document of `devices stats --all`.
@@ -968,6 +997,130 @@ mod tests {
             report.notes(),
             ["No devices found."],
             "the note must be the note of `devices list --all` on an empty site"
+        );
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use crate::sorting::testing::{assert_each_column_orders, column};
+
+    /// Three devices, in an order that no column gives. Device 2 is part way
+    /// through adoption, so it has no name and no model.
+    fn devices() -> Vec<Device> {
+        serde_json::from_str(
+            r#"[
+                {"id":"00000000-0000-0000-0000-000000000002",
+                 "macAddress":"00:11:22:33:44:0a","ipAddress":"10.0.0.9",
+                 "state":"OFFLINE","features":[],"interfaces":[]},
+                {"id":"00000000-0000-0000-0000-000000000003","name":"AP","model":"U6-LR",
+                 "macAddress":"00:11:22:33:44:01","ipAddress":"fe80::1",
+                 "state":"UPDATING","features":[],"interfaces":[]},
+                {"id":"00000000-0000-0000-0000-000000000001","name":"switch","model":"USW-8",
+                 "macAddress":"00:11:22:33:44:0b","ipAddress":"10.0.0.10",
+                 "state":"ONLINE","features":[],"interfaces":[]}
+            ]"#,
+        )
+        .expect("the devices are valid")
+    }
+
+    #[test]
+    fn each_column_of_the_devices_sorts_by_its_value() {
+        assert_each_column_orders(
+            devices,
+            |device| device.id.to_string().pop().expect("an id is not empty"),
+            &[
+                column("ID", "123", "321"),
+                column("Name", "312", "132"),
+                column("Model", "312", "132"),
+                column("MAC Address", "321", "123"),
+                column("IP Address", "213", "312"),
+                column("State", "213", "312"),
+            ],
+        );
+    }
+
+    /// The outcome of one statistics request.
+    ///
+    /// # Arguments
+    ///
+    /// * `id` - The last digit of the id of the device.
+    /// * `name` - The name of the device.
+    /// * `model` - The model of the device.
+    /// * `statistics` - The statistics as the API writes them, or `None` when
+    ///   the request failed.
+    fn outcome(id: u8, name: &str, model: &str, statistics: Option<&str>) -> DeviceStatsOutcome {
+        let device = serde_json::json!({
+            "id": format!("00000000-0000-0000-0000-00000000000{id}"),
+            "name": name, "model": model,
+            "macAddress": "00:11:22:33:44:55", "ipAddress": "10.0.0.1",
+            "state": "ONLINE", "features": [], "interfaces": []
+        });
+        DeviceStatsOutcome {
+            device: serde_json::from_value(device).expect("the device is valid"),
+            statistics: statistics.map_or_else(
+                || Err(anyhow::anyhow!("HTTP 403")),
+                |json| Ok(serde_json::from_str(json).expect("the statistics are valid")),
+            ),
+        }
+    }
+
+    /// Four devices, in an order that no column gives. Device 3 answered with
+    /// no figures, and the request of device 4 failed.
+    ///
+    /// The text of each figure sorts the other way: `3d 4h 0m` comes before
+    /// `12m`, `12.0%` before `9.5%`, and `1.2 Mbps` before `900.0 Kbps`.
+    fn outcomes() -> Vec<DeviceStatsOutcome> {
+        vec![
+            outcome(4, "Broken", "", None),
+            outcome(3, "gw", "UDM", Some(r#"{"interfaces":{}}"#)),
+            outcome(
+                2,
+                "ap",
+                "U6",
+                Some(
+                    r#"{"uptimeSec":273600,"cpuUtilizationPct":12.0,"memoryUtilizationPct":9.5,
+                        "loadAverage1Min":10.0,"uplink":{"txRateBps":1200000,"rxRateBps":900000},
+                        "interfaces":{}}"#,
+                ),
+            ),
+            outcome(
+                1,
+                "switch",
+                "USW",
+                Some(
+                    r#"{"uptimeSec":720,"cpuUtilizationPct":9.5,"memoryUtilizationPct":12.0,
+                        "loadAverage1Min":9.5,"uplink":{"txRateBps":900000,"rxRateBps":1200000},
+                        "interfaces":{}}"#,
+                ),
+            ),
+        ]
+    }
+
+    /// `N/A` and `ERROR` are both blanks: neither one is a figure.
+    #[test]
+    fn each_column_of_the_statistics_sorts_by_its_value() {
+        assert_each_column_orders(
+            outcomes,
+            |outcome| {
+                outcome
+                    .device
+                    .id
+                    .to_string()
+                    .pop()
+                    .expect("an id is not empty")
+            },
+            &[
+                column("Name", "2431", "1342"),
+                column("Model", "2314", "1324"),
+                column("Uptime", "1243", "2143"),
+                column("CPU %", "1243", "2143"),
+                column("Memory %", "2143", "1243"),
+                column("Load Avg (1m)", "1243", "2143"),
+                column("TX Rate", "1243", "2143"),
+                column("RX Rate", "2143", "1243"),
+            ],
         );
     }
 }

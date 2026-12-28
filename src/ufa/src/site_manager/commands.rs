@@ -1,6 +1,7 @@
 use crate::output::{render_output, render_vec_table, OutputFormat, Report};
 use crate::site_manager::models::{Host, ReportedState};
 use crate::site_manager::SiteManagerClient;
+use crate::sorting::{Column, SortKey, Sortable};
 use anyhow::Result;
 use clap::Subcommand;
 
@@ -68,6 +69,21 @@ impl From<&Host> for HostRow {
             last_seen: last_seen(host.last_connection_state_change.as_deref()),
         }
     }
+}
+
+impl Sortable for Host {
+    type Row = HostRow;
+
+    const COLUMNS: &'static [Column<Self>] = &[
+        Column::new("ID", |_| SortKey::text(None)),
+        Column::new("Name", |_| SortKey::text(None)),
+        Column::new("Model", |_| SortKey::text(None)),
+        Column::new("Firmware", |_| SortKey::text(None)),
+        Column::new("IP Address", |_| SortKey::text(None)),
+        Column::new("Type", |_| SortKey::text(None)),
+        Column::new("Owner", |_| SortKey::text(None)),
+        Column::new("Last Seen", |_| SortKey::text(None)),
+    ];
 }
 
 /// Spell the time of a host's last state change for the listing.
@@ -211,6 +227,50 @@ fn host_report(host: &Host, format: OutputFormat) -> Result<Report> {
             host.id
         )),
     })
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use crate::sorting::testing::{assert_each_column_orders, column};
+
+    /// Three hosts, in an order that no column of values gives. Host 2
+    /// reported no state and no address, and the API sent an empty text for
+    /// its time. Host 3 spells the key of its firmware in snake case.
+    fn hosts() -> Vec<Host> {
+        serde_json::from_str(
+            r#"[
+                {"id":"a:2","hardwareId":"h","type":"network-server","isBlocked":false,
+                 "owner":false,"lastConnectionStateChange":""},
+                {"id":"B:1","hardwareId":"h","type":"console","isBlocked":false,"owner":true,
+                 "ipAddress":"192.168.1.10","lastConnectionStateChange":"2026-04-20T13:45:06Z",
+                 "reportedState":{"name":"Office","model":"UDM-Pro","firmwareVersion":"4.0.10"}},
+                {"id":"C:3","hardwareId":"h","type":"console","isBlocked":false,"owner":true,
+                 "ipAddress":"192.168.1.9",
+                 "lastConnectionStateChange":"2026-04-20T10:00:00-05:00",
+                 "reportedState":{"name":"home","model":"UCK","firmware_version":"4.0.6"}}
+            ]"#,
+        )
+        .expect("the hosts are valid")
+    }
+
+    #[test]
+    fn each_column_of_the_hosts_sorts_by_its_value() {
+        assert_each_column_orders(
+            hosts,
+            |host| host.id.chars().last().expect("an id is not empty"),
+            &[
+                column("ID", "213", "312"),
+                column("Name", "312", "132"),
+                column("Model", "312", "132"),
+                column("Firmware", "312", "132"),
+                column("IP Address", "312", "132"),
+                column("Type", "132", "213"),
+                column("Owner", "213", "132"),
+                column("Last Seen", "132", "312"),
+            ],
+        );
+    }
 }
 
 #[cfg(test)]

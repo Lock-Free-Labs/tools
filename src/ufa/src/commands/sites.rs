@@ -3,6 +3,7 @@ use crate::{
     listing::{list_collection, Selection},
     models::Site,
     output::{OutputFormat, Report},
+    sorting::{Column, SortKey, Sortable},
 };
 use anyhow::Result;
 use clap::Args;
@@ -48,6 +49,16 @@ impl From<&Site> for SiteRow {
             internal_reference: site.internal_reference.clone(),
         }
     }
+}
+
+impl Sortable for Site {
+    type Row = SiteRow;
+
+    const COLUMNS: &'static [Column<Self>] = &[
+        Column::new("ID", |_| SortKey::text(None)),
+        Column::new("Name", |_| SortKey::text(None)),
+        Column::new("Internal Reference", |_| SortKey::text(None)),
+    ];
 }
 
 pub async fn handle_sites_command(
@@ -103,6 +114,38 @@ async fn list_sites(
         output_format,
     )
     .await
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use crate::sorting::testing::{assert_each_column_orders, column};
+
+    /// Three sites, in an order that no column gives. Site 2 has no
+    /// reference.
+    fn sites() -> Vec<Site> {
+        serde_json::from_str(
+            r#"[
+                {"id":"00000000-0000-0000-0000-000000000002","internalReference":"","name":"Alpha"},
+                {"id":"00000000-0000-0000-0000-000000000003","internalReference":"default","name":"gamma"},
+                {"id":"00000000-0000-0000-0000-000000000001","internalReference":"zeta","name":"beta"}
+            ]"#,
+        )
+        .expect("the sites are valid")
+    }
+
+    #[test]
+    fn each_column_of_the_sites_sorts_by_its_value() {
+        assert_each_column_orders(
+            sites,
+            |site| site.id.to_string().pop().expect("an id is not empty"),
+            &[
+                column("ID", "123", "321"),
+                column("Name", "213", "312"),
+                column("Internal Reference", "312", "132"),
+            ],
+        );
+    }
 }
 
 #[cfg(test)]

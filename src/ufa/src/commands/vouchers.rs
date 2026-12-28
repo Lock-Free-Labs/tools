@@ -12,6 +12,7 @@ use crate::{
     pagination::fetch_all_matching,
     prompt::{self, Approval, Console},
     site_helper::get_site_id_or_prompt,
+    sorting::{Column, SortKey, Sortable},
 };
 use std::future::Future;
 
@@ -96,7 +97,7 @@ pub enum VouchersCommand {
 }
 
 #[derive(Tabled, serde::Serialize)]
-struct VoucherRow {
+pub struct VoucherRow {
     #[tabled(rename = "ID")]
     id: String,
     #[tabled(rename = "Name")]
@@ -131,6 +132,21 @@ impl From<&Voucher> for VoucherRow {
             created_at: voucher.created_at.clone(),
         }
     }
+}
+
+impl Sortable for Voucher {
+    type Row = VoucherRow;
+
+    const COLUMNS: &'static [Column<Self>] = &[
+        Column::new("ID", |_| SortKey::text(None)),
+        Column::new("Name", |_| SortKey::text(None)),
+        Column::new("Code", |_| SortKey::text(None)),
+        Column::new("Time Limit (min)", |_| SortKey::text(None)),
+        Column::new("Guest Limit", |_| SortKey::text(None)),
+        Column::new("Guest Count", |_| SortKey::text(None)),
+        Column::new("Expired", |_| SortKey::text(None)),
+        Column::new("Created At", |_| SortKey::text(None)),
+    ];
 }
 
 pub async fn handle_vouchers_command(
@@ -722,6 +738,50 @@ fn deletion_report(tally: DeletionTally, match_count: usize) -> Report {
         Some(first) => notes
             .fold(Report::of_note(first), Report::with_note)
             .with_note(closing),
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use crate::sorting::testing::{assert_each_column_orders, column};
+
+    /// Three vouchers, in an order that no column of values gives. Voucher 2
+    /// has no name, and it has no limit on its guests.
+    fn vouchers() -> Vec<Voucher> {
+        serde_json::from_str(
+            r#"[
+                {"id":"00000000-0000-0000-0000-000000000002","name":"","code":"0123400000",
+                 "timeLimitMinutes":1440,"authorizedGuestCount":10,"expired":false,
+                 "createdAt":"2026-07-20T23:00:00-05:00"},
+                {"id":"00000000-0000-0000-0000-000000000001","name":"lobby","code":"5555500000",
+                 "timeLimitMinutes":60,"authorizedGuestLimit":10,"authorizedGuestCount":9,
+                 "expired":true,"createdAt":"2026-07-21T00:00:00Z"},
+                {"id":"00000000-0000-0000-0000-000000000003","name":"Cafe","code":"3333300000",
+                 "timeLimitMinutes":480,"authorizedGuestLimit":9,"authorizedGuestCount":0,
+                 "expired":false,"createdAt":"2026-07-19T00:00:00Z"}
+            ]"#,
+        )
+        .expect("the vouchers are valid")
+    }
+
+    /// `unlimited` is a blank: the controller gave no limit.
+    #[test]
+    fn each_column_of_the_vouchers_sorts_by_its_value() {
+        assert_each_column_orders(
+            vouchers,
+            |voucher| voucher.id.to_string().pop().expect("an id is not empty"),
+            &[
+                column("ID", "123", "321"),
+                column("Name", "312", "132"),
+                column("Code", "231", "132"),
+                column("Time Limit (min)", "132", "231"),
+                column("Guest Limit", "312", "132"),
+                column("Guest Count", "312", "213"),
+                column("Expired", "231", "123"),
+                column("Created At", "312", "213"),
+            ],
+        );
     }
 }
 
