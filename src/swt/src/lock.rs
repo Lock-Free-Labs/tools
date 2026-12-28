@@ -1,10 +1,23 @@
-//! lock — the file that stops two `swt merge` runs interleaving in one
-//! repository, and the guarantee that it is always let go of again.
+//! lock — the files that stop two `swt` runs interleaving in one repository,
+//! and the guarantee that they are always let go of again.
 //!
-//! Three things are load-bearing here and none of them is obvious from the
+//! There are two locks, because they protect two things for very different
+//! times:
+//!
+//! - **The merge lock**, `swt.lock`, stops two `swt merge` runs interleaving. A
+//!   merge can hold it for minutes, because a rebase runs the green check again
+//!   under it.
+//! - **The worktree lock**, `swt-worktrees.lock`, covers one short change to the
+//!   worktrees that git has on record. `git worktree add` creates the `commondir`
+//!   file of its entry, and then it writes the content. Each git command that
+//!   reads all entries between the two steps stops with `fatal: failed to read
+//!   … commondir` (issue #666). No green check runs under this lock, so the
+//!   checks of parallel runs stay parallel.
+//!
+//! Three more things are load-bearing here and none of them is obvious from the
 //! outside.
 //!
-//! **Where the lock lives.** It is `swt.lock` inside the git directory *shared*
+//! **Where a lock lives.** It is a file inside the git directory *shared*
 //! by every worktree of the repository, which is what `git rev-parse
 //! --git-common-dir` names. Not `<worktree>/.git/swt.lock`: `.git` is a
 //! directory only in the main worktree, and in a linked worktree — the only
@@ -49,9 +62,13 @@ use std::time::{Duration, Instant, SystemTime};
 use crate::create::UniqueToken;
 use crate::git::git_must;
 use crate::teardown::arm_signal_teardown;
+use shellquote::shell_quote;
 
-/// Basename of the lock file, inside the repository's shared git directory.
+/// Basename of the merge lock, inside the repository's shared git directory.
 const LOCK_FILE: &str = "swt.lock";
+
+/// Basename of the worktree lock, in the same directory as [`LOCK_FILE`].
+const WORKTREE_LOCK_FILE: &str = "swt-worktrees.lock";
 
 /// The git query that names the directory shared by every worktree of a repo.
 const GIT_COMMON_DIR_ARGS: [&str; 2] = ["rev-parse", "--git-common-dir"];
@@ -191,12 +208,70 @@ struct LockTimings {
 }
 
 impl LockTimings {
-    /// The values `swt` runs with.
-    const PRODUCTION: Self = Self {
+    /// The values the merge lock runs with.
+    const MERGE: Self = Self {
         stale_after: Duration::from_secs(60 * 60),
         wait_at_most: Duration::from_secs(10 * 60),
         retry_every: Duration::from_secs(1),
     };
+
+    /// The values the worktree lock runs with.
+    ///
+    /// The wait is longer than the staleness window. A run that a SIGKILL stops
+    /// under the lock thus delays the next `swt create`, but it does not make it
+    /// fail. The window is long, because a `post-checkout` hook and a large
+    /// checkout are part of `git worktree add`. The retry is short, because the
+    /// usual holder is done in less than a second.
+    const WORKTREES: Self = Self {
+        stale_after: Duration::from_secs(10 * 60),
+        wait_at_most: Duration::from_secs(15 * 60),
+        retry_every: Duration::from_millis(50),
+    };
+}
+
+/// One lock of a repository: its file, its durations, and what a user reads when
+/// a run cannot take it.
+struct RepoLock {
+    /// Basename of the lock file, inside the shared git directory.
+    file: &'static str,
+    /// What the messages call the lock.
+    name: &'static str,
+    /// The durations of the acquisition loop.
+    timings: LockTimings,
+    /// Builds the message of a run that gave up. It gets the path of the file.
+    timed_out: fn(&Path) -> String,
+}
+
+impl RepoLock {
+    /// The lock that serializes `swt merge` runs.
+    const MERGE: Self = Self {
+        file: LOCK_FILE,
+        name: "parent repo lock",
+        timings: LockTimings::MERGE,
+        timed_out: |_| TIMEOUT_MESSAGE.to_string(),
+    };
+
+    /// The lock that serializes the changes to the worktrees of a repository.
+    const WORKTREES: Self = Self {
+        file: WORKTREE_LOCK_FILE,
+        name: "worktree lock",
+        timings: LockTimings::WORKTREES,
+        timed_out: worktree_timeout_message,
+    };
+}
+
+/// The message of a run that gave up on the worktree lock at `lock_path`.
+///
+/// It gives the command that removes the file, because a file that this user
+/// cannot read is never reaped, and then no wait is long enough.
+fn worktree_timeout_message(lock_path: &Path) -> String {
+    format!(
+        "Timed out waiting for the worktree lock: a different swt run changes the worktrees of \
+         this repository.\n\
+         Run the command again when that run is done. If no other swt run is active, remove the \
+         lock file first:\n  rm -f {}\n",
+        shell_quote(&lock_path.to_string_lossy())
+    )
 }
 
 /// Why a locked region never ran.
@@ -217,14 +292,14 @@ enum LockFailure {
 impl LockFailure {
     /// The message `swt` prints before giving up.
     ///
-    /// `lock_path` is the file that could not be taken; it is named only in the
-    /// case where naming it helps, since a timeout is about contention rather
-    /// than about the path.
-    fn message(&self, lock_path: &Path) -> String {
+    /// `lock` is the lock that could not be taken, and `lock_path` its file.
+    fn message(&self, lock: &RepoLock, lock_path: &Path) -> String {
         match self {
-            Self::TimedOut => TIMEOUT_MESSAGE.to_string(),
+            Self::TimedOut => (lock.timed_out)(lock_path),
             Self::Unusable(err) => format!(
-                "Could not create the parent repo lock at {}: {err}\n",
+                "Could not create the {} at {}: {err}\n\
+                 Make sure that you can write to that directory, then run the command again.\n",
+                lock.name,
                 lock_path.display()
             ),
         }
@@ -322,10 +397,11 @@ fn reap_corpse(lock_path: &Path, owner: Option<&[u8]>) -> bool {
     }
 }
 
-/// Resolves the lock file that serializes merges for a repository.
+/// Resolves the file of one lock of a repository.
 ///
-/// `repo_root` is any worktree root of the repository. Returns the absolute path
-/// of that repository's one merge lock: from the main worktree git answers with
+/// `repo_root` is any worktree root of the repository, and `lock` the lock.
+/// Returns the absolute path of the one file that this lock has in that
+/// repository: from the main worktree git answers with
 /// a path relative to its cwd (`.git`), which is resolved against the root, and
 /// from a linked worktree it answers with the shared git directory's absolute
 /// path, which [`Path::join`] takes whole. Either way both worktrees name one
@@ -333,19 +409,16 @@ fn reap_corpse(lock_path: &Path, owner: Option<&[u8]>) -> bool {
 ///
 /// Exits the process with git's own message if git cannot answer — which is
 /// safe here precisely because it happens before anything is locked.
-fn parent_lock_path(repo_root: &Path) -> PathBuf {
+fn lock_path_or_exit(repo_root: &Path, lock: &RepoLock) -> PathBuf {
     // Asking git rather than assuming a layout is the whole point: `.git` is a
     // directory only in the main worktree. `join` resolves the relative answer
     // against the root and takes the absolute one whole, which is exactly the
     // `resolve(repoRoot, commonDir)` the original performs.
     let common_dir = git_must(GIT_COMMON_DIR_ARGS, Some(repo_root));
-    repo_root.join(common_dir).join(LOCK_FILE)
+    repo_root.join(common_dir).join(lock.file)
 }
 
 /// Runs `f` while holding a lock file, retrying until it can be created.
-///
-/// The internal entrance every timing decision goes through, so a test can drive
-/// the loop in milliseconds instead of waiting out the shipped values.
 ///
 /// `lock_path` is the file whose existence *is* the lock, `timings` the
 /// durations to run the loop at, and `f` the work to perform under it. Returns
@@ -355,6 +428,19 @@ fn locked<T>(
     timings: LockTimings,
     f: impl FnOnce() -> T,
 ) -> Result<T, LockFailure> {
+    let _guard = acquire(lock_path, timings)?;
+    Ok(f())
+}
+
+/// Takes a lock file, retrying until it can be created.
+///
+/// The internal entrance every timing decision goes through, so a test can drive
+/// the loop in milliseconds instead of waiting out the shipped values.
+///
+/// `lock_path` is the file whose existence *is* the lock, and `timings` the
+/// durations to run the loop at. Returns the guard that holds the lock until it
+/// is dropped, or the reason the lock could not be taken.
+fn acquire(lock_path: &Path, timings: LockTimings) -> Result<LockGuard, LockFailure> {
     let start = Instant::now();
     loop {
         // `create_new` is `O_CREAT | O_EXCL`: the kernel decides who wins, so
@@ -373,7 +459,7 @@ fn locked<T>(
                 // release path, and a process that dies still leaves the file
                 // behind either way — which is what the staleness reap below is
                 // for, and what the token in it makes safe.
-                let _guard = LockGuard::hold(lock_path.to_path_buf());
+                let guard = LockGuard::hold(lock_path.to_path_buf());
                 // Deliberately after the guard, and deliberately best effort. A
                 // token that could not be written costs this lock only its name
                 // in somebody's future reap — it still excludes, and it reads
@@ -381,7 +467,7 @@ fn locked<T>(
                 // instead would leak the lock and block the repository.
                 let _ = file.write_all(UniqueToken::mint().to_string().as_bytes());
                 drop(file);
-                return Ok(f());
+                return Ok(guard);
             }
             // Somebody else holds it. Fall through and wait.
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
@@ -450,13 +536,43 @@ fn locked<T>(
 /// `repo_root` is the root of any worktree of the parent repository, and `f` the
 /// work to perform under the lock. Returns whatever `f` returns.
 pub fn with_parent_lock<T>(repo_root: &Path, f: impl FnOnce() -> T) -> T {
-    let lock_path = parent_lock_path(repo_root);
-    match locked(&lock_path, LockTimings::PRODUCTION, f) {
+    with_repo_lock(&RepoLock::MERGE, repo_root, f)
+}
+
+/// Runs `f` while holding the worktree lock of a repository, so no two `swt`
+/// runs change its worktrees at the same time.
+///
+/// Git has no lock of its own for this. Without one, a `git worktree add` that
+/// starts while a different one makes its entry stops with `fatal: failed to
+/// read … commondir` (issue #666). Every `swt create` of one repository takes
+/// the same file, whichever worktree it runs in. A git that `swt` did not start
+/// does not take it.
+///
+/// Keep `f` to the one change: a green check under this lock makes parallel runs
+/// serial.
+///
+/// The release and the giving up are those of [`with_parent_lock`], and so is
+/// the rule that nothing inside `f` may exit the process. The durations are
+/// shorter, because the change is.
+///
+/// `repo_root` is the root of any worktree of the repository, and `f` the change
+/// to make under the lock. Returns whatever `f` returns.
+pub fn with_worktree_lock<T>(repo_root: &Path, f: impl FnOnce() -> T) -> T {
+    with_repo_lock(&RepoLock::WORKTREES, repo_root, f)
+}
+
+/// The one body behind [`with_parent_lock`] and [`with_worktree_lock`].
+///
+/// Exits the process when the lock cannot be taken, after it wrote the reason to
+/// stderr.
+fn with_repo_lock<T>(lock: &RepoLock, repo_root: &Path, f: impl FnOnce() -> T) -> T {
+    let lock_path = lock_path_or_exit(repo_root, lock);
+    match locked(&lock_path, lock.timings, f) {
         Ok(value) => value,
         // Reported by `locked` rather than acted on there, so this exit happens
         // out here — holding nothing, with no region left to cut short.
         Err(failure) => {
-            eprint!("{}", failure.message(&lock_path));
+            eprint!("{}", failure.message(lock, &lock_path));
             process::exit(LOCK_FAILURE_EXIT_STATUS);
         }
     }
