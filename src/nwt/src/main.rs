@@ -1807,18 +1807,23 @@ ENV FILE COPYING:
 
 POST-CHECKOUT HOOK:
     'git worktree add' runs the post-checkout hook of the repository after it writes
-    the files. When that hook fails, git keeps the worktree and the branch, and nwt
-    keeps them too. nwt prints no path to stdout, so the shell function does not change
-    the directory, and it exits 7. The error names the exit status of the hook and the
-    path of the worktree:
+    the files. When that hook fails, git keeps the worktree, and nwt keeps it too. A
+    branch that the run made also stays. nwt prints no path to stdout, so the shell
+    function does not change the directory, and it exits 7. The error names the exit
+    status of the hook and the path of the worktree:
 
         Error: the post-checkout hook failed (exit status: 3). The new worktree stays at '/Users/me/code/repo-worktrees/issue-42'.
 
     After this failure, nwt does not link the child repositories, copy the .env files,
     install the git hooks, or run the --run command. To start again, repair the hook,
-    and then remove the worktree and the branch that the run made:
+    and then remove the worktree:
 
         git worktree remove --force /Users/me/code/repo-worktrees/issue-42
+
+    CAUTION: After a run with '-c REF', do not delete the branch. That branch can hold
+    commits that are on no other branch. A run with '-b BRANCH' or with a random name
+    made its branch. Only after such a run, delete the branch too:
+
         git branch -D issue-42
 
     A signal can stop 'git worktree add' before it completes, for example when the system
@@ -1916,9 +1921,9 @@ SPARSE WORKTREES:
     'git worktree add --no-checkout' runs no hook. So nwt runs the post-checkout hook
     after it writes the files, with the arguments of a plain add. The hook sees the
     sparse tree. It also sees GIT_DIR and GIT_WORK_TREE set, and a plain add sets
-    neither. A hook that fails keeps the worktree and the branch, and nwt exits 7, as
-    after a plain add. When git cannot start the hook step, the worktree stays and
-    nwt exits 6.
+    neither. When the hook fails, the worktree stays, and so does a branch that the
+    run made. nwt exits 7, as after a plain add. When git cannot start the hook step,
+    the worktree stays and nwt exits 6.
 
     --sparse-exclude needs git 2.36.0 or later. nwt runs the post-checkout hook with
     'git hook run', and git 2.36.0 added that command. On an older git, nwt reports

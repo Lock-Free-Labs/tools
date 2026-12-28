@@ -239,16 +239,21 @@ Disable copying for a single invocation with `--no-copy-env`, or set `copy_env =
 
 ## Post-Checkout Hook
 
-`git worktree add` runs the `post-checkout` hook of the repository after it writes the files. When that hook fails, git keeps the worktree and the branch, and nwt keeps them too. nwt prints no path to stdout, so the shell function does not change the directory, and it exits 7. The error names the exit status of the hook and the path of the worktree:
+`git worktree add` runs the `post-checkout` hook of the repository after it writes the files. When that hook fails, git keeps the worktree, and nwt keeps it too. A branch that the run made also stays. nwt prints no path to stdout, so the shell function does not change the directory, and it exits 7. The error names the exit status of the hook and the path of the worktree:
 
 ```text
 Error: the post-checkout hook failed (exit status: 3). The new worktree stays at '/Users/me/code/repo-worktrees/issue-42'.
 ```
 
-After this failure, nwt does not link the child repositories, copy the `.env` files, install the git hooks, or run the `--run` command. To start again, repair the hook, and then remove the worktree and the branch that the run made:
+After this failure, nwt does not link the child repositories, copy the `.env` files, install the git hooks, or run the `--run` command. To start again, repair the hook, and then remove the worktree:
 
 ```bash
 git worktree remove --force /Users/me/code/repo-worktrees/issue-42
+```
+
+**Caution:** After a run with `-c <ref>`, do not delete the branch. That branch can hold commits that are on no other branch. A run with `-b <branch>` or with a random name made its branch. Only after such a run, delete the branch too:
+
+```bash
 git branch -D issue-42
 ```
 
@@ -322,8 +327,8 @@ Skipped: heavy/.env (under excluded heavy/)
 
 **Failures.**
 
-- A hook that fails keeps the worktree and the branch, and nwt exits 7, as after a plain add. The error names the exit status of the hook and the path of the worktree.
-- When git cannot start the hook step, the worktree and the branch stay, and nwt exits 6.
+- When the hook fails, the worktree stays, and so does a branch that the run made. nwt exits 7, as after a plain add. The error names the exit status of the hook and the path of the worktree.
+- When git cannot start the hook step, they stay too, and nwt exits 6.
 - When `git sparse-checkout set`, `git read-tree -mu HEAD`, or `git rev-parse HEAD` fails, the worktree is broken. nwt removes the worktree, the branch that the run made, and the empty directories that the run made, and exits 7. When nwt cannot remove one of them, it names what is left and the command that removes it.
 
 **Limits.**
