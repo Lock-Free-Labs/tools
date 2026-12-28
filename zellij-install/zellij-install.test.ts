@@ -142,6 +142,10 @@ describe("parseOptions", () => {
     });
   });
 
+  it("takes the last value of an option that occurs two times", () => {
+    assert.equal(parseOptions(["--ref", "origin/a", "--ref", "origin/b"]).ref, "origin/b");
+  });
+
   for (const option of ["--repo", "--dest", "--ref"]) {
     const needsValue = new RegExp(`${option} needs a value`);
 
