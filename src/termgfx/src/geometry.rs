@@ -367,9 +367,10 @@ pub(crate) fn cell_aspect_of(cell_width_px: u32, cell_height_px: u32) -> f64 {
 /// Convert character cell display dimensions to target pixel dimensions.
 ///
 /// The caller reads the size of one cell from [`cell_pixels_or_estimate_of`], so
-/// that one read covers every conversion of one image.
+/// that one read covers every conversion of one image. A product that does not
+/// fit in `u32` saturates, as the products of [`sixel_pixel_budget`] do.
 fn cells_to_pixels(cols: u32, rows: u32, cell_w: u32, cell_h: u32) -> (u32, u32) {
-    (cols * cell_w, rows * cell_h)
+    (cols.saturating_mul(cell_w), rows.saturating_mul(cell_h))
 }
 
 /// Calculate display dimensions that preserve aspect ratio within the given bounds.
@@ -681,18 +682,44 @@ pub(crate) fn image_rows_in_cells(
     }
 
     match display_width {
-        // The arithmetic runs in u64, because a wide image and a tall image
-        // together overflow u32 long before they overflow u64.
+        // The arithmetic runs in u128, because the product of three u32 needs
+        // 96 bits.
         Some(cols) if img_width_px > 0 => {
             let rendered_height_px =
-                u64::from(img_height_px) * u64::from(cols) * u64::from(cell_width_px)
-                    / u64::from(img_width_px);
+                u128::from(img_height_px) * u128::from(cols) * u128::from(cell_width_px)
+                    / u128::from(img_width_px);
             image_rows(
                 u32::try_from(rendered_height_px).unwrap_or(u32::MAX),
                 cell_height_px,
             )
         }
         _ => image_rows(img_height_px, cell_height_px),
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::{cells_to_pixels, image_rows_in_cells};
+
+    /// No size makes the conversion panic: each `u32` for each argument.
+    #[kani::proof]
+    fn cells_to_pixels_does_not_panic() {
+        let _ = cells_to_pixels(kani::any(), kani::any(), kani::any(), kani::any());
+    }
+
+    /// No image and no cell makes the count of the rows panic, and the count is
+    /// never zero: each `u32` for each argument, and each absent bound.
+    #[kani::proof]
+    fn image_rows_in_cells_is_never_zero() {
+        let rows = image_rows_in_cells(
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+            kani::any(),
+        );
+        assert!(rows >= 1);
     }
 }
 
