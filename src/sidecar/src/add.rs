@@ -30,8 +30,9 @@ pub enum Confirmation {
     Declined,
 }
 
-/// The URL where a person gives the CI token read access to a repository.
-pub const PAT_SETTINGS_URL: &str = "https://github.com/settings/personal-access-tokens";
+/// The page of a GitHub host where a person gives the CI token read access to a
+/// repository.
+const PAT_SETTINGS_PATH: &str = "settings/personal-access-tokens";
 
 /// One step of the plan. The plan holds only the steps that are not done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,7 +189,7 @@ pub fn run(cwd: &Path, raw_name: &str, yes: bool) -> anyhow::Result<bool> {
     let facts = read_facts(&host, &name)?;
     if facts.steps.is_empty() {
         println!("The sidecar {name} is ready. sidecar add changes nothing.");
-        print_manual_steps(facts.origin.owner(), &facts.repo, &name);
+        print_manual_steps(&facts.origin, &facts.repo, &name);
         return Ok(true);
     }
     println!("sidecar add will do these steps:");
@@ -306,14 +307,18 @@ fn do_steps(host: &Host, name: &SidecarName, facts: &Facts) -> anyhow::Result<bo
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
-    print_manual_steps(facts.origin.owner(), &facts.repo, name);
+    print_manual_steps(&facts.origin, &facts.repo, name);
     Ok(report.unlinked.is_empty())
 }
 
 /// Prints the steps that a person does by hand.
-fn print_manual_steps(owner: &str, repo: &str, name: &SidecarName) {
+fn print_manual_steps(origin: &GithubRepo, repo: &str, name: &SidecarName) {
     println!("Do these steps by hand:");
-    println!("  1. Give the CI token read access to {owner}/{repo}: {PAT_SETTINGS_URL}");
+    println!(
+        "  1. Give the CI token read access to {}/{repo}: https://{}/{PAT_SETTINGS_PATH}",
+        origin.owner(),
+        origin.host()
+    );
     println!("  2. Name the sidecar {name} in the README of the project.");
     println!(
         "  3. Commit {REGISTRY_FILE} and {IGNORE_FILE}, and merge them through a pull request."
