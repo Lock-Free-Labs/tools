@@ -70,9 +70,8 @@ impl Operation<'_> {
     /// constant. A reader who sees that constant compares it with the count of a
     /// rebase, and the comparison has no meaning.
     ///
-    /// Only the words leave the count out. [`Conflicts`](crate::Conflicts)
-    /// records the stop of a merge, because a caller that adds replays together
-    /// adds their stops.
+    /// Only the words leave the count out. [`Conflicts`] records the stop of a
+    /// merge, because a caller that adds replays together adds their stops.
     #[must_use]
     pub fn names_stops(self) -> bool {
         match self {
