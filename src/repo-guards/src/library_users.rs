@@ -29,6 +29,19 @@
 //! hold crates that take the library for their tests. In `README.md`, only a
 //! normal dependency and a build dependency make a user. A library that takes
 //! itself as a dev-dependency is not its own user.
+//!
+//! # Fail closed
+//!
+//! Everything that can decrease the audited set is a refusal and not a clean
+//! report: a document with no list, a heading that names no workspace member, a
+//! heading with no list that the guard can read, and a list item that does not
+//! start with a code span. See [`LibraryUsersError`].
+//!
+//! # What this guard does not prove
+//!
+//! - The text after a name, for example what the crate uses the library for.
+//! - That a library has a list. The guard reads the libraries from the headings.
+//! - The lists in the README of a library.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;

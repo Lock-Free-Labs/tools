@@ -1779,10 +1779,13 @@ line break fail the same check as a nested list.
 
 The index is Markdown, thus a commit that changes only `README.md` runs no
 Rust gate. The index block of `.husky/pre-commit` therefore runs
-`cargo test -p repo-guards --test integration tool_index_coverage::` for each
-staged change of `README.md` or of a `src/<crate>/README.md`: an edit, a
-deletion, or a rename. The guard refuses an entry whose README is gone, so a
-commit that only deletes that file must run the guard too.
+`cargo test -p repo-guards --test integration -- tool_index_coverage:: library_users::`
+for each staged change of `README.md`, of `CLAUDE.md`, or of a
+`src/<crate>/README.md`: an edit, a deletion, or a rename. The guard refuses an
+entry whose README is gone, so a commit that only deletes that file must run the
+guard too. The filter `library_users::` runs the guard of the
+[lists of the users of a library](#lists-of-the-users-of-a-library), which
+`README.md` and `CLAUDE.md` hold.
 
 ### Guards Enforcing This
 
@@ -1794,8 +1797,72 @@ commit that only deletes that file must run the guard too.
   binary the guard never learned to discover shows up as a set difference
   instead of a clean report
 - `src/repo-guards/tests/integration/pre_commit_hook.rs` — an edit, a deletion,
-  and a rename of `README.md` or of a crate README each run the index block of
-  the hook
+  and a rename of `README.md`, of `CLAUDE.md`, or of a crate README each run the
+  index block of the hook
+
+## Lists of the Users of a Library
+
+Each list of the users of a shared library **must** agree with `cargo metadata`.
+When a crate starts to use a listed library, or stops, change each list of that
+library in the same commit.
+
+### Why
+
+This file and `README.md` name the users of the shared libraries. A crate that
+starts to use a library is born out of the list. The omission is spelled as an
+*absence*, thus no build step reported it. On 2026-12-28, nine of these lists
+lacked 27 users in total.
+
+### The Two Forms
+
+- **In this file**, a heading `### Tools Currently Using <library>` or
+  `### Crates Currently Using <library>` opens a list. Each top-level list item
+  up to the next heading is one user. The item starts with the name of the crate
+  in a code span:
+
+  ```markdown
+  - `wn` - the paths that a test puts into the script of the fake `claude`
+  ```
+
+- **In `README.md`**, each heading below `## Shared Libraries` is the name of one
+  library. The entry has one paragraph with a sentence that starts with
+  `Used by`. Each code span of that sentence is the name of a user, thus no other
+  code span can be in it:
+
+  ```markdown
+  Used by `portplz`, which prints the port, and `sirn`, which serves on it.
+  ```
+
+### Which Crate Is a User
+
+Tim decided this on 2026-12-28 (issue #562):
+
+- **In this file, each kind of dependency makes a user:** normal, build, and dev.
+  The lists of `testcolor` and `testwait` hold crates that take the library only
+  for their tests.
+- **In `README.md`, only a normal or a build dependency makes a user.**
+
+An optional dependency, a renamed one, and one of a target table count too. A
+library that takes itself as a dev-dependency is not its own user. `buildinfo`
+has no list, because all Rust tools use it.
+
+### What the Guard Does Not Prove
+
+- The text after a name, for example what the crate uses the library for.
+- That a library has a list. A library with no heading is out of its view, for
+  example `childenv`.
+- The lists in the README of a library, for example `src/repowalker/README.md`.
+
+### Guards Enforcing This
+
+- `repo_guards::library_users` (`src/repo-guards/src/library_users.rs`) — a user
+  that a list does not name fails `cargo test`, and so does a name that is not a
+  user. A heading with no list that the guard can read is a refusal, and so are
+  an item that does not start with a code span, a heading that names no workspace
+  member, and a document with no list.
+  `src/repo-guards/tests/integration/library_users.rs` holds one mutation fixture
+  for each form of a list, and one test that audits this workspace. That test
+  also names each list of today, thus a list that leaves its document fails too
 
 ## 1Password Access
 
@@ -2236,8 +2303,8 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      88, of 115 members.
    - When the change touches a file that a guard of `repo-guards` reads, run
      `cargo test -p repo-guards`. The guards read each Rust file that cargo
-     compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, the `README.md` of
-     each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
+     compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, `CLAUDE.md`, the
+     `README.md` of each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
      `.cargo/audit.toml`, `docs/build-cache.md`, `.husky/pre-commit`,
      `.husky/pre-push`, the scripts that the hooks start, `test.sh`, each file
      in `zellij-install/`, and each file in a `specs` or `plans` directory. Thus
