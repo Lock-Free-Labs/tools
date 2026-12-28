@@ -63,6 +63,20 @@ pub enum RateLimitWait {
     Unstated,
 }
 
+impl RateLimitWait {
+    /// The wait from `now` to `reset`, a time in epoch seconds.
+    ///
+    /// A reset in the past gives a wait of zero. A reset that `SystemTime`
+    /// cannot hold gives `Unstated`. The function takes the number and not the
+    /// text of the header, so a Kani harness reaches each `u64`.
+    fn until(reset: u64, now: SystemTime) -> Self {
+        match UNIX_EPOCH.checked_add(Duration::from_secs(reset)) {
+            Some(reset) => Self::Stated(reset.duration_since(now).unwrap_or(Duration::ZERO)),
+            None => Self::Unstated,
+        }
+    }
+}
+
 impl Response {
     /// Reads a rate limit refusal out of the reply.
     ///
@@ -98,12 +112,7 @@ impl Response {
             .header("x-ratelimit-reset")
             .and_then(|value| value.parse::<u64>().ok());
         Some(match reset {
-            Some(reset) => match UNIX_EPOCH.checked_add(Duration::from_secs(reset)) {
-                Some(reset) => {
-                    RateLimitWait::Stated(reset.duration_since(now).unwrap_or(Duration::ZERO))
-                }
-                None => RateLimitWait::Unstated,
-            },
+            Some(reset) => RateLimitWait::until(reset, now),
             None => RateLimitWait::Unstated,
         })
     }
@@ -152,6 +161,24 @@ pub fn parse_response(text: &str) -> Option<Response> {
         headers,
         body: body.to_owned(),
     })
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// No reset and no clock makes the wait panic: each `u64` of a reset, and
+    /// each `now` of a `u32` count of seconds.
+    ///
+    /// The bound of 3 is for `SystemTime::duration_since`. It calls itself one
+    /// time when the reset is before `now`.
+    #[kani::proof]
+    #[kani::unwind(3)]
+    fn rate_limit_wait_does_not_panic() {
+        let reset: u64 = kani::any();
+        let now = UNIX_EPOCH + Duration::from_secs(u64::from(kani::any::<u32>()));
+        let _ = RateLimitWait::until(reset, now);
+    }
 }
 
 #[cfg(test)]

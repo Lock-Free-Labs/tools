@@ -3289,6 +3289,22 @@ fn classify_transport(
     RemoteTransport::None
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::{rgb_frame_bytes, RGB_BYTES_PER_PIXEL};
+
+    /// The size of a frame is the exact product when the product fits in
+    /// `usize`, and `None` when it does not: each `u32` width and height. The
+    /// product of two `u32` and 3 always fits in `u128`.
+    #[kani::proof]
+    fn rgb_frame_bytes_is_exact_or_none() {
+        let width: u32 = kani::any();
+        let height: u32 = kani::any();
+        let exact = u128::from(width) * u128::from(height) * RGB_BYTES_PER_PIXEL as u128;
+        assert_eq!(rgb_frame_bytes(width, height), usize::try_from(exact).ok());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
