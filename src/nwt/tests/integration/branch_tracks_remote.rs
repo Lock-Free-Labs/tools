@@ -38,18 +38,18 @@ use tempfile::{NamedTempFile, TempDir};
 
 /// The branch that the remote holds, and that the clone holds only as a
 /// remote-tracking branch.
-const REMOTE_BRANCH: &str = "issue-33";
+pub(crate) const REMOTE_BRANCH: &str = "issue-33";
 
 /// The one remote of the clone.
 const REMOTE: &str = "origin";
 
 /// A clone whose one remote holds a branch that the clone does not hold.
-struct Fixture {
+pub(crate) struct Fixture {
     /// The temporary directory that holds the clone and its worktrees
     /// directory.
     _temp: TempDir,
     /// The clone, where each `nwt` run starts.
-    clone: PathBuf,
+    pub(crate) clone: PathBuf,
     /// The temporary directories that hold the remotes, kept alive for the
     /// life of the clone.
     _remotes: Vec<TempDir>,
@@ -77,7 +77,7 @@ impl Fixture {
 /// `branch` stays at the first commit, and the checked-out branch of the
 /// remote gets a second commit. So `HEAD` of the clone is not the commit of
 /// `origin/<branch>`.
-fn clone_whose_remote_holds(branch: &str) -> Fixture {
+pub(crate) fn clone_whose_remote_holds(branch: &str) -> Fixture {
     let (remote_temp, source) = init_repo();
     assert!(run_git(&source, &["branch", branch]), "git branch failed");
     commit_new_files(&source, &["later.txt"], "move HEAD past the branch");
@@ -180,7 +180,7 @@ fn upstream_of(repo: &Path, branch: &str) -> String {
 
 /// Run `nwt` in the clone with `args`, without the `.env` copy and the hook
 /// bootstrap, and hand back what it wrote.
-fn run_nwt(fixture: &Fixture, args: &[&str]) -> Output {
+pub(crate) fn run_nwt(fixture: &Fixture, args: &[&str]) -> Output {
     run_nwt_under_home(fixture, None, args)
 }
 

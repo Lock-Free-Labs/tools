@@ -1,0 +1,222 @@
+//! What `nwt` says when another run takes the same branch during its own run.
+//!
+//! Two runs of `nwt -b <name>` can start at the same time. Git makes a ref
+//! atomically, so only one run gets the branch. The other run must say that the
+//! branch is there. It must not blame a hook, and it must not tell the user to
+//! delete the branch or the worktree of the first run.
+//!
+//! No test starts a real race. A fake `git` does the work of the other run with
+//! the real git, one time, immediately before a chosen command of `nwt`.
+//!
+//! Unix only: the fake git is a POSIX `sh` script.
+#![cfg(unix)]
+
+use std::path::{Path, PathBuf};
+use std::process::Output;
+
+use crate::branch_tracks_remote::{clone_whose_remote_holds, run_nwt, REMOTE_BRANCH};
+use crate::support::fake_git::FakeGit;
+use crate::support::{
+    git_stdout, init_repo, made_branch_stays_line, nanos, nwt_command, run_git, MADE_BRANCH_PREFIX,
+};
+
+/// The exit code `nwt` returns when git does not make the worktree.
+const WORKTREE_FAILED: i32 = 7;
+
+/// The name `nwt` gives the hook in its error line.
+const HOOK_NAME: &str = "post-checkout";
+
+/// The exit status of the fake git when the work of the other run fails.
+const OTHER_RUN_FAILED_STATUS: i32 = 98;
+
+/// The `case` pattern of `"$1 $2"` for the first command of `nwt` that can make
+/// the branch.
+const MAKES_THE_BRANCH: &str = "'branch '*|'worktree add'";
+
+/// A branch name that no concurrent copy of this suite can also hold.
+fn unique_branch(label: &str) -> String {
+    format!("{label}-{}-{}", std::process::id(), nanos())
+}
+
+/// The line that `nwt` writes when `branch` is there.
+fn branch_exists_line(branch: &str) -> String {
+    format!("Error: Branch '{branch}' already exists.")
+}
+
+/// The path that `nwt` gives the worktree of `branch`, for the repository of
+/// [`init_repo`].
+fn worktree_path(temp: &Path, branch: &str) -> PathBuf {
+    std::fs::canonicalize(temp)
+        .expect("resolve the temporary directory")
+        .join("repo-worktrees")
+        .join(branch)
+}
+
+/// A fake git that runs the real git with `other_run`, one time, immediately
+/// before the first call whose `"$1 $2"` matches `pattern`.
+fn git_with_another_run_before(pattern: &str, other_run: &[&str]) -> FakeGit {
+    let other_run: Vec<String> = other_run
+        .iter()
+        .map(|argument| shellquote::shell_quote(argument))
+        .collect();
+    let other_run = other_run.join(" ");
+    FakeGit::scripted(|real, dir| {
+        format!(
+            "#!/bin/sh\n\
+             if [ ! -e '{dir}/other-run-done' ]; then\n\
+             \x20 case \"$1 $2\" in\n\
+             \x20   {pattern})\n\
+             \x20     : > '{dir}/other-run-done'\n\
+             \x20     '{real}' {other_run} > /dev/null 2>&1 || exit {OTHER_RUN_FAILED_STATUS} ;;\n\
+             \x20 esac\n\
+             fi\n\
+             exec '{real}' \"$@\"\n"
+        )
+    })
+}
+
+/// Run `nwt -b <branch>` in `repo` with `fake` first on the `PATH` of the
+/// child.
+fn run_nwt_with(repo: &Path, fake: &FakeGit, branch: &str) -> Output {
+    nwt_command(repo)
+        .args(["-b", branch, "--no-copy-env", "--no-bootstrap-hooks"])
+        .env("PATH", fake.path_env())
+        .output()
+        .expect("run the nwt binary")
+}
+
+/// Demand that `output` is a run that exits `code`, prints no path, and does
+/// not blame the hook.
+fn assert_failed_without_the_hook(output: &Output, code: i32) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(code), "stderr:\n{stderr}");
+    assert!(output.stdout.is_empty(), "a failed run prints no path");
+    assert!(
+        !stderr.contains(HOOK_NAME),
+        "no hook ran, so no line names it:\n{stderr}"
+    );
+}
+
+/// Demand that `output` is a run that lost `branch` to another run.
+fn assert_the_branch_is_taken(output: &Output, branch: &str) {
+    assert_failed_without_the_hook(output, WORKTREE_FAILED);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = branch_exists_line(branch);
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line.starts_with(MADE_BRANCH_PREFIX)),
+        "this run did not make the branch:\n{stderr}"
+    );
+}
+
+/// Demand that `branch` is a branch of `repo`.
+fn assert_the_branch_is_there(repo: &Path, branch: &str) {
+    let branch_ref = format!("refs/heads/{branch}");
+    assert!(
+        run_git(repo, &["show-ref", "--verify", "--quiet", &branch_ref]),
+        "the branch {branch} must stay"
+    );
+}
+
+/// Demand that git lists a worktree at `worktree` that has `branch` checked
+/// out.
+fn assert_the_worktree_is_there(repo: &Path, worktree: &Path, branch: &str) {
+    let listing = git_stdout(repo, &["worktree", "list", "--porcelain"]);
+    let path_line = format!("worktree {}", worktree.display());
+    let branch_line = format!("branch refs/heads/{branch}");
+    assert!(
+        listing.split("\n\n").any(|entry| {
+            entry.lines().any(|line| line == path_line)
+                && entry.lines().any(|line| line == branch_line)
+        }),
+        "the worktree of the other run must stay at {}:\n{listing}",
+        worktree.display()
+    );
+}
+
+/// The other run made the branch and a worktree at the same path, as a second
+/// `nwt -b <name>` does.
+#[test]
+fn another_run_with_the_same_branch_and_path_is_a_branch_that_exists() {
+    let (temp, repo) = init_repo();
+    let branch = unique_branch("same-run");
+    let worktree = worktree_path(temp.path(), &branch);
+    let stated = worktree.to_str().expect("a UTF-8 path");
+    let fake = git_with_another_run_before(
+        MAKES_THE_BRANCH,
+        &["worktree", "add", stated, "-b", &branch],
+    );
+
+    let output = run_nwt_with(&repo, &fake, &branch);
+
+    assert_the_branch_is_taken(&output, &branch);
+    assert_the_branch_is_there(&repo, &branch);
+    assert_the_worktree_is_there(&repo, &worktree, &branch);
+}
+
+/// The other run made only the branch.
+#[test]
+fn a_branch_that_another_run_makes_during_the_run_is_a_branch_that_exists() {
+    let (_temp, repo) = init_repo();
+    let branch = unique_branch("same-branch");
+    let fake = git_with_another_run_before(MAKES_THE_BRANCH, &["branch", &branch]);
+
+    let output = run_nwt_with(&repo, &fake, &branch);
+
+    assert_the_branch_is_taken(&output, &branch);
+    assert_the_branch_is_there(&repo, &branch);
+}
+
+/// A repository with no commit has no `HEAD` commit for a new branch. Git makes
+/// an orphan worktree, and `nwt` prints its path.
+#[test]
+fn a_repository_with_no_commit_gets_its_worktree() {
+    let temp = tempfile::TempDir::new().expect("create a temporary directory");
+    let repo = temp.path().join("repo");
+    std::fs::create_dir(&repo).expect("create the repository directory");
+    assert!(run_git(&repo, &["init"]), "git init failed");
+    let branch = unique_branch("orphan");
+
+    let output = nwt_command(&repo)
+        .args(["-b", &branch, "--no-copy-env", "--no-bootstrap-hooks"])
+        .output()
+        .expect("run the nwt binary");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "stderr:\n{stderr}");
+    let worktree = worktree_path(temp.path(), &branch);
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout).trim_end(),
+        worktree.to_str().expect("a UTF-8 path")
+    );
+    assert!(worktree.is_dir(), "stderr:\n{stderr}");
+}
+
+/// A lock on `.git/config` stops git when it writes the upstream. The run made
+/// the branch before that, so it says so.
+#[test]
+fn an_upstream_that_git_cannot_write_leaves_a_branch_that_the_run_made() {
+    let fixture = clone_whose_remote_holds(REMOTE_BRANCH);
+    std::fs::write(fixture.clone.join(".git").join("config.lock"), "")
+        .expect("write the lock file");
+
+    let output = run_nwt(&fixture, &["-b", REMOTE_BRANCH]);
+
+    assert_failed_without_the_hook(&output, WORKTREE_FAILED);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = made_branch_stays_line(REMOTE_BRANCH);
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains(&branch_exists_line(REMOTE_BRANCH)),
+        "the branch was not there before the run:\n{stderr}"
+    );
+    assert_the_branch_is_there(&fixture.clone, REMOTE_BRANCH);
+}

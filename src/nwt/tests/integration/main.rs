@@ -15,6 +15,7 @@ mod detached_git_dir;
 mod failed_run_leaves_nothing;
 mod git_env_isolation;
 mod link_children;
+mod new_branch_claim;
 mod no_raw_nwt_spawn;
 mod no_zellij;
 mod post_checkout_hook_failure;
