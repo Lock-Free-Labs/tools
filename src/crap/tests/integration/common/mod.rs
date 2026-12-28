@@ -26,3 +26,41 @@ pub fn crap_command(home: &std::path::Path) -> std::process::Command {
     command.env("HOME", home);
     command
 }
+
+/// Directories that are sealed with mode 0o000 until the guard drops.
+#[cfg(unix)]
+pub struct Sealed(Vec<std::path::PathBuf>);
+
+#[cfg(unix)]
+impl Sealed {
+    /// Seals `dirs`. It returns `None` and restores them when this process can
+    /// read through the seal, for example under root.
+    pub fn new(dirs: &[std::path::PathBuf]) -> Option<Self> {
+        let sealed = Self(dirs.to_vec());
+        for dir in dirs {
+            set_mode(dir, 0o000);
+            if std::fs::metadata(dir.join("probe")).err().map(|e| e.kind())
+                != Some(std::io::ErrorKind::PermissionDenied)
+            {
+                return None;
+            }
+        }
+        Some(sealed)
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Sealed {
+    fn drop(&mut self) {
+        for dir in &self.0 {
+            set_mode(dir, 0o755);
+        }
+    }
+}
+
+/// Sets the permission bits of `dir`.
+#[cfg(unix)]
+fn set_mode(dir: &std::path::Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+}
