@@ -19,6 +19,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 
 use gitscratch::testing::pty::Pty;
+use unicode_width::UnicodeWidthStr;
 
 /// Script of the holder. The shell opens the file named by its first argument
 /// on descriptor 3. It then prints `ready`. Then it replaces itself with
@@ -172,4 +173,40 @@ fn wu_keeps_a_long_path_on_one_line_in_a_pipe() {
             .any(|line| line.contains(&pid) && line.contains(LONG_NAME)),
         "no line holds the pid {pid} and the whole file name:\n{stdout}"
     );
+}
+
+/// Gives the text of the last column, with the parts of a wrapped value joined.
+fn file_column(table: &str) -> String {
+    table
+        .lines()
+        .filter_map(|line| line.rsplit_once('┆'))
+        .map(|(_, cell)| cell.trim_matches(['│', ' ']))
+        .collect()
+}
+
+/// Fails when a line of `table` is wider than [`NARROW`], or when the file
+/// column does not hold all of [`LONG_NAME`].
+fn assert_fits_in_narrow(table: &str) {
+    let widest = table.lines().map(UnicodeWidthStr::width).max();
+    assert!(
+        widest.is_some_and(|widest| widest <= usize::from(NARROW)),
+        "a line is wider than {NARROW} columns:\n{table}"
+    );
+    assert!(
+        file_column(table).contains(LONG_NAME),
+        "the file column does not hold the whole name:\n{table}"
+    );
+}
+
+#[test]
+fn wu_wraps_a_long_path_at_the_width_of_the_terminal() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let held = dir.path().join(LONG_NAME);
+    std::fs::write(&held, b"some bytes").expect("the held file must be written");
+    let _holder = Holder::start(&held);
+
+    let output = Pty::open(NARROW).run_with_stdout_on_terminal(wu_table(&held));
+
+    let stdout = String::from_utf8(output.stdout).expect("wu must print UTF-8");
+    assert_fits_in_narrow(&stdout);
 }
