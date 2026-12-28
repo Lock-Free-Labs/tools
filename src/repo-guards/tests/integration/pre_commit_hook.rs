@@ -1916,6 +1916,7 @@ const AUDIT_CARGO_CALL: &str = "audit";
 /// The machine that runs this test can lack a tool. A real `cargo-kani`
 /// downloads its bundle into the home directory when it starts the first time.
 fn install_fake_cargo_and_tools(dir: &Path, fails_on: Option<&str>) -> FakeRecording {
+    install_fake_program(dir, MACHETE_BINARY_NAME, None);
     install_fake_program(dir, AUDIT_BINARY_NAME, None);
     install_fake_kani(dir, PINNED_KANI);
     install_fake_program(dir, "cargo", fails_on)
