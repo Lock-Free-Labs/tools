@@ -79,8 +79,9 @@ const OUTSIDE_STOPS: u32 = 10;
 const TINY_LIMIT: [&str; 2] = ["-p", "0.01"];
 
 /// The helper that keeps one core busy, and writes the CPU time that it used
-/// over its window, from its own `getrusage`, with the wall time of the
-/// window: `wb-measured <CPU microseconds> <wall microseconds>`.
+/// over its window, from its own `getrusage`, with the start and the end of the
+/// window on the clock of [`uptime`]: `wb-measured <CPU microseconds> <start
+/// microseconds> <end microseconds>`.
 ///
 /// It writes through `io::stdout`, not `println!`, because the test harness
 /// captures the output of `println!`. For the same reason, it writes the cause
@@ -100,15 +101,16 @@ fn helper_measured() {
     });
     let started = Instant::now();
     spin_until(started + warmup);
-    let (cpu_before, window_start) = (own_cpu(), Instant::now());
-    spin_until(window_start + window);
-    let (cpu_after, window_end) = (own_cpu(), Instant::now());
+    let (cpu_before, window_start) = (own_cpu(), uptime());
+    spin_until(Instant::now() + window);
+    let (cpu_after, window_end) = (own_cpu(), uptime());
     let mut out = io::stdout().lock();
     writeln!(
         out,
-        "{MEASURED_PREFIX}{} {}",
+        "{MEASURED_PREFIX}{} {} {}",
         cpu_after.saturating_sub(cpu_before).as_micros(),
-        window_end.duration_since(window_start).as_micros()
+        window_start.as_micros(),
+        window_end.as_micros()
     )
     .expect("write the measurement");
     out.flush().expect("flush the measurement");
@@ -137,6 +139,22 @@ fn own_cpu() -> Duration {
     // SAFETY: the call succeeded, thus it filled `usage`.
     let usage = unsafe { usage.assume_init() };
     time_of(usage.ru_utime) + time_of(usage.ru_stime)
+}
+
+/// Gives the time since the start of the machine. Each process reads the same
+/// clock, thus a test can compare the times of its helpers. An [`Instant`] does
+/// not leave its process.
+fn uptime() -> Duration {
+    let mut now = MaybeUninit::<libc::timespec>::zeroed();
+    // SAFETY: `now` is valid for writes.
+    let status = unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, now.as_mut_ptr()) };
+    assert_eq!(status, 0, "clock_gettime: {}", io::Error::last_os_error());
+    // SAFETY: the call succeeded, thus it filled `now`.
+    let now = unsafe { now.assume_init() };
+    Duration::new(
+        u64::try_from(now.tv_sec).expect("a time after zero"),
+        u32::try_from(now.tv_nsec).expect("less than one second"),
+    )
 }
 
 /// Gives the system directory of a run whose state directory is `state_dir`: a
@@ -250,22 +268,56 @@ fn start_measured(program: &Path, errors: PathBuf) -> Watched {
     Watched::start_keeping_errors(command, errors)
 }
 
-/// Gives the CPU use, in cores, that the measured helper `helper` wrote.
-fn cores_of(helper: &Watched) -> f64 {
+/// What one measured helper wrote.
+#[derive(Debug)]
+struct Measured {
+    /// The CPU time that the helper used in its window.
+    cpu: Duration,
+    /// The start of the window, on the clock of [`uptime`].
+    start: Duration,
+    /// The end of the window, on the same clock.
+    end: Duration,
+}
+
+/// Reads the measurement that the measured helper `helper` wrote.
+fn measurement_of(helper: &Watched) -> Measured {
     let line = helper.line_with(MEASURED_PREFIX, WARMUP + WINDOW + EVENT_TIMEOUT);
-    let mut numbers = line.split(' ').map(|number| {
-        number
-            .parse::<u64>()
-            .unwrap_or_else(|_| panic!("a count of microseconds: {line:?}"))
+    let mut times = line.split(' ').map(|number| {
+        number.parse().map_or_else(
+            |_| panic!("a count of microseconds: {line:?}"),
+            Duration::from_micros,
+        )
     });
-    let cpu = Duration::from_micros(numbers.next().expect("the CPU time"));
-    let wall = Duration::from_micros(numbers.next().expect("the wall time"));
-    assert!(wall >= WINDOW, "the window of {line:?}");
-    cpu.as_secs_f64() / wall.as_secs_f64()
+    let mut next = |what| times.next().unwrap_or_else(|| panic!("{what}: {line:?}"));
+    let measured = Measured {
+        cpu: next("the CPU time"),
+        start: next("the start of the window"),
+        end: next("the end of the window"),
+    };
+    assert!(
+        measured.end.saturating_sub(measured.start) >= WINDOW,
+        "the window of {line:?}"
+    );
+    measured
+}
+
+/// Gives the CPU use of the group, in cores: the CPU time that the helpers
+/// used in their windows, over the time from the start of the first window to
+/// the end of the last one.
+///
+/// A helper can start late, and its window then covers a time in which another
+/// helper does not measure. A sum of the use of each helper counts such times
+/// two times, and it can be above the limit when the use of the group is not.
+fn group_cores(helpers: &[Measured]) -> f64 {
+    let cpu: Duration = helpers.iter().map(|helper| helper.cpu).sum();
+    let start = helpers.iter().map(|helper| helper.start).min();
+    let end = helpers.iter().map(|helper| helper.end).max();
+    let (start, end) = start.zip(end).expect("a measured helper");
+    cpu.as_secs_f64() / end.saturating_sub(start).as_secs_f64()
 }
 
 /// Runs `count` busy processes under `wb` with the limit `limit`, and asserts
-/// that together they used at most `most` cores over [`WINDOW`].
+/// that together they used at most `most` cores over their windows.
 fn assert_group_use(limit: &[&str], count: usize, most: f64) {
     let directory = test_directory();
     let name = unique_name(false);
@@ -278,12 +330,12 @@ fn assert_group_use(limit: &[&str], count: usize, most: f64) {
         })
         .collect();
 
-    let each: Vec<f64> = helpers.iter().map(cores_of).collect();
-    let together: f64 = each.iter().sum();
+    let each: Vec<Measured> = helpers.iter().map(measurement_of).collect();
+    let together = group_cores(&each);
     assert!(
         together <= most,
         "{count} busy processes under {limit:?} used {together:.3} cores together, and the bound \
-         is {most}: {each:.3?}"
+         is {most}: {each:?}"
     );
     drop(helpers);
     wb.signal(libc::SIGTERM);
