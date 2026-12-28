@@ -1,6 +1,6 @@
 //! `vpn-tunnel up` selects the key when the tunnel starts.
 
-use crate::support::{Fixture, ITEM, KEY_1, KEY_2};
+use crate::support::{Fixture, Run, ITEM, KEY_1, KEY_2};
 
 #[test]
 fn up_gives_the_first_key_of_the_recorded_item_to_compose() {
@@ -182,4 +182,63 @@ fn a_running_key_that_no_credential_holds_any_more_gives_way_to_the_new_one() {
             Some("new-key-1=".to_owned())
         ]
     );
+}
+
+#[test]
+fn up_stops_when_running_tunnels_hold_every_credential() {
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    fixture.runs("scraper-gluetun", KEY_1);
+    fixture.runs("third-gluetun", KEY_2);
+
+    let run = fixture.run(&["up", "--dir", "a"]).failure();
+
+    assert_eq!(fixture.compose_calls("up"), []);
+    let expected = concat!(
+        "error: every WireGuard credential is held by a running tunnel\n",
+        "\n",
+        "  credential           -> held by scraper-gluetun\n",
+        "  credential-2         -> held by third-gluetun\n",
+        "\n",
+        "Add another credential to the item in 1Password, then run\n",
+        "  vpn-tunnel invalidate --op-path 'op://Private/ProtonVPN WireGuard key'\n",
+        "and start this tunnel again. The cache keeps the old list of credentials until then.\n",
+        "Or stop an existing tunnel with: vpn-tunnel down --dir <path>\n",
+    );
+    assert_eq!(run.stderr, expected, "{run:?}");
+}
+
+#[test]
+fn up_stops_when_docker_cannot_report_the_running_tunnels() {
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    fixture.docker_is_down("Cannot connect to the Docker daemon\n");
+
+    let run = fixture.run(&["up", "--dir", "a"]).failure();
+
+    assert_eq!(fixture.compose_calls("up"), []);
+    assert!(
+        run.stderr.contains("Cannot connect to the Docker daemon"),
+        "{run:?}"
+    );
+}
+
+#[test]
+fn up_stops_with_the_name_of_docker_when_no_docker_is_installed() {
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    let path = fixture.path_without_docker();
+
+    let output = fixture
+        .command(
+            env!("CARGO_BIN_EXE_vpn-tunnel"),
+            &fixture.work(),
+            &["up", "--dir", "a"],
+        )
+        .env("PATH", path)
+        .output()
+        .expect("vpn-tunnel starts");
+
+    let run = Run::new(&output).failure();
+    assert!(run.stderr.contains("docker not found in PATH"), "{run:?}");
 }
