@@ -1928,7 +1928,7 @@ const AUDIT_CARGO_CALL: &str = "audit";
 fn install_fake_cargo_and_tools(dir: &Path, fails_on: Option<&str>) -> FakeRecording {
     install_fake_program(dir, MACHETE_BINARY_NAME, None);
     install_fake_program(dir, AUDIT_BINARY_NAME, None);
-    install_fake_kani(dir, PINNED_KANI);
+    install_fake_kani(dir, &pinned_kani());
     install_fake_program(dir, "cargo", fails_on)
 }
 
@@ -2082,23 +2082,37 @@ const KANI_BINARY_NAME: &str = "cargo-kani";
 /// crates come after it.
 const KANI_CARGO_CALL: &str = "kani -j --output-format terse -p ";
 
-/// The two calls that install Kani, at the version that the script pins.
-const KANI_INSTALL_CALLS: [&str; 2] = [
-    "install --locked --version 0.68.0 kani-verifier",
-    "kani setup",
-];
+/// The version of Kani that the check script pins. The script is the one place
+/// that holds it.
+fn pinned_kani() -> String {
+    let path = rust_checks_path();
+    let script = fs::read_to_string(&path).expect("read the check script");
+    script
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("readonly KANI_VERSION=\"")?
+                .strip_suffix('"')
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "no line `readonly KANI_VERSION=\"<version>\"` in {}: write the pin in that form",
+                path.display()
+            )
+        })
+        .to_owned()
+}
 
-/// What `cargo-kani --version` prints for the version that the script pins.
-const PINNED_KANI: &str = "Kani Rust Verifier 0.68.0 (cargo plugin)";
-
-/// Make a fake `cargo-kani` that prints `version` and exits zero. The check
+/// Make a fake `cargo-kani` that reports `version` and exits zero. The check
 /// script asks this program, and not cargo, for the version of Kani.
 fn install_fake_kani(dir: &Path, version: &str) {
     let bin_dir = dir.join("fake-bin");
     fs::create_dir_all(&bin_dir).expect("create fake bin dir");
     write_executable(
         bin_dir.join(KANI_BINARY_NAME),
-        format!("#!/bin/sh\necho {}\n", shellquote::shell_quote(version)),
+        format!(
+            "#!/bin/sh\necho {}\n",
+            shellquote::shell_quote(&format!("Kani Rust Verifier {version} (cargo plugin)"))
+        ),
     )
     .expect("write fake cargo-kani");
 }
@@ -2203,11 +2217,16 @@ fn failed_proof_refuses_the_push() {
 /// verdict from CI, and nothing says so.
 #[test]
 fn the_full_list_installs_the_pinned_kani_one_time() {
+    let pinned = pinned_kani();
+    let install = format!("install --locked --version {pinned} kani-verifier");
+    let install_calls = [install.as_str(), "kani setup"];
+    // A version that only ends in the pinned one is a different version.
+    let longer = format!("1{pinned}");
     for (version, installs) in [
         (None, true),
-        (Some("Kani Rust Verifier 0.67.0 (cargo plugin)"), true),
-        (Some("Kani Rust Verifier 10.68.0 (cargo plugin)"), true),
-        (Some(PINNED_KANI), false),
+        (Some("0.0.1"), true),
+        (Some(longer.as_str()), true),
+        (Some(pinned.as_str()), false),
     ] {
         let dir = push_fixture();
         install_fake_program(&dir, AUDIT_BINARY_NAME, None);
@@ -2228,9 +2247,9 @@ fn the_full_list_installs_the_pinned_kani_one_time() {
             .arguments
             .iter()
             .map(String::as_str)
-            .filter(|call| KANI_INSTALL_CALLS.contains(call))
+            .filter(|call| install_calls.contains(call))
             .collect();
-        let expected: &[&str] = if installs { &KANI_INSTALL_CALLS } else { &[] };
+        let expected: &[&str] = if installs { &install_calls } else { &[] };
         assert_eq!(found, expected, "with {version:?}: {output}");
         assert!(
             calls
