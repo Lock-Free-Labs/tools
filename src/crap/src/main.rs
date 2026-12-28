@@ -4826,6 +4826,23 @@ mod tests {
     }
 
     #[test]
+    fn find_metadata_across_does_not_read_a_backup_list_that_failed() {
+        // The directory of the backups is not a projects tree. A read of it
+        // looks one level too high, in the place where the list already failed.
+        let tmp = tempdir().unwrap();
+        let backups_dir = tmp.path().join("claude-backups");
+        fs::create_dir_all(backups_dir.join("alice-mac-dot-claude").join(SAMPLE_ID)).unwrap();
+
+        let roots = with_backups(
+            Vec::new(),
+            backups_dir.clone(),
+            Err(std::io::Error::other("input/output error")),
+        );
+
+        assert_eq!(find_metadata_across(&roots, SAMPLE_ID), None);
+    }
+
+    #[test]
     fn enumerate_user_projects_lists_self_first_then_siblings_with_projects() {
         // Layout under a fake `/Users` parent:
         //   me    -> has .claude/projects (the current user)
