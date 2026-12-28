@@ -17,6 +17,7 @@ use termstate::TerminalTheme;
 use termvideo::annotation::{
     Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition, TextAnnotation,
 };
+use termvideo::zoom::{Zoom, ZoomRegion};
 use termvideo::{
     export_video, Area, Canvas, Color, Event, EventType, Frame, FrameHook, Resolution, Settings,
     Source,
@@ -432,4 +433,64 @@ fn a_frame_with_too_many_pixels_fails_the_export_before_ffmpeg_starts() {
         }
         assert!(!output.exists(), "{size}: ffmpeg started");
     }
+}
+
+/// A zoom scales a picture of the full terminal, also when the resolution cuts the
+/// frame. This picture has the same limit as a frame.
+///
+/// The recording is 0 s long, as in the test of the frames, thus a failed test does
+/// not fill the memory.
+#[test]
+fn a_zoom_of_a_terminal_with_too_many_pixels_fails_the_export_before_ffmpeg_starts() {
+    let export = |level| {
+        let dir = TempDir::new().expect("temp dir");
+        let ffmpeg = dir.path().join("ffmpeg");
+        write_executable(&ffmpeg, KEEP_FRAMES).expect("write the fake ffmpeg");
+        let output = dir.path().join("out.mp4");
+        let source = Source {
+            columns: 1000,
+            rows: 1000,
+            duration: 0.0,
+            events: &[],
+            chapters: &[],
+            annotations: &[],
+            zooms: &[Zoom {
+                start: 0.0,
+                duration: 1.0,
+                level,
+                region: ZoomRegion {
+                    first_row: 0,
+                    last_row: 0,
+                    first_column: 0,
+                    last_column: 0,
+                },
+                transition_duration: 0.0,
+            }],
+        };
+        let settings = Settings {
+            output: &output,
+            fps: FPS,
+            resolution: Some(Resolution {
+                width: 1920,
+                height: 1080,
+            }),
+            theme: TerminalTheme::dracula(),
+            optimize_web: false,
+            font: Some(&font_path()),
+            ffmpeg: &ffmpeg,
+        };
+        let result = export_video(&source, &settings, &mut |_| {}, None);
+        (result, output.exists())
+    };
+
+    let (result, started) = export(2.0);
+    let error = result.expect_err("the picture is too large").to_string();
+    // The margins of 80 px to the left and above are in the picture.
+    for part in ["23080 x 53080", "Remove the zooms"] {
+        assert!(error.contains(part), "{part:?} is not in {error:?}");
+    }
+    assert!(!started, "ffmpeg started");
+
+    let (result, _) = export(1.0);
+    result.expect("a zoom of the level 1 needs no larger picture");
 }
