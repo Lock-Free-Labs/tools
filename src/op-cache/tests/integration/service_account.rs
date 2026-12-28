@@ -249,3 +249,43 @@ fn a_token_file_that_the_group_or_others_can_use_is_refused() {
         );
     }
 }
+
+#[test]
+fn a_token_file_that_holds_no_token_is_refused() {
+    let secret = unique_token("content");
+    let not_utf_8 = [b"ops_", secret.as_bytes(), b"\xff"].concat();
+    let cases: [(&str, Vec<u8>, &str); 5] = [
+        ("an empty file", Vec::new(), "is empty"),
+        ("only blank space", b" \n\t\n".to_vec(), "is empty"),
+        ("not UTF-8", not_utf_8, "is not UTF-8"),
+        (
+            "a different secret",
+            secret.clone().into_bytes(),
+            "does not start with \"ops_\"",
+        ),
+        (
+            "the prefix after other text",
+            format!("token: ops_{secret}").into_bytes(),
+            "does not start with \"ops_\"",
+        ),
+    ];
+    for (case, content, fault) in cases {
+        let fixture = Fixture::new();
+        fixture.write_token_file(content, PRIVATE_MODE);
+
+        let message = refusal(&fixture, case);
+
+        assert!(
+            message.contains(fault),
+            "{case}: the message has no cause: {message}"
+        );
+        assert!(
+            message.contains("write the token to the file again"),
+            "{case}: the message has no next step: {message}"
+        );
+        assert!(
+            !message.contains(&secret),
+            "{case}: the message shows the content: {message}"
+        );
+    }
+}
