@@ -263,7 +263,11 @@ A signal can stop `git worktree add` before it completes, for example when the s
 Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). The new worktree stays at '/Users/me/code/repo-worktrees/issue-42', and it can be incomplete. Remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
 ```
 
-Git can keep a lock on such a worktree, so the command has two `--force` options.
+Git can keep a lock on such a worktree, so the command has two `--force` options. Some signals, for example SIGTERM, let git remove the worktree before it stops. nwt then prints this line:
+
+```text
+Error: a signal stopped 'git worktree add' (signal: 15 (SIGTERM)), and no worktree stays. Run the same command again.
+```
 
 When the run made the branch, nwt also prints this line. The run makes the branch before `git worktree add`, so nwt prints the same line when a different step fails after that:
 

@@ -1467,7 +1467,7 @@ fn tracking_notice(branch: &RemoteTrackingBranch) -> String {
 /// - After the path of a run that works.
 /// - After the error line of a run whose `post-checkout` hook fails
 ///   ([`WorktreeResult::PostCheckoutHookFailed`]), of a run whose
-///   `git worktree add` a signal stops
+///   `git worktree add` a signal stops and keeps the worktree
 ///   ([`WorktreeResult::AddStoppedBySignal`]), or of a sparse run whose
 ///   `git hook run` cannot start
 ///   ([`WorktreeResult::PostCheckoutHookNotStarted`]). The worktree, the
@@ -1494,8 +1494,8 @@ fn post_checkout_hook_failed_message(status: ExitStatus, worktree: &Path) -> Str
 }
 
 /// The one stderr line after a run whose `git worktree add` a signal stops,
-/// with `status`. It names the worktree at `worktree`, which stays, and gives
-/// the command that removes it.
+/// with `status`, when the worktree at `worktree` stays. It names that
+/// worktree, and gives the command that removes it.
 ///
 /// Git can keep its lock on such a worktree, so the command has two `--force`
 /// options. `--help` and the README of this crate show this line as a sample.
@@ -1507,6 +1507,19 @@ fn add_stopped_by_signal_message(status: ExitStatus, worktree: &Path) -> String 
          '{path}', and it can be incomplete. Remove it with: git worktree remove --force \
          --force {}",
         shellquote::shell_quote(&path)
+    )
+}
+
+/// The one stderr line after a run whose `git worktree add` a signal stops,
+/// with `status`, when no worktree stays.
+///
+/// Git writes no reason then, so this line is the one reason. `--help` and the
+/// README of this crate show this line as a sample. `main` prints it for
+/// [`WorktreeResult::AddStoppedBySignal`].
+fn add_stopped_without_worktree_message(status: ExitStatus) -> String {
+    format!(
+        "Error: a signal stopped 'git worktree add' ({status}), and no worktree stays. Run the \
+         same command again."
     )
 }
 
@@ -1832,7 +1845,11 @@ POST-CHECKOUT HOOK:
 
         Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). The new worktree stays at '/Users/me/code/repo-worktrees/issue-42', and it can be incomplete. Remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
 
-    Git can keep a lock on such a worktree, so the command has two --force options.
+    Git can keep a lock on such a worktree, so the command has two --force options. Some
+    signals, for example SIGTERM, let git remove the worktree before it stops. nwt then
+    prints this line:
+
+        Error: a signal stopped 'git worktree add' (signal: 15 (SIGTERM)), and no worktree stays. Run the same command again.
 
     When the run made the branch, nwt also prints this line. The run makes the branch
     before 'git worktree add', so nwt prints the same line when a different step fails
@@ -2261,12 +2278,14 @@ enum WorktreeResult {
     /// itself and exits with the status of the hook, and
     /// [`run_post_checkout_hook`] runs it for a sparse worktree.
     PostCheckoutHookFailed(ExitStatus),
-    /// A signal stopped `git worktree add`, with this status, and the worktree
-    /// stays. It can be incomplete or locked. `made_branch` names the branch
-    /// that the run made.
+    /// A signal stopped `git worktree add`, with this status. `worktree_stays`
+    /// is the answer of [`failed_add_kept_worktree`]. A worktree that stays can
+    /// be incomplete or locked. `made_branch` names the branch that the run
+    /// made.
     AddStoppedBySignal {
         status: ExitStatus,
         made_branch: Option<String>,
+        worktree_stays: bool,
     },
     /// Git made the sparse worktree, but the `git hook run` of
     /// [`run_post_checkout_hook`] could not start, with this error. The
@@ -2851,20 +2870,21 @@ fn has_checked_out(worktree: &Path, branch: &str) -> bool {
 ///   `git worktree add <path> <branch_name>` runs.
 ///
 /// The run makes its branch before the add, so it knows which branch it made.
-/// A failed add keeps that branch. After such an add that kept no worktree, the
-/// result is [`WorktreeResult::GitError`] with `made_branch`, and the run does
-/// not try a new name, because the branch is there.
+/// A failed add keeps that branch. After such an add that has an exit code and
+/// kept no worktree, the result is [`WorktreeResult::GitError`] with
+/// `made_branch`, and the run does not try a new name, because the branch is
+/// there.
 ///
 /// A repository with no commit has no commit where a branch can start. There the
 /// run makes no branch of its own, and `git worktree add <path> -b <branch_name>`
 /// makes an orphan worktree. Git runs no `post-checkout` hook for it, so an exit
 /// code of that add is never a failed hook.
 ///
-/// A plain add runs the `post-checkout` hook itself. When
-/// [`failed_add_kept_worktree`] finds the worktree after a failed add, an exit
-/// code means that the hook failed, and the result is
-/// [`WorktreeResult::PostCheckoutHookFailed`]. No exit code means that a signal
-/// stopped git, and the result is [`WorktreeResult::AddStoppedBySignal`].
+/// A failed add with no exit code means that a signal stopped git, and the
+/// result is [`WorktreeResult::AddStoppedBySignal`]. A plain add runs the
+/// `post-checkout` hook itself. When a failed add has an exit code and
+/// [`failed_add_kept_worktree`] finds the worktree, the hook failed, and the
+/// result is [`WorktreeResult::PostCheckoutHookFailed`].
 ///
 /// When `sparse_excludes` is not empty, the add runs with `--no-checkout`, and
 /// [`apply_sparse_checkout`] then writes the files without those directories.
@@ -3011,21 +3031,25 @@ fn try_create_worktree(
             Err(e) => WorktreeResult::PostCheckoutHookNotStarted(e),
         }
     } else {
-        // A kept worktree means that the hook failed or that a signal stopped
-        // git. This question comes first. The stderr of git holds what the hook
-        // wrote, so a hook can write the words that the checks below look for.
-        // An orphan add runs no hook, so only a signal keeps its worktree.
-        let can_keep = !orphan || status.code().is_none();
-        if can_keep && failed_add_kept_worktree(repo_root, Path::new(worktree_path), made_branch) {
-            let made_branch = made_branch.map(str::to_owned);
-            return if status.code().is_none() {
-                WorktreeResult::AddStoppedBySignal {
-                    status,
+        // A signal stopped git. Git can write no reason then.
+        if status.code().is_none() {
+            return WorktreeResult::AddStoppedBySignal {
+                status,
+                worktree_stays: failed_add_kept_worktree(
+                    repo_root,
+                    Path::new(worktree_path),
                     made_branch,
-                }
-            } else {
-                WorktreeResult::PostCheckoutHookFailed(status)
+                ),
+                made_branch: made_branch.map(str::to_owned),
             };
+        }
+
+        // A kept worktree means that the hook failed. This question comes
+        // before each read of the stderr. The stderr of git holds what the hook
+        // wrote, so a hook can write the words that the checks below look for.
+        // An orphan add runs no hook.
+        if !orphan && failed_add_kept_worktree(repo_root, Path::new(worktree_path), made_branch) {
+            return WorktreeResult::PostCheckoutHookFailed(status);
         }
 
         // Before each read of the stderr: a run that made its branch does not
@@ -3974,17 +3998,21 @@ fn main() {
             WorktreeResult::AddStoppedBySignal {
                 status,
                 made_branch,
+                worktree_stays,
             } => {
-                // The worktree and the branch stay, as after a failed hook.
-                error!(
-                    config.quiet,
-                    "{}",
+                // A worktree that stays is as after a failed hook.
+                let line = if worktree_stays {
                     add_stopped_by_signal_message(status, &worktree_path)
-                );
+                } else {
+                    add_stopped_without_worktree_message(status)
+                };
+                error!(config.quiet, "{}", line);
                 if let Some(branch) = made_branch {
                     error!(config.quiet, "{}", made_branch_stays_message(&branch));
                 }
-                print_tracking_notice(source, config.quiet);
+                if worktree_stays {
+                    print_tracking_notice(source, config.quiet);
+                }
                 exit(exit_codes::WORKTREE_FAILED);
             }
             WorktreeResult::PostCheckoutHookNotStarted(e) => {
@@ -6017,15 +6045,16 @@ mod tests {
         (help_section, readme_section)
     }
 
-    /// The error line of a failed `post-checkout` hook, the error line of an add
-    /// that a signal stops, and the line about a branch that the run made show
-    /// as samples in two documents. The POST-CHECKOUT HOOK section of `--help`
+    /// The error line of a failed `post-checkout` hook, the two error lines of
+    /// an add that a signal stops, and the line about a branch that the run made
+    /// show as samples in two documents. The POST-CHECKOUT HOOK section of `--help`
     /// holds them, and so does the `## Post-Checkout Hook` section of the README.
     ///
     /// The samples are copies, and only the functions run. So this test builds
     /// the lines with [`post_checkout_hook_failed_message`],
-    /// [`add_stopped_by_signal_message`], and [`made_branch_stays_message`], and
-    /// each document must hold each line as a line of its own. Change the
+    /// [`add_stopped_by_signal_message`],
+    /// [`add_stopped_without_worktree_message`], and
+    /// [`made_branch_stays_message`], and each document must hold each line as a line of its own. Change the
     /// wording in the code alone, and this test fails and names the document
     /// that did not change.
     ///
@@ -6039,6 +6068,7 @@ mod tests {
         let lines = [
             post_checkout_hook_failed_message(ExitStatus::from_raw(3 << 8), worktree),
             add_stopped_by_signal_message(ExitStatus::from_raw(9), worktree),
+            add_stopped_without_worktree_message(ExitStatus::from_raw(15)),
             made_branch_stays_message("issue-42"),
         ];
 

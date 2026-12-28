@@ -13,8 +13,9 @@
 //! add. One helper holds the assertions for both, so the two paths cannot drift
 //! apart.
 //!
-//! A signal that stops git can keep the worktree too, and then `nwt` names the
-//! signal and not the hook.
+//! When a signal stops git, `nwt` names the signal and not the hook. The
+//! worktree stays after some signals, for example SIGKILL. Git removes it after
+//! others, for example SIGTERM.
 //!
 //! The last tests hold the other side: a failed add that kept no worktree is
 //! not a failed hook, also when the repository has a hook that fails.
