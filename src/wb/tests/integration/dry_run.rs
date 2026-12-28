@@ -180,7 +180,6 @@ impl Parent {
     /// the end of its standard input, thus this function ends the process.
     fn end_and_give_states(&mut self) -> String {
         let own = self.process.state();
-        drop(self.process.input.take());
         if !self.process.reaped {
             self.process.finish();
         }
