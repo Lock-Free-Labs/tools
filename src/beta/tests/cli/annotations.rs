@@ -748,12 +748,20 @@ fn a_gif_gets_the_frames_of_an_mp4() {
         with_fade(note(0.5, 3.0, "Hi", &overlay(2, 5)), 1.0),
         note(1.0, 1.0, "Above", &above()),
         note(2.0, 1.0, "Below", &below()),
+        json!({
+            "start": 0.0, "duration": 4.0, "transition": {"kind": "instant"},
+            "highlight": {
+                "kind": "box", "first_row": 1, "last_row": 1, "first_column": 1,
+                "last_column": 3, "color": "#ff0000",
+            },
+        }),
     ]);
     let args = ["--fps", "2"];
     let mp4 = export_frames(&recording, "out.mp4", &args);
     let gif = export_frames(&recording, "out.gif", &args);
     assert!(mp4 == gif, "the frames of the GIF differ");
-    assert!(yellow_box(&gif[2]).is_some(), "the GIF shows an annotation");
+    assert!(yellow_box(&gif[2]).is_some(), "the GIF shows a text");
+    assert!(color_box(&gif[2], RED).is_some(), "the GIF shows a box");
 }
 
 #[test]
