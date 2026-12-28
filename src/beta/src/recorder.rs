@@ -158,14 +158,17 @@ impl RecordingSession {
     }
 }
 
-/// Gives the default title of a recording that starts at `at`, in the time zone
-/// `zone`.
+/// Gives the default title of a recording that starts at `at`, for example
+/// `Terminal recording at 2026-12-03 3:45:12 PM`, in the time zone `zone`.
 fn default_title<Tz>(at: &chrono::DateTime<impl chrono::TimeZone>, zone: &Tz) -> String
 where
     Tz: chrono::TimeZone,
     Tz::Offset: std::fmt::Display,
 {
-    format!("Terminal recording at {}", at.with_timezone(zone))
+    format!(
+        "Terminal recording at {}",
+        clocktext::date_clock_seconds(at, zone)
+    )
 }
 
 /// Writes `recording` to `file`, as gzip when `compress` is true.

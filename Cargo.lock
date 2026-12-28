@@ -1027,6 +1027,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "crossterm",
  "flate2",
  "gitscratch",

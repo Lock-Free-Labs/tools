@@ -370,7 +370,7 @@ The recording format is JSON-based and compatible with asciinema v2 format struc
   "timestamp": 1234567890.123,
   "duration": 123.456,
   "command": "bash",
-  "title": "Terminal recording at 2024-01-01 12:00:00",
+  "title": "Terminal recording at 2024-01-01 12:00:00 PM",
   "env": {},
   "events": [
     {"time": 0.0, "type": "o", "data": "$ "},

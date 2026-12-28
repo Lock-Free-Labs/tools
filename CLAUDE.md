@@ -958,8 +958,7 @@ signature, or the prompt of a model. Such a call says so at its site with
 
 ### What the Ban Does Not Prove
 
-- A `DateTime` that a tool prints with `{}`. The title of a `beta` recording is
-  such a text.
+- A `DateTime` that a tool prints with `{}`.
 - A format that a tool writes by hand, for example `format!("{hour:02}:{minute:02}")`.
 - A text that an API gave and a tool prints as it is. The `Connected At` and
   `Created At` columns of `ufa` are such texts.
@@ -974,6 +973,7 @@ signature, or the prompt of a model. Such a call says so at its site with
 
 ### Tools Currently Using clocktext
 
+- `beta` - the default title of a recording
 - `cctop` - the clock of the change log
 - `chf` - the date and the clock of each row
 - `crap` - the `STARTED` and `LAST` columns of `crap --status`
