@@ -117,6 +117,14 @@ fn each_other_form_of_the_read_is_refused() {
     }
 }
 
+/// The walk finds the reads of one level before the reads in its groups, thus
+/// their order needs a sort.
+#[test]
+fn the_reads_of_a_file_are_in_the_order_of_their_lines() {
+    let source = format!("{READ}const DIR: &str = env!(\"CARGO_MANIFEST_DIR\");\n");
+    assert_eq!(reads(&source), [(2, DIRECTORY), (4, DIRECTORY)]);
+}
+
 #[test]
 fn a_read_of_the_path_of_the_manifest_is_refused() {
     assert_eq!(

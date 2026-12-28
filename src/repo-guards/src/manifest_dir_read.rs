@@ -44,6 +44,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use proc_macro2::{TokenStream, TokenTree};
 use thiserror::Error;
 
 use crate::cache_records::{self, CacheRecordsError, RECORD_FILE, RECORD_SECTION};
@@ -51,6 +52,9 @@ use crate::git_env_sweep::{self, GitEnvSweepError};
 
 /// The variables whose value is a path of the checkout.
 pub const CHECKOUT_VARIABLES: [&str; 2] = ["CARGO_MANIFEST_DIR", "CARGO_MANIFEST_PATH"];
+
+/// The macros of the standard library that read a variable at compile time.
+const READ_MACROS: [&str; 2] = ["env", "option_env"];
 
 /// A compile-time read that has a recorded exception.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,12 +208,98 @@ pub fn audit(repo_root: &Path) -> Result<Report, ManifestDirReadError> {
 /// is never a clean report.
 pub fn audit_with(
     repo_root: &Path,
-    _allowed: &[AllowedRead],
+    allowed: &[AllowedRead],
 ) -> Result<Report, ManifestDirReadError> {
-    let files = git_env_sweep::source_files(repo_root)?;
-    let _records = cache_records::headings(repo_root)?;
-    Ok(Report {
-        files_examined: files.len(),
-        ..Report::default()
-    })
+    let mut report = Report::default();
+    let mut matched = vec![false; allowed.len()];
+    for file in git_env_sweep::source_files(repo_root)? {
+        report.files_examined += 1;
+        let mut reads = Vec::new();
+        collect_reads(
+            git_env_sweep::tokens_of(&repo_root.join(&file))?,
+            &mut reads,
+        );
+        let key = file.to_string_lossy().replace('\\', "/");
+        for (line, variable) in reads {
+            let mut excused = false;
+            for (entry, matched) in allowed.iter().zip(&mut matched) {
+                if entry.file == key && entry.variable == variable {
+                    *matched = true;
+                    excused = true;
+                }
+            }
+            if !excused {
+                report.offenders.push(Offender {
+                    file: file.clone(),
+                    line,
+                    variable,
+                });
+            }
+        }
+    }
+
+    report.offenders.sort();
+
+    let records = cache_records::headings(repo_root)?;
+    for (entry, matched) in allowed.iter().zip(matched) {
+        if !matched {
+            report.stale.push(*entry);
+        }
+        if !records.iter().any(|record| record == entry.record) {
+            report.unrecorded.push(*entry);
+        }
+    }
+    Ok(report)
+}
+
+/// Appends each compile-time read of one of [`CHECKOUT_VARIABLES`] in `tokens`,
+/// to any depth, as its line and its variable.
+fn collect_reads(tokens: TokenStream, reads: &mut Vec<(usize, &'static str)>) {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    for window in trees.windows(3) {
+        let [TokenTree::Ident(name), TokenTree::Punct(mark), TokenTree::Group(arguments)] = window
+        else {
+            continue;
+        };
+        let text = name.to_string();
+        if mark.as_char() != '!' || !READ_MACROS.contains(&text.trim_start_matches("r#")) {
+            continue;
+        }
+        let argument = first_argument(arguments.stream());
+        reads.extend(
+            CHECKOUT_VARIABLES
+                .into_iter()
+                .filter(|variable| argument == *variable)
+                .map(|variable| (name.span().start().line, variable)),
+        );
+    }
+    for tree in trees {
+        if let TokenTree::Group(group) = tree {
+            collect_reads(group.stream(), reads);
+        }
+    }
+}
+
+/// The text of the first argument of a macro call: the values of its string
+/// literals, joined. Thus `concat!("CARGO_", "MANIFEST_DIR")` gives the name that
+/// the compiler reads. The second argument of `env!` is a message.
+fn first_argument(arguments: TokenStream) -> String {
+    let first = arguments
+        .into_iter()
+        .take_while(|tree| !matches!(tree, TokenTree::Punct(mark) if mark.as_char() == ','));
+    joined_literals(first)
+}
+
+/// The values of the string literals in `trees`, to any depth, joined.
+fn joined_literals(trees: impl Iterator<Item = TokenTree>) -> String {
+    trees
+        .map(|tree| match tree {
+            TokenTree::Group(group) => joined_literals(group.stream().into_iter()),
+            TokenTree::Literal(literal) => match syn::Lit::new(literal) {
+                syn::Lit::Str(text) => text.value(),
+                _ => String::new(),
+            },
+            TokenTree::Ident(_) | TokenTree::Punct(_) => String::new(),
+        })
+        .collect()
 }
