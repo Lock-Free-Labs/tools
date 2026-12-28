@@ -29,10 +29,10 @@
   resuming — and finds a session under another account or in a backup the same way a resume does,
   honoring `--user <name>` or falling back self-first, but only ever *reading* it (no copy, no
   fork); a cross-user miss that stepped over an owner-only directory prints the same copy-it-first
-  guidance. `--status` with no id lists every session for the current directory (as a table, or
-  JSON with `--json`) showing each one's state and start/last times; that per-directory listing is
-  inherently your own, so it stays current-user-only. Run `crap --shell-setup` once to install the
-  shell function.
+  guidance, unless the session is live. `--status` with no id lists every session for the current
+  directory (as a table, or JSON with `--json`) showing each one's state and start/last times; that
+  per-directory listing is inherently your own, so it stays current-user-only. Run
+  `crap --shell-setup` once to install the shell function.
 - To install: `cargo install --git https://github.com/timmattison/tools crap`
 
 Resume a Claude Code session from any directory. You give `crap` a session id; it finds that session under `~/.claude/projects`, recovers the directory the session originally ran in, changes into it, and re-launches Claude with `--resume <id>` from there.
@@ -209,7 +209,7 @@ Error: session 'b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75' has no transcript to resum
        'crap --status' lists the sessions of the current directory.
 ```
 
-`--here`, `--expand`, and `--status` give the same message, and the exit code is `1`, as for an unknown id. A transcript in a different account or in a backup comes before the directory. If the search skipped a folder that it cannot read, the message says "no *readable* transcript", because [that folder](#when-a-project-directory-is-owner-only) can hold the transcript. The message then gives the guidance for that folder in place of the last two lines.
+`--here` and `--expand` give the same message, and so does `--status` for a session that is [not live](#check-a-sessions-state---status). The exit code is `1`, as for an unknown id. A transcript in a different account or in a backup comes before the directory. If the search skipped a folder that it cannot read, the message says "no *readable* transcript", because [that folder](#when-a-project-directory-is-owner-only) can hold the transcript. The message then gives the guidance for that folder in place of the last two lines.
 
 With `--user <name>`, `crap` searches that account only. The first line then ends with `in the account '<name>'`. In place of the last two lines, `crap` tells you to run the command again without `--user`.
 
@@ -244,9 +244,9 @@ That is where `crap` stops. It prints the escalation for you to read, weigh, and
 
 If nothing was skipped and you did not give `--user`, `crap` looked everywhere it can look. It then says plainly that no session has that id, or, for an id that has only a metadata directory, that [the session has no transcript](#when-a-session-has-no-transcript). With `--user`, `crap` looked in one account only. The message then names the account, and it tells you to run the command again without `--user`.
 
-Claude Code writes each transcript with mode `0600`. Thus a transcript can be unreadable in a folder that `crap` can read. `crap` then found the session, thus it does not say that the id is unknown. It names the file and the read error. For a file of another account that you do not have permission to read, it gives the same commands. A resume, `--here`, `--expand`, and `--status` all give this message, and `crap` then writes nothing into your tree. The exit code is `1`.
+Claude Code writes each transcript with mode `0600`. Thus a transcript can be unreadable in a folder that `crap` can read. `crap` then found the session, thus it does not say that the id is unknown. It names the file and the read error. For a file of another account that you do not have permission to read, it gives the same commands. A resume, `--here`, and `--expand` give this message, and so does `--status` for a session that is [not live](#check-a-sessions-state---status). `crap` then writes nothing into your tree, and the exit code is `1`.
 
-A resume and `--status` also give this message for a transcript that is not UTF-8 text. `--here` does not need the text, thus it continues with such a file.
+A resume, and `--status` for a session that is not live, also give this message for a transcript that is not UTF-8 text. `--here` does not need the text, thus it continues with such a file.
 
 ## When the original directory is gone or sealed, or the account is wrong
 

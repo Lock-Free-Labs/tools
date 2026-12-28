@@ -54,7 +54,7 @@
 //! backup is reported without any flag. Status only ever *reads* — a foreign hit
 //! is classified in place, never copied or forked, and no tree is written — and a
 //! cross-user miss that stepped over an owner-only directory prints the same
-//! copy-it-first guidance the resume forms do.
+//! copy-it-first guidance the resume forms do, unless the session is live.
 //! Given no id, `--status` instead lists every session recorded for the current
 //! directory, each with its state and the times its transcript was started and
 //! last written (read from the transcript's own timestamps, not file mtimes).
@@ -3036,10 +3036,11 @@ fn fork_time_now() -> String {
 /// when `--user` was given — exactly like the resume forms, so a foreign
 /// session's state is reported without ever copying, forking, or writing
 /// anywhere. Prints the bare state token by default, or the full report as JSON
-/// when `json` is set. A miss goes through the shared not-found path, so an id
-/// that turned up in nothing readable while owner-only directories were skipped
-/// gets the same actionable guidance the resume forms print. A transcript that
-/// the search found and that cannot be read gives the message of
+/// when `json` is set. A live session needs no transcript for its state. For each
+/// other session, a miss goes through the shared not-found path, so an id that
+/// turned up in nothing readable while owner-only directories were skipped gets
+/// the same actionable guidance the resume forms print. A transcript that the
+/// search found and that cannot be read then gives the message of
 /// [`describe_unreadable_transcript`].
 fn run_status(search: &SearchRoots, session_id: &str, json: bool) -> ! {
     let sessions_dir = claude_sessions_dir().unwrap_or_default();
