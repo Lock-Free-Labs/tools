@@ -26,6 +26,7 @@
 
 use crate::stats::Sample;
 use image::{Rgba, RgbaImage};
+use std::num::{NonZeroU32, NonZeroUsize};
 
 /// The color of a bar.
 ///
@@ -139,12 +140,15 @@ pub(crate) fn plot(history: &[Sample], width: u32, height: u32) -> RgbaImage {
     // Every channel of a new image is zero, and an alpha of zero is a pixel
     // that paints nothing at all.
     let mut image = RgbaImage::new(width, height);
-    let count = history.len();
     // A hop that answered no probe of a run holds no sample, and a frame whose
     // terminal reports a cell of no pixel draws an image of no pixel. Each of
     // the three counts below divides or indexes further down, so each of them
     // stops here.
-    if count == 0 || width == 0 || height == 0 {
+    let (Some(count), Some(columns)) = (NonZeroUsize::new(history.len()), NonZeroU32::new(width))
+    else {
+        return image;
+    };
+    if height == 0 {
         return image;
     }
     // The scale reads only the answers that compare. A lost probe measured no
@@ -163,7 +167,7 @@ pub(crate) fn plot(history: &[Sample], width: u32, height: u32) -> RgbaImage {
     let clear = clear_rows(height);
     let bars = height - clear;
     for column in 0..width {
-        match history[sample_index(column, width, count)] {
+        match history[sample_index(column, columns, count)] {
             Sample::Lost => {
                 for row in (clear..height).step_by(DOT_STEP) {
                     image.put_pixel(column, row, LOST);
@@ -205,14 +209,14 @@ pub(crate) fn plot(history: &[Sample], width: u32, height: u32) -> RgbaImage {
 ///
 /// # Arguments
 /// * `x` - The column of pixels, which stands below `width`.
-/// * `width` - The width of the image in pixels, which is 1 or more.
-/// * `count` - The number of samples of the history, which is 1 or more.
+/// * `width` - The width of the image in pixels.
+/// * `count` - The number of samples of the history.
 ///
 /// # Returns
 /// The place in the history, which stands below `count`.
-fn sample_index(x: u32, width: u32, count: usize) -> usize {
-    let count = u64::try_from(count).unwrap_or(u64::MAX);
-    let index = u64::from(x).saturating_mul(count) / u64::from(width);
+fn sample_index(x: u32, width: NonZeroU32, count: NonZeroUsize) -> usize {
+    let samples = u64::try_from(count.get()).unwrap_or(u64::MAX);
+    let index = u64::from(x).saturating_mul(samples) / u64::from(width.get());
     usize::try_from(index).unwrap_or(usize::MAX)
 }
 
