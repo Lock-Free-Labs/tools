@@ -6,15 +6,26 @@
 //! time limit end the copy also while such a call runs.
 
 use std::io;
-use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread;
+use std::time::Duration;
 
 use crate::device::OpenDevice;
 use crate::life_cycle::{self, Event, EventSender, Failure};
+use crate::message;
 use crate::output::AudioError;
 
 /// The name of the thread.
 const DEVICE_THREAD_NAME: &str = "popstop-device";
+
+/// The longest time that a copy waits for the close of its device.
+///
+/// The close ramps the signal down and then stops the output unit, which takes
+/// a small part of this time. A copy that passes the bound ends without the
+/// close, and macOS closes the device of a process that ended. The bound is
+/// shorter than the time that `popstop --stop` waits for a copy, thus that
+/// command also reports the stop of such a copy.
+pub(crate) const CLOSE_BOUND: Duration = Duration::from_secs(3);
 
 /// The thread that holds the open device.
 ///
@@ -68,16 +79,24 @@ impl DeviceThread {
         Ok(Self { stays_open, closed })
     }
 
-    /// Closes the device, and waits until it is closed.
+    /// Closes the device, and waits until it is closed, for [`CLOSE_BOUND`] at
+    /// most.
     ///
     /// # Errors
     ///
-    /// Returns a [`Failure`] that names the Core Audio call that failed.
+    /// Returns a [`Failure`] that names the Core Audio call that failed, and a
+    /// failure when the close passes the bound. The close can still run then.
     pub(crate) fn close(self) -> Result<(), Failure> {
         let Self { stays_open, closed } = self;
         drop(stays_open);
-        closed
-            .recv()
-            .unwrap_or_else(|_| Err(life_cycle::ended_thread(DEVICE_THREAD_NAME)))
+        match closed.recv_timeout(CLOSE_BOUND) {
+            Ok(result) => result,
+            Err(RecvTimeoutError::Timeout) => Err(Failure::during_a_device_call(
+                message::did_not_close_within(CLOSE_BOUND),
+            )),
+            Err(RecvTimeoutError::Disconnected) => {
+                Err(life_cycle::ended_thread(DEVICE_THREAD_NAME))
+            }
+        }
     }
 }

@@ -211,6 +211,18 @@ pub fn stopped_before_the_device_opened(cause: &dyn fmt::Display) -> String {
     )
 }
 
+/// Gives the text of a copy whose audio device did not close within `bound`.
+///
+/// The text has no newline at its end.
+#[must_use]
+pub fn did_not_close_within(bound: Duration) -> String {
+    format!(
+        "{PREFIX}the audio device did not close within {}, so this copy ended without the close\n\
+         {PREFIX}there is nothing to do, because macOS closes the device of a process that ended",
+        seconds_text(bound)
+    )
+}
+
 /// Gives the text of a copy whose thread with the name `thread` ended before the
 /// copy did.
 ///
@@ -389,12 +401,12 @@ pub fn warning_line(problem: &dyn fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::{background_ready_lines, did_not_report, did_not_report_within};
+    use super::{did_not_close_within, stopped_before_the_device_opened, thread_ended};
     use super::{did_not_stop, no_copy_runs, sigterm_ignored, stale_record, stopped};
     use super::{
         problem_line, ready_lines, refusal_in, start_time_text_in, stop_command, WayToStop,
     };
     use super::{status_lines_in, status_lines_without_device_name_in, warning_line, PREFIX};
-    use super::{stopped_before_the_device_opened, thread_ended};
     use crate::lock::{HolderRecord, Mode, StartTime};
     use chrono::{FixedOffset, Utc};
     use std::path::Path;
@@ -413,6 +425,17 @@ mod tests {
             "popstop: SIGINT arrived before the audio device opened, so this copy stopped and kept \
              no device awake\n\
              popstop: start popstop again. A Mac with a heavy load opens the device slowly"
+        );
+    }
+
+    #[test]
+    fn a_device_that_did_not_close_needs_nothing_from_the_user() {
+        assert_eq!(
+            did_not_close_within(Duration::from_secs(3)),
+            "popstop: the audio device did not close within 3 seconds, so this copy ended without \
+             the close\n\
+             popstop: there is nothing to do, because macOS closes the device of a process that \
+             ended"
         );
     }
 

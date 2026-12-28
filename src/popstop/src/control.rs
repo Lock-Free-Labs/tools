@@ -7,6 +7,7 @@
 use std::io;
 use std::time::Duration;
 
+use crate::device_thread::CLOSE_BOUND;
 use crate::exit_status;
 use crate::life_cycle::{Failure, Settings};
 use crate::lock::{self, HolderRecord, Release, StateDir};
@@ -19,6 +20,10 @@ use crate::process::{self, Identity};
 /// A copy that does not release the lock in this time needs the user, thus
 /// the wait ends here.
 const RELEASE_BOUND: Duration = Duration::from_secs(5);
+
+// A copy whose device does not close ends after its own bound. A stop must
+// still wait then, or it reports that the copy did not stop.
+const _: () = assert!(CLOSE_BOUND.as_millis() < RELEASE_BOUND.as_millis());
 
 /// What a command that acts on the copy that runs found.
 ///

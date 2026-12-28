@@ -211,7 +211,7 @@ impl Failure {
 
     /// Makes the failure of a copy that ends while a call of Core Audio runs,
     /// with the status [`exit_status::ERROR`] and the whole text for the user.
-    fn during_a_device_call(message: String) -> Self {
+    pub(crate) fn during_a_device_call(message: String) -> Self {
         Self {
             device_call_runs: true,
             ..Self::new(exit_status::ERROR, message)
