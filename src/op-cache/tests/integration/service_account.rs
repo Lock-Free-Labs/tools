@@ -5,6 +5,8 @@ use crate::support::{unique_token, Fixture, REFERENCE};
 use gitscratch::testing::{child_ran, run_child_half};
 use shellquote::shell_quote;
 use std::fs;
+use std::os::unix::fs::symlink;
+use std::path::Path;
 use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -286,6 +288,59 @@ fn a_token_file_that_holds_no_token_is_refused() {
         assert!(
             !message.contains(&secret),
             "{case}: the message shows the content: {message}"
+        );
+    }
+}
+
+/// Makes a FIFO at `path`. No process writes to it.
+fn make_fifo(path: &Path) {
+    let status = childenv::fixture_command("mkfifo")
+        .args(["-m", "600"])
+        .arg(path)
+        .status()
+        .expect("run mkfifo");
+    assert!(status.success(), "mkfifo failed");
+}
+
+/// A thing at the path that is not a readable regular file must not look like
+/// "no file", because op-cache then asks the desktop app of a host that has no
+/// person. No case uses the mode of a file, because root can read each file.
+#[test]
+fn a_token_file_that_op_cache_cannot_read_is_refused() {
+    let cases: [(&str, fn(&Path), &str); 4] = [
+        (
+            "a directory",
+            |path| fs::create_dir(path).expect("create the directory"),
+            "it is not a regular file",
+        ),
+        ("a FIFO", make_fifo, "it is not a regular file"),
+        (
+            "a link to itself",
+            |path| symlink(path, path).expect("create the link"),
+            "(os error ",
+        ),
+        (
+            "a link to a missing file",
+            |path| symlink(path.with_extension("gone"), path).expect("create the link"),
+            "(os error ",
+        ),
+    ];
+    for (case, make, cause) in cases {
+        let fixture = Fixture::new();
+        let file = fixture.token_file();
+        fs::create_dir_all(file.parent().expect("the token file has a directory"))
+            .expect("create the token directory");
+        make(&file);
+
+        let message = refusal(&fixture, case);
+
+        assert!(
+            message.contains(cause),
+            "{case}: the message has no cause: {message}"
+        );
+        assert!(
+            message.contains("correct the file or remove it"),
+            "{case}: the message has no next step: {message}"
         );
     }
 }
