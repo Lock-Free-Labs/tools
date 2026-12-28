@@ -12,7 +12,11 @@
 //!   file of its entry, and then it writes the content. Each git command that
 //!   reads all entries between the two steps stops with `fatal: failed to read
 //!   … commondir` (issue #666). No green check runs under this lock, so the
-//!   checks of parallel runs stay parallel.
+//!   checks of parallel runs stay parallel. `swt create` takes it for the add,
+//!   and each removal of a worktree takes it too.
+//!
+//! A merge holds both for its removal. It takes the merge lock first, and nothing
+//! takes the two in the other order, so they cannot deadlock.
 //!
 //! Three more things are load-bearing here and none of them is obvious from the
 //! outside.

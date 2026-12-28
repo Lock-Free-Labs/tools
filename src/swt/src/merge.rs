@@ -33,7 +33,7 @@ use shellquote::shell_quote;
 
 use crate::git::{git, git_must, worktree_dirt};
 use crate::green_check::{is_green, Outcome};
-use crate::lock::with_parent_lock;
+use crate::lock::{with_parent_lock, with_worktree_lock_if_free_in_time};
 
 /// The git query that names the root of the worktree `swt` was invoked in.
 const TOPLEVEL_ARGS: [&str; 2] = ["rev-parse", "--show-toplevel"];
@@ -200,6 +200,19 @@ fn merge_under_lock(root: &Path, wt: &Path, branch: &str, parent_branch: &str) -
         }
     }
 
+    // Both commands read every worktree entry, so both wait for a concurrent
+    // `git worktree add`. Taken only here, after the green check above, so the
+    // worktree lock never covers a check. The merge lock is always the outer one.
+    with_worktree_lock_if_free_in_time(root, || remove_merged(root, wt, branch))
+}
+
+/// Removes a subagent worktree and its branch after the parent has their work.
+///
+/// Like [`merge_under_lock`], it returns each failure and never exits the
+/// process. `root` is the parent worktree, `wt` the subagent worktree, and
+/// `branch` the branch checked out in `wt`. Returns success with the line to
+/// print, or the failure to report.
+fn remove_merged(root: &Path, wt: &Path, branch: &str) -> Outcome {
     // Deliberately without `--force`: everything the user typed has already been
     // verified clean, so git's own dirty-worktree refusal is a backstop against
     // anything that appeared since, and refusing is the right answer there.
