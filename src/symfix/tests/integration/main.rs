@@ -13,3 +13,4 @@
 mod cli;
 mod repair;
 mod scan;
+mod support;
