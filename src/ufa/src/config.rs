@@ -3853,6 +3853,120 @@ mod key_prompt_tests {
         );
     }
 
+    /// The form that a refusal of a reference must give.
+    const REFERENCE_FORM: &str = "op://<vault>/<item>/<field>";
+
+    /// Answers to the reference question that name no field of 1Password. No
+    /// answer is a part of the example that setup shows, thus a test can look
+    /// for the answer in the messages.
+    const NOT_REFERENCES: [&str; 6] = [
+        // A typing error in the prefix.
+        "op:/Typo/ufa/site manager key",
+        // A key that the user pasted by mistake.
+        FAKE_CLOUD_KEY,
+        // Characters that op-cache refuses.
+        "op://Typo/ufa/site manager key; ls",
+        "op://Typo/ufa/$KEY",
+        // A missing part, and an empty part.
+        "op://Typo/ufa",
+        "op://Typo//site manager key",
+    ];
+
+    /// An answer that is not a 1Password reference is refused and asked again.
+    /// The answer can be a key that the user pasted by mistake, thus it never
+    /// becomes the saved key, and the refusal does not repeat it.
+    #[test]
+    fn a_bad_site_manager_reference_is_refused_and_asked_again() {
+        for typed in NOT_REFERENCES {
+            for (next, saved) in [
+                (
+                    SITE_MANAGER_REFERENCE,
+                    Saved::reference(SITE_MANAGER_REFERENCE),
+                ),
+                ("\n", Saved::default()),
+            ] {
+                let mut console = Scripted::terminal(&[CHOOSE_REFERENCE, typed, next]);
+
+                let answer = prompt_for_site_manager_key(&mut console)
+                    .expect("the scripted answers are sufficient");
+
+                assert_eq!(
+                    saved_over_nothing(answer),
+                    saved,
+                    "{typed:?} must be refused, and {next:?} must count"
+                );
+                assert_eq!(
+                    console.asked().lines().count(),
+                    3,
+                    "setup must ask for the reference again after {typed:?}"
+                );
+                assert!(
+                    console.told().contains(REFERENCE_FORM),
+                    "the refusal of {typed:?} must give the form, got {}",
+                    console.told()
+                );
+                assert!(
+                    !console.told().contains(typed) && !console.asked().contains(typed),
+                    "the refusal must not repeat {typed:?}, got {}",
+                    console.told()
+                );
+            }
+        }
+    }
+
+    /// A user can paste a 1Password reference into the question for the key.
+    /// Setup saves it as the reference, and never as the key.
+    #[test]
+    fn a_reference_pasted_as_the_site_manager_key_is_saved_as_the_reference() {
+        let mut console = Scripted::terminal(&[CHOOSE_KEY, SITE_MANAGER_REFERENCE]);
+
+        let answer =
+            prompt_for_site_manager_key(&mut console).expect("the scripted answers are sufficient");
+
+        assert_eq!(
+            saved_over_nothing(answer),
+            Saved::reference(SITE_MANAGER_REFERENCE),
+            "a reference must not become the key"
+        );
+    }
+
+    /// A bad `op://` reference in the question for the key is not a key, and
+    /// it is not a reference that `ufa` can read. Setup refuses it, and asks
+    /// for the key again with a hidden question.
+    #[test]
+    fn a_bad_reference_pasted_as_the_site_manager_key_is_refused_and_asked_again() {
+        for typed in NOT_REFERENCES
+            .into_iter()
+            .filter(|typed| typed.starts_with(OP_REFERENCE_PREFIX))
+        {
+            let mut console = Scripted::terminal(&[CHOOSE_KEY, typed, FAKE_CLOUD_KEY]);
+
+            let answer = prompt_for_site_manager_key(&mut console)
+                .expect("the scripted answers are sufficient");
+
+            assert_eq!(
+                saved_over_nothing(answer),
+                Saved::key(FAKE_CLOUD_KEY),
+                "{typed:?} must be refused, and the next answer must count"
+            );
+            assert_eq!(
+                console.asked_hidden().lines().count(),
+                2,
+                "setup must ask for the key again after {typed:?}"
+            );
+            assert!(
+                console.told().contains(REFERENCE_FORM),
+                "the refusal of {typed:?} must give the form, got {}",
+                console.told()
+            );
+            assert!(
+                !console.told().contains(typed),
+                "the refusal must not repeat {typed:?}, got {}",
+                console.told()
+            );
+        }
+    }
+
     /// Each way to skip keeps the credential that the config file has.
     #[test]
     fn a_skip_keeps_the_current_site_manager_credential() {
