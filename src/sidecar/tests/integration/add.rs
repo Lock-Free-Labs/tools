@@ -293,6 +293,22 @@ fn add_prints_the_token_step_with_the_settings_url() {
     );
 }
 
+#[test]
+fn add_prints_the_settings_url_of_the_host_of_origin() {
+    let fixture = Fixture::on_host(ENTERPRISE, &[]);
+    let run = fixture.run_with_env(
+        &fixture.main_checkout(),
+        &["add", NAME, "--yes"],
+        &[("GH_HOST", ENTERPRISE)],
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(
+        run.stdout
+            .contains("https://ghe.example.com/settings/personal-access-tokens"),
+        "{run:?}"
+    );
+}
+
 /// The commit that `main` names in the bare remote of the sidecar `NAME`.
 fn remote_main(fixture: &Fixture) -> String {
     fixture.git(&fixture.sidecar_remote(NAME), &["rev-parse", "main"])
