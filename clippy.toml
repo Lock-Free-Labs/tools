@@ -109,8 +109,8 @@ disallowed-methods = [
     { path = "arboard::Clipboard::new", reason = "open the clipboard through sysclip::Clipboard::open, or sysclip::Clipboard::open_native for a poll; sysclip keeps the mosh-rs shims and the order rule" },
     # A time that a person reads is in the time zone of that person and in the
     # 12-hour format. Each tool had its own format string, and the strings did
-    # not agree: most of them gave the 24-hour format, and `ufa` gave UTC.
-    # `clocktext` holds the four formats, and the caller gives it the time zone.
+    # not agree: most of them gave the 24-hour format, and `crap` and `ufa` gave
+    # UTC. `clocktext` holds the four formats, and the caller gives it the time zone.
     #
     # `chrono::NaiveDate::format` stays open, because a date has no clock. Thus a
     # date with no clock goes through `date_naive()`.
