@@ -2646,26 +2646,27 @@ fn a_run_that_wrapped_its_document_in_a_fence_is_read_and_answered() {
     assert_eq!(stdout(&output), JSON_ANSWER);
 }
 
+/// What the refusal says when no reader of `wn` knows the answer of a run.
+const ANSWERED_WITH_NO_PLAN: &str = "wn: the run of claude answered with a text that is no plan. \
+wn asked for a plan written as JSON, with the prompt /plan-parallel-work --json.";
+
 #[test]
 fn a_run_that_printed_a_text_no_reader_can_read_names_the_run() {
-    // The fence comes off and no reader can take what stands inside this one.
     // The reader typed that text nowhere and pasted it nowhere: `wn` ran
-    // `claude` and paid for the run. So the message names the run and quotes
-    // the first line, which is what tells the reader the shape of what the run
-    // printed. It names no clipboard, because the plan is not on one.
-    let gh = FakeGh::new(JSON_ISSUES).with_claude(&prints(&fenced(NO_PLAN_AT_ALL)));
-    let output = run_building(&gh, &["--repo", REPO], &[]);
-    assert_eq!(output.status.code(), Some(2), "the run could not answer");
-    let message = stderr(&output);
-    assert!(
-        message.contains("the run of claude printed a plan wn cannot read"),
-        "{message}"
-    );
-    assert!(
-        message.contains(&format!("The first line of it is \"{CODE_FENCE}json\"")),
-        "{message}"
-    );
-    assert!(!message.contains("clipboard"), "{message}");
+    // `claude` and paid for the run. The chain reader is the last reader, and
+    // it refuses the first word that is no issue number. That word is a word
+    // of the answer, so a message about it sends the reader to look for a typo
+    // in a text they did not write. The message names the run instead. It
+    // names no clipboard, because the answer is not on one.
+    for answer in [NO_PLAN_AT_ALL.to_string(), fenced(NO_PLAN_AT_ALL)] {
+        let gh = FakeGh::new(JSON_ISSUES).with_claude(&prints(&answer));
+        let output = run_building(&gh, &["--repo", REPO], &[]);
+        assert_eq!(output.status.code(), Some(2), "the run could not answer");
+        let message = stderr(&output);
+        assert!(message.contains(ANSWERED_WITH_NO_PLAN), "{message}");
+        assert!(!message.contains(NOT_AN_ISSUE), "{message}");
+        assert!(!message.contains("clipboard"), "{message}");
+    }
 }
 
 #[test]
