@@ -35,6 +35,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use crate::support::{clone_of, git_stdout, init_repo, nwt_command, run_git, write_file};
+#[cfg(unix)]
+use crate::support::{require_smudge_filter, smudge_filter_that_stops_the_add};
 use tempfile::{NamedTempFile, TempDir};
 
 /// The branch that the remote holds, and that the clone holds only as a
@@ -992,6 +994,10 @@ const HOOK_FAILED_ERROR: &str = "Error: the post-checkout hook failed";
 #[cfg(unix)]
 const SIGNAL_STOPPED_ERROR: &str = "Error: a signal stopped 'git worktree add'";
 
+/// The start of the error line of a run whose `git hook run` a signal stopped.
+#[cfg(unix)]
+const HOOK_RUN_STOPPED_ERROR: &str = "Error: a signal stopped 'git hook run'";
+
 /// Make the clone of [`clone_whose_remote_branch_holds_the_heavy_dir`], give
 /// it a `post-checkout` hook with the body `hook_body`, and run
 /// `nwt -b issue-33` with `extra` arguments in it.
@@ -1140,6 +1146,75 @@ fn a_tracked_run_whose_git_a_signal_stops_names_the_tracked_branch_after_the_err
     let (fixture, output) = run_tracked_nwt_with_hook("kill -KILL \"$PPID\"\n", &[]);
     assert_the_failed_hook_kept_the_tracked_worktree(&fixture, &output);
     assert_the_tracking_line_follows_the_error(&output, SIGNAL_STOPPED_ERROR);
+}
+
+/// A tracked run whose `git worktree add` a signal stops, and whose worktree git
+/// removes, prints no `Tracking` line. The branch and its upstream stay, but the
+/// run keeps no worktree that starts at the remote branch.
+#[cfg(unix)]
+#[test]
+fn a_tracked_run_whose_signal_leaves_no_worktree_prints_no_tracking_line() {
+    let fixture = clone_whose_remote_holds(REMOTE_BRANCH);
+    let (_filters, smudge) = smudge_filter_that_stops_the_add("TERM");
+    require_smudge_filter(&fixture.clone, "stop", &smudge);
+    // Each worktree of the clone reads `info/attributes`, so the commit of the
+    // remote branch needs no `.gitattributes`.
+    write_file(
+        &fixture.clone,
+        ".git/info/attributes",
+        "README.md filter=stop\n",
+    );
+    let mut command = command_under_home(&fixture, None, &["-b", REMOTE_BRANCH]);
+    stopsignals::testing::start_with_dispositions(&mut command, &[]);
+
+    let output = command.output().expect("run the nwt binary");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines = stderr_lines(&output);
+    let report = lines.join("\n");
+    assert_eq!(
+        output.status.code(),
+        Some(WORKTREE_FAILED),
+        "a stopped add is a worktree failure.\nstdout:\n{stdout}\nstderr:\n{report}"
+    );
+    assert!(
+        stdout.is_empty(),
+        "a failed run prints no path. stdout: {stdout:?}"
+    );
+    let worktree = fixture.worktrees_dir().join(REMOTE_BRANCH);
+    assert!(
+        !worktree.exists(),
+        "git removes the worktree after SIGTERM: {}",
+        worktree.display()
+    );
+    assert!(
+        lines.iter().any(|line| {
+            line.starts_with(SIGNAL_STOPPED_ERROR) && line.contains("and no worktree stays.")
+        }),
+        "stderr must say that no worktree stays, but it holds:\n{report}"
+    );
+    assert_eq!(
+        upstream_of(&fixture.clone, REMOTE_BRANCH),
+        format!("{REMOTE}/{REMOTE_BRANCH}"),
+        "the run must have tracked {REMOTE}/{REMOTE_BRANCH}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with(TRACKING_WORD)),
+        "a run that keeps no worktree prints no {TRACKING_WORD} line, but stderr \
+         holds:\n{report}"
+    );
+}
+
+/// A tracked sparse run whose `git hook run` a signal stops keeps the worktree
+/// and its tracking branch. So stderr names the tracked branch, after the error
+/// line that names the signal.
+#[cfg(unix)]
+#[test]
+fn a_tracked_sparse_run_whose_hook_run_a_signal_stops_names_the_tracked_branch() {
+    let (fixture, output) =
+        run_tracked_nwt_with_hook("kill -KILL \"$PPID\"\n", &["--sparse-exclude", HEAVY_DIR]);
+    assert_the_failed_hook_kept_the_tracked_sparse_worktree(&fixture, &output);
+    assert_the_tracking_line_follows_the_error(&output, HOOK_RUN_STOPPED_ERROR);
 }
 
 /// A tracked sparse run whose `post-checkout` hook fails keeps the worktree

@@ -37,7 +37,7 @@ use tempfile::TempDir;
 use crate::support::fake_git::FakeGit;
 use crate::support::{
     git_stdout, init_repo, install_post_checkout_hook, made_branch_stays_line, nanos, nwt_command,
-    repo_with_smudge_filter, run_git, MADE_BRANCH_PREFIX,
+    repo_with_smudge_filter, run_git, smudge_filter_that_stops_the_add, MADE_BRANCH_PREFIX,
 };
 
 /// The exit code `nwt` returns when git does not make the worktree, or when the
@@ -422,30 +422,11 @@ fn a_git_that_gives_no_listing_after_a_signal_does_not_deny_the_worktree() {
     assert!(!worktree.exists(), "the worktree is gone: {stated}");
 }
 
-/// The repository of [`repo_with_smudge_filter`], whose smudge filter sends
-/// `signal` to `git worktree add` during the checkout. The first value keeps
+/// The repository of [`repo_with_smudge_filter`], whose smudge filter is the one
+/// of [`smudge_filter_that_stops_the_add`] for `signal`. The first value keeps
 /// the filter alive.
-///
-/// The checkout of `git worktree add` is a `git reset` child, and the smudge
-/// filter is a child of that one. The filter signals the add and then kills the
-/// reset, so no process writes into the fixture after the run.
 fn repo_whose_checkout_stops_the_add(signal: &str) -> (TempDir, TempDir, PathBuf) {
-    let filters = TempDir::new().expect("create the filter directory");
-    let filter = filters.path().join("stop-the-add");
-    write_executable(
-        &filter,
-        format!(
-            "#!/bin/sh\nadd=$(ps -o ppid= -p \"$PPID\" | tr -d ' ')\nkill -{signal} \"$add\"\n\
-             kill -KILL \"$PPID\"\n"
-        ),
-    )
-    .expect("write the smudge filter");
-    // Git starts a quoted command through `sh`. `exec` removes that shell, so
-    // the parent of the filter is the `git reset` with each `sh`.
-    let command = format!(
-        "exec {}",
-        shellquote::shell_quote(filter.to_str().expect("a UTF-8 path"))
-    );
+    let (filters, command) = smudge_filter_that_stops_the_add(signal);
     let (temp, repo) = repo_with_smudge_filter("stop", &command);
     (filters, temp, repo)
 }

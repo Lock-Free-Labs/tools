@@ -291,22 +291,65 @@ pub fn repo_with_smudge_filter(filter: &str, smudge: &str) -> (TempDir, PathBuf)
     );
     assert!(run_git(&repo, &["add", ".gitattributes"]), "git add failed");
     commit(&repo, "add filter");
+    require_smudge_filter(&repo, filter, smudge);
+
+    (temp, repo)
+}
+
+/// Makes `filter` a required filter of `repo`, with `smudge` as the command that
+/// git runs to write a file during a checkout. An attributes file must still
+/// give a path that filter.
+///
+/// # Panics
+///
+/// Panics when a git command fails.
+pub fn require_smudge_filter(repo: &Path, filter: &str, smudge: &str) {
     assert!(
         run_git(
-            &repo,
+            repo,
             &["config", &format!("filter.{filter}.smudge"), smudge]
         ),
         "git config filter.{filter}.smudge failed"
     );
     assert!(
         run_git(
-            &repo,
+            repo,
             &["config", &format!("filter.{filter}.required"), "true"]
         ),
         "git config filter.{filter}.required failed"
     );
+}
 
-    (temp, repo)
+/// Writes a smudge filter program that sends `signal` to `git worktree add`
+/// during the checkout. Hands back the directory that holds the program, and the
+/// command that git runs as the filter. The directory keeps the program alive.
+///
+/// The checkout of `git worktree add` is a `git reset` child, and the smudge
+/// filter is a child of that one. The filter signals the add and then kills the
+/// reset, so no process writes into the fixture after the run.
+///
+/// # Panics
+///
+/// Panics when the program cannot be written.
+#[cfg(unix)]
+pub fn smudge_filter_that_stops_the_add(signal: &str) -> (TempDir, String) {
+    let filters = TempDir::new().expect("create the filter directory");
+    let filter = filters.path().join("stop-the-add");
+    gitscratch::testing::executable::write_executable(
+        &filter,
+        format!(
+            "#!/bin/sh\nadd=$(ps -o ppid= -p \"$PPID\" | tr -d ' ')\nkill -{signal} \"$add\"\n\
+             kill -KILL \"$PPID\"\n"
+        ),
+    )
+    .expect("write the smudge filter");
+    // Git starts a quoted command through `sh`. `exec` removes that shell, so
+    // the parent of the filter is the `git reset` with each `sh`.
+    let command = format!(
+        "exec {}",
+        shellquote::shell_quote(filter.to_str().expect("a UTF-8 path"))
+    );
+    (filters, command)
 }
 
 /// Nanosecond timestamp for building process-unique, parallel-safe names.
