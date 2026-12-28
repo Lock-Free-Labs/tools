@@ -280,7 +280,7 @@ pub fn add_killed_unconfirmed_line(worktree: &str) -> String {
     format!(
         "Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at \
          '{worktree}', and git did not confirm that it is the new worktree. If 'git worktree list' \
-         shows it, remove it with: git worktree remove --force --force {}",
+         shows it, and it holds no work of yours, remove it with: git worktree remove --force --force {}",
         shellquote::shell_quote(worktree)
     )
 }
