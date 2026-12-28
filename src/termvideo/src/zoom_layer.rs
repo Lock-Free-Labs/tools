@@ -113,3 +113,50 @@ fn samples(area: Range<u32>, (from, to): (f64, f64), scale: f64) -> Vec<Sample> 
 fn mix(first: f64, second: f64, part: f64) -> f64 {
     first + (second - first) * part
 }
+
+#[cfg(test)]
+mod tests {
+    use image::{imageops::crop_imm, Rgb, RgbImage};
+
+    use super::scaled;
+    use crate::layout::{Bands, FrameLayout};
+    use crate::zoom::{Zoom, ZoomRegion, ZoomTrack};
+
+    /// The picture of a zoom has the size of the frame, thus the export computes no
+    /// pixel that the frame then cuts. Its colors still come from the full terminal:
+    /// at the right edge of this frame, they come from a place 28 px outside it.
+    #[test]
+    fn a_scaled_picture_holds_only_the_pixels_of_the_frame() {
+        const FRAME: (u32, u32) = (300, 250);
+        let (columns, rows) = (20, 6);
+        let layout = |resolution| FrameLayout::new(columns, rows, Bands::default(), resolution);
+        let zoom = Zoom {
+            start: 0.0,
+            duration: 1.0,
+            level: 2.0,
+            region: ZoomRegion {
+                first_row: 3,
+                last_row: 4,
+                first_column: 8,
+                last_column: 13,
+            },
+            transition_duration: 0.0,
+        };
+        let view = ZoomTrack::new(&[zoom], columns, rows).view_at(0.5);
+        let shown = |layout: &FrameLayout| {
+            let (width, height) = layout.size();
+            // Each pixel has a color that is different from the color of its neighbors.
+            let picture = RgbImage::from_fn(width, height, |x, y| {
+                Rgb([x % 251, y % 241, (x + y) % 239].map(|value| value.to_le_bytes()[0]))
+            });
+            scaled(&picture, layout, &view, (1, 2, 3))
+        };
+
+        let full = shown(&layout(None));
+        let cut = shown(&layout(Some(FRAME)).with_full_terminal());
+
+        assert_eq!(cut.dimensions(), FRAME);
+        let expected = crop_imm(&full, 0, 0, FRAME.0, FRAME.1).to_image();
+        assert!(cut == expected, "the pixels differ");
+    }
+}
