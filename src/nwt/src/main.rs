@@ -1584,6 +1584,19 @@ fn made_branch_stays_message(branch: &str) -> String {
     )
 }
 
+/// The stderr line after a signal stopped `git branch` and `branch` is there.
+///
+/// This run, a different run, or a person before the run can have made the
+/// branch. So the line does not say who made it. The same command fails while
+/// the branch is there, so the line gives the command that deletes it.
+fn unsure_branch_stays_message(branch: &str) -> String {
+    format!(
+        "The branch '{branch}' is there, and nwt does not know if this run made it. If it holds \
+         no work of yours, delete it before you run the same command again, with: git branch -D {}",
+        shellquote::shell_quote(branch)
+    )
+}
+
 /// The one stderr line that tells the user which directories the new worktree
 /// does not hold, and how to get them.
 ///
@@ -2311,8 +2324,9 @@ enum WorktreeResult {
     /// Ref is already checked out in another worktree
     RefInUse(String),
     /// Other git error. `stderr` holds what git wrote, or the reason of
-    /// [`branch_failure_reason`]. `made_branch` names the branch that the failed
-    /// run made and left.
+    /// [`branch_failure_reason`]. It can also hold the line of
+    /// [`unsure_branch_stays_message`] after that reason. `made_branch` names
+    /// the branch that the failed run made and left.
     GitError {
         stderr: String,
         made_branch: Option<String>,
@@ -2389,7 +2403,7 @@ enum AddLeftover {
 /// them name a configuration file, and four name how git authenticates to a
 /// remote, which `show-ref` never reaches.
 ///
-/// [`make_new_branch`] asks after git does not make the ref, and
+/// [`make_new_branch`] asks after its `git branch` does not succeed, and
 /// [`try_create_worktree`] asks before the sparse cleanup of a `-c` run. They
 /// take the same entrance, so each command and this question read one
 /// environment. Two answers from one environment do not disagree.
@@ -2552,10 +2566,12 @@ fn branch_failure_reason(status: ExitStatus, stderr: String) -> String {
 ///
 /// Returns the result of the whole run when a step fails:
 ///
-/// - [`WorktreeResult::BranchExists`] when git does not make the ref and the
-///   branch is there.
+/// - [`WorktreeResult::BranchExists`] when `git branch` exits with a code, does
+///   not make the ref, and the branch is there.
 /// - [`WorktreeResult::GitError`] for each other failure. `made_branch` has a
-///   value only when the run made the ref and could not set its upstream.
+///   value only when the run made the ref and could not set its upstream. When
+///   a signal stops the step that makes the ref and the branch is there,
+///   `stderr` also says that `nwt` does not know who made it.
 /// - [`WorktreeResult::CommandError`] when git does not start. `made_branch`
 ///   has a value when the step that sets the upstream does not start.
 fn make_new_branch(
@@ -2583,13 +2599,21 @@ fn make_new_branch(
             made_branch: None,
         })?;
     if !status.success() {
-        return Err(if branch_exists(repo_root, branch_name) {
-            WorktreeResult::BranchExists(branch_name.to_string())
-        } else {
-            WorktreeResult::GitError {
-                stderr: branch_failure_reason(status, stderr),
-                made_branch: None,
-            }
+        // A signal can stop git after it wrote the ref. So a branch that is
+        // there does not give the reason of the failure.
+        let exited = status.code().is_some();
+        let there = branch_exists(repo_root, branch_name);
+        if exited && there {
+            return Err(WorktreeResult::BranchExists(branch_name.to_string()));
+        }
+        let mut reason = branch_failure_reason(status, stderr);
+        if there {
+            reason.push('\n');
+            reason.push_str(&unsure_branch_stays_message(branch_name));
+        }
+        return Err(WorktreeResult::GitError {
+            stderr: reason,
+            made_branch: None,
         });
     }
 
