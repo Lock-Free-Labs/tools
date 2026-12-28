@@ -452,8 +452,9 @@ impl ControllerCredential {
 enum SiteManagerAnswer {
     /// Keep the credential that is configured now, if there is one.
     Skip,
-    /// The key is in 1Password, at this reference.
-    Reference(String),
+    /// The key is in 1Password, at this reference. The type holds only a
+    /// reference that op-cache accepts, so no other text gets here.
+    Reference(op_cache::OpPath),
     /// The key itself. It goes into the config file.
     Key(Secret),
 }
@@ -623,7 +624,7 @@ impl Config {
         match answer {
             SiteManagerAnswer::Skip => {}
             SiteManagerAnswer::Reference(reference) => {
-                self.sm_op_path = Some(reference);
+                self.sm_op_path = Some(reference.to_string());
                 self.site_manager_api_key = None;
             }
             SiteManagerAnswer::Key(key) => {
@@ -1140,9 +1141,50 @@ fn prompt_for_site_manager_key(console: &mut impl Console) -> Result<SiteManager
     }
 }
 
+/// The 1Password reference that a typed answer holds.
+///
+/// [`op_path`] takes each text that starts with `op://`, because a reference
+/// can also name a whole item. A key is in one field, so the answer must name
+/// the vault, the item and the field.
+///
+/// # Arguments
+///
+/// * `answer` - What the user typed, without the space around it.
+///
+/// # Returns
+///
+/// The reference, or `None` when the answer does not name a field.
+fn field_reference(answer: &str) -> Option<op_cache::OpPath> {
+    let parts: Vec<&str> = answer
+        .strip_prefix(OP_REFERENCE_PREFIX)?
+        .split('/')
+        .collect();
+    if parts.len() < 3 || parts.into_iter().any(is_blank) {
+        return None;
+    }
+
+    op_path(answer).ok()
+}
+
+/// Said when an answer is not a 1Password reference.
+///
+/// The answer can be a key that the user pasted by mistake. So this text gives
+/// the necessary form, and it has no parameter that can take the answer. The
+/// error of [`op_path`] repeats the answer, so setup does not show that error.
+fn not_a_reference() -> String {
+    format!(
+        "That answer is not a 1Password reference. The necessary form is \
+         {OP_REFERENCE_PREFIX}<vault>/<item>/<field>, for example \
+         {SITE_MANAGER_REFERENCE_EXAMPLE}. \
+         It cannot hold a shell metacharacter, for example ; or $."
+    )
+}
+
 /// Read the 1Password reference of the Site Manager key, and show it on the
 /// screen while the user types it. A reference is not a secret, and a user who
 /// sees it can find a typing error in it.
+///
+/// An answer that is not a reference is refused, and the question comes again.
 ///
 /// # Arguments
 ///
@@ -1156,17 +1198,28 @@ fn read_site_manager_reference(console: &mut impl Console) -> Result<SiteManager
     console.tell(&format!(
         "Type the 1Password reference of the key, for example {SITE_MANAGER_REFERENCE_EXAMPLE}"
     ));
-    let answer = prompt::ask_line(console, SITE_MANAGER_REFERENCE_QUESTION)?;
 
-    Ok(if answer.is_empty() {
-        SiteManagerAnswer::Skip
-    } else {
-        SiteManagerAnswer::Reference(answer)
-    })
+    loop {
+        let answer = prompt::ask_line(console, SITE_MANAGER_REFERENCE_QUESTION)?;
+        if answer.is_empty() {
+            return Ok(SiteManagerAnswer::Skip);
+        }
+        if let Some(reference) = field_reference(&answer) {
+            return Ok(SiteManagerAnswer::Reference(reference));
+        }
+
+        console.tell(&format!(
+            "{}\nTo give the key itself, press Enter to skip, then run 'ufa config cloud'.",
+            not_a_reference()
+        ));
+    }
 }
 
 /// Read the Site Manager key the user pastes, and do not show it on the
 /// screen.
+///
+/// An answer that starts with `op://` is never the key. A reference counts as
+/// the reference, and a bad one is refused, and the question comes again.
 ///
 /// # Arguments
 ///
@@ -1178,15 +1231,21 @@ fn read_site_manager_reference(console: &mut impl Console) -> Result<SiteManager
 /// answer cannot be read.
 fn read_site_manager_key(console: &mut impl Console) -> Result<SiteManagerAnswer> {
     console.tell("Paste the key from the API section of unifi.ui.com.");
-    let answer = prompt::ask_hidden_line(console, SITE_MANAGER_KEY_QUESTION)?;
 
-    Ok(if answer.is_empty() {
-        SiteManagerAnswer::Skip
-    } else if answer.starts_with(OP_REFERENCE_PREFIX) {
-        SiteManagerAnswer::Reference(answer)
-    } else {
-        SiteManagerAnswer::Key(Secret::from(answer))
-    })
+    loop {
+        let answer = prompt::ask_hidden_line(console, SITE_MANAGER_KEY_QUESTION)?;
+        if answer.is_empty() {
+            return Ok(SiteManagerAnswer::Skip);
+        }
+        if !answer.starts_with(OP_REFERENCE_PREFIX) {
+            return Ok(SiteManagerAnswer::Key(Secret::from(answer)));
+        }
+        if let Some(reference) = field_reference(&answer) {
+            return Ok(SiteManagerAnswer::Reference(reference));
+        }
+
+        console.tell(&not_a_reference());
+    }
 }
 
 /// The mode of a file that only its owner can read and write.
@@ -2341,7 +2400,7 @@ mod tests {
 
         Config::edit_at(&temp.config_file(), |config| {
             config.set_site_manager(SiteManagerAnswer::Reference(
-                "op://Private/ufa/site manager key".to_string(),
+                op_path("op://Private/ufa/site manager key").expect("the reference is valid"),
             ));
         })
         .expect("configuring the cloud key must succeed");
@@ -2539,7 +2598,7 @@ later_setting = \"kept\"
 
         Config::edit_at(&temp.config_file(), |config| {
             config.set_site_manager(SiteManagerAnswer::Reference(
-                "op://Private/ufa/site manager key".to_string(),
+                op_path("op://Private/ufa/site manager key").expect("the reference is valid"),
             ));
         })
         .expect("configuring the cloud key must succeed");
