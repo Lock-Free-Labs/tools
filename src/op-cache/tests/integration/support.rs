@@ -52,6 +52,18 @@ impl Fixture {
         self.install_script("op", body);
     }
 
+    /// Writes an `op` that is executable but cannot start, because its
+    /// interpreter is missing.
+    ///
+    /// A failed execve of one PATH entry makes execvp go on to the next entry,
+    /// so a real `op` further along PATH would run. Thus the caller also gives
+    /// the command a PATH with no other `op`.
+    pub fn install_unstartable_op(&self) {
+        let interpreter = unique_token("interpreter");
+        let script = self.path("bin").join("op");
+        write_executable(&script, format!("#!/nonexistent/{interpreter}\n")).expect("write script");
+    }
+
     /// The audit file: `<fixture>/state/op-cache/audit.jsonl`.
     pub fn audit_file(&self) -> PathBuf {
         self.path("state").join("op-cache").join("audit.jsonl")
@@ -87,14 +99,22 @@ impl Fixture {
         .expect("write session file");
     }
 
-    /// A command for the real binary with a hermetic environment.
+    /// A command for the real binary with the environment of
+    /// [`Fixture::isolate`].
+    pub fn command(&self) -> Command {
+        let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_op-cache"));
+        self.isolate(&mut command);
+        command
+    }
+
+    /// Gives `command` a hermetic environment and the directory of the
+    /// fixture repository.
     ///
-    /// The command removes each `OP_` variable of the shell that runs the
+    /// The function removes each `OP_` variable of the shell that runs the
     /// tests, and it points `XDG_CONFIG_HOME` into the fixture. Without this
     /// rule, a test reads the real service account token of that person, and
     /// gives it to the fake `op`.
-    pub fn command(&self) -> Command {
-        let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_op-cache"));
+    pub fn isolate(&self, command: &mut Command) {
         // /usr/bin holds `git`, and it can also hold a real `op`. Thus a test
         // whose fake `op` cannot start sets PATH again. The PATH of the test
         // process is never read.
@@ -116,7 +136,6 @@ impl Fixture {
             .env_remove("ZELLIJ_PANE_ID")
             .env_remove("TERM_PROGRAM")
             .current_dir(self.path("repo"));
-        command
     }
 
     pub fn read(&self, reference: &str) -> Output {

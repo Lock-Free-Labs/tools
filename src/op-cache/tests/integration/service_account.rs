@@ -800,3 +800,60 @@ fn only_op_gets_the_token_of_the_file() {
         }
     });
 }
+
+/// One way for `op` to give no value to a listing of labels.
+#[derive(Clone, Copy)]
+enum RefusingOp {
+    /// `op` starts, and it gives no value.
+    Fails,
+    /// `op` cannot start.
+    CannotStart,
+}
+
+/// `field_labels` is a library function, and it reads the environment of its
+/// own process. Thus the child half calls it, and the parent half states that
+/// environment.
+#[test]
+fn a_listing_of_labels_that_op_refuses_names_the_token_file() {
+    if let Some(token_file) = std::env::var_os(CHILD_MARKER) {
+        let item = op_cache::OpItem::new("Private", "Item").expect("a correct item");
+        match op_cache::field_labels(&item) {
+            Err(op_cache::Error::OpReadFailedWithTokenFile {
+                reference,
+                token_file: named,
+            }) => {
+                assert_eq!(reference, item.to_string());
+                assert_eq!(named, Path::new(&token_file));
+            }
+            other => panic!("the error does not name the token file: {other:?}"),
+        }
+        child_ran();
+        return;
+    }
+    thread::scope(|scope| {
+        for op in [RefusingOp::Fails, RefusingOp::CannotStart] {
+            scope.spawn(move || {
+                let fixture = Fixture::new();
+                fixture.write_token_file(service_account_token("labels"), PRIVATE_MODE);
+                match op {
+                    RefusingOp::Fails => fixture.install_fake_op("exit 1"),
+                    RefusingOp::CannotStart => fixture.install_unstartable_op(),
+                }
+                let outcome = run_child_half(
+                    "service_account::a_listing_of_labels_that_op_refuses_names_the_token_file",
+                    |child| {
+                        fixture.isolate(child);
+                        if matches!(op, RefusingOp::CannotStart) {
+                            // This PATH has one entry, thus it holds no real `op`.
+                            child.env("PATH", fixture.path("bin"));
+                        }
+                        child.env(CHILD_MARKER, fixture.token_file());
+                    },
+                );
+                if let Err(report) = outcome {
+                    panic!("{report}");
+                }
+            });
+        }
+    });
+}

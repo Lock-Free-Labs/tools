@@ -3,7 +3,6 @@
 //! The process environment of the test is never changed.
 
 use crate::support::{audit_text, records, unique_token, Fixture, OP_MUST_NOT_RUN, REFERENCE};
-use gitscratch::testing::executable::write_executable;
 use std::fs;
 
 /// True when `text` looks like `2026-11-06T15:38:24.333Z`.
@@ -188,11 +187,8 @@ fn op_stderr_is_truncated_to_512_bytes_on_a_char_boundary() {
 #[test]
 fn unstartable_op_writes_spawn_error_pairs() {
     let fixture = Fixture::new();
-    let interpreter = unique_token("interpreter");
-    let script = fixture.path("bin").join("op");
-    write_executable(&script, format!("#!/nonexistent/{interpreter}\n")).expect("write script");
-    // A failed execve of one PATH entry makes execvp go on to the next entry, so
-    // a real `op` further along PATH would run. This PATH has one entry.
+    fixture.install_unstartable_op();
+    // This PATH has one entry, thus it holds no other `op`.
     fixture.install_script("git", "exec /usr/bin/git \"$@\"");
 
     let output = fixture
