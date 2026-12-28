@@ -48,7 +48,7 @@ pub fn up(dir: &Path) -> Result<()> {
         selected.field_label.cyan(),
         selected.total
     );
-    if let Some(note) = selection_note(&selected, dir) {
+    if let Some(note) = selection_note(&selected) {
         println!("{note}");
     }
     record::record_credential_field(dir, &selected.field_label)?;
@@ -65,32 +65,27 @@ pub fn up(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The line that says how `generate` came to the credential it selected.
+/// The line that says why this start selected its credential.
 ///
-/// A run that keeps the credential that the `.env` names says so. A run that
-/// does not keep it names the running tunnel that holds its key. A run that
-/// keeps the key of the own running tunnel, because the `.env` names no
-/// credential, names that tunnel. For a run under the ordinary rule
-/// ([`credential::Selection::FirstFree`]), this function returns [`None`].
-///
-/// The text carries no color, so a test of it does not depend on the terminal.
-fn selection_note(selected: &credential::SelectedCredential, output_dir: &Path) -> Option<String> {
+/// For a run under the ordinary rule ([`credential::Selection::FirstFree`]),
+/// this function returns [`None`]. The text carries no color, so a test of it
+/// does not depend on the terminal.
+fn selection_note(selected: &credential::SelectedCredential) -> Option<String> {
     match &selected.selection {
+        credential::Selection::OwnTunnel { holder } => Some(format!(
+            "Kept {}, because the running tunnel {holder} already holds its key.",
+            selected.field_label
+        )),
         credential::Selection::Reused => Some(format!(
-            "Reused the credential that the .env in {} already names.",
-            output_dir.display()
+            "Reused {}, because the last start selected it.",
+            selected.field_label
         )),
         credential::Selection::Replaced {
             named_label,
             holder,
         } => Some(format!(
-            "The .env in {} names {named_label}, but the running tunnel {holder} holds its key. \
-             This run selected {}.",
-            output_dir.display(),
-            selected.field_label
-        )),
-        credential::Selection::OwnTunnel { holder } => Some(format!(
-            "Kept {}, because the running tunnel {holder} already holds its key.",
+            "The last start selected {named_label}, but the running tunnel {holder} holds its \
+             key now. This start selected {}.",
             selected.field_label
         )),
         credential::Selection::FirstFree => None,
@@ -174,14 +169,11 @@ mod tests {
     }
 
     #[test]
-    fn a_reused_credential_says_that_the_env_names_it() {
-        let note = selection_note(
-            &selected("credential-2", credential::Selection::Reused),
-            Path::new("./vpn"),
-        );
+    fn a_reused_credential_names_the_last_start() {
+        let note = selection_note(&selected("credential-2", credential::Selection::Reused));
         assert_eq!(
             note.as_deref(),
-            Some("Reused the credential that the .env in ./vpn already names.")
+            Some("Reused credential-2, because the last start selected it.")
         );
     }
 
@@ -190,7 +182,7 @@ mod tests {
         let selection = credential::Selection::OwnTunnel {
             holder: "vpn-gluetun".to_string(),
         };
-        let note = selection_note(&selected("credential-2", selection), Path::new("./vpn"));
+        let note = selection_note(&selected("credential-2", selection));
         assert_eq!(
             note.as_deref(),
             Some(
@@ -201,25 +193,22 @@ mod tests {
 
     #[test]
     fn a_first_free_credential_gets_no_note() {
-        let note = selection_note(
-            &selected("credential", credential::Selection::FirstFree),
-            Path::new("./vpn"),
-        );
+        let note = selection_note(&selected("credential", credential::Selection::FirstFree));
         assert_eq!(note, None);
     }
 
     #[test]
-    fn a_replaced_credential_names_the_env_the_label_the_holder_and_the_selection() {
+    fn a_replaced_credential_names_the_old_label_the_holder_and_the_selection() {
         let selection = credential::Selection::Replaced {
             named_label: "credential".to_string(),
             holder: "a-gluetun".to_string(),
         };
-        let note = selection_note(&selected("credential-2", selection), Path::new("./b"));
+        let note = selection_note(&selected("credential-2", selection));
         assert_eq!(
             note.as_deref(),
             Some(concat!(
-                "The .env in ./b names credential, but the running tunnel a-gluetun ",
-                "holds its key. This run selected credential-2."
+                "The last start selected credential, but the running tunnel a-gluetun ",
+                "holds its key now. This start selected credential-2."
             ))
         );
     }
