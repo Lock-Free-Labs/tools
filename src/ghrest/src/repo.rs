@@ -10,14 +10,15 @@ const GITHUB_SSH_HOST: &str = "ssh.github.com";
 const GIT_SUFFIX: &str = ".git";
 
 /// The URL schemes that name a remote on a network host.
-const NETWORK_SCHEMES: [&str; 4] = ["ssh", "https", "http", "git"];
+const NETWORK_SCHEMES: [&str; 6] = ["ssh", "git+ssh", "ssh+git", "https", "http", "git"];
 
 /// Splits the URL of a remote into its host and its path.
 ///
 /// The URL form `scheme://[user@]host[:port]/path` and the scp-like form
 /// `[user@]host:path` both work. The host keeps its original case and loses
-/// the user and the port. Returns `None` for a scheme that is not a network
-/// scheme, for a local path, and for a port that is not a number.
+/// the user and the port. The path loses its first `/` in both forms. Returns
+/// `None` for a scheme that is not a network scheme, for a local path, and for
+/// a port that is not a number.
 fn split_host_and_path(url: &str) -> Option<(&str, &str)> {
     if let Some((scheme, rest)) = url.split_once("://") {
         if !NETWORK_SCHEMES
@@ -41,7 +42,7 @@ fn split_host_and_path(url: &str) -> Option<(&str, &str)> {
         return None;
     }
     let host = before.rsplit_once('@').map_or(before, |(_, after)| after);
-    Some((host, path))
+    Some((host, path.strip_prefix('/').unwrap_or(path)))
 }
 
 /// Tells if `part` is a valid owner or repository name.
@@ -141,9 +142,10 @@ impl GithubRepo {
     /// caller passes the value of the `GH_HOST` environment variable as
     /// `extra_host`. An empty `extra_host` matches nothing.
     ///
-    /// The function accepts the scp-like form `[user@]HOST:OWNER/NAME` and the
-    /// URL forms `ssh://`, `https://`, `http://`, and `git://`. A trailing `/`
-    /// and a trailing `.git` are optional. It returns `None` for local paths,
+    /// The function accepts the scp-like form `[user@]HOST:OWNER/NAME`, also
+    /// with a `/` before the owner, and the URL forms `ssh://`, `git+ssh://`,
+    /// `ssh+git://`, `https://`, `http://`, and `git://`. A trailing `/` and a
+    /// trailing `.git` are optional. It returns `None` for local paths,
     /// `file://` URLs, other hosts, and paths that are not exactly
     /// `OWNER/NAME`. An SSH alias such as `github-work` is another host, so it
     /// returns `None` too.
