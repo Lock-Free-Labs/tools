@@ -606,7 +606,8 @@ interface renderer {
     /// `row` has its top-left corner at `left + column * cell-width` and
     /// `top + row * cell-height`. Each value can have a fraction, because a small
     /// resolution can make the cells smaller. The editor rounds each edge of a
-    /// cell to a whole pixel.
+    /// cell to a whole pixel before the zoom. Thus in a zoom, an edge can differ
+    /// from the grid by half a pixel multiplied by the scale of the zoom.
     ///
     /// The grid moves with a zoom, thus it can be different in each frame. Then
     /// `left` and `top` can be below 0, and a cell can be outside the part of the

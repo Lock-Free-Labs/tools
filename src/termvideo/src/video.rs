@@ -246,7 +246,9 @@ pub enum Progress {
 /// The cell at `column` and `row` has its top-left corner at
 /// `left + column * cell_width` and `top + row * cell_height`. A small resolution
 /// makes the cells of a recording with annotations smaller, thus each value can
-/// have a fraction. The export rounds each edge of a cell to a whole pixel.
+/// have a fraction. The export rounds each edge of a cell to a whole pixel before
+/// the zoom. Thus in a zoom, an edge can differ from the grid by half a pixel
+/// multiplied by the scale of the zoom.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grid {
     /// The left edge of the first column.
