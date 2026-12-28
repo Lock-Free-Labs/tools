@@ -60,7 +60,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::create::UniqueToken;
-use crate::git::git_must;
+use crate::git::{git_must, run_git};
 use crate::teardown::arm_signal_teardown;
 use shellquote::shell_quote;
 
@@ -226,6 +226,17 @@ impl LockTimings {
         stale_after: Duration::from_secs(10 * 60),
         wait_at_most: Duration::from_secs(15 * 60),
         retry_every: Duration::from_millis(50),
+    };
+
+    /// The values of a removal, which goes on without the worktree lock when the
+    /// wait is up. See [`with_worktree_lock_if_free_in_time`].
+    ///
+    /// The wait is short, because it can be the answer to a Ctrl-C. It is still
+    /// much longer than the moment in which an entry is incomplete, and that
+    /// moment is at the start of an add.
+    const WORKTREE_REMOVAL: Self = Self {
+        wait_at_most: Duration::from_secs(60),
+        ..Self::WORKTREES
     };
 }
 
@@ -561,6 +572,47 @@ pub fn with_worktree_lock<T>(repo_root: &Path, f: impl FnOnce() -> T) -> T {
     with_repo_lock(&RepoLock::WORKTREES, repo_root, f)
 }
 
+/// Runs `f`, a removal of a worktree, while holding the worktree lock if that lock
+/// comes free in time, and without the lock if it does not.
+///
+/// A removal must not run while a different run adds a worktree: `git worktree
+/// remove` and `git branch -D` read the incomplete entry too, and then they stop
+/// and leave the worktree and the branch behind. But a removal is also the last
+/// chance to remove them, so nothing about the lock may refuse it. After
+/// [`LockTimings::WORKTREE_REMOVAL`], or when git cannot name the shared git
+/// directory, `f` runs without the lock. It then has the small risk that it had
+/// before this lock existed.
+///
+/// Unlike [`with_worktree_lock`], it never exits the process. The signal teardown
+/// and the locked region of `swt merge` can thus call it. Its git query runs out
+/// of reach of a Ctrl-C, as each git command of a teardown does.
+///
+/// `repo_root` is the root of any worktree of the repository except the one that
+/// `f` removes. Returns whatever `f` returns.
+pub(crate) fn with_worktree_lock_if_free_in_time<T>(repo_root: &Path, f: impl FnOnce() -> T) -> T {
+    let common_dir = run_git(GIT_COMMON_DIR_ARGS, Some(repo_root), true);
+    let lock_path = common_dir.ok.then(|| {
+        repo_root
+            .join(common_dir.out.trim())
+            .join(RepoLock::WORKTREES.file)
+    });
+    locked_if_free_in_time(lock_path.as_deref(), LockTimings::WORKTREE_REMOVAL, f)
+}
+
+/// Runs `f` in every case: under the lock file at `lock_path` when it can be
+/// taken at `timings`, and without it when it cannot, or when there is no path.
+///
+/// The half of [`with_worktree_lock_if_free_in_time`] that a test can drive
+/// without a repository and without the shipped wait.
+fn locked_if_free_in_time<T>(
+    lock_path: Option<&Path>,
+    timings: LockTimings,
+    f: impl FnOnce() -> T,
+) -> T {
+    let _guard = lock_path.and_then(|path| acquire(path, timings).ok());
+    f()
+}
+
 /// The one body behind [`with_parent_lock`] and [`with_worktree_lock`].
 ///
 /// Exits the process when the lock cannot be taken, after it wrote the reason to
@@ -580,7 +632,10 @@ fn with_repo_lock<T>(lock: &RepoLock, repo_root: &Path, f: impl FnOnce() -> T) -
 
 #[cfg(test)]
 mod tests {
-    use super::{locked, LockFailure, LockTimings, LOCK_FILE, REAP_INTERPOSER};
+    use super::{
+        locked, locked_if_free_in_time, LockFailure, LockTimings, RepoLock, LOCK_FILE,
+        REAP_INTERPOSER,
+    };
     use crate::teardown::serialize_at_risk;
     #[cfg(unix)]
     use crate::teardown::take_arming_witness;
@@ -1046,6 +1101,77 @@ mod tests {
             "the two regions interleaved, so nothing was actually excluded"
         );
         assert!(!lock.exists(), "the lock outlived both regions");
+    }
+
+    // A removal takes the lock when it can. Without this, "it runs in every case"
+    // is also true for a removal that never looks at the lock.
+    #[test]
+    fn a_removal_holds_a_free_lock_for_as_long_as_it_runs() {
+        let _serial = serialize_at_risk();
+        let dir = lock_dir();
+        let lock = dir.path().join(LOCK_FILE);
+
+        let held_inside = locked_if_free_in_time(Some(&lock), ONE_PASS, || lock.exists());
+
+        assert!(held_inside, "the removal ran without the free lock");
+        assert!(!lock.exists(), "the lock outlived the removal");
+    }
+
+    // A removal is the last chance to remove a worktree that nobody agreed to
+    // keep, so a lock that does not come free must not stop it. The lock belongs
+    // to a different run, so it must stay.
+    #[test]
+    fn a_removal_runs_without_a_lock_that_does_not_come_free() {
+        let dir = lock_dir();
+        let lock = dir.path().join(LOCK_FILE);
+        fs::write(&lock, SUCCESSOR_OWNER).expect("the lock of a different run");
+
+        let ran = locked_if_free_in_time(Some(&lock), ONE_PASS, || true);
+
+        assert!(ran, "a lock that a different run holds stopped the removal");
+        assert_eq!(
+            fs::read(&lock).ok().as_deref(),
+            Some(SUCCESSOR_OWNER),
+            "the removal took the lock of a different run away"
+        );
+    }
+
+    // The same rule when git cannot name the shared git directory, for example
+    // because the parent worktree is gone.
+    #[test]
+    fn a_removal_runs_when_there_is_no_lock_file_to_take() {
+        assert!(
+            locked_if_free_in_time(None, ONE_PASS, || true),
+            "a removal with no lock file to take did not run"
+        );
+    }
+
+    // A run that a SIGKILL stops under the worktree lock leaves the file behind.
+    // The next `swt create` must outlast the staleness window and reap the file.
+    // With a shorter wait it gives up first, and each create fails until then.
+    #[test]
+    fn a_create_waits_longer_than_an_abandoned_worktree_lock_stays() {
+        let timings = RepoLock::WORKTREES.timings;
+        assert!(
+            timings.wait_at_most > timings.stale_after,
+            "a create gives up after {:?}, before the reap at {:?}",
+            timings.wait_at_most,
+            timings.stale_after
+        );
+    }
+
+    // The user can act on the timeout only when the message gives the command. A
+    // person pastes that command into a shell, so the path must be one word.
+    #[test]
+    fn a_worktree_lock_timeout_names_the_command_that_removes_the_file() {
+        let message = LockFailure::TimedOut.message(
+            &RepoLock::WORKTREES,
+            Path::new("/repos/it's mine/.git/swt-worktrees.lock"),
+        );
+        assert!(
+            message.contains("\n  rm -f '/repos/it'\\''s mine/.git/swt-worktrees.lock'\n"),
+            "no command that a person can paste, got: {message}"
+        );
     }
 
     // A lock file cannot be created where there is no directory to create it in,

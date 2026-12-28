@@ -85,6 +85,7 @@ use {
 
 use crate::git::remove_worktree;
 use crate::green_check::Outcome;
+use crate::lock::with_worktree_lock_if_free_in_time;
 
 /// What a termination signal means to `swt` at the moment it arrives.
 #[cfg(unix)]
@@ -435,6 +436,10 @@ pub fn remove_unverified_worktree() -> Option<Outcome> {
 /// and exits, all as one uninterruptible step, and would deadlock on itself if
 /// it went through the public entrance.
 ///
+/// The removal waits for a `git worktree add` of a different `swt` run, for a
+/// limited time. Both git commands of the removal stop when they read the
+/// incomplete entry of such an add.
+///
 /// Returns the teardown outcome, or `None` when there was nothing left to
 /// remove.
 fn remove_held_worktree() -> Option<Outcome> {
@@ -443,7 +448,9 @@ fn remove_held_worktree() -> Option<Outcome> {
     // first carries the teardown through to the end while everybody after them
     // finds nothing to do rather than repeating it.
     let held = unverified_worktree().take()?;
-    Some(remove_worktree(&held.root, &held.path, &held.branch))
+    Some(with_worktree_lock_if_free_in_time(&held.root, || {
+        remove_worktree(&held.root, &held.path, &held.branch)
+    }))
 }
 
 #[cfg(test)]
