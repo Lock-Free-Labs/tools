@@ -178,6 +178,8 @@ export function classifyServers(
 
 interface Run {
   readonly ok: boolean;
+  /** False when the program did not start, or when node stopped it. */
+  readonly completed: boolean;
   /** The data. */
   readonly stdout: string;
   /** Text for a person, and the reason when the program did not start. */
@@ -189,6 +191,7 @@ const run = (program: string, args: readonly string[], cwd?: string): Run => {
   const r = spawnSync(program, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   return {
     ok: r.status === 0,
+    completed: r.error === undefined,
     stdout: (r.stdout ?? "").trim(),
     stderr: `${r.stderr ?? ""}\n${r.error?.message ?? ""}`.trim(),
   };
@@ -230,19 +233,26 @@ function askGit(repo: string, args: readonly string[], nextStep: string): string
   return answer.stdout;
 }
 
+/** The reason why the tool cannot tell which servers run the old binary. */
+class ReportError extends Error {}
+
 /**
  * Reads the inode each process currently has open as its executable text.
  *
  * Processes owned by other users are silently absent: `lsof` cannot see them
  * without privileges, and they are classified `foreign` anyway.
+ *
+ * @throws {ReportError} When lsof did not start, or when node stopped it.
  */
 function readRunningInodes(pids: readonly Pid[]): Map<Pid, Inode> {
   const inodes = new Map<Pid, Inode>();
   if (pids.length === 0) return inodes;
 
   // lsof fails when it cannot read one of the processes, and it still gives the
-  // records of the others. Thus its exit status says nothing here.
-  const { stdout } = run("lsof", ["-p", pids.join(","), "-Fpfin"]);
+  // records of the others. Thus the exit status of an lsof that completed says
+  // nothing here. An lsof that did not complete gives no answer at all.
+  const { completed, stdout, stderr } = run("lsof", ["-p", pids.join(","), "-Fpfin"]);
+  if (!completed) throw new ReportError(`lsof failed: ${stderr}`);
   let pid: Pid | null = null;
   let isText = false;
   let inode: Inode | null = null;
@@ -268,19 +278,26 @@ function readRunningInodes(pids: readonly Pid[]): Map<Pid, Inode> {
   return inodes;
 }
 
-/** Gathers every running zellij server and decides which ones are stale. */
+/**
+ * Gathers every running zellij server and decides which ones are stale.
+ *
+ * @throws {ReportError} When ps fails, or when lsof does not complete.
+ */
 function serverReport(installedInode: Inode, installPath: string): ServerVerdict[] {
-  const { stdout } = run("ps", ["-Ao", "pid=,user=,args="]);
+  const { ok, stdout, stderr } = run("ps", ["-Ao", "pid=,user=,args="]);
+  if (!ok) throw new ReportError(`ps failed: ${stderr || "(ps gave no reason)"}`);
   const servers = parseZellijServers(stdout);
   return classifyServers(servers, readRunningInodes(servers.map((s) => s.pid)), installedInode, installPath);
 }
+
+const REPORT_HEADING = "\n  running servers\n";
 
 function printReport(verdicts: readonly ServerVerdict[], installPath: string): void {
   const stale = verdicts.filter((v) => v.status === "stale");
   const foreign = verdicts.filter((v) => v.status === "foreign");
   const current = verdicts.filter((v) => v.status === "current");
 
-  process.stderr.write(`\n  running servers\n`);
+  process.stderr.write(REPORT_HEADING);
   if (verdicts.length === 0) process.stderr.write(`    ${DOT} none\n`);
   for (const { server, status } of verdicts) {
     const mark = status === "current" ? TICK : status === "stale" ? WARN : DOT;
@@ -308,6 +325,25 @@ function printReport(verdicts: readonly ServerVerdict[], installPath: string): v
   }
   if (stale.length === 0 && foreign.length === 0 && current.length > 0) {
     process.stderr.write(`\n  ${TICK} every running server is on the freshly installed binary.\n`);
+  }
+}
+
+/**
+ * Prints the report of the running servers, or the reason why the tool cannot
+ * make it. The exit status of the tool does not change, because the report
+ * comes after the install.
+ *
+ * @param installedInode Inode of the binary now at `installPath`.
+ * @param installPath The install destination.
+ */
+function reportServers(installedInode: Inode, installPath: string): void {
+  try {
+    printReport(serverReport(installedInode, installPath), installPath);
+  } catch (error) {
+    if (!(error instanceof ReportError)) throw error;
+    process.stderr.write(REPORT_HEADING);
+    process.stderr.write(`    ${WARN} the state of the servers is unknown. ${error.message}\n`);
+    process.stderr.write(`    Correct the problem, then run \`zellij-install --status --dest ${installPath}\`.\n`);
   }
 }
 
@@ -422,7 +458,7 @@ function main(): void {
 
   if (opts.statusOnly) {
     const inode = existsSync(opts.dest) ? asInode(statSync(opts.dest).ino) : asInode(-1);
-    printReport(serverReport(inode, opts.dest), opts.dest);
+    reportServers(inode, opts.dest);
     return;
   }
 
@@ -500,7 +536,7 @@ function main(): void {
   const installedInode = asInode(statSync(opts.dest).ino);
   process.stderr.write(`${TICK} installed ${opts.dest} (inode ${installedInode})\n`);
 
-  printReport(serverReport(installedInode, opts.dest), opts.dest);
+  reportServers(installedInode, opts.dest);
   process.stderr.write("\n");
 }
 
