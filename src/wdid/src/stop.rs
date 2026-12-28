@@ -66,8 +66,8 @@ impl RunningShell {
     pub(crate) fn start<E>(
         start: impl FnOnce() -> Result<(Child, Option<TempDir>), E>,
     ) -> Result<(Child, Self), E> {
-        // The lock stays closed during `start`, thus no signal falls between
-        // the start of the directory or the shell and the record.
+        // The lock stays closed during `start`. Thus no signal falls after
+        // `start` made the directory or the shell, and before the record.
         let mut shells = shells();
         let (child, directory) = start()?;
         shells.insert(child.id(), directory);
