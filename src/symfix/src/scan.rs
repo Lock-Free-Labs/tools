@@ -179,18 +179,18 @@ fn report_broken(
     // A dry run stops here, and this is the whole of the flag. Everything above
     // this point only read the tree: `repair::plan` builds candidates and asks
     // the operating system whether each one resolves, and it writes nothing at
-    // all. `repair::apply` is the one call that changes the tree, thus it is the
+    // all. `Repair::apply` is the one call that changes the tree, thus it is the
     // one call a dry run leaves out, and the plan a dry run reports is the plan
     // a real run over the same tree would carry out.
     if options.dry_run {
-        report_repair(out, "Would fix", path, &plan);
+        report_repair(out, "Would fix", &plan);
         summary.fixed += 1;
         return;
     }
 
-    match repair::apply(path, &plan.target) {
+    match plan.apply() {
         Ok(()) => {
-            report_repair(out, "Fixed", path, &plan);
+            report_repair(out, "Fixed", &plan);
             summary.fixed += 1;
         }
         Err(error) => line(
@@ -208,14 +208,14 @@ fn report_broken(
 /// planned. The two lines differ in their first words and in nothing else, so
 /// they are one line here: a change to what a repair line names reaches both
 /// wordings, and neither one can drift away from the other.
-fn report_repair(out: &mut dyn Write, opening: &str, link: &Path, plan: &repair::Repair) {
+fn report_repair(out: &mut dyn Write, opening: &str, plan: &repair::Repair) {
     line(
         out,
         format_args!(
             "{opening} symlink by {}: {} -> {}",
-            plan.strategy.phrase(),
-            link.display(),
-            Path::new(&plan.target).display()
+            plan.strategy().phrase(),
+            plan.link().display(),
+            Path::new(plan.target()).display()
         ),
     );
 }

@@ -34,7 +34,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use symfix::Options;
+use symfix::edit::Edit;
+use symfix::{Fix, Options};
 
 /// What `symfix` does, as `-h` and `--help` both print it.
 const ABOUT: &str = "\
@@ -160,6 +161,15 @@ fn resolve_root(dir: &Path, err: &mut dyn Write) -> Option<PathBuf> {
     }
 }
 
+/// The repair mode that the flags of the command line ask for.
+fn fix_mode(prepend: Option<OsString>, remove: Option<OsString>) -> Fix {
+    if prepend.is_none() && remove.is_none() {
+        Fix::ReportOnly
+    } else {
+        Fix::Edit(Edit { prepend, remove })
+    }
+}
+
 /// Runs the scan and gives the status a shell reads.
 ///
 /// Both standard streams are locked one time and handed to [`symfix::run`],
@@ -184,8 +194,7 @@ fn main() -> ExitCode {
 
     let options = Options {
         root,
-        prepend: cli.prepend_to_fix,
-        remove: cli.remove_to_fix,
+        fix: fix_mode(cli.prepend_to_fix, cli.remove_to_fix),
         dry_run: cli.dry_run,
         verbose: cli.verbose,
         skip: cli.skip,

@@ -12,7 +12,7 @@ use std::fs;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use symfix::{Options, Summary};
+use symfix::{Fix, Options, Summary};
 
 /// The line the tool writes when a fix flag was given and nothing came of it.
 pub const NOTHING_FIXED: &str = "No symlinks could be fixed with the provided options.\n";
@@ -21,8 +21,7 @@ pub const NOTHING_FIXED: &str = "No symlinks could be fixed with the provided op
 pub fn options(root: &Path) -> Options {
     Options {
         root: root.to_path_buf(),
-        prepend: None,
-        remove: None,
+        fix: Fix::ReportOnly,
         dry_run: false,
         verbose: false,
         skip: Vec::new(),

@@ -1,27 +1,23 @@
-//! The repair: which new target to try, whether the operating system will
-//! resolve it, and how the new link takes the place of the old one.
+//! The contract of a repair: a strategy proposes a target, this module checks
+//! exactly the target it will write, and the new link then takes the place of
+//! the old one in one step.
 //!
-//! [`plan`] builds candidates and accepts the first one that resolves, and
-//! [`apply`] writes the accepted candidate into the link. The two are apart
-//! because they answer different questions: one reads the tree and decides,
-//! the other writes to the tree and can fail on its own.
-//!
-//! The state of a repair is the [`Option`] that [`plan`] gives back, and there
-//! is no flag beside it. The tool this port replaces carries a `fixed` boolean
-//! that its prepend branch sets and its remove branch never does, so its remove
-//! branch runs after a repair that already happened. Here the strategies are
-//! one chain of `or_else`: the first candidate that resolves ends the chain,
-//! and `None` means no strategy had one. Nothing can fall out of step with a
-//! flag that does not exist.
+//! A strategy gives a [`Proposal`] and nothing more. [`plan`] checks the
+//! proposals in their order, and the first one that resolves is the repair.
+//! [`Repair`] has private fields, and its check is the only code that makes
+//! one, thus no strategy can write a target that nobody checked. The tool this
+//! port replaces has that defect: each of its two repair branches checks one
+//! path and writes another.
 
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{line, pathbytes, Options};
+use crate::{line, Fix, Options};
 
 /// How many names the replacement tries before it gives the collision back.
 ///
@@ -53,186 +49,160 @@ impl Strategy {
             Self::Remove => "removing prefix",
         }
     }
+
+    /// What the debug lines call a target that this strategy built.
+    fn candidate(self) -> &'static str {
+        match self {
+            Self::Prepend => "Prepended target",
+            Self::Remove => "Target with removed prefix",
+        }
+    }
 }
 
-/// A repair the tool can make to one broken link.
+/// A target that a strategy built, and that nobody checked yet.
 #[derive(Debug, Clone)]
-pub struct Repair {
-    /// The exact bytes that go into the new link.
+pub struct Proposal {
+    /// The exact bytes the strategy wants in the new link.
     pub target: OsString,
-    /// The strategy that built [`Repair::target`].
+    /// The strategy that built [`Proposal::target`].
     pub strategy: Strategy,
 }
 
-/// Builds the first candidate target that resolves, or gives back `None`.
+/// A repair of one broken link, whose new target resolves from the directory of
+/// that link.
 ///
-/// `link` is the path of the broken symbolic link itself, and `target` is what
-/// that link holds today. The strategies are tried in the order of this chain
-/// and the first one whose candidate resolves ends it, so the order a reader
-/// wants to know is one expression and a new strategy joins it by adding one
-/// link.
+/// A value of this type is the proof that the check passed. Its fields are
+/// private and it holds the link beside the target, so [`Repair::apply`] writes
+/// the target that was checked, into the link that it was checked for:
 ///
-/// There is no flag beside this chain that says whether a repair was found.
-/// The tool this port replaces carries a `fixed` boolean, its prepend branch
-/// sets it, its remove branch never does, and nothing reads the flag after that
-/// point — so the omission changes nothing today, which is exactly why it
-/// survived. Here the [`Option`] this function gives back **is** that state:
-/// `Some` ends the chain and `None` says no strategy had a candidate that
-/// resolved. The order of the strategies is thus one expression a reader sees
-/// whole, and there is no second place for the order and the state to disagree.
+/// ```compile_fail,E0451
+/// use symfix::repair::{Repair, Strategy};
 ///
-/// A link with no parent directory gets no repair. Such a link cannot come out
-/// of a walk of a directory — every entry a walk finds sits in the directory it
-/// was found in — and a name with no directory to resolve against is a question
-/// this function cannot answer, so it answers `None`.
+/// let unchecked = Repair {
+///     link: "link".into(),
+///     target: "nobody-checked-this".into(),
+///     strategy: Strategy::Prepend,
+/// };
+/// ```
+#[derive(Debug)]
+pub struct Repair {
+    /// The broken link.
+    link: PathBuf,
+    /// The exact bytes that were checked, and that go into the new link.
+    target: OsString,
+    /// The strategy that built [`Repair::target`].
+    strategy: Strategy,
+}
+
+/// Gives the repair of the broken link at `link`, or `None` when the options
+/// give no target that resolves.
 ///
-/// Each strategy refuses a candidate with no bytes in it, and it does so on its
-/// own. A guard on the result of this chain would read the same way and behave
-/// differently: an empty candidate from the prepend would end the chain there,
-/// and the remove would never get its turn on a link it can repair. A guard
-/// inside a strategy is a `None` like any other, so the chain falls through.
+/// `target` is what the link holds today. The strategies propose in an order,
+/// and the first proposal that passes the check ends the search. A proposal that
+/// fails the check is no more than a `None`, so the next one still gets its
+/// turn, and there is no flag that can disagree with the order.
 pub fn plan(options: &Options, link: &Path, target: &OsStr, err: &mut dyn Write) -> Option<Repair> {
-    let link_dir = link.parent()?;
-
-    prepend(options, link, link_dir, target, err)
-        .or_else(|| remove(options, link, link_dir, target, err))
+    match &options.fix {
+        Fix::ReportOnly => None,
+        Fix::Edit(edit) => edit
+            .proposals(target)
+            .find_map(|proposal| Repair::check(options, link, target, proposal, err)),
+    }
 }
 
-/// Puts `options.prepend` in front of `target`, and accepts the result when the
-/// link would resolve to a file that is there.
-///
-/// A candidate with no bytes in it is refused before the check, as it is in the
-/// remove. This half needs an empty prefix and an empty target together, and
-/// the operating system refuses to make a link with an empty target, so nothing
-/// is known to reach it. It is here because the rule belongs to the check and
-/// not to one strategy: the reason the check cannot answer for an empty
-/// candidate is the same on both sides, and a rule that holds in one place and
-/// is a claim about link targets in the other is a rule that a later change
-/// breaks in silence.
-fn prepend(
-    options: &Options,
-    link: &Path,
-    link_dir: &Path,
-    target: &OsStr,
-    err: &mut dyn Write,
-) -> Option<Repair> {
-    let prefix = options.prepend.as_ref()?;
+impl Repair {
+    /// Checks `proposal` for the link at `link`, which holds `old` today.
+    ///
+    /// The check asks the operating system about the path that the new link
+    /// will resolve to, as [`resolved`] names it.
+    ///
+    /// A target with no bytes in it is refused before that question, because the
+    /// question cannot answer for it. The directory that holds the link, joined
+    /// with nothing, is that directory again, and the directory is there. A run
+    /// that took that answer wrote an empty target over the link, and the text
+    /// that the link held was then gone from the only place that held it.
+    /// `--remove-to-fix /old/path/` builds such a target for each link whose
+    /// whole target is `/old/path/`.
+    ///
+    /// A link with no parent directory gets no repair. A walk finds each link in
+    /// a directory, so such a link cannot come out of one.
+    fn check(
+        options: &Options,
+        link: &Path,
+        old: &OsStr,
+        proposal: Proposal,
+        err: &mut dyn Write,
+    ) -> Option<Self> {
+        let link_dir = link.parent()?;
+        let Proposal { target, strategy } = proposal;
+        let mut debug = |message: fmt::Arguments<'_>| {
+            if options.verbose {
+                line(err, message);
+            }
+        };
 
-    // `OsString::push` takes any `OsStr` on every platform, so building the
-    // candidate needs no platform code and no indexing of a string.
-    let mut candidate = OsString::from(prefix);
-    candidate.push(target);
+        debug(format_args!(
+            "Attempting to fix by {}: {}: {} -> {}",
+            strategy.phrase(),
+            link.display(),
+            Path::new(old).display(),
+            Path::new(&target).display()
+        ));
 
-    if options.verbose {
-        line(
-            err,
-            format_args!(
-                "Attempting to fix by prepending: {}: {} -> {}",
-                link.display(),
-                Path::new(target).display(),
-                Path::new(&candidate).display()
-            ),
-        );
-    }
-
-    if candidate.is_empty() {
-        if options.verbose {
-            line(
-                err,
-                format_args!("Prepended target is empty: {}", link.display()),
-            );
+        if target.is_empty() {
+            debug(format_args!(
+                "{} is empty: {}",
+                strategy.candidate(),
+                link.display()
+            ));
+            return None;
         }
-        return None;
-    }
 
-    if fs::metadata(resolved(link_dir, &candidate)).is_ok() {
-        return Some(Repair {
-            target: candidate,
-            strategy: Strategy::Prepend,
-        });
-    }
-
-    if options.verbose {
-        line(
-            err,
-            format_args!(
-                "Prepended target does not exist: {} -> {}",
+        if fs::metadata(resolved(link_dir, &target)).is_err() {
+            debug(format_args!(
+                "{} does not exist: {} -> {}",
+                strategy.candidate(),
                 link.display(),
-                Path::new(&candidate).display()
-            ),
-        );
-    }
-    None
-}
-
-/// Takes `options.remove` off the front of `target`, and accepts the result
-/// when the link would resolve to a file that is there.
-///
-/// A target that does not start with the prefix gives `None` before anything is
-/// written or read, so a run with `--remove-to-fix` costs nothing on the links
-/// it does not describe.
-///
-/// A prefix that is the whole target leaves no bytes at all, and such a
-/// candidate is refused before the check. The check cannot answer for it: the
-/// directory that holds the link, joined with nothing, is that directory again,
-/// and the directory is there, so the answer is about the directory and never
-/// about a target. A run that took that answer wrote an empty target over the
-/// link, and the text the link held is then gone from the only place that held
-/// it. `--remove-to-fix /old/path/` reaches this on any link whose target is
-/// exactly `/old/path/`.
-fn remove(
-    options: &Options,
-    link: &Path,
-    link_dir: &Path,
-    target: &OsStr,
-    err: &mut dyn Write,
-) -> Option<Repair> {
-    let prefix = options.remove.as_ref()?;
-
-    // A raw byte prefix, as the tool this port replaces has. `pathbytes` says
-    // there why `Path::strip_prefix` would answer a different question.
-    let candidate = pathbytes::strip_prefix(target, prefix)?;
-
-    if options.verbose {
-        line(
-            err,
-            format_args!(
-                "Attempting to fix by removing prefix: {}: {} -> {}",
-                link.display(),
-                Path::new(target).display(),
-                Path::new(&candidate).display()
-            ),
-        );
-    }
-
-    if candidate.is_empty() {
-        if options.verbose {
-            line(
-                err,
-                format_args!("Target with removed prefix is empty: {}", link.display()),
-            );
+                Path::new(&target).display()
+            ));
+            return None;
         }
-        return None;
+
+        Some(Self {
+            link: link.to_path_buf(),
+            target,
+            strategy,
+        })
     }
 
-    if fs::metadata(resolved(link_dir, &candidate)).is_ok() {
-        return Some(Repair {
-            target: candidate,
-            strategy: Strategy::Remove,
-        });
+    /// The broken link that this repair is for.
+    #[must_use]
+    pub fn link(&self) -> &Path {
+        &self.link
     }
 
-    if options.verbose {
-        line(
-            err,
-            format_args!(
-                "Target with removed prefix does not exist: {} -> {}",
-                link.display(),
-                Path::new(&candidate).display()
-            ),
-        );
+    /// The target that was checked, and that [`Repair::apply`] writes.
+    #[must_use]
+    pub fn target(&self) -> &OsStr {
+        &self.target
     }
-    None
+
+    /// The strategy that built the target.
+    #[must_use]
+    pub fn strategy(&self) -> Strategy {
+        self.strategy
+    }
+
+    /// Replaces the link so that it holds the checked target, in one step.
+    ///
+    /// # Errors
+    ///
+    /// Gives back the error the operating system raised while it made the new
+    /// link or while that link took the place of the old one. A failed repair
+    /// leaves the old link in its place and leaves nothing beside it.
+    pub fn apply(&self) -> io::Result<()> {
+        replace(&self.link, &self.target)
+    }
 }
 
 /// The path the operating system will resolve the new link to.
@@ -253,9 +223,9 @@ fn remove(
 ///
 /// That holds for every target but one. A target with no bytes in it names no
 /// file at all, while `link_dir.join("")` gives `link_dir` back, so this
-/// function would answer about the directory that holds the link. Both
-/// strategies refuse an empty candidate before they reach this call, which is
-/// what keeps the sentence above true of everything that arrives here.
+/// function would answer about the directory that holds the link.
+/// [`Repair::check`] refuses an empty target before it reaches this call, which
+/// is what keeps the sentence above true of everything that arrives here.
 fn resolved(link_dir: &Path, target: &OsStr) -> PathBuf {
     link_dir.join(target)
 }
@@ -279,7 +249,7 @@ fn resolved(link_dir: &Path, target: &OsStr) -> PathBuf {
 /// Gives back the error the operating system raised while it made the new link
 /// or while that link took the place of the old one. A failed rename takes the
 /// temporary link away again, so a repair that fails leaves nothing behind.
-pub fn apply(link: &Path, target: &OsStr) -> io::Result<()> {
+fn replace(link: &Path, target: &OsStr) -> io::Result<()> {
     // A link that a walk found always sits in a directory. A bare name has an
     // empty parent, and joining onto an empty path gives the bare name back, so
     // the temporary link is a sibling of the old one either way.

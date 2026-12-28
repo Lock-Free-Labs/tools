@@ -28,17 +28,29 @@ use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use symfix::{Options, Summary};
+use symfix::edit::Edit;
+use symfix::{Fix, Options, Summary};
 use tempfile::TempDir;
 
 use crate::support::{broken_line, dir_at, link_at, options, run_in, run_with, NOTHING_FIXED};
 
-/// The options of a run that repairs by putting `prefix` in front of a target.
-fn with_prepend(root: &Path, prefix: impl Into<OsString>) -> Options {
+/// The options of a run that repairs by the text edits of `edit`.
+fn with_edit(root: &Path, edit: Edit) -> Options {
     Options {
-        prepend: Some(prefix.into()),
+        fix: Fix::Edit(edit),
         ..options(root)
     }
+}
+
+/// The options of a run that repairs by putting `prefix` in front of a target.
+fn with_prepend(root: &Path, prefix: impl Into<OsString>) -> Options {
+    with_edit(
+        root,
+        Edit {
+            prepend: Some(prefix.into()),
+            remove: None,
+        },
+    )
 }
 
 /// The line the tool writes for one repair the prepend made.
@@ -417,10 +429,13 @@ fn verbose_names_the_candidate_it_tried_and_the_one_that_was_not_there() {
 /// The options of a run that repairs by taking `prefix` off the front of a
 /// target.
 fn with_remove(root: &Path, prefix: impl Into<OsString>) -> Options {
-    Options {
-        remove: Some(prefix.into()),
-        ..options(root)
-    }
+    with_edit(
+        root,
+        Edit {
+            prepend: None,
+            remove: Some(prefix.into()),
+        },
+    )
 }
 
 /// The line the tool writes for one repair the remove made.
@@ -561,10 +576,13 @@ fn the_prepend_is_tried_before_the_remove() {
     fs::write(sub.join("target.txt"), b"contents").unwrap();
     let link = link_at(&sub, "link", "old/target.txt");
 
-    let run = run_with(&Options {
-        remove: Some(OsString::from("old/")),
-        ..with_prepend(dir.path(), "../")
-    });
+    let run = run_with(&with_edit(
+        dir.path(),
+        Edit {
+            prepend: Some(OsString::from("../")),
+            remove: Some(OsString::from("old/")),
+        },
+    ));
 
     assert_eq!(run.summary.fixed, 1);
     assert!(
@@ -594,10 +612,13 @@ fn the_remove_runs_when_the_prepend_does_not_resolve() {
     fs::write(sub.join("target.txt"), b"contents").unwrap();
     let link = link_at(&sub, "link", "old/target.txt");
 
-    let run = run_with(&Options {
-        remove: Some(OsString::from("old/")),
-        ..with_prepend(dir.path(), "nowhere/")
-    });
+    let run = run_with(&with_edit(
+        dir.path(),
+        Edit {
+            prepend: Some(OsString::from("nowhere/")),
+            remove: Some(OsString::from("old/")),
+        },
+    ));
 
     assert_eq!(
         run.summary,

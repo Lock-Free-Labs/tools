@@ -29,6 +29,7 @@
 #![cfg_attr(not(test), warn(clippy::unwrap_used))]
 #![cfg_attr(not(test), warn(clippy::expect_used))]
 
+pub mod edit;
 pub mod pathbytes;
 pub mod repair;
 pub mod scan;
@@ -38,21 +39,35 @@ use std::fmt;
 use std::io::Write;
 use std::path::PathBuf;
 
+use edit::Edit;
+
 /// Everything the caller decides before the walk starts.
 #[derive(Debug, Clone)]
 pub struct Options {
     /// The root of the walk, already absolute.
     pub root: PathBuf,
-    /// The string to put in front of a broken target.
-    pub prepend: Option<OsString>,
-    /// The prefix to take off the front of a broken target.
-    pub remove: Option<OsString>,
+    /// How the run repairs the broken links it finds.
+    pub fix: Fix,
     /// Print the plan and touch nothing.
     pub dry_run: bool,
     /// Write the debug lines to the error stream.
     pub verbose: bool,
     /// The names of the directories the walk does not enter.
     pub skip: Vec<OsString>,
+}
+
+/// How a run repairs the broken links it finds.
+///
+/// A run has one mode, and this type cannot hold two of them. Each mode builds
+/// its new targets in a different way, and a run that had two modes needs an
+/// order between them that no caller asked for.
+#[derive(Debug, Clone, Default)]
+pub enum Fix {
+    /// The run reports the broken links and repairs none.
+    #[default]
+    ReportOnly,
+    /// The run edits the text of each broken target.
+    Edit(Edit),
 }
 
 /// What one run of the tool did.
@@ -117,7 +132,7 @@ pub fn run(options: &Options, out: &mut dyn Write, err: &mut dyn Write) -> Summa
                 "Fixed"
             };
             line(out, format_args!("{verb} {} symlink(s).", summary.fixed));
-        } else if options.prepend.is_some() || options.remove.is_some() {
+        } else if !matches!(options.fix, Fix::ReportOnly) {
             line(
                 out,
                 format_args!("No symlinks could be fixed with the provided options."),
