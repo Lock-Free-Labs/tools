@@ -175,7 +175,7 @@ pub fn below() -> Value {
 
 /// The smallest box that holds each pixel of `frame` with `color`, as
 /// `(left, top, right, bottom)`. The right and the bottom are not in the box.
-fn color_box(frame: &RgbImage, color: Rgb<u8>) -> Option<(u32, u32, u32, u32)> {
+pub fn color_box(frame: &RgbImage, color: Rgb<u8>) -> Option<(u32, u32, u32, u32)> {
     let matches = || {
         frame
             .enumerate_pixels()

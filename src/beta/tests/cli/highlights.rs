@@ -3,11 +3,21 @@
 use image::{Rgb, RgbImage};
 use serde_json::{json, Value};
 
-use crate::annotations::{frames_of, recording, with_fade, COLUMNS, ROWS};
+use crate::annotations::{
+    below, cell_corner, color_box, frame_at_resolution, frames_of, note, pixel, recording,
+    with_fade, COLUMNS, RED, ROWS,
+};
 use crate::support::{export_frames, CELL_HEIGHT, CELL_WIDTH, HIDE_CURSOR, MARGIN};
 
 /// The opacity of the black over a dim row.
 const DIM: f64 = 0.6;
+
+/// The width of the border of a box, in pixels: 2 px of a web page. A frame has
+/// 4 times the size of a page.
+const BORDER: u32 = 8;
+
+/// The radius of the corners of a border, in pixels: 3 px of a web page.
+const RADIUS: u32 = 12;
 
 /// A recording of 4 s with `annotations` and some text on each row.
 fn full_screen(annotations: &[Value]) -> Value {
@@ -143,4 +153,135 @@ fn a_highlight_with_an_unusable_time_does_not_show() {
     };
     let frames = frames_of(&full_screen(&[at(-1.0, 3.0), at(1.0, 0.0), at(3.0, -2.0)]));
     assert!(frames == frames_of(&full_screen(&[])), "a highlight shows");
+}
+
+/// The first row, the last row, the first column, and the last column of a box.
+type Region = [u32; 4];
+
+/// A box around `region` with a border of `color`.
+fn boxed([first_row, last_row, first_column, last_column]: Region, color: &str) -> Value {
+    json!({
+        "kind": "box", "first_row": first_row, "last_row": last_row,
+        "first_column": first_column, "last_column": last_column, "color": color,
+    })
+}
+
+/// The box of pixels of the cells of a region, as `(left, top, right, bottom)`.
+/// The right and the bottom are not in the box.
+fn cells_box([first_row, last_row, first_column, last_column]: Region) -> (u32, u32, u32, u32) {
+    let (left, top) = cell_corner(first_row, first_column);
+    let (right, bottom) = cell_corner(last_row + 1, last_column + 1);
+    (left, top, right, bottom)
+}
+
+/// Asserts that a red border goes around `region`, outside its cells, with round
+/// corners, and that no other pixel changed.
+fn assert_border(frame: &RgbImage, region: Region) {
+    let plain = frame_with(&[]);
+    let (left, top, right, bottom) = cells_box(region);
+    let (outer_left, outer_top) = (left - BORDER, top - BORDER);
+    let (outer_right, outer_bottom) = (right + BORDER, bottom + BORDER);
+
+    // On the diagonal, the arc is `RADIUS - RADIUS / sqrt(2)`, 3.5 px, from each
+    // side of the corner.
+    for (x, y, inward_x, inward_y) in [
+        (outer_left, outer_top, 1, 1),
+        (outer_right - 1, outer_top, -1, 1),
+        (outer_left, outer_bottom - 1, 1, -1),
+        (outer_right - 1, outer_bottom - 1, -1, -1),
+    ] {
+        let at = |distance: i32| {
+            let x = x.checked_add_signed(distance * inward_x).expect("a column");
+            let y = y.checked_add_signed(distance * inward_y).expect("a row");
+            (x, y)
+        };
+        assert_eq!(pixel(frame, at(1)), pixel(&plain, at(1)), "{region:?}");
+        assert_eq!(pixel(frame, at(6)), RED, "{region:?}");
+    }
+
+    // The check of the other pixels leaves out the squares of the round corners.
+    let is_in_corner = |x: u32, y: u32| {
+        (x < outer_left + RADIUS || x >= outer_right - RADIUS)
+            && (y < outer_top + RADIUS || y >= outer_bottom - RADIUS)
+    };
+    let mut rest = frame.clone();
+    for (x, y, pixel) in rest.enumerate_pixels_mut() {
+        let is_cell = (left..right).contains(&x) && (top..bottom).contains(&y);
+        if is_in_corner(x, y) && !is_cell {
+            *pixel = *plain.get_pixel(x, y);
+        }
+    }
+    assert_cover(&rest, &plain, |x, y| {
+        let is_outer = (outer_left..outer_right).contains(&x)
+            && (outer_top..outer_bottom).contains(&y)
+            && !is_in_corner(x, y);
+        let is_cell = (left..right).contains(&x) && (top..bottom).contains(&y);
+        (is_outer && !is_cell).then_some((RED, 1.0))
+    });
+}
+
+#[test]
+fn a_box_gets_a_border_outside_its_cells() {
+    let whole_screen = [0, ROWS - 1, 0, COLUMNS - 1];
+    for region in [[1, 2, 3, 6], [0, 0, 0, 0], whole_screen] {
+        assert_border(&frame_with(&[highlight(boxed(region, "#ff0000"))]), region);
+    }
+}
+
+#[test]
+fn a_box_outside_the_screen_or_with_a_bad_order_gets_the_nearest_cells() {
+    for (region, shown) in [
+        ([4, 99, 18, 999], [4, 5, 18, 19]),
+        ([50, 60, 100, 200], [5, 5, 19, 19]),
+        ([4, 2, 8, 3], [4, 4, 8, 8]),
+    ] {
+        assert_border(&frame_with(&[highlight(boxed(region, "#ff0000"))]), shown);
+    }
+}
+
+#[test]
+fn a_box_with_a_color_that_is_not_rrggbb_does_not_show() {
+    // The browser ignores such a color in the web export.
+    for color in ["red", "#f00", "#ff00é"] {
+        let frame = frame_with(&[highlight(boxed([1, 2, 3, 6], color))]);
+        assert!(frame == frame_with(&[]), "the color {color:?} shows");
+    }
+}
+
+#[test]
+fn a_border_scales_with_the_frame() {
+    // The natural size with the band is 780x750, thus the scale is one half.
+    let region = [1, 2, 3, 6];
+    let band = note(0.0, 4.0, "Hello", &below());
+    let list = [highlight(boxed(region, "#ff0000")), band];
+    let frame = frame_at_resolution(&full_screen(&list), "390x375");
+    let (left, top, right, bottom) = cells_box(region);
+    let shown = color_box(&frame, RED).expect("the border shows");
+    for (edge, natural) in [
+        (shown.0, left - BORDER),
+        (shown.1, top - BORDER),
+        (shown.2, right + BORDER),
+        (shown.3, bottom + BORDER),
+    ] {
+        assert!(
+            (2 * edge).abs_diff(natural) <= 2,
+            "{shown:?} is not at half of the border around {region:?}"
+        );
+    }
+    // The line on the left is half as thick too.
+    let middle = (top + bottom) / 4;
+    let thickness = (0..frame.width())
+        .take_while(|x| *x < (left + right) / 4)
+        .filter(|x| pixel(&frame, (*x, middle)) == RED)
+        .count();
+    assert_eq!(thickness, 4);
+}
+
+#[test]
+fn a_border_shows_at_a_very_small_scale() {
+    // The scale is 39 / 780. Thus the border is 0.4 px, and it gets 1 px.
+    let band = note(0.0, 4.0, "Hello", &below());
+    let list = [highlight(boxed([1, 4, 3, 16], "#ff0000")), band];
+    let frame = frame_at_resolution(&full_screen(&list), "39x38");
+    assert!(color_box(&frame, RED).is_some(), "the border does not show");
 }
