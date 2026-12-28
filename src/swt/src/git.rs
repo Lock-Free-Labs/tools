@@ -578,6 +578,21 @@ mod tests {
         head_branch_from, validate_worktree_name, BranchName, GitFailure, HeadBranch, WorktreeName,
     };
     use crate::green_check::Outcome;
+    #[cfg(unix)]
+    use {
+        super::{stoppable_output, with_git_stopped},
+        crate::teardown::serialize_at_risk,
+        std::sync::mpsc,
+        std::thread,
+        std::time::Duration,
+        tempfile::TempDir,
+    };
+
+    /// How long a stop stays quiet. A thread that the stop does not hold back
+    /// does its work in this time. A slow machine can only hide such a thread,
+    /// and it cannot fail a correct one.
+    #[cfg(unix)]
+    const QUIET_DURING_A_STOP: Duration = Duration::from_millis(500);
 
     /// The answer that the tests expect for a checked-out branch `raw`.
     fn branch(raw: &str) -> HeadBranch {
@@ -755,5 +770,36 @@ mod tests {
             );
             assert_eq!(validated.to_string(), *name, "Display must match as_str");
         }
+    }
+
+    // A signal can arrive after `swt` takes the worktree lock and before the add
+    // starts. The stop then finds no child. An add that starts at that point has
+    // no lock any more, because the stop releases it.
+    #[cfg(unix)]
+    #[test]
+    fn no_stoppable_git_starts_during_a_stop() {
+        let _serial = serialize_at_risk();
+        let dir = TempDir::new().expect("temp dir");
+        let marker = dir.path().join("started");
+        let mut command = childenv::fixture_command("sh");
+        command.args(["-c", ": > \"$1\"", "sh"]).arg(&marker);
+        let (about_to_start, starting) = mpsc::channel();
+
+        let started_during_the_stop = thread::scope(|scope| {
+            with_git_stopped(|| {
+                scope.spawn(move || {
+                    about_to_start.send(()).expect("the test waits");
+                    stoppable_output(command).expect("sh runs");
+                });
+                starting
+                    .recv_timeout(testwait::EVENT_BOUND)
+                    .expect("the thread starts");
+                thread::sleep(QUIET_DURING_A_STOP);
+                marker.exists()
+            })
+        });
+
+        assert!(!started_during_the_stop, "a git started during a stop");
+        assert!(marker.exists(), "the git must start after the stop");
     }
 }
