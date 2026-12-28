@@ -3,7 +3,9 @@ use buildinfo::version_string;
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use termbar::TerminalWidth;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use walkdir::WalkDir;
 
@@ -87,6 +89,18 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// Gives the width that limits the table, or `None` when nothing limits it.
+///
+/// Only a terminal limits the table. In a pipe, each process stays on one line,
+/// thus `wu file | grep name` finds the whole line.
+fn table_width() -> Option<u16> {
+    if std::io::stdout().is_terminal() {
+        TerminalWidth::get()
+    } else {
+        None
+    }
+}
+
 fn print_human_readable(processes: &[ProcessInfo], verbose: bool) {
     println!("Processes using the specified paths:");
     println!();
@@ -121,7 +135,7 @@ fn print_human_readable(processes: &[ProcessInfo], verbose: bool) {
             println!();
         }
     } else {
-        println!("{}", table::render(processes));
+        println!("{}", table::render(processes, table_width()));
     }
 }
 

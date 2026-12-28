@@ -10,16 +10,21 @@ const COLUMNS: [&str; 5] = ["PID", "NAME", "USER", "ACCESS", "FILE"];
 /// Gives the table of `processes`, one row for each entry in the given order.
 ///
 /// Each value is complete, because a path that the table cuts opens no file.
-pub(crate) fn render(processes: &[ProcessInfo]) -> String {
+/// `width` wraps the table at that many columns of the terminal. `None` keeps
+/// each entry on one line.
+pub(crate) fn render(processes: &[ProcessInfo], width: Option<u16>) -> String {
     let mut table = Table::new();
     table
         .load_preset(UTF8_FULL)
         .set_content_arrangement(ContentArrangement::Dynamic)
-        // `comfy_table` reads the terminal through `crossterm::terminal::size`,
+        // The caller gives the width. `comfy_table` reads the terminal through `crossterm::terminal::size`,
         // which this workspace bans: a terminal that carries no window answers
         // that call with zero columns.
         .force_no_tty()
         .set_header(COLUMNS);
+    if let Some(width) = width {
+        table.set_width(width);
+    }
     for process in processes {
         let file = process
             .file_path
@@ -65,10 +70,11 @@ mod tests {
     /// that counts characters then moves each column to the right of that name.
     #[test]
     fn a_name_with_wide_characters_does_not_move_the_next_columns() {
-        let table = render(&[
+        let processes = [
             process(1, "sleep", "/tmp/a"),
             process(4_194_304, "日本語テスト", "/tmp/日本語/🎉/café.txt"),
-        ]);
+        ];
+        let table = render(&processes, None);
 
         let starts: Vec<usize> = table
             .lines()
