@@ -4,9 +4,10 @@ A desktop application for the terminal recordings that `beta` writes. It opens
 a `.json` or `.json.gz` recording, makes an edit project of it, shows its
 metadata, shows its clips on a timeline, plays the edited recording in its
 preview pane, and exports the edited recording. The window can add, edit, and
-remove the chapter markers and the annotations of the project, and the
-timeline shows them. Under the tracks, the timeline shows the marks of the
-filters on a strip of the edited recording.
+remove the chapter markers, the annotations, and the [zooms](#zooms) of the
+project, and the timeline shows them. Under the tracks, the timeline shows the marks of the
+filters and the markers of the analyzers on a strip of the edited recording. The
+window also loads your [plugins](#plugins): filters, analyzers, and renderers.
 
 The preview pane draws the terminal of the edited recording at the playhead,
 the red line on the timeline. **Play** plays
@@ -29,7 +30,12 @@ its label. A clip that plays nothing gets no line: for example a clip with no
 length, or a clip that a clip on a later track cuts at its start. A blue line
 marks the time of each chapter, with its label on the ruler. A yellow bar at
 the bottom of the tracks marks the time of each annotation, with the first line
-of its text that is not blank. The list shows the same label.
+of its text that is not blank. The list shows the same label. The bar of a
+highlight shows its kind and its place, for example `Row range: rows 5 to 10`. An
+orange bar above the yellow bars marks the time of each zoom, with its level. A
+green line marks each pause that you added, with the duration of the pause as its
+label. A purple line with a block (`█`) marks each place where a redaction changed
+the recording.
 
 - Click **−** or **+** to zoom out or in, or click the tracks and press `-` or
   `+`.
@@ -85,6 +91,8 @@ timeline shows the region as a blue band:
 - With no selection, `i` selects from the playhead to the end of the project,
   and `o` selects from the start of the project to the playhead. With a
   selection, they move only one end of it.
+- The selection fills the start and the end of the speed panel and of the
+  fast-forward panel. See the text about those panels below.
 - A new recording opens with no selection.
 
 Drag the block of a clip to move the clip in time, or to another track:
@@ -152,6 +160,34 @@ Drag an edge of the block of a clip, with no Alt held, to trim the clip:
   release, with one edit, thus one **Undo** puts the clip back.
 - Press Escape during the drag to stop it. The project does not change.
 
+Drag the yellow bar of an annotation to move the annotation in time, or drag the
+right edge of the bar to change its duration:
+
+- The drag starts after the pointer moves 4 px. A shorter press is a click,
+  and it changes nothing. A drag that ends at the time of the press changes
+  nothing too.
+- A move keeps the duration of the annotation. A drag of the right edge keeps
+  its start. The left edge has no handle, thus a drag of it moves the bar.
+- The handle at the right edge is 8 px wide. A bar with less than 24 px inside
+  the timeline has no handle, and a press on it moves the annotation. Zoom in to
+  change the duration of a short annotation. A drag of the edge stops where the
+  bar is 24 px wide.
+- The start and the end snap to the same targets as a moved clip, within 10 px:
+  time 0, the playhead, and the start and the end of each clip. A time that
+  snaps to no target goes to the nearest whole millisecond, or back to its value
+  before the drag when that is as near.
+- The whole bar stays in the timeline. The start stops at time 0, and the end
+  stops at the end of the last clip. If a short clip ends a long clip, the end
+  stops at the end of the short clip, because the render drops an annotation
+  that starts later. A move puts a bar that passed that end before the drag
+  wholly into the timeline.
+- During the drag, only the bar changes, and its tooltip gives the new times.
+  The project changes at the release, with one edit, thus one **Undo** puts the
+  annotation back.
+- Press Escape during the drag to stop it. The project does not change.
+- Where two bars overlap, the press takes the bar on top: the annotation that
+  you added last.
+
 **Add Track**, beside the zoom buttons, adds an empty track under the last
 track. One **Undo** removes it.
 
@@ -166,6 +202,28 @@ clips at the playhead, on each track:
   playhead. Then **Cut** does nothing and shows no error.
 - The cut is one edit, thus one **Undo** puts back each clip that it cut.
 
+**Pause Tool**, beside **Cut**, adds pauses to the edited recording. A pause
+shows the screen of its time for the duration of the pause, and then the
+recording continues:
+
+- Click **Pause Tool** to turn the tool on. The button is green while the tool
+  is on. Click the button again, or press Escape, to turn it off. A new
+  recording also turns it off.
+- Click the ruler or the tracks to add a pause at that time. The tool stays on,
+  so each more click adds one more pause. While the tool is on, a click moves no
+  playhead, selects nothing, and drags nothing.
+- **Pause duration (s)** of the pause panel gives the duration of the next
+  pause. It is 1 s at first.
+- A pause makes the edited recording longer. The timeline shows the times
+  before the filters, so it does not become longer, and the green line of the
+  pause stays at the time of the click. A click in a stretch that a filter
+  removed, for example with **Skip to End**, puts the pause and its line at the
+  start of that stretch.
+- The clips can play for less time than the timeline is long, for example when a
+  short clip ends a long clip. A click after the end of the edited recording
+  adds no pause, and the banner gives the reason.
+- Each click is one edit, thus one **Undo** removes the pause.
+
 **Add Recording** in the menu bar puts one more recording into the open
 project, for example a second take, a step of a tutorial that you recorded
 alone, or an intro. The whole recording becomes one clip, after the end of the
@@ -178,9 +236,10 @@ timeline:
 - Each clip after the first starts with a hard cut. The cut resets the colors
   and the scroll region, clears the screen, and moves the cursor home, so no
   output of one clip stays under the next clip. It also leaves the alternate
-  screen, resets origin mode, selects the ASCII character set, and shows the
-  cursor, so the next clip gets none of these modes of the earlier clip. The
-  cut resets no other mode, for example autowrap.
+  screen, resets origin mode, selects G0 with the ASCII character set in G0
+  and G1, shows the cursor, and gives the cursor its default shape, blink, and
+  color back. Thus the next clip gets none of these modes of the earlier clip.
+  The cut resets no other mode, for example autowrap.
 - When two clips overlap, for example on two tracks, the later start wins. The
   start of a clip ends each clip that still plays, and the rest of the earlier
   clip does not play. A clip with no length plays nothing, and it ends no clip.
@@ -200,9 +259,10 @@ timeline:
   at the in point, not only with the changes after the in point. This also
   applies to the first clip. The repaint brings a clear terminal to that
   screen: the cells, the scroll region, autowrap, the pen, the saved cursor,
-  the line-drawing set, the cursor, and an escape sequence that the source left
-  open. An event at the in point is the first event of the clip. In a padded
-  terminal, the repaint covers only the rows and the columns of the clip.
+  the character sets, the cursor with its shape, blink, and color, and an
+  escape sequence that the source left open. An event at the in point is the
+  first event of the clip. In a padded terminal, the repaint covers only the
+  rows and the columns of the clip.
 - The transition of a clip is the transition at the cut that starts it. The
   default is a hard cut. A fade is the other choice, and the first clip that
   plays has no cut. See [Fade transitions](#fade-transitions).
@@ -222,19 +282,31 @@ title and the buttons, with a **Transition** select with **Hard cut** and
 Light**). Each change is one undo step. A length that is not a number above 0
 shows a banner and changes nothing.
 
-The speed panel under the clip list changes the speed of a region. Type the
-start and the end of the region in seconds and a speed, then click
-**Apply Speed**. A speed of 2 plays the region twice as fast, and 0.5 plays it
-at half speed. Each later event moves by the change in the length of the
-region, also when the region holds no event, for example a silent build step.
-Each region gets a row with a **Remove** button, and different regions can have
-different speeds. The times of a new region are on the timeline after the
-speed changes, idle compressions, and fast-forwards that you applied before it.
+The speed panel under the clip list changes the speed of a region. Select the
+region on the timeline, type a speed, then click **Apply Speed**. A speed of 2
+plays the region twice as fast, and 0.5 plays it at half speed. Each later event
+moves by the change in the length of the region, also when the region holds no
+event, for example a silent build step. Each region gets a row with a **Remove**
+button, and different regions can have different speeds.
+
+**Start (s)** and **End (s)** hold the times of the region in seconds, on the
+timeline after the speed changes, idle compressions, fast-forwards, and pauses
+that you applied before it:
+
+- Each new selection fills the two fields. The timeline shows the times before
+  the filters, so the panel converts the selection. After a speed of 2 on the
+  first 10 s, a selection from 20 s to 30 s fills 15 and 25. The times are on
+  whole milliseconds.
+- The times stay on the selected content. An edit that changes time, for
+  example an idle compression or an undo, also changes the two fields.
+- You can type the times, with a selection or with no selection. An edit does
+  not change typed times, but a new selection takes their place. When you remove
+  the selection, the last typed times come back. Escape during a drag puts back
+  the typed times of before the press.
 
 The fast-forward panel under the speed panel compresses a region that holds a
 long burst of command output, for example a build, an install, or a test run.
-Type the start and the end of the region in seconds, then click one of three
-buttons:
+Select the region on the timeline, then click one of three buttons:
 
 - **Skip to End** jumps straight to the final state of the region. Each event
   of the region moves to the start of the region, and the region gets no
@@ -276,7 +348,14 @@ buttons:
 
 A button reads only the fields that its mode uses. Each fast-forward gets a row
 with a **Remove** button. The panel does not find a burst of output itself, so
-you give the region by its times.
+you select the region.
+
+**Start (s)** and **End (s)** of the fast-forward panel obey the same rules as
+the two fields of the speed panel. A new selection fills the fields of both
+panels, and you can type other times in each panel. The times that you type in
+one panel do not change the other panel. After **Skip to End**, the selected
+region has no length, so the two fields show the same time. A second
+fast-forward of that region shows the reason in the banner and changes nothing.
 
 The idle panel under the fast-forward panel compresses idle time. The terminal
 is idle when no key is pressed and no cell of the screen changes. A cursor
@@ -292,9 +371,36 @@ gets a tick at the start of each compressed stretch. The text of the tick gives
 the length of the stretch before and after the compression. When **Compress
 to** is 0, the text gives only the length of the removed stretch.
 
-Under the three panels, the properties panel shows the duration of the edited
+The pause panel under the idle panel holds **Pause duration (s)**, the duration
+of the next pause of the **Pause Tool**. The duration is a number of seconds that
+is not below zero. Under it, each pause gets a row, in the order of their times:
+
+- The label of the row gives the time of the pause on the timeline. The rows
+  show no time when the recording does not render. Type a new duration in the
+  field of the row, then press Enter or leave the field.
+- **Remove** removes the pause.
+- Each change and each **Remove** is one edit, thus one **Undo** takes it back.
+- A new duration of one pause, or its removal, moves no other pause, also with
+  another filter between them. There is one exception. An idle compression or a
+  fast-forward between two pauses can then remove the time of the later pause.
+  That pause then shows at the start of the removed stretch.
+- A text that is not a duration shows the reason in the banner and changes
+  nothing. The field then shows the duration of the pause again.
+- An edit that makes the recording end before a pause is refused, for example a
+  trim of the last clip, or the **Remove** of a slow speed. Remove the pause
+  first.
+- The **Remove** of a plugin filter always applies, also when the recording then
+  ends before a pause. The preview then shows the error. The row of the first
+  pause that the render refuses then shows **Pause past the end** in place of a
+  time. Remove that pause. The next pause past the end then gets that label.
+  **Undo** takes the removal of the plugin filter back.
+
+Under the four panels, the properties panel shows the duration of the edited
 recording. Each panel refuses a change after which the recording does not
-render, and it shows the reason in the banner.
+render, and it shows the reason in the banner. When the recording does not
+render, the pause panel cannot keep the places of the later pauses. **Remove**
+then applies only to the row **Pause past the end** and to the last row of the
+pauses. For each other row, the banner says what to do first.
 
 The redaction panel under the duration finds text on the whole timeline and
 replaces it, for example to remove API keys, tokens, hostnames, or user names
@@ -329,7 +435,24 @@ sequences:
   own text. The AWS key preset uses it to keep the name of a key visible, and
   the token preset uses it to keep the word `Bearer`.
 
-The timeline does not show where the redactions are yet (issue #818).
+The timeline shows where the redactions changed the recording. Each event that
+a redaction changed has a purple mark on the tracks, at its time before the
+filters:
+
+- An event with no match has no mark, and neither has a match that is the same
+  after the redaction. A match that crosses two events marks each of them.
+- Redactions that are near each other share one mark. A mark holds each one that
+  is less than 8 px after its first one at the present zoom, and it shows their
+  count next to the block. Zoom in to divide it.
+- A click or a drag on the block of a mark works on the clip under it, the
+  same as a click or a drag on that clip. With no clip there, it works as on an
+  empty area of the track.
+- Put the pointer on the block to see the time, or the count and the first and
+  the last time. An event that two redactions changed counts two times.
+- A redaction can come after a filter that cuts time. The mark of an event at the
+  cut is then at the start of the removed stretch. The playhead is at the same
+  place when that event plays.
+- **Remove** also removes the marks of the redaction.
 
 The color scheme panel under the redaction panel plays the recording in the
 colors of another theme. Pick a **Target theme** and the options, then click
@@ -373,19 +496,21 @@ The application is one Rust crate on Dioxus 0.7, with the desktop (webview)
 renderer. Its components call the Rust code directly, and the open project is
 Dioxus state, thus no IPC layer and no frontend package exist.
 
-The editing engine of the crate has seven parts:
+The editing engine of the crate has eight parts:
 
 - **Edit project** (`EditProject`): clips of source recordings, placed on the
   tracks of the timeline, the transition of each clip, the filters that apply
-  to the result, the chapter markers, and the annotations. An edit
-  never changes a source recording. A project saves to JSON, plain or gzip, and
-  loads back. A save writes each source recording once, also when several clips
-  cut it.
+  to the result, the analyzers that read the edited recording, the chapter
+  markers, the annotations, and the zooms. An edit never changes a source
+  recording. A project saves to JSON, plain or gzip, and loads back. A save
+  writes each source recording once, also when several clips cut it.
 - **Filter pipeline** (`FilterRegistry`): a filter is a pure function,
   registered by kind. The filters of a project run in order, each on the whole
   timeline or on a range of it. An event filter,
-  `Fn(&[Event], &FilterOptions) -> Vec<Event>`, gets the events of its region,
-  and the later events move by the change in the time of its last event. An
+  `Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String>`, gets the events
+  of its region, and the later events move by the change in the time of its last
+  event. A filter of each form can answer an error message. The render then
+  fails with an error that names the kind and holds the message. An
   in-place filter (`register_in_place`) also gets the length of its region and
   whether anything comes after it. It rewrites its region and moves nothing. A
   span filter (`register_span`) also gets the length of its region and answers
@@ -396,10 +521,11 @@ The editing engine of the crate has seven parts:
   the size that `FilterRegistry::run_on` gets, or 80 by 24 in
   `FilterRegistry::run`. A span filter can also mark places on the timeline.
   It gets the marks inside its region and answers the marks of its result,
-  and `render_with_marks` gives the marks with the recording. A span filter
-  that changes time also answers the knots of its time map: each knot is a
-  time of its region before the filter and the time that the filter moves it
-  to. A cut filter (`register_cut`) gets the events of its region and the same
+  and `render_with_marks` gives the marks with the recording. It also gives the
+  time of the project timeline of each event that a `redaction` changed
+  (`Rendered::redactions`). A span filter that changes time also answers the
+  knots of its time map: each knot is a time of its region before the filter
+  and the time that the filter moves it to. A cut filter (`register_cut`) gets the events of its region and the same
   events and size as a span filter. It marks each event to keep or to remove. The pipeline
   removes the marked events and their time, and the later events move earlier
   by that time. The pipeline moves the marks of the earlier filters inside the
@@ -439,11 +565,17 @@ The editing engine of the crate has seven parts:
     its rules.
   - `pause-removal` (`threshold`, `max_pause`, issue #154): each gap between two
     events that is longer than `threshold` becomes `max_pause` long. A mark in
-    a shortened gap shrinks with it in proportion.
+    a shortened gap shrinks with it in proportion. The filter marks the start
+    of each gap that it shortens. The strip of the timeline shows a tick there,
+    and the text of the tick gives the time that the gap lost, for example
+    `Pause shortened by 0m 5.0s at 0m 3.0s`. A loss that rounds to zero shows as
+    `less than 0.1s`. A gap that stays gets no tick, for example a gap equal to
+    `threshold`.
   - `pause-insertion` (`at`, `duration`, issue #154): each event and each mark
     at or after `at` moves later by `duration`, and so do the events after a
     range and the end of the timeline. An `at` past the end of the region by more than a
-    microsecond is an error.
+    microsecond is an error. The **Pause Tool** and the pause panel above add
+    it and change it.
   - `auto-trim` (`leading`, `trailing`, both on when not set, issue #154):
     removes the time before the first input event and the time after the last
     output event. A mark moves as an event at its time does.
@@ -464,8 +596,8 @@ The editing engine of the crate has seven parts:
 
   The filters of issue #154 parse their options as a Rust type, so the render
   refuses a missing option, a value of the wrong type, and a key that the
-  filter does not know. The window cannot add them yet. Issue #804 adds the
-  click on the timeline that places a pause. Issue #846 adds more filters.
+  filter does not know. The window adds a pause insertion with a click on the
+  timeline, but it cannot add the other two yet.
 
   The two in-place filters read the escape sequences with one reader, and one
   splicer (`filters/splice.rs`) puts each rewritten sequence back into the
@@ -474,9 +606,14 @@ The editing engine of the crate has seven parts:
   splices the clips by the rules above: the play order, the hard cut or the
   fade, the repaint of a trimmed clip, the later start that wins, and the
   padded size. The chapter markers go into the
-  `chapters` list of the recording, and the annotations go into its
-  `annotations` list. `render_with_marks` also gives the marks of the
-  filters and the time map (`TimeMap`, issue #819).
+  `chapters` list of the recording, the annotations go into its `annotations`
+  list, and the zooms go into its `zooms` list. `render_with_marks` also gives
+  the marks of the filters, the time map (`TimeMap`, issue #819), and the
+  stages. A stage
+  (`Stage`) holds the time map and the end of the timeline that one filter
+  gets, after the filters before it. The pause tool converts a click with the
+  stage of the new filter, because the option `at` of a pause is on that
+  timeline.
 - **Time map** (`TimeMap`): it turns a time of the project timeline, before
   the filters, into a time of the rendered recording, after them
   (`project_to_rendered`), and back (`rendered_to_project`). Thus the
@@ -501,6 +638,20 @@ The editing engine of the crate has seven parts:
   times. Each filter that ships and changes time gives an exact map:
   `time-dilation`, `typing-speed`, `idle-compression`, `fast-forward`,
   `pause-removal`, `pause-insertion`, `auto-trim`, and `backspace-removal`.
+- **Analyzers** (`AnalyzerRegistry`): an analyzer is a pure function, registered
+  by kind, `Fn(&[Event], &FilterOptions) -> Result<Analysis, String>`. It gets
+  the events of the edited recording and its options. It answers an `Analysis`,
+  which holds places on the timeline and metrics, or an error message. The
+  analyzers of a project run in order after the render, and each one has an
+  outcome of its own. Thus an analyzer that fails stops no other analyzer, and
+  it does not fail the render. [Analyzers](#analyzers) below tells what the
+  window shows.
+- **Renderers** (`RendererRegistry`): a renderer draws on each frame of a video
+  export, over the terminal and the annotations. It gets its options one time,
+  before the first frame, and it gives the function that draws. The renderers of
+  a project draw in the order of their list. No other export and no preview has a
+  frame, thus no renderer runs there. [Renderers](#renderers) below tells what
+  the window shows.
 - **Edits and history** (`Editor`): each change of a project is an `Edit`. The
   editor refuses an edit that breaks a rule of the project, and it keeps an
   undo and redo history. The Undo and Redo controls of the window step
@@ -642,8 +793,9 @@ before it takes that whole clip. The next clip starts after a hard cut.
   a fade to the background of a theme.
 - The project file saves the transition of each clip that has a fade. A project
   file from an older version loads each clip with a hard cut.
-- The first frame turns origin mode and insert mode off and selects the ASCII
-  character set, because the emulator does not model these modes.
+- The first frame turns origin mode and insert mode off, because the emulator
+  does not model these modes. It also selects the ASCII character set, because
+  the paint writes the characters of the cells as they are.
 
 ## Chapters
 
@@ -691,14 +843,33 @@ the playhead. The chapter panel does not read or move the playhead.
 ## Annotations
 
 An annotation is text that a player shows over or beside the terminal for a
-time, for example "This flag enables verbose output". The properties panel
-holds an annotation panel. To add an annotation, type its start, its duration,
-and its text, then click **Add Annotation**. The start and the duration take
-the same forms as the time of a chapter. **Edit** puts an annotation back in
+time, for example "This flag enables verbose output", or a highlight of a region
+of the screen. The properties panel holds an annotation panel. To add an
+annotation, type its start and its duration, select its **Kind**, and fill in the
+fields of that kind. Then click **Add Annotation**. The start and the duration
+take the same forms as the time of a chapter. **Edit** puts an annotation back in
 the form, and **Remove** deletes it. Each change is an edit, thus undo and redo
 include it, and the project file keeps the annotations.
 
-The form also sets the look of the annotation:
+| Kind | What it shows | Fields |
+|---|---|---|
+| **Text** | A text over or beside the terminal. | The text and its look, as the list below says |
+| **Row range** | The rows of the range stay clear, and a dim area covers the other rows. | **First row**, **Last row** |
+| **Box** | A border around a range of rows and columns. | **First row**, **Last row**, **First column**, **Last column**, **Color** |
+| **Arrow** | An arrow of a fixed length that points at a cell. | **Row**, **Column**, **Direction** (the way that it points), **Color** |
+
+A row range, a box, and an arrow are highlights. Row 0 is the top row, column 0
+is the left column, and the last row and the last column are in the region. The
+panel refuses a region whose first row or first column is after the last one. A
+highlight has no text. To give the words, add a text annotation beside it, for
+example a callout box.
+
+A drag of the bar of an annotation on the timeline also changes its start or its
+duration, as the text about that drag above says. If the form edits that
+annotation, the edit stays open. The form takes the start and the duration of the
+drag, and it keeps the other fields that you typed.
+
+The form also sets the look of a text:
 
 - **Position**: **Above** or **Below** puts the text in a band above or below
   the terminal. **Overlay** puts the top-left corner of the box on the cell at
@@ -711,23 +882,30 @@ The form also sets the look of the annotation:
 - **Transition**: **Instant** shows and hides the text at once. **Fade** fades
   it in over the **Fade time** after the start, and out over the same time
   before the end. Each fade lasts at most half the duration, thus the text
-  reaches full opacity.
+  reaches full opacity. A highlight has a transition too.
 
-The buttons **Callout box** and **Subtitle bar** set the look of the form, and
-keep its start, its duration, and its text. A callout box is dark text in a
-yellow box with round corners, over row 1 and column 2. A subtitle bar is white
-text on black in the band below the terminal, at 1.25 times the size of the
-terminal text. Both fade over 0.25 s.
+The preset buttons set the look of the form, and keep its start and its
+duration:
+
+- **Callout box** is dark text in a yellow box with round corners, over row 1 and
+  column 2.
+- **Subtitle bar** is white text on black in the band below the terminal, at 1.25
+  times the size of the terminal text.
+- **Arrow pointer** is a yellow arrow that points left at row 1 and column 2.
+
+Each preset fades over 0.25 s, and it keeps the text of the form. An arrow has
+no text. Thus the form hides the text, and an annotation that you add or save as
+an arrow does not hold it.
 
 The list shows the annotations in the order of their start, with the place of
-each one. An annotation that starts at the end of the timeline or later gets the
+each one. A highlight shows its kind in the list. An annotation that starts at the end of the timeline or later gets the
 note `after the end`, because the render drops it.
 
 When `nle` opens a recording, each annotation of the recording becomes an
 annotation of the project. A start or a duration below zero stops the open, and
 the banner gives the time. An empty text, a duration of 0, a color that is not
-`#rrggbb`, or a style value outside its range also stops the open, and the
-banner gives the reason.
+`#rrggbb`, a style value outside its range, or a region whose first row or first
+column is after the last one also stops the open, and the banner gives the reason.
 
 The start of an annotation is on the timeline before the filters. The render
 moves its start and its end through the filters, as it moves a chapter. Thus a
@@ -736,18 +914,73 @@ starts at or after the end of the rendered recording is not in it. An
 annotation that continues after the end stops at the end. An annotation whose
 whole time a filter removed is not in the rendered recording.
 
-`beta export web` shows the annotations of a rendered recording. `beta export
-video`, `beta play`, and the preview pane of `nle` do not draw them yet.
+`beta export web` and `beta export video` show the text annotations of a
+rendered recording. A text above or below the terminal makes the frame of a
+video higher. When such a text is in the recording and the export has a
+resolution, the video keeps that size, and the terminal and the texts scale down
+to fit into it. A recording with no such text does not scale, thus a small
+resolution cuts its frame. `beta play` shows the text annotations too, in the
+cells of the terminal. The
+[README of beta](../beta/README.md#annotations-in-beta-play) gives its rules. The
+preview pane of `nle` does not draw annotations yet.
+
+Only a web page draws the highlights: the export of a web page in `nle`, and
+`beta export web`. A video and `beta play` leave them out. For an MP4 or a GIF, the
+export bar shows a notice when the project has a highlight. The
+[README of beta](../beta/README.md#highlights-in-the-html-player) gives the rules
+of the draw.
+
+## Zooms
+
+A zoom moves the view of a player into a region of the screen for a time, and it
+makes the other cells dim. Then the view moves back to the full screen. The
+properties panel holds the **Zooms** panel. To add a zoom, fill in its fields, and
+click **Add Zoom**. **Edit** puts a zoom back in the form, and **Remove** deletes
+it. Each change is an edit, thus undo and redo include it, and the project file
+keeps the zooms.
+
+| Field | Meaning | New zoom |
+|---|---|---|
+| **Start** | The time when the view starts to move. It takes the same forms as the time of a chapter. | empty |
+| **Duration** | The time from the start until the view is back at the full screen. | 3 |
+| **Level** | The largest scale of the terminal, from 1 to 8. A level of 1 does not scale, and it only makes the other cells dim. | 2 |
+| **First row**, **Last row** | The rows of the region. Row 0 is the top row, and the last row is in the region. | 0 and 11 |
+| **First column**, **Last column** | The columns of the region. Column 0 is the left column, and the last column is in the region. | 0 and 39 |
+| **Transition time** | The seconds of the move into the region, and of the move back. Each move lasts at most half the duration. A time of 0 gives a jump. | 0.5 |
+
+The view shows the whole region also when the level is too large for it: the
+scale is then smaller than the level. Two zooms can overlap. When the second one
+starts, the view moves from the first region to the second one with no jump,
+except for a transition time of 0.
+
+The start of a zoom is on the timeline before the filters. The render moves its
+start and its end through the filters by the rules of an annotation, and the list
+shows the same note `after the end`. The level, the region, and the transition
+time do not change. The region names cells of the edited recording. Thus, if a
+[viewport filter](#the-viewport-filter) crops the screen, use the row and column
+numbers of the cropped screen.
+
+The preview pane does not show the zooms, and the bar of a zoom on the timeline
+has no drag. Only a web page shows the zooms: the export of a web page in `nle`,
+and `beta export web`. A video and `beta play` leave them out. For an MP4 or a GIF,
+the export bar shows a notice when the project has a zoom. The
+[README of beta](../beta/README.md#zooms-in-the-html-player) gives the rules of the
+view. The design is in `specs/2026-12-24-nle-zoom-design.md`.
+
+When `nle` opens a recording, each zoom of the recording becomes a zoom of the
+project. A value that the panel refuses, for example a level above 8, stops the
+open.
 
 ## The cursor filter
 
 The `cursor` filter sets how the cursor looks in the rendered recording. It
 rewrites the escape sequences that set the cursor in the output events. Thus
 `beta play` and the web export of `beta` show the result as a terminal shows
-it. The video export of `beta` draws only a block cursor, shown or hidden, thus
-it shows the visibility but not the shape, the blink, or the color.
+it. The video export of `beta` also draws the visibility, the shape, the blink,
+and the color. The [README of beta](../beta/README.md#the-cursor-in-a-video)
+gives the rules of that draw.
 
-The window has no control for filters yet. A project file names the filter in
+The window cannot add this filter to a project yet. A project file names it in
 its `filters` list:
 
 ```json
@@ -762,7 +995,7 @@ its `filters` list:
 |---|---|---|
 | `visibility` | `honor` (the default), `always-visible`, `always-hidden`, `smart` | `honor` obeys the DECTCEM sequences (`CSI ? 25 h` and `CSI ? 25 l`) of the recording. `always-visible` and `always-hidden` drop them and set the cursor. `smart` obeys the recording, but hides the cursor during a burst of output. |
 | `burst_gap` | seconds, above zero, 0.1 by default | For `smart` only. A burst is two or more output events, each less than `burst_gap` after the one before it, with no input event between them. Thus the echo of typed keys is not a burst. |
-| `shape` | `block`, `underline`, `bar` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. |
+| `shape` | `block`, `underline`, `bar` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. A recording that sets no blink has a steady cursor. |
 | `blink` | `true`, `false` | Sets the blink through DECSCUSR, and drops mode 12 of the recording. The shape of the recording stays, unless `shape` is set. |
 | `color` | `#rrggbb` | Sets the color through OSC 12, and drops each cursor color of the recording: OSC 12, OSC 112, and the cursor slot of an OSC 10 or 11 list. |
 
@@ -770,10 +1003,12 @@ An option that the options do not name obeys the recording. An unknown key or
 value fails the render, and the message names it.
 
 On a range, the filter sets the cursor at the start of the range, and it sets
-the state of the recording back at the end. The filter sees only its range,
-thus it takes the state before the range to be the default of a terminal: a
-visible cursor, DECSCUSR 0, and the default color. After a reset of the
-terminal (RIS or DECSTR) in the recording, the filter sets the cursor again.
+the state of the recording back at the end. The filter sees only its range, thus
+it takes the state before the range to be a visible, steady cursor with the
+default shape and the default color. For a recording that sets no blink, the end
+of the range writes `CSI 0 SP q` and then `CSI ? 12 l`. After a full reset (RIS)
+or a soft reset (DECSTR or DECSCL) of the terminal in the recording, the filter
+sets the cursor again.
 
 ## The color scheme filter
 
@@ -813,15 +1048,14 @@ again.
 
 At the end of a range that does not reach the end of the timeline, the filter
 writes OSC 110, then the default foreground that the recording set, then OSC
-111, then the default background that the recording set, and then the SGR
-colors that the recording set inside the range. A soft reset of the terminal
-(DECSTR) in the range clears those SGR colors, and it keeps the default colors.
+111, then the default background that the recording set, and then the SGR colors
+that the recording set inside the range. A soft reset of the terminal (DECSTR or
+DECSCL) in the range clears those SGR colors, and it keeps the default colors.
 Thus the text after the range has the colors of the recording. The filter sees
 only its range, thus a color that the recording set before the start of the
 range stays as the recording wrote it, until the next SGR in the range. The
 filter does not read OSC 4. A terminal that shows bold text in the bright colors
-does not do so for a converted base color, because that color is a 24-bit
-color.
+does not do so for a converted base color, because that color is a 24-bit color.
 
 ## The viewport filter
 
@@ -855,7 +1089,7 @@ a hidden row or column goes out, and the cells after it move up or left. On a
 range, the size stays, each cell keeps its place, and each cell that is not
 visible is blank during the range. At the end of the range, the filter writes
 the full screen again, and it sets the scrolling region, the autowrap mode, the
-pen, the position of the saved cursor, a pending wrap, the character set, and
+pen, the position of the saved cursor, a pending wrap, the character sets, and
 the cursor back to the state of the recording.
 
 A wide character, for example 日, covers two cells. If a crop, a hidden column,
@@ -871,11 +1105,15 @@ column is visible, the filter changes nothing.
 The output shows the screen as `termstate` models it, which is the model of the
 video export of `beta`. A sequence that `termstate` does not model, for example
 the insert mode or a second screen buffer for mode 1049, thus has no effect in
-the output. The filter keeps the OSC sequences (the title, the
-palette, the default colors, and the cursor color), DECSCUSR, mode 12, and BEL.
-The design is in `specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a
-region over time cannot go into escape sequences, thus it waits for the export
-of edited recordings (issue #158).
+the output. The filter keeps the OSC sequences (the title, the palette, the
+default colors, and the cursor color), DECSCUSR, mode 12, and BEL. In place of
+each full reset (RIS) and each soft reset (DECSTR or DECSCL), it writes a reset
+of the palette (OSC 104) and of the shape and the blink of the cursor
+(`CSI 0 SP q`, then `CSI ? 12 l`), because the terminal resets them there. The
+color of the cursor stays, as in xterm. The design is in
+`specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a region over time
+cannot go into escape sequences, thus it is not a filter. [Zooms](#zooms) gives
+its rules.
 
 ## The backspace removal filter
 
@@ -947,6 +1185,258 @@ The limits:
   keys keeps its oldest keys. A terminal of more than 1,048,576 cells fails the
   render.
 
+## Plugins
+
+A plugin is a folder with a manifest, `plugin.json`, and a WASM component. It
+gives the editor one of these:
+
+- **A filter.** It obeys the same rules as a built-in filter.
+- **An analyzer.** It reads the edited recording after each render, and it
+  changes nothing. It gives markers and metrics, for example the pauses of the
+  recording and the length of the longest pause.
+- **A renderer.** It draws on each frame of an MP4 or GIF export, for example a
+  bar with a caption.
+
+At its start, the editor loads each folder of the plugins directory:
+
+| System | Plugins directory | Settings file |
+| --- | --- | --- |
+| macOS | `~/Library/Application Support/nle/plugins/` | `~/Library/Application Support/nle/settings.json` |
+| Linux | `$XDG_DATA_HOME/nle/plugins/`, or `~/.local/share/nle/plugins/` | `$XDG_CONFIG_HOME/nle/settings.json`, or `~/.config/nle/settings.json` |
+
+- The editor ignores a folder whose name starts with `.`, and it ignores a file.
+- The load runs in the background, thus the window opens at once. A recording
+  that you open before the load ends gets the plugins when the load ends.
+- A project names a filter, an analyzer, or a renderer of a plugin by the kind
+  `plugin:<name>`. When the plugin of a filter is absent, the render fails with
+  an error that names the kind. An absent analyzer does not fail the render. An
+  absent renderer fails only an MP4 or GIF export.
+- The editor does not watch the directory. After you add or change a folder by
+  hand, start the editor again. [An install from a URL](#install-a-plugin-from-a-url)
+  needs no new start. To write a plugin, use
+  [a development folder](#develop-a-plugin-with---plugin-dev), which the editor
+  watches.
+
+### Filter plugins
+
+The **Plugin Filters** panel of the properties panel adds the filter of a plugin
+to the project. It shows for an open recording when a filter plugin loaded, or
+when the project has a plugin filter. To add a filter:
+
+1. Select the plugin.
+2. Set the start and the end of the region in seconds. Leave both empty for the
+   whole timeline.
+3. Set the options. The editor draws one widget for each option of the
+   manifest, with the label and the help text of the option.
+4. Click **Add Filter**.
+
+| Type of the option | Widget |
+| --- | --- |
+| `number` | A number field, or a slider when the option has `min` and `max` |
+| `integer` | A number field with step 1 |
+| `boolean` | A checkbox |
+| `string` | A text field |
+| `enum` | A select box |
+
+- A value that breaks its type or its limits shows the problem under its widget.
+  The project does not change until you correct the value.
+- When the plugin refuses the values, the error banner shows the reason, and the
+  project does not change.
+- Each plugin filter of the project has a row. **Edit** puts the filter in the
+  form, and **Save Filter** changes it. **Cancel** ends the edit and changes
+  nothing. **Remove** removes the filter, also when the recording does not
+  render after it.
+- A filter whose plugin did not load has a row with only **Remove**.
+- Undo and Redo work for each change.
+
+### Analyzers
+
+The **Analyzers** panel of the properties panel adds an analyzer to the project.
+It shows for an open recording when an analyzer plugin loaded, or when the
+project has an analyzer. The form is the same as in the **Plugin Filters** panel,
+but it has no region, because an analyzer reads the whole edited recording. To add
+an analyzer, select it, set its options, and click **Add Analyzer**.
+
+- The analyzers run in the background after each render, thus the window does not
+  wait for them. They also run after a change of an analyzer and after a load of
+  the plugins. During a run, the panel says `The analyzers run now.`
+- Each analyzer of the project has a row with **Edit** and **Remove**. Its metrics
+  and its markers show below the row.
+- The strip under the tracks shows each marker in teal, in its bottom half. The
+  marks of the filters have a different color and the full height, thus both show
+  at one time. The text of a marker shows when the pointer is on it. A click on a
+  marker does nothing.
+- The times of the markers are those of the edited recording. Thus an old marker
+  goes away at the next render, and a new one shows at the end of the run.
+- The project file keeps the analyzers and their options. It does not keep the
+  markers and the metrics.
+- An export does not contain the markers of an analyzer.
+
+**When an analyzer fails, only its own row changes.** A failure is a panic, an
+error of the plugin, a call that passes a limit, an answer that the editor
+refuses, or an absent plugin. The row shows the reason. The render, the preview,
+the export, and the other analyzers complete as with no failed analyzer. The strip
+shows no marker of the failed analyzer. The project keeps it, and it runs again
+after the next render.
+
+### Renderers
+
+The **Renderers** panel of the properties panel adds a renderer to the project. It
+shows for an open recording when a renderer plugin loaded, or when the project has
+a renderer. The form is the same as in the **Plugin Filters** panel, but it has no
+region, because a renderer draws on each frame. To add a renderer, select it, set
+its options, and click **Add Renderer**.
+
+- **The renderers apply to an MP4 or GIF export only.** The preview does not show
+  them, and a notice below its toolbar says so. An export to `.json`, `.json.gz`,
+  or `.html` ignores them, and a notice in the export bar says so.
+- Each renderer of the project has a row with **Edit**, **Move Up**, **Move
+  Down**, and **Remove**. A later renderer draws over an earlier one.
+- When the export cannot use a renderer, its row shows the reason. For example,
+  its plugin did not load, or a value breaks a rule of a new version of the plugin.
+  The export then fails before it writes to the file.
+- When a renderer fails on a frame, the export stops. The error banner names the
+  renderer and the time of the frame. The old file, if there is one, stays as it
+  was.
+- The project file keeps the renderers, their options, and their order.
+- Undo and Redo work for each change.
+
+### The Plugins section
+
+The **Plugins** section is at the end of the properties panel, also when no
+recording is open. It shows:
+
+- Each plugin that loaded, with its name, version, type, and description. Click
+  **Show Log** to read what the plugin wrote. New lines show at once.
+- Each folder that did not load, with the reason. Such a folder stops neither
+  the editor nor the other plugins. When folders have the same plugin name, none
+  of them loads, and the reason names each of them.
+- The path of each [development folder](#develop-a-plugin-with---plugin-dev), the
+  version of the installed plugin that it replaces, and the reason when its files
+  do not load after a change.
+- The form for [an install from a URL](#install-a-plugin-from-a-url).
+- The limits of one call of a plugin. **Apply Limits** saves them in the
+  settings file and loads all plugins again, thus each log starts empty.
+
+| Limit | Default | Range | Field of `plugin_limits` in the settings file |
+| --- | --- | --- | --- |
+| Memory | 1024 MiB | 1 to 65536 | `memory_mib` |
+| Work | 10 billion units of fuel | 1 to 1000000 | `fuel_billions` |
+| Time | 300 s | 1 to 86400 | `deadline_seconds` |
+
+When the settings file breaks a rule, the error banner shows the reason, and the
+editor uses the defaults. **Apply Limits** then replaces the file.
+
+The rules of each plugin:
+
+- A plugin gets no file, no network, no environment, no real clock, and no real
+  random number. The same input always gives the same output.
+- One unit of fuel is about one WASM instruction. A call that passes a limit, a
+  panic, and an error of the plugin each give an error that names the plugin, its
+  version, and the cause. For a filter, this error fails the render. For an
+  analyzer, it shows in the **Analyzers** panel. For a renderer, it fails the
+  video export.
+- Each plugin has a log in memory. The host keeps the first 64 KiB that each
+  call writes, and the newest 1 MiB of all calls.
+- The compiled code of the plugins is in the directory `nle/wasmtime` of the
+  cache directory of the user. You can delete it. The next load then compiles
+  the plugins again.
+
+In code, `nle_lib::plugins::directory::load` loads a plugins directory,
+`nle_lib::plugins::load` loads one plugin folder,
+`nle_lib::plugins::install` holds the download and the install, and
+`nle_lib::plugins::development` holds the development folders and their watch.
+
+### Install a plugin from a URL
+
+1. In the **Plugins** section, write the URL of the `plugin.json` into **Plugin
+   URL**, and click **Download Plugin**. **Cancel** stops the download.
+2. Read the facts of the plugin: the name, the version, the type, the size, the
+   SHA-256 of the component, the URL, and then the description and the options
+   with their defaults. Compare the SHA-256 with the one that the author
+   publishes. The description and the options show with no line break of their
+   own, and a line break, a different control character or a bidirectional
+   control shows as an escape, for example `\n`. A long text wraps, and a border
+   at the left of each of its lines shows that it is the text of the author.
+3. Click **Install Plugin**, or click **Cancel** to refuse the plugin.
+
+The editor writes no file before you click **Install Plugin**. After an install,
+it loads all installed plugins again, thus each of their logs starts empty.
+
+- **The URL must be on `https`**, and so must the target of each redirect. It
+  must name a `plugin.json`, and it must hold no user name and no password.
+- The editor trusts only the public root certificates that are part of the
+  program. It refuses a server with a certificate from a private authority, for
+  example a company proxy that opens each `https` connection.
+- The manifest has at most 64 KiB, and the component has at most 64 MiB. The
+  editor stops the download at the limit.
+- **To update a plugin, install it again from the same URL.** The editor never
+  looks for an update by itself. The new copy replaces the whole folder of the old
+  one, thus a file that you added to that folder goes away.
+- **A plugin with the same name from a different source stays.** The editor
+  refuses the install, and the error banner names the installed folder and its
+  source. This rule also applies to a folder that you put there by hand. To
+  replace that plugin, delete its folder first.
+- **The editor loads the downloaded plugin before it installs it.** When the
+  plugin does not load, the banner shows the reason. The editor then installs
+  nothing, and an old copy stays.
+- The file `source.json` in the plugin folder keeps the URL and the SHA-256. When
+  you delete that file, the editor cannot update the plugin.
+
+An install that a crash stops leaves no plugin that is not complete. The names of
+its folders start with `.`, and the next load of the plugins does this work:
+
+| Folder or file in the plugins directory | What the next load does |
+| --- | --- |
+| `.nle-new-<random text>`, the new copy during an install | It deletes the folder. |
+| `.nle-old-<name>`, the old copy during an update, with no folder of the new copy | It gives the folder its name `<name>` again, and it loads the old copy. |
+| `.nle-old-<name>`, with the new copy in the folder `<name>` | It deletes `.nle-old-<name>`, and it loads the new copy. |
+| `.nle-lock`, the lock that keeps two editors apart | Nothing. The file is empty, and it stays. |
+
+The editor does not change a different folder whose name starts with `.`.
+
+### Develop a plugin with `--plugin-dev`
+
+`--plugin-dev <dir>` loads the plugin in the folder `<dir>`, and loads it again
+after each change of its files:
+
+```sh
+nle --plugin-dev dist/hide-input
+nle --plugin-dev dist/hide-input --plugin-dev ../grid/dist/grid
+```
+
+`<dir>` holds the `plugin.json` and the component of one plugin. Give the flag
+one time for each folder. The development plugins load in addition to the
+installed plugins.
+
+- **A change of the manifest or of the component loads the plugin again.** The
+  editor waits until the files are quiet for 200 ms, but not more than 2 s. Then it
+  renders the project with the new version, and the forms show the new options.
+  The other plugins and their logs stay. There is one exception. If the last load
+  of a development plugin failed for a cause that is not in its files, for example
+  a time limit, the editor loads that plugin again too.
+- **A change that breaks the plugin keeps the last version that loaded.** The
+  **Plugins** section shows the reason at the plugin. The next change that loads
+  removes the reason.
+- **A development plugin takes the place of an installed plugin with the same
+  name.** The **Plugins** section shows the version of the installed plugin. The
+  editor changes no file of that plugin. If no version of the development plugin
+  loaded, the installed plugin stays in use.
+- **Two development folders with the same plugin name do not load.** The error
+  names both folders.
+- You can delete the folder and make it again, for example with a clean build. A
+  build can also swap the folder, or a directory above it. You can also point a
+  link on the way to the folder at a new target. The folder can also be absent
+  when the editor starts. The plugin loads when its files are there.
+- **Apply Limits** loads each development plugin again with the new limits. It
+  does not keep an old version, because that version has the old limits.
+- If the editor cannot watch a folder, the **Plugins** section shows the reason
+  and the next step.
+
+[The author guide](../nle-plugins/PLUGINS.md) tells how to build, test, and
+install a plugin. The design is in
+`specs/2026-11-26-nle-plugin-architecture-design.md`.
+
 ## Export
 
 The export bar in the menu bar writes the edited recording. The edited
@@ -958,7 +1448,7 @@ format that you pick:
 | ------ | ---- | --- |
 | Beta recording | `.json` or `.json.gz` | The editor writes it. `beta play` plays it, and the editor opens it again. |
 | Web page | `.html` | `beta export web`, with a theme and an option to compress the embedded recording. |
-| MP4 video or GIF | `.mp4` or `.gif` | `beta export video`, with a theme, the frame rate (FPS), the resolution (`WIDTHxHEIGHT`), and an option to optimize for the web. An empty field leaves the value to `beta`. |
+| MP4 video or GIF | `.mp4` or `.gif` | The editor draws each frame, and FFmpeg encodes it. The settings are a theme, the frame rate (FPS), the resolution (`WIDTHxHEIGHT`), and an option to optimize for the web. An empty FPS field gives 60, and an empty resolution gives the size of the recording. |
 
 To export:
 
@@ -977,12 +1467,26 @@ Open Recording, Add Recording and Export are disabled while a dialog, a load,
 or an export runs. Thus a recording cannot open or go onto the timeline during
 an export, and an export cannot start during an open or an add.
 
-For a web page or a video, the editor writes the rendered recording to a
-temporary file and runs `beta export` on it. The editor deletes the temporary
-file when `beta` stops. During a video export, the bar shows the frame count
-that `beta` reports (`Processed frame N / M`). When the export ends, the bar
-shows the path of the file. If the export fails, the error banner shows the
-reason.
+For a web page, the editor writes the rendered recording to a temporary file and
+runs `beta export web` on it. The editor deletes the temporary file when `beta`
+stops.
+
+For a video, the editor draws the frames in its own process, with the crate
+`termvideo`. `beta export video` uses the same crate, thus the two videos look
+the same. The [renderers](#renderers) of the project then draw on each frame.
+During the export, the bar shows the frame count and the percentage, for example
+`frame 31 of 300 (10%)`. FFmpeg can need more time after the last frame. A video
+export needs no `beta`, but it needs FFmpeg. If the editor does not find
+`ffmpeg`, the error banner gives the command that installs it. FFmpeg writes to
+a hidden temporary file in the folder of the video, and the file gets its name
+only after a complete export. If the editor stops during an export, that
+temporary file (`.tmp….mp4` or `.tmp….gif`) can stay, and you can delete it. The
+export fails when a frame has a larger area than FFmpeg can open, which is about
+268 million pixels.
+
+When an export ends, the bar shows the path of the file. If the export fails, the
+error banner shows the reason. A long reason scrolls in the banner, and the
+scroll starts at its end.
 
 In code, `Editor::export` writes the render of the present state of the
 project, and reports each stage through an `ExportProgress` callback. Its doc
@@ -990,12 +1494,11 @@ comment states when the export uses the render that the editor keeps.
 `Editor::save_recording` writes the rendered recording only.
 
 The crate also has functions that list the recordings in a directory, and
-export a recording file through the `beta` CLI as a video or a web player.
+export a recording file through the `beta` CLI as a web player.
 
-The export runs `beta` with the PATH of the app, then
+The editor looks for `beta` and `ffmpeg` in the PATH of the app, then in
 `$CARGO_HOME/bin`, `~/.cargo/bin`, `/opt/homebrew/bin`, and `/usr/local/bin`.
 A macOS app that starts from Finder or the Dock gets only the system PATH.
-`beta` runs `ffmpeg` through the same PATH.
 
 To run it from a checkout, install the Dioxus CLI (`cargo install dioxus-cli`)
 and `portplz`, then run:

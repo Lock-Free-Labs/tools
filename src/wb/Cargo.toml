@@ -1,0 +1,43 @@
+[package]
+name = "wb"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Whoa, Buddy! Holds the combined CPU use of all processes of one name to a limit (macOS only)"
+
+[lib]
+name = "wb"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wb"
+path = "src/main.rs"
+test = false
+
+[dependencies]
+buildinfo.workspace = true
+clap.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+shellquote.workspace = true
+termbar.workspace = true
+thiserror.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+childenv.workspace = true
+libc.workspace = true
+signal-hook.workspace = true
+stopsignals.workspace = true
+
+[dev-dependencies]
+childenv.workspace = true
+# Starts each `wb` of the end-to-end tests with a known state of each signal.
+stopsignals = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+testcolor.workspace = true
+testwait.workspace = true
+
+[lints]
+workspace = true

@@ -4,6 +4,11 @@ version = "0.1.0"
 edition.workspace = true
 description = "Subscribes to AWS IoT Core topics over a signed WebSocket and prints the messages"
 
+[[bin]]
+name = "subito"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 anyhow.workspace = true
 aws-config.workspace = true
@@ -17,6 +22,7 @@ hex.workspace = true
 rumqttc.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+stopsignals = { workspace = true, features = ["tokio"] }
 thiserror.workspace = true
 tokio.workspace = true
 url.workspace = true
@@ -26,7 +32,16 @@ uuid.workspace = true
 bytes.workspace = true
 childenv.workspace = true
 futures.workspace = true
+libc.workspace = true
 mockito.workspace = true
+rcgen.workspace = true
+# Starts each `subito` of the signal tests with a known state of each signal.
+stopsignals = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+testwait.workspace = true
+# `ring` is on so that each build of these tests holds two crypto providers, as a
+# build of the whole workspace does. rustls then selects none of them itself.
+tokio-rustls = { workspace = true, features = ["ring"] }
 tokio-tungstenite.workspace = true
 
 [lints]

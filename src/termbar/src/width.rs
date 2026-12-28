@@ -243,6 +243,10 @@ impl TerminalWidthWatcher {
             tokio::task::spawn(async move {
                 use tokio::signal::unix::{signal, SignalKind};
 
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "SIGWINCH is not a stop signal, and its default action does nothing"
+                )]
                 let mut sigwinch = match signal(SignalKind::window_change()) {
                     Ok(s) => s,
                     Err(_e) => {
@@ -507,8 +511,8 @@ mod tests {
         // Drop the shutdown sender to trigger shutdown
         drop(shutdown_tx);
 
-        // Task should complete quickly (not hang)
-        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        // The task must complete. The time limit only catches a hang.
+        tokio::time::timeout(testwait::EVENT_BOUND, task)
             .await
             .expect("Task should complete after shutdown signal")
             .expect("Task should not panic");
@@ -525,8 +529,8 @@ mod tests {
         // Send shutdown signal explicitly
         let _ = shutdown_tx.send(());
 
-        // Task should complete quickly (not hang)
-        tokio::time::timeout(std::time::Duration::from_secs(1), task)
+        // The task must complete. The time limit only catches a hang.
+        tokio::time::timeout(testwait::EVENT_BOUND, task)
             .await
             .expect("Task should complete after shutdown signal")
             .expect("Task should not panic");

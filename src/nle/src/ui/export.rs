@@ -11,12 +11,15 @@ use std::path::{Path, PathBuf};
 use dioxus::prelude::*;
 
 use super::history::keep_keys_in_field;
+use super::renderers::ExportNotice;
 use super::{Document, Services};
+use crate::annotation::AnnotationShape;
 use crate::error::NleError;
 use crate::export::{
     output_path_text, ExportProgress, ExportRequest, ExportTarget, Resolution, Theme,
 };
 use crate::format::file_name;
+use crate::types::EditProject;
 
 /// The stem of a file name that has no stem left after the endings go.
 const DEFAULT_STEM: &str = "recording";
@@ -215,9 +218,11 @@ pub(crate) fn progress_text(progress: Option<ExportProgress>) -> String {
         None => "Export started".to_owned(),
         Some(ExportProgress::Rendering) => "Step 1 of 2: render the edit".to_owned(),
         Some(ExportProgress::Writing) => "Step 2 of 2: write the file".to_owned(),
-        Some(ExportProgress::Frames { done, total }) => {
-            format!("Step 2 of 2: frame {done} of {total}")
-        }
+        Some(ExportProgress::Frames {
+            done,
+            total,
+            percent,
+        }) => format!("Step 2 of 2: frame {done} of {total} ({percent}%)"),
     }
 }
 
@@ -228,18 +233,19 @@ pub(crate) struct ExportSettings {
     pub(crate) kind: ExportKind,
     /// The theme of a web page or a video.
     pub(crate) theme: Theme,
-    /// The text of the frame rate field. Empty text leaves the rate to `beta`.
+    /// The text of the frame rate field. Empty text gives the default rate.
     pub(crate) fps: String,
-    /// The text of the resolution field. Empty text leaves the size to `beta`.
+    /// The text of the resolution field. Empty text gives the size of the
+    /// recording.
     pub(crate) resolution: String,
     /// Whether `beta` compresses the recording in a web page.
     pub(crate) compress_web: bool,
-    /// Whether `beta` optimizes a video for the web.
+    /// Whether FFmpeg makes a small video for the web.
     pub(crate) optimize_web: bool,
 }
 
 impl ExportSettings {
-    /// What the settings ask `beta` to write.
+    /// What the settings ask the export to write.
     ///
     /// A setting that does not apply to the kind is ignored.
     ///
@@ -299,7 +305,7 @@ const RESOLUTION_LABEL: &str = "Resolution";
 const RESOLUTION_PLACEHOLDER: &str = "auto";
 /// The `title` of the resolution field.
 const RESOLUTION_TITLE: &str = "WIDTHxHEIGHT, or empty for the size of the recording";
-/// The name of the check box for a video that `beta` optimizes for the web.
+/// The name of the check box for a small video for the web.
 const OPTIMIZE_LABEL: &str = "Optimize for web";
 /// The name of the check box for a web page that `beta` compresses.
 const COMPRESS_LABEL: &str = "Compress";
@@ -336,7 +342,9 @@ pub(super) fn ExportBar(
     let is_video = matches!(kind, ExportKind::Mp4 | ExportKind::Gif);
     let has_theme = is_video || kind == ExportKind::Web;
     let frames = match progress() {
-        Some(ExportProgress::Frames { done, total }) => Some((done.to_string(), total.to_string())),
+        Some(ExportProgress::Frames { done, total, .. }) => {
+            Some((done.to_string(), total.to_string()))
+        }
         _ => None,
     };
     rsx! {
@@ -414,6 +422,13 @@ pub(super) fn ExportBar(
                     }
                     "{COMPRESS_LABEL}"
                 }
+            }
+            // Only a video has frames for the renderers of the project, and it draws no
+            // highlight and no zoom.
+            if is_video {
+                VideoNotice { loaded }
+            } else {
+                ExportNotice { loaded }
             }
             button {
                 disabled: busy(),
@@ -520,6 +535,39 @@ async fn export_once(
         }
         Err(error) => Err(error.to_string()),
     })
+}
+
+/// The text of the notice of the export bar for a video, or `None` for a project
+/// whose video shows each part of it. A video draws no highlight and no zoom.
+fn video_notice(project: &EditProject) -> Option<String> {
+    let has_highlight = project
+        .annotations
+        .iter()
+        .any(|entry| matches!(entry.content.shape, AnnotationShape::Highlight { .. }));
+    let missing = match (has_highlight, !project.zooms.is_empty()) {
+        (true, true) => "the highlights and the zooms",
+        (true, false) => "the highlights",
+        (false, true) => "the zooms",
+        (false, false) => return None,
+    };
+    Some(format!(
+        "A video does not show {missing}. Export a web page to show them."
+    ))
+}
+
+/// The notice of the export bar for a video. It shows nothing when
+/// `video_notice` gives no text.
+#[component]
+fn VideoNotice(loaded: Signal<Option<Document>>) -> Element {
+    let notice = loaded
+        .read()
+        .as_ref()
+        .and_then(|open| video_notice(open.editor.project()));
+    rsx! {
+        if let Some(text) = notice {
+            span { class: "export-notice", role: "status", "{text}" }
+        }
+    }
 }
 
 #[cfg(test)]

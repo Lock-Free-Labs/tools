@@ -17,14 +17,23 @@
 // move module-doc link resolution to the crate root, silently breaking every
 // intra-doc link inside those headers.
 pub mod alternate_screen;
-pub mod arboard_wall;
+pub mod build_scripts;
+pub mod bundled_c;
+pub mod cache_records;
 mod cargo;
 pub mod clippy_superset;
+pub mod dependency_wall;
+pub mod dev_profile;
 pub mod doc_links;
 pub mod doc_placement;
 pub mod git_env_sweep;
+pub mod manifest_dir_read;
 pub mod op_wall;
 pub mod target_lints;
+pub mod test_targets;
 pub mod tool_index;
 pub mod trippy_wall;
+pub mod wait_bounds;
 pub mod workspace_lints;
+
+pub use cargo::MetadataError;

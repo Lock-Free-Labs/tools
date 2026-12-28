@@ -52,20 +52,23 @@ fn project() -> EditProject {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
 fn registry() -> Arc<FilterRegistry> {
     let mut registry = FilterRegistry::new();
     registry.register(FilterKind::new("double"), |events, _| {
-        events
+        Ok(events
             .iter()
             .map(|e| crate::types::Event {
                 time: e.time * 2.0,
                 event_type: EventType::Output,
                 data: e.data.clone(),
             })
-            .collect()
+            .collect())
     });
     Arc::new(registry)
 }
@@ -436,6 +439,9 @@ fn three_clip_editor() -> Editor {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     Editor::new(project, registry()).unwrap()
 }
@@ -735,6 +741,199 @@ fn replace_filter_replaces_at_a_valid_index_and_fails_past_the_end() {
     assert_eq!(filter_names(editor.project()), vec!["b"]);
 }
 
+fn analyzer(name: &str) -> AppliedAnalyzer {
+    AppliedAnalyzer {
+        kind: FilterKind::new(name),
+        options: FilterOptions::new(),
+    }
+}
+
+/// The names of the analyzers of the project of `editor`.
+fn analyzer_names(editor: &Editor) -> Vec<&str> {
+    let analyzers = editor.project().analyzers.iter();
+    analyzers.map(|analyzer| analyzer.kind.as_str()).collect()
+}
+
+#[test]
+fn the_edits_of_the_analyzers_change_their_list_and_each_one_is_one_undo_step() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    for name in ["a", "b"] {
+        let analyzer = analyzer(name);
+        editor.apply(Edit::AddAnalyzer { analyzer }).unwrap();
+    }
+    assert_eq!(analyzer_names(&editor), ["a", "b"]);
+    editor
+        .apply(Edit::ReplaceAnalyzer {
+            index: 1,
+            analyzer: analyzer("c"),
+        })
+        .unwrap();
+    assert_eq!(analyzer_names(&editor), ["a", "c"]);
+    editor.apply(Edit::RemoveAnalyzer { index: 0 }).unwrap();
+    assert_eq!(analyzer_names(&editor), ["c"]);
+
+    for names in [&["a", "c"][..], &["a", "b"], &["a"], &[]] {
+        assert!(editor.undo());
+        assert_eq!(analyzer_names(&editor), names);
+    }
+    for names in [&["a"][..], &["a", "b"], &["a", "c"], &["c"]] {
+        assert!(editor.redo().unwrap());
+        assert_eq!(analyzer_names(&editor), names);
+    }
+}
+
+fn renderer(name: &str) -> AppliedRenderer {
+    AppliedRenderer {
+        kind: FilterKind::new(name),
+        options: FilterOptions::new(),
+    }
+}
+
+/// The names of the renderers of the project of `editor`.
+fn renderer_names(editor: &Editor) -> String {
+    let renderers = editor.project().renderers.iter();
+    renderers.map(|renderer| renderer.kind.as_str()).collect()
+}
+
+#[test]
+fn the_edits_of_the_renderers_change_their_list_and_each_one_is_one_undo_step() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    let edits = [
+        (
+            Edit::AddRenderer {
+                renderer: renderer("a"),
+            },
+            "a",
+        ),
+        (
+            Edit::AddRenderer {
+                renderer: renderer("b"),
+            },
+            "ab",
+        ),
+        (
+            Edit::AddRenderer {
+                renderer: renderer("c"),
+            },
+            "abc",
+        ),
+        (Edit::MoveRenderer { from: 0, to: 2 }, "bca"),
+        (Edit::MoveRenderer { from: 2, to: 1 }, "bac"),
+        (
+            Edit::ReplaceRenderer {
+                index: 1,
+                renderer: renderer("d"),
+            },
+            "bdc",
+        ),
+        (Edit::RemoveRenderer { index: 0 }, "dc"),
+    ];
+    let mut before = vec![""];
+    for (edit, names) in &edits {
+        editor.apply(edit.clone()).unwrap();
+        assert_eq!(renderer_names(&editor), *names, "{edit:?}");
+        before.push(names);
+    }
+    before.pop();
+    while let Some(names) = before.pop() {
+        assert!(editor.undo());
+        assert_eq!(renderer_names(&editor), names);
+    }
+    for (edit, names) in &edits {
+        assert!(editor.redo().unwrap());
+        assert_eq!(renderer_names(&editor), *names, "{edit:?}");
+    }
+}
+
+#[test]
+fn an_edit_of_a_renderer_past_the_end_fails() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    let renderer = renderer("a");
+    editor
+        .apply(Edit::AddRenderer {
+            renderer: renderer.clone(),
+        })
+        .unwrap();
+    for edit in [
+        Edit::RemoveRenderer { index: 1 },
+        Edit::ReplaceRenderer { index: 1, renderer },
+        Edit::MoveRenderer { from: 1, to: 0 },
+        Edit::MoveRenderer { from: 0, to: 1 },
+    ] {
+        assert_edit_error(editor.apply(edit));
+        assert_eq!(renderer_names(&editor), "a");
+    }
+}
+
+/// A render can take many seconds, and an analyzer or a renderer changes nothing
+/// in it. Thus an edit of one of them, its undo, and its redo keep the render of
+/// the project.
+#[test]
+fn an_edit_of_an_analyzer_or_of_a_renderer_keeps_the_render() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    let render = editor.render().unwrap();
+    let same = |editor: &Editor| Arc::ptr_eq(&editor.render().unwrap(), &render);
+
+    for edit in [
+        Edit::AddAnalyzer {
+            analyzer: analyzer("a"),
+        },
+        Edit::ReplaceAnalyzer {
+            index: 0,
+            analyzer: analyzer("b"),
+        },
+        Edit::RemoveAnalyzer { index: 0 },
+        Edit::AddRenderer {
+            renderer: renderer("a"),
+        },
+        Edit::AddRenderer {
+            renderer: renderer("b"),
+        },
+        Edit::MoveRenderer { from: 0, to: 1 },
+        Edit::ReplaceRenderer {
+            index: 0,
+            renderer: renderer("c"),
+        },
+        Edit::RemoveRenderer { index: 0 },
+    ] {
+        editor.apply(edit.clone()).unwrap();
+        assert!(same(&editor), "{edit:?}");
+        assert!(editor.undo());
+        assert!(same(&editor), "the undo of {edit:?}");
+        assert!(editor.redo().unwrap());
+        assert!(same(&editor), "the redo of {edit:?}");
+    }
+
+    let id = TrackId(99);
+    editor.apply(Edit::AddTrack { id }).unwrap();
+    assert!(!same(&editor), "a different edit makes the render again");
+}
+
+#[test]
+fn an_edit_of_an_analyzer_past_the_end_fails() {
+    let mut editor = Editor::new(project(), registry()).unwrap();
+    assert_edit_error(editor.apply(Edit::RemoveAnalyzer { index: 0 }));
+    assert_edit_error(editor.apply(Edit::ReplaceAnalyzer {
+        index: 0,
+        analyzer: analyzer("a"),
+    }));
+}
+
+#[test]
+fn set_filters_replaces_the_whole_list_and_one_undo_puts_it_back() {
+    let mut editor = editor_with_one_filter();
+
+    editor
+        .apply(Edit::SetFilters {
+            filters: vec![filter("b"), filter("c")],
+        })
+        .unwrap();
+    assert_eq!(filter_names(editor.project()), vec!["b", "c"]);
+
+    assert!(editor.undo());
+    assert_eq!(filter_names(editor.project()), vec!["a"]);
+}
+
 #[test]
 fn add_filter_with_a_backwards_range_fails_as_an_invalid_project() {
     let mut editor = editor();
@@ -909,6 +1108,9 @@ fn edits_renders_and_undo_never_change_the_source() {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     let mut editor = Editor::new(project, registry()).unwrap();
 
@@ -1241,82 +1443,205 @@ fn render_in_fades_the_hud_from_the_background_of_its_theme() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn a_web_page_or_a_video_fades_the_hud_from_the_background_of_the_export_theme() {
+async fn a_web_page_fades_the_hud_from_the_background_of_the_export_theme() {
     use crate::commands::tests::{finder_vars, home_with_beta_script};
     use crate::export::Theme;
 
-    let web = ExportTarget::Web {
-        theme: Theme::Dracula,
-        compress: false,
-    };
-    let video = |theme| ExportTarget::Video {
-        theme,
-        fps: None,
-        resolution: None,
-        optimize_web: false,
-    };
-    let cases = [
-        (
-            "a missing option, a web page",
-            None,
-            web.clone(),
-            "page.html",
-            "dracula",
-        ),
-        (
-            "a missing option, a video",
-            None,
-            video(Theme::Dracula),
-            "out.mp4",
-            "dracula",
-        ),
-        (
-            "a named option, a web page",
-            Some("monokai"),
-            web,
-            "page.html",
-            "dracula",
-        ),
-        (
-            "a named option, an auto video",
-            Some("dracula"),
-            video(Theme::Auto),
-            "out.mp4",
-            "auto",
-        ),
-    ];
     assert_ne!(
         hud_editor(None).render().unwrap(),
         hud_editor(Some("dracula")).render().unwrap(),
         "the theme must change the render, or the test proves nothing"
     );
     let home = home_with_beta_script(crate::export::tests::COPYING_BETA);
-    for (name, option, target, file_name, expected) in cases {
+    for option in [None, Some("monokai")] {
         let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join(file_name);
+        let file = dir.path().join("page.html");
         let request = ExportRequest {
             output_path: file.clone(),
-            target,
+            target: ExportTarget::Web {
+                theme: Theme::Dracula,
+                compress: false,
+            },
         };
 
         hud_editor(option)
-            .export_with(request, |_| {}, finder_vars(&home))
+            .export_with(request, |_| {}, Machine::with_vars(finder_vars(&home)))
             .await
             .unwrap();
 
         // The expected render takes the same round trip through a file, which
         // rounds the event times.
         let expected_file = dir.path().join("expected.json");
-        hud_editor(Some(expected))
+        hud_editor(Some("dracula"))
             .export(recording_request(&expected_file), |_| {})
             .await
             .unwrap();
         assert_eq!(
             Recording::load(&file).unwrap(),
             Recording::load(&expected_file).unwrap(),
-            "{name}"
+            "{option:?}"
         );
     }
+}
+
+/// `hud_editor`, with a terminal that has room for one box of the HUD. Thus the
+/// frames of its video are small.
+#[cfg(unix)]
+fn small_hud_editor(theme: Option<&str>) -> Editor {
+    let mut project = hud_editor(theme).project().clone();
+    for clip in &mut project.clips {
+        clip.source = Arc::new(Recording {
+            width: 12,
+            height: 6,
+            ..Recording::clone(&clip.source)
+        });
+    }
+    Editor::new(project, Arc::new(crate::filters::registry())).unwrap()
+}
+
+/// The frames that `export` gives to FFmpeg.
+#[cfg(unix)]
+async fn frames<F>(
+    theme: crate::export::Theme,
+    export: impl FnOnce(ExportRequest, Machine) -> F,
+) -> Vec<u8>
+where
+    F: std::future::Future<Output = Result<PathBuf, NleError>>,
+{
+    let machine = crate::export::video::tests::FakeMachine::that_keeps_frames();
+    let dir = tempfile::tempdir().unwrap();
+    let request = ExportRequest {
+        output_path: dir.path().join("out.mp4"),
+        // The frame at 1.6 s is in the middle of a fade of the HUD.
+        target: ExportTarget::Video {
+            theme,
+            fps: std::num::NonZeroU32::new(5),
+            resolution: None,
+            optimize_web: false,
+        },
+    };
+    let file = export(request, machine.machine()).await.unwrap();
+    std::fs::read(file).unwrap()
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_video_fades_the_hud_from_the_background_of_the_export_theme() {
+    use crate::export::{export_recording_with, Theme};
+
+    // The frames of a render whose HUD fades from the background of `hud`.
+    let drawn = |hud: &'static str, theme| {
+        let render = small_hud_editor(Some(hud)).render().unwrap();
+        frames(theme, move |request, machine| {
+            export_recording_with(
+                render,
+                PreparedRenderers::default(),
+                request,
+                |_| {},
+                machine,
+            )
+        })
+    };
+    for (option, theme, other) in [
+        (None, Theme::Dracula, "auto"),
+        (Some("monokai"), Theme::Dracula, "monokai"),
+        (Some("dracula"), Theme::Auto, "dracula"),
+    ] {
+        let expected = drawn(theme.as_str(), theme).await;
+        assert!(
+            drawn(other, theme).await != expected,
+            "the theme of the HUD must change the frames, or the test proves nothing"
+        );
+        let editor = small_hud_editor(option);
+        let exported = frames(theme, |request, machine| {
+            editor.export_with(request, |_| {}, machine)
+        });
+        assert!(exported.await == expected, "{option:?} in {theme:?}");
+    }
+}
+
+/// A project that names a plugin which is not there still exports to each file
+/// with no frame. A video fails before FFmpeg starts, thus the old file stays.
+#[cfg(unix)]
+#[tokio::test]
+async fn only_a_video_takes_the_renderers_of_the_project() {
+    use crate::commands::tests::{finder_vars, home_with_beta_script};
+    use crate::export::{video::tests::FakeMachine, Theme};
+
+    let mut editor = small_hud_editor(None);
+    let add = |name: &str| Edit::AddRenderer {
+        renderer: renderer(name),
+    };
+    editor.apply(add("plugin:gone")).unwrap();
+    let home = home_with_beta_script(crate::export::tests::COPYING_BETA);
+    let dir = tempfile::tempdir().unwrap();
+    for (name, target) in [
+        ("out.json", ExportTarget::Recording { compress: None }),
+        (
+            "page.html",
+            ExportTarget::Web {
+                theme: Theme::Auto,
+                compress: false,
+            },
+        ),
+    ] {
+        assert!(!target.takes_renderers(), "{name}");
+        let output_path = dir.path().join(name);
+        let request = ExportRequest {
+            output_path: output_path.clone(),
+            target,
+        };
+        let machine = Machine::with_vars(finder_vars(&home));
+        let written = editor.export_with(request, |_| {}, machine).await;
+        assert_eq!(written.unwrap(), output_path);
+    }
+
+    let video = dir.path().join("out.mp4");
+    std::fs::write(&video, "the old video").unwrap();
+    let target = crate::export::video::tests::four_frames(Theme::Auto);
+    assert!(target.takes_renderers());
+    let request = ExportRequest {
+        output_path: video.clone(),
+        target,
+    };
+    let reported = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let stages = Arc::clone(&reported);
+    let fake = FakeMachine::that_keeps_frames();
+    let result = editor
+        .export_with(
+            request.clone(),
+            move |stage| stages.lock().unwrap().push(stage),
+            fake.machine(),
+        )
+        .await;
+    let Err(NleError::RenderError(text)) = result else {
+        panic!("expected a RenderError, got {result:?}");
+    };
+    assert!(text.contains("no renderer plugin `gone`"), "{text}");
+    assert_eq!(*reported.lock().unwrap(), []);
+    assert_eq!(std::fs::read(&video).unwrap(), b"the old video");
+
+    // The same export runs after a load of the plugin.
+    let drawn = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let times = Arc::clone(&drawn);
+    let mut registry = RendererRegistry::new();
+    registry.register(
+        FilterKind::new("plugin:gone"),
+        Arc::new(move |_: &FilterOptions| {
+            let times = Arc::clone(&times);
+            Ok(Box::new(
+                move |canvas, view: &crate::renderers::FrameView<'_>| {
+                    times.lock().unwrap().push(view.time);
+                    Ok(canvas)
+                },
+            ))
+        }),
+    );
+    editor.set_renderers(Arc::new(registry));
+    let result = editor.export_with(request, |_| {}, fake.machine()).await;
+    assert_eq!(result.unwrap(), video);
+    let drawn = drawn.lock().unwrap();
+    assert_eq!(drawn.get(..3), Some(&[0.0, 0.25, 0.5][..]));
 }
 
 // Tests of `Editor::apply_renderable`.
@@ -1449,6 +1774,41 @@ fn the_time_map_is_kept_with_the_render_of_the_state() {
 }
 
 #[test]
+fn rendered_stages_gives_the_timeline_that_each_filter_gets() {
+    let mut editor = dilation_editor();
+    editor.apply_renderable(dilation(4.0, 2.0)).unwrap();
+
+    let ends: Vec<f64> = editor
+        .rendered_stages()
+        .unwrap()
+        .iter()
+        .map(|stage| stage.end)
+        .collect();
+
+    // The clip is 5 s long, and the first 4 s play in 2 s.
+    assert_eq!(ends, vec![5.0, 3.0]);
+}
+
+#[test]
+fn rendered_redactions_gives_the_times_of_the_render_of_the_state() {
+    use crate::filters::redaction::{self, Find, Redaction, Replacement};
+    let mut editor = dilation_editor();
+    let event = editor.render().unwrap().events.first().unwrap().clone();
+    let find = Find::Text(event.data);
+    let redaction = Redaction::new(find, Replacement::Text(String::new()), false).unwrap();
+    editor
+        .apply_renderable(Edit::AddFilter {
+            index: 0,
+            filter: redaction::applied(FilterRegion::All, &redaction),
+        })
+        .unwrap();
+    assert_eq!(editor.rendered_redactions().unwrap(), [event.time]);
+
+    assert!(editor.undo());
+    assert_eq!(editor.rendered_redactions().unwrap(), [0.0; 0]);
+}
+
+#[test]
 fn an_edit_that_renders_gives_its_duration_and_its_marks_in_one_render() {
     let (filters, renders) = marking_registry();
     let mut editor = Editor::new(project(), filters).unwrap();
@@ -1456,6 +1816,7 @@ fn an_edit_that_renders_gives_its_duration_and_its_marks_in_one_render() {
     editor.apply_renderable(add_mark()).unwrap();
     editor.rendered_duration().unwrap();
     editor.rendered_marks().unwrap();
+    editor.rendered_redactions().unwrap();
 
     assert_eq!(render_count(&renders), 1);
 }
@@ -1635,6 +1996,69 @@ fn render_in_with_no_hud_gives_the_kept_render_with_no_second_render() {
     assert_eq!(render_count(&renders), 1);
 }
 
+/// The preview uses `render_in`. A theme that is not the theme of a HUD filter
+/// renders a copy of the project, and an analyzer changes nothing in that copy.
+#[test]
+fn an_edit_of_an_analyzer_keeps_the_render_in_a_theme() {
+    let theme = crate::export::Theme::Dracula;
+    let mut editor = hud_editor(None);
+    let themed = editor.render_in(theme).unwrap();
+    assert_ne!(
+        themed,
+        editor.render().unwrap(),
+        "the theme must change the render, or the test proves nothing"
+    );
+    let same = |editor: &Editor| Arc::ptr_eq(&editor.render_in(theme).unwrap(), &themed);
+
+    let analyzer = analyzer("a");
+    editor.apply(Edit::AddAnalyzer { analyzer }).unwrap();
+    assert!(same(&editor), "the edit");
+    assert!(editor.undo());
+    assert!(same(&editor), "the undo");
+    assert!(editor.redo().unwrap());
+    assert!(same(&editor), "the redo");
+}
+
+/// A kept render in a theme must be the render of the present state, of the
+/// present filters, and of the theme of the call.
+#[test]
+fn the_render_in_a_theme_is_never_an_old_one() {
+    use crate::export::Theme;
+
+    let mut editor = hud_editor(None);
+    for theme in [Theme::Dracula, Theme::Monokai, Theme::Dracula] {
+        assert_eq!(
+            editor.render_in(theme).unwrap(),
+            hud_editor(Some(theme.as_str())).render().unwrap(),
+            "{theme:?}"
+        );
+    }
+
+    let themed = |editor: &Editor| editor.render_in(Theme::Dracula).unwrap();
+    let fresh = |editor: &Editor| {
+        let project = editor.project().clone();
+        themed(&Editor::new(project, Arc::new(crate::filters::registry())).unwrap())
+    };
+    let assert_new = |editor: &Editor, old: &Arc<Recording>, step: &str| {
+        let new = themed(editor);
+        assert!(!Arc::ptr_eq(&new, old), "{step}");
+        assert_eq!(new, fresh(editor), "{step}");
+        new
+    };
+
+    let mut old = themed(&editor);
+    editor.apply(dilation(2.0, 2.0)).unwrap();
+    old = assert_new(&editor, &old, "the edit");
+    assert!(editor.undo());
+    old = assert_new(&editor, &old, "the undo");
+    assert!(editor.redo().unwrap());
+    old = assert_new(&editor, &old, "the redo");
+    editor.apply_renderable(dilation(2.0, 4.0)).unwrap();
+    old = assert_new(&editor, &old, "the edit with a render");
+    editor.set_filters(Arc::new(crate::filters::registry()));
+    assert_new(&editor, &old, "the new filters");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_web_page_after_a_kept_render_fades_the_hud_from_the_background_of_the_export_theme() {
@@ -1659,7 +2083,7 @@ async fn a_web_page_after_a_kept_render_fades_the_hud_from_the_background_of_the
     };
 
     editor
-        .export_with(request, |_| {}, finder_vars(&home))
+        .export_with(request, |_| {}, Machine::with_vars(finder_vars(&home)))
         .await
         .unwrap();
 
@@ -1782,6 +2206,107 @@ fn annotation_edits_are_refused_in_their_error_cases_and_change_nothing() {
     assert_eq!(editor.project(), &before);
 }
 
+// Tests of zoom edits.
+
+use crate::zoom::{ZoomContent, ZoomId, ZoomMarker, ZoomRegion};
+
+fn zoom(id: u64, start: f64, level: f64) -> ZoomMarker {
+    ZoomMarker {
+        id: ZoomId(id),
+        start: secs(start),
+        duration: secs(2.0),
+        content: ZoomContent {
+            level,
+            region: ZoomRegion {
+                first_row: 0,
+                last_row: 9,
+                first_column: 0,
+                last_column: 39,
+            },
+            transition_duration: secs(0.5),
+        },
+    }
+}
+
+#[test]
+fn zoom_edits_add_remove_and_update_and_undo_restores_them() {
+    let mut editor = editor();
+    let before = editor.project().clone();
+
+    for zoom in [zoom(1, 1.0, 2.0), zoom(2, 2.0, 3.0)] {
+        editor.apply(Edit::AddZoom { zoom }).unwrap();
+    }
+    assert_eq!(
+        editor.project().zooms,
+        [zoom(1, 1.0, 2.0), zoom(2, 2.0, 3.0)]
+    );
+
+    editor
+        .apply(Edit::UpdateZoom {
+            zoom: zoom(1, 3.0, 4.0),
+        })
+        .unwrap();
+    assert_eq!(
+        editor.project().zooms,
+        [zoom(1, 3.0, 4.0), zoom(2, 2.0, 3.0)]
+    );
+    assert!(editor.undo());
+    assert_eq!(
+        editor.project().zooms,
+        [zoom(1, 1.0, 2.0), zoom(2, 2.0, 3.0)]
+    );
+
+    editor.apply(Edit::RemoveZoom { id: ZoomId(1) }).unwrap();
+    assert_eq!(editor.project().zooms, [zoom(2, 2.0, 3.0)]);
+    assert!(editor.undo());
+    assert_eq!(editor.project().zooms.len(), 2);
+
+    assert!(editor.undo());
+    assert!(editor.undo());
+    assert_eq!(editor.project(), &before);
+}
+
+#[test]
+fn zoom_edits_are_refused_in_their_error_cases_and_change_nothing() {
+    let mut editor = editor();
+    editor
+        .apply(Edit::AddZoom {
+            zoom: zoom(1, 1.0, 2.0),
+        })
+        .unwrap();
+    let before = editor.project().clone();
+
+    for (edit, message) in [
+        (
+            Edit::AddZoom {
+                zoom: zoom(1, 4.0, 2.0),
+            },
+            "zoom 1 is already in use",
+        ),
+        (Edit::RemoveZoom { id: ZoomId(5) }, "zoom 5 does not exist"),
+        (
+            Edit::UpdateZoom {
+                zoom: zoom(5, 1.0, 2.0),
+            },
+            "zoom 5 does not exist",
+        ),
+    ] {
+        let result = editor.apply(edit);
+        assert!(
+            matches!(&result, Err(NleError::EditError(text)) if text == message),
+            "{message}: {result:?}"
+        );
+    }
+    assert_invalid_project(editor.apply(Edit::UpdateZoom {
+        zoom: zoom(1, 1.0, 9.0),
+    }));
+    assert_invalid_project(editor.apply(Edit::AddZoom {
+        zoom: zoom(2, 1.0, 0.0),
+    }));
+
+    assert_eq!(editor.project(), &before);
+}
+
 #[test]
 fn set_transition_sets_the_transition_of_the_named_clip_only() {
     let mut editor = editor();
@@ -1874,6 +2399,9 @@ fn editor_with_clips(clips: Vec<Clip>) -> Editor {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     Editor::new(project, registry()).unwrap()
 }
@@ -1890,6 +2418,9 @@ fn editor_on_one_track(clips: Vec<Clip>) -> Editor {
         filters: vec![],
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     Editor::new(project, registry()).unwrap()
 }
@@ -2147,6 +2678,9 @@ fn render_editor(tracks: Vec<(u64, Vec<Clip>)>) -> Editor {
             label: "Ten".to_string(),
         }],
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
     Editor::new(project, Arc::new(crate::filters::registry())).unwrap()
 }
@@ -2241,6 +2775,9 @@ fn each_pair_of_cuts_on_a_grid_leaves_one_clip_that_plays() {
             filters: vec![],
             chapters: Vec::new(),
             annotations: Vec::new(),
+            zooms: Vec::new(),
+            analyzers: Vec::new(),
+            renderers: Vec::new(),
         };
         let times: Vec<f64> = (1..=GRID_END_MS)
             .map(|ms| start + f64::from(ms) / 1000.0)
@@ -2295,4 +2832,44 @@ fn a_cut_of_two_clips_on_two_tracks_keeps_the_render() {
 
     assert_cuts_keep_the_render(&mut editor, &[7.0]);
     assert_eq!(editor.project().clips.len(), 4);
+}
+
+// Tests of `Editor::set_filters`.
+
+/// A registry whose filter `shift` moves each event later by `seconds`.
+fn shifting(seconds: f64) -> Arc<FilterRegistry> {
+    let mut registry = FilterRegistry::new();
+    registry.register(FilterKind::new("shift"), move |events, _| {
+        Ok(events
+            .iter()
+            .map(|event| crate::types::Event {
+                time: event.time + seconds,
+                ..event.clone()
+            })
+            .collect())
+    });
+    Arc::new(registry)
+}
+
+#[test]
+fn a_new_registry_renders_the_project_again_and_keeps_the_history() {
+    let first_time = |editor: &Editor| editor.render().map(|recording| recording.events[0].time);
+    let mut editor = Editor::new(project(), Arc::new(FilterRegistry::new())).unwrap();
+    editor
+        .apply(Edit::AddFilter {
+            index: 0,
+            filter: filter("shift"),
+        })
+        .unwrap();
+    let start = project().clips[0].source.events[0].time;
+    assert!(first_time(&editor).is_err(), "no filter has the kind");
+
+    editor.set_filters(shifting(1.0));
+    assert_eq!(first_time(&editor).unwrap(), start + 1.0);
+    // The editor keeps the render, and a new registry must not show the old one.
+    editor.set_filters(shifting(2.0));
+    assert_eq!(first_time(&editor).unwrap(), start + 2.0);
+
+    assert!(editor.undo());
+    assert_eq!(first_time(&editor).unwrap(), start);
 }

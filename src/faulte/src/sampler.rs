@@ -108,6 +108,13 @@ impl Sampler {
         self.control.stop();
     }
 
+    /// Gives a handle that does what [`Sampler::stop`] does, from any thread.
+    #[must_use]
+    pub fn stopper(&self) -> Stopper {
+        let control = Arc::clone(&self.control);
+        Stopper::new(move || control.stop())
+    }
+
     /// Gives the channel of the updates.
     #[must_use]
     pub fn updates(&self) -> &Receiver<Update> {
@@ -366,7 +373,7 @@ mod tests {
 
     /// The longest wait of any test. The machine of the tests can be under a
     /// heavy load, and a wait ends early when its condition holds.
-    const BOUND: Duration = Duration::from_secs(60);
+    const BOUND: Duration = testwait::EVENT_BOUND;
 
     /// The pause between two looks at a condition.
     const LOOK: Duration = Duration::from_millis(1);

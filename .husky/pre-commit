@@ -4,12 +4,13 @@
 # below), so a commit that touches no Rust never pays for the Rust toolchain.
 # Two blocks below are the deliberate exceptions. A commit that stages
 # README.md, the README.md of a crate, or a file of plugins/ic-inline, and no
-# Rust file runs one Rust test target. The guard that protects the tool index,
+# Rust file runs the tests of one Rust test target. The guard that protects the tool index,
 # and the test that holds the plugin to the output of ic, live in the Rust
 # suite.
 #
-# The four Rust gates live in scripts/rust-checks.sh, and the checks of the
-# Claude Code plugins live in scripts/plugin-checks.sh. CI runs both scripts.
+# The Rust gates live in scripts/rust-checks.sh, and the checks of the Claude
+# Code plugins live in scripts/plugin-checks.sh. CI runs both scripts. This hook
+# skips one Rust gate, cargo audit, which .husky/pre-push and CI run.
 # Each script is the one list of its checks: add a new check there, not here.
 # The header of each script gives its checks and the reason for each one.
 # CLAUDE.md, "Checks in an issue-fleet Step", says why a step skips this hook.
@@ -20,7 +21,7 @@
 # It also matches scripts/rust-checks.sh, because a change to the list of
 # checks must run the changed list.
 #
-# All four checks read the WORKING TREE, not the staged index, so a partially
+# Each check reads the WORKING TREE, not the staged index, so a partially
 # staged file (or one staged then edited) is checked in its on-disk state, not
 # the version being committed. This is a deliberate trade-off: index-only
 # checking (stash --keep-index dances) is fragile, and the workspace-wide cargo
@@ -75,8 +76,8 @@ EOF
 # `mod` item that names the file without its file, and the build of the tree
 # then fails.
 if staged_path_matches '\.rs$|(^|/)Cargo\.(toml|lock)$|^(rustfmt|rust-toolchain)\.toml$|^scripts/rust-checks\.sh$'; then
-    echo "pre-commit: running scripts/rust-checks.sh"
-    ./scripts/rust-checks.sh
+    echo "pre-commit: running scripts/rust-checks.sh --skip-audit"
+    ./scripts/rust-checks.sh --skip-audit
     rust_gate_ran=yes
 fi
 
@@ -97,9 +98,12 @@ fi
 # touches Markdown alone. Issue #311, which clears the ~563-violation
 # markdownlint backlog, is a bulk rewrite of exactly that shape.
 #
-# It runs the one test target rather than the workspace suite, so it costs a
-# fraction of the Rust block. The rust_gate_ran guard keeps a commit that
-# touches Rust and an index from running the same test twice.
+# It runs one module of the test target of repo-guards rather than the workspace
+# suite, so it costs a fraction of the Rust block. The last word of the command
+# is a filter on the names of the tests. A filter that matches no test passes,
+# so a test of pre_commit_hook.rs checks that this filter takes the audit of the
+# index. The rust_gate_ran guard keeps a commit that touches Rust and an index
+# from running the same test twice.
 #
 # The block reads staged_paths_with_deletions: deleting or moving the index or
 # the README of a crate is the fault this catches, not only editing one. The same
@@ -107,8 +111,8 @@ fi
 # keeps the two symmetric.
 if [ "${rust_gate_ran:-}" != yes ] &&
     staged_path_matches '^(src/[^/]+/)?README\.md$'; then
-    echo "pre-commit: running cargo test -p repo-guards --test tool_index_coverage"
-    without_git_environment cargo test -p repo-guards --test tool_index_coverage
+    echo "pre-commit: running cargo test -p repo-guards --test integration tool_index_coverage::"
+    without_git_environment cargo test -p repo-guards --test integration tool_index_coverage::
 fi
 
 # The msgs frontend is a TypeScript package, and no Rust gate reads it. A
@@ -148,14 +152,14 @@ fi
 # stale copy. Without this block, such a commit passes, and the next commit
 # that stages a Rust file fails in a change that did not cause it.
 #
-# It runs the whole test target, not the one test by name: a filter that
-# matches no test passes, so a rename of the test would leave the block a
+# It runs the one test target of ic with no filter: a filter that matches no
+# test passes, so a rename of the test or of its module would leave the block a
 # no-op. The rust_gate_ran guard keeps a commit that touches Rust from running
 # the target twice, because the workspace tests hold it. The block reads
 # staged_paths_with_deletions, because the test names the old paths, so a
 # deletion or a move of a file of the plugin breaks it as an edit can.
 if [ "${rust_gate_ran:-}" != yes ] &&
     staged_path_matches '^plugins/ic-inline/'; then
-    echo "pre-commit: running cargo test -p ic --test emit-rgba"
-    without_git_environment cargo test -p ic --test emit-rgba
+    echo "pre-commit: running cargo test -p ic --test integration"
+    without_git_environment cargo test -p ic --test integration
 fi

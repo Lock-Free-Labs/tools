@@ -39,6 +39,8 @@ body,
   border-bottom: 1px solid #313244;
 }
 
+/* A message can hold line feeds, for example the stderr of beta, and a path
+   has no space for a long stretch. */
 .error-banner {
   grid-column: 1 / -1;
   background: #f38ba8;
@@ -48,6 +50,19 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* The stderr of FFmpeg can be longer than the window, which does not scroll.
+   The scroll of a box with column-reverse starts at the end of its text, where
+   the reason is. */
+.error-text {
+  flex: 1;
+  display: flex;
+  flex-direction: column-reverse;
+  max-height: 200px;
+  overflow: auto;
 }
 
 .error-dismiss {
@@ -56,6 +71,7 @@ body,
   color: #1e1e2e;
   padding: 2px 8px;
   font-size: 12px;
+  flex-shrink: 0;
 }
 
 .error-dismiss:hover {
@@ -148,6 +164,12 @@ body,
   font-size: 12px;
 }
 
+/* The Pause Tool button while the tool is on. */
+.timeline-tools button[aria-pressed="true"] {
+  background: #a6e3a1;
+  color: #1e1e2e;
+}
+
 /* A border would move the padding edge, where the ticks start, 1 px right
    of the box that a wheel event measures from. The ring draws outside the
    box and takes no space. */
@@ -163,6 +185,12 @@ body,
 
 .timeline-view:focus-visible {
   outline: 1px solid #89b4fa;
+}
+
+/* While the pause tool is on, each part of the view has the same cursor. */
+.timeline-view.timeline-view-pausing,
+.timeline-view.timeline-view-pausing * {
+  cursor: crosshair;
 }
 
 .timeline-ruler {
@@ -204,6 +232,13 @@ body,
   left: 0;
   overflow-x: hidden;
   overflow-y: auto;
+}
+
+/* The rows fill the area of the tracks. Thus a press below the last track
+   gets to them, and a press on the scrollbar gets to .timeline-tracks. */
+.timeline-rows {
+  position: relative;
+  min-height: 100%;
 }
 
 /* The view sets the height of each track (TRACK_HEIGHT in
@@ -396,6 +431,71 @@ body,
   clip-path: polygon(0 0, 100% 0, 50% 100%);
 }
 
+/* A pause: a line at its time. Its label is over the bars of the annotations and
+   the bars of the zooms, which are 28 px high together at the bottom of the
+   view. */
+.pause-mark {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 4;
+  border-left: 1px solid #a6e3a1;
+  pointer-events: none;
+}
+
+.pause-mark-label {
+  position: absolute;
+  bottom: 30px;
+  left: 2px;
+  padding: 0 3px;
+  border-radius: 2px;
+  background: #a6e3a1;
+  color: #1e1e2e;
+  font-size: 10px;
+  white-space: nowrap;
+  pointer-events: auto;
+}
+
+/* The place of an event that a redaction changed: a line over the rows of the
+   tracks. It scrolls with them, thus its label stays over the first track. The
+   label of a size change does not scroll, thus the two labels can meet. The
+   label of the redaction is then on top. Its z-index is on the label and not on
+   the mark, because a z-index of the mark holds the label at that level. Two
+   marks can be 8 px apart (MERGE_DISTANCE in src/timeline/redaction.rs), thus
+   the label starts at the line, and the label of the next mark covers only the
+   count.
+   The mark goes to the right edge of the rows. A label that does not fit there
+   ends at that edge, and it can cover the labels before it. */
+.redaction-mark {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  border-left: 1px solid #cba6f7;
+  pointer-events: none;
+}
+
+.redaction-mark-label {
+  z-index: 4;
+  flex: none;
+  margin-top: 15px;
+  margin-right: auto;
+  padding: 0 1px;
+  border-radius: 0 2px 2px 0;
+  background: #1e1e2e;
+  color: #cba6f7;
+  font-size: 10px;
+  white-space: nowrap;
+  pointer-events: auto;
+  /* A drag that starts on selected text starts a drag of the browser, which
+     cancels the pointer. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
 /* The selection: a translucent box from the top of the tracks to the bottom
    of the view, 25 px under the top for the ruler, as .timeline-tracks is. It
    is under the playhead (z-index 5), and the pointer goes through it to the
@@ -526,7 +626,8 @@ h3 {
   font-size: 12px;
 }
 
-.annotations-panel {
+.annotations-panel,
+.zooms-panel {
   margin-top: 16px;
   padding-top: 12px;
   border-top: 1px solid #313244;
@@ -596,6 +697,8 @@ h3 {
   font-size: 12px;
 }
 
+/* A drag that starts on selected text starts a drag of the browser, which
+   cancels the pointer. */
 .annotation-mark {
   position: absolute;
   bottom: 0;
@@ -604,7 +707,32 @@ h3 {
   border-left: 1px solid #f9e2af;
   background: rgba(249, 226, 175, 0.3);
   overflow: hidden;
-  pointer-events: none;
+  cursor: grab;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.annotation-mark-dragged {
+  z-index: 4;
+  box-shadow: inset 0 0 0 1px #f9e2af;
+  cursor: grabbing;
+}
+
+.annotation-mark-resized {
+  z-index: 4;
+  box-shadow: inset 0 0 0 1px #f9e2af;
+  cursor: ew-resize;
+}
+
+.annotation-mark-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  cursor: ew-resize;
+}
+
+.annotation-mark-handle:hover {
+  background: rgba(255, 255, 255, 0.18);
 }
 
 .annotation-mark-label {
@@ -613,6 +741,30 @@ h3 {
   font-size: 10px;
   line-height: 14px;
   color: #f9e2af;
+  white-space: nowrap;
+}
+
+/* The bar of a zoom, above the bars of the annotations. It has no drag, thus the
+   pointer goes through it to the clip. Only its label takes the pointer, to show
+   its title. */
+.zoom-mark {
+  position: absolute;
+  bottom: 14px;
+  height: 14px;
+  z-index: 3;
+  border-left: 1px solid #fab387;
+  background: rgba(250, 179, 135, 0.3);
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.zoom-mark-label {
+  display: inline-block;
+  padding: 0 3px;
+  font-size: 10px;
+  line-height: 14px;
+  vertical-align: top;
+  color: #fab387;
   white-space: nowrap;
   pointer-events: auto;
 }
@@ -664,6 +816,14 @@ h3 {
   font-size: 13px;
 }
 
+/* A wide kind of file has its controls beside this text, thus the text takes
+   two lines before the bar gets wider. */
+.export-notice {
+  max-width: 200px;
+  color: #f9e2af;
+  font-size: 12px;
+}
+
 .edit-panel {
   margin-top: 16px;
 }
@@ -704,6 +864,25 @@ h3 {
 .edit-field input[type="color"] {
   padding: 0 2px;
   height: 28px;
+}
+
+/* A checkbox and a slider have no text, thus they need no box around them. */
+.edit-field input[type="checkbox"] {
+  width: auto;
+  align-self: flex-start;
+}
+
+.edit-field input[type="range"] {
+  padding: 0;
+}
+
+.edit-field [aria-invalid="true"] {
+  border-color: #f38ba8;
+}
+
+.plugin-option-value {
+  color: #cdd6f4;
+  font-family: monospace;
 }
 
 .size-warning {
@@ -765,8 +944,96 @@ h3 {
   font-size: 13px;
 }
 
+.edit-row .edit-buttons {
+  flex-shrink: 0;
+  margin: 0 0 0 8px;
+}
+
+/* A renderer has four buttons. They go below its text, because the panel is too
+   narrow for both on one line. */
+.movable-row {
+  flex-wrap: wrap;
+}
+
+/* The markers of one analyzer. A long list scrolls in its own box. */
+.analyzer-markers {
+  max-height: 200px;
+  margin: 4px 0 8px;
+  padding-left: 16px;
+  overflow: auto;
+  color: #a6adc8;
+  font-size: 12px;
+}
+
+/* One plugin, or one folder that did not load, in the Plugins section. */
+.plugin {
+  padding: 6px 0;
+  border-bottom: 1px solid #313244;
+  font-size: 13px;
+}
+
+.plugin-name {
+  margin-right: 8px;
+  color: #cdd6f4;
+  font-weight: 600;
+}
+
+.plugin-facts {
+  color: #6c7086;
+}
+
+/* A path or a reason has no space for a long stretch, and a reason can hold
+   line feeds. */
+.plugin-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* The text of an author that the user does not trust yet. A long text wraps,
+   and the border shows whose text each line is: no fact of the editor has it. */
+.plugin-author-text {
+  overflow-wrap: anywhere;
+  padding-left: 8px;
+  border-left: 2px solid #6c7086;
+}
+
+.plugin-failure {
+  color: #f38ba8;
+  font-size: 12px;
+}
+
+/* The options of a plugin before its install. A manifest can declare many, thus a
+   long list scrolls in its own box, and the buttons stay near. */
+.plugin-offer-options {
+  max-height: 200px;
+  margin: 4px 0;
+  padding-left: 16px;
+  overflow: auto;
+}
+
+/* The reversed column puts the start of the scroll at the end of the text, thus
+   a long log shows its newest line. The order of the lines stays the same. */
+.plugin-log {
+  display: flex;
+  flex-direction: column-reverse;
+  max-height: 200px;
+  margin-top: 4px;
+  padding: 4px 8px;
+  overflow: auto;
+  background: #1e1e2e;
+  font-size: 12px;
+}
+
+/* A row with a field, for example a pause: the field takes the space that the
+   button leaves. */
+.edit-row .edit-field {
+  flex: 1;
+  margin: 0 8px 0 0;
+}
+
 /* The strip of the marks under the timeline: one bar for the edited
-   recording, and one tick for each mark, in its place on the bar. */
+   recording, and one tick for each mark of a filter and for each marker of an
+   analyzer, in its place on the bar. */
 .mark-strip {
   position: relative;
   height: 12px;
@@ -785,6 +1052,13 @@ h3 {
   border-radius: 1px;
 }
 
+/* A marker of an analyzer. The rule changes the color of the rule above, and it
+   leaves the top half of the strip to a mark of a filter at the same time. */
+.analyzer-mark {
+  top: 50%;
+  background: #94e2d5;
+}
+
 .mark-count {
   color: #6c7086;
   font-size: 12px;
@@ -798,6 +1072,13 @@ h3 {
   padding: 4px 8px;
   background: #181825;
   border-bottom: 1px solid #313244;
+}
+
+.preview-notice {
+  padding: 4px 8px;
+  background: #181825;
+  color: #f9e2af;
+  font-size: 12px;
 }
 
 .preview-time {

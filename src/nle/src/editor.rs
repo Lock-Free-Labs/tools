@@ -1,25 +1,29 @@
 //! The editing state of the app: the edit operations, the project with its
 //! undo and redo history, and the export of the rendered recording.
 
-use std::cell::OnceCell;
+use std::cell::{OnceCell, RefCell};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::annotation::{AnnotationId, AnnotationMarker};
+use crate::commands::Machine;
 use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget};
-use crate::pipeline::{FilterRegistry, Mark, Rendered, TimeMap};
+use crate::pipeline::{FilterRegistry, Mark, Rendered, Stage, TimeMap};
+use crate::renderers::{PreparedRenderers, RendererRegistry};
 use crate::types::{
-    AppliedFilter, ChapterId, ChapterMarker, Clip, ClipId, EditProject, Recording, Seconds,
-    TimelineTrack, TrackId, Transition,
+    AppliedAnalyzer, AppliedFilter, AppliedRenderer, ChapterId, ChapterMarker, Clip, ClipId,
+    EditProject, Recording, Seconds, TimelineTrack, TrackId, Transition,
 };
+use crate::zoom::{ZoomId, ZoomMarker};
 
 /// One edit of a project.
 ///
-/// An edit that names a clip, a track, or a filter index that does not exist
-/// is refused with `NleError::EditError`. So is an edit that adds an id that
-/// is already in use. An edit that leaves the project in a state that breaks
-/// a rule of `EditProject::validate` is refused with `NleError::InvalidProject`.
+/// An edit that names a clip, a track, or an index of a filter or of an
+/// analyzer that does not exist is refused with `NleError::EditError`. So is
+/// an edit that adds an id that is already in use. An edit that leaves the
+/// project in a state that breaks a rule of `EditProject::validate` is refused
+/// with `NleError::InvalidProject`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Edit {
     /// Append an empty track.
@@ -156,6 +160,12 @@ pub enum Edit {
         /// The new filter.
         filter: AppliedFilter,
     },
+    /// Replace the whole filter list, for an edit that changes more than one
+    /// filter.
+    SetFilters {
+        /// The new filters, in their order.
+        filters: Vec<AppliedFilter>,
+    },
     /// Append a chapter marker. It is refused when its id is in use.
     AddChapter {
         /// The new marker.
@@ -191,6 +201,65 @@ pub enum Edit {
         /// The new marker.
         annotation: AnnotationMarker,
     },
+    /// Append a zoom marker. It is refused when its id is in use.
+    AddZoom {
+        /// The new marker.
+        zoom: ZoomMarker,
+    },
+    /// Remove a zoom marker.
+    RemoveZoom {
+        /// The marker to remove.
+        id: ZoomId,
+    },
+    /// Replace the zoom marker that has the same id. It is refused when no
+    /// marker has that id.
+    UpdateZoom {
+        /// The new marker.
+        zoom: ZoomMarker,
+    },
+    /// Append an analyzer. No edit of an analyzer changes the render.
+    AddAnalyzer {
+        /// The analyzer to append.
+        analyzer: AppliedAnalyzer,
+    },
+    /// Remove the analyzer at an index.
+    RemoveAnalyzer {
+        /// The index of the analyzer.
+        index: usize,
+    },
+    /// Replace the analyzer at an index.
+    ReplaceAnalyzer {
+        /// The index of the analyzer.
+        index: usize,
+        /// The new analyzer.
+        analyzer: AppliedAnalyzer,
+    },
+    /// Append a renderer. It draws over the renderers before it. No edit of a
+    /// renderer changes the render.
+    AddRenderer {
+        /// The renderer to append.
+        renderer: AppliedRenderer,
+    },
+    /// Remove the renderer at an index.
+    RemoveRenderer {
+        /// The index of the renderer.
+        index: usize,
+    },
+    /// Replace the renderer at an index.
+    ReplaceRenderer {
+        /// The index of the renderer.
+        index: usize,
+        /// The new renderer.
+        renderer: AppliedRenderer,
+    },
+    /// Move a renderer to a different place in the list. The renderers between
+    /// the two places move by one place.
+    MoveRenderer {
+        /// The index of the renderer.
+        from: usize,
+        /// The index of the renderer after the move.
+        to: usize,
+    },
 }
 
 impl Edit {
@@ -225,6 +294,22 @@ impl Edit {
             },
             track,
         })
+    }
+
+    /// Whether the render of the project can differ after this edit. An analyzer
+    /// reads the render, and a renderer draws on the frames of a video of it, thus
+    /// no edit of one of them changes it.
+    fn changes_render(&self) -> bool {
+        !matches!(
+            self,
+            Self::AddAnalyzer { .. }
+                | Self::RemoveAnalyzer { .. }
+                | Self::ReplaceAnalyzer { .. }
+                | Self::AddRenderer { .. }
+                | Self::RemoveRenderer { .. }
+                | Self::ReplaceRenderer { .. }
+                | Self::MoveRenderer { .. }
+        )
     }
 
     /// Apply this edit to `project`. It may leave `project` half changed when
@@ -375,6 +460,10 @@ impl Edit {
                 *slot = filter.clone();
                 Ok(())
             }
+            Self::SetFilters { filters } => {
+                project.filters.clone_from(filters);
+                Ok(())
+            }
             Self::AddChapter { chapter } => {
                 if project.chapters.iter().any(|known| known.id == chapter.id) {
                     return Err(NleError::EditError(format!(
@@ -426,6 +515,77 @@ impl Edit {
                     .get_mut(position)
                     .ok_or_else(|| missing_annotation(annotation.id))?;
                 *slot = annotation.clone();
+                Ok(())
+            }
+            Self::AddZoom { zoom } => {
+                if project.zooms.iter().any(|known| known.id == zoom.id) {
+                    return Err(NleError::EditError(format!(
+                        "zoom {} is already in use",
+                        zoom.id.0
+                    )));
+                }
+                project.zooms.push(zoom.clone());
+                Ok(())
+            }
+            Self::RemoveZoom { id } => {
+                let position = zoom_position(project, *id)?;
+                project.zooms.remove(position);
+                Ok(())
+            }
+            Self::UpdateZoom { zoom } => {
+                let position = zoom_position(project, zoom.id)?;
+                let slot = project
+                    .zooms
+                    .get_mut(position)
+                    .ok_or_else(|| missing_zoom(zoom.id))?;
+                *slot = zoom.clone();
+                Ok(())
+            }
+            Self::AddAnalyzer { analyzer } => {
+                project.analyzers.push(analyzer.clone());
+                Ok(())
+            }
+            Self::RemoveAnalyzer { index } => {
+                if *index >= project.analyzers.len() {
+                    return Err(missing_analyzer(*index));
+                }
+                project.analyzers.remove(*index);
+                Ok(())
+            }
+            Self::ReplaceAnalyzer { index, analyzer } => {
+                let slot = project
+                    .analyzers
+                    .get_mut(*index)
+                    .ok_or_else(|| missing_analyzer(*index))?;
+                *slot = analyzer.clone();
+                Ok(())
+            }
+            Self::AddRenderer { renderer } => {
+                project.renderers.push(renderer.clone());
+                Ok(())
+            }
+            Self::RemoveRenderer { index } => {
+                if *index >= project.renderers.len() {
+                    return Err(missing_renderer(*index));
+                }
+                project.renderers.remove(*index);
+                Ok(())
+            }
+            Self::ReplaceRenderer { index, renderer } => {
+                let slot = project
+                    .renderers
+                    .get_mut(*index)
+                    .ok_or_else(|| missing_renderer(*index))?;
+                *slot = renderer.clone();
+                Ok(())
+            }
+            Self::MoveRenderer { from, to } => {
+                let count = project.renderers.len();
+                if let Some(index) = [*from, *to].into_iter().find(|index| *index >= count) {
+                    return Err(missing_renderer(index));
+                }
+                let renderer = project.renderers.remove(*from);
+                project.renderers.insert(*to, renderer);
                 Ok(())
             }
         }
@@ -567,8 +727,18 @@ fn missing_filter(index: usize) -> NleError {
     NleError::EditError(format!("filter index {index} is out of range"))
 }
 
+/// The edit error for an analyzer index that is out of range.
+fn missing_analyzer(index: usize) -> NleError {
+    NleError::EditError(format!("analyzer index {index} is out of range"))
+}
+
+/// The edit error for a renderer index that is out of range.
+fn missing_renderer(index: usize) -> NleError {
+    NleError::EditError(format!("renderer index {index} is out of range"))
+}
+
 /// The edit error for a clip that does not exist.
-fn missing_clip(id: ClipId) -> NleError {
+pub(crate) fn missing_clip(id: ClipId) -> NleError {
     NleError::EditError(format!("clip {} does not exist", id.0))
 }
 
@@ -592,7 +762,7 @@ fn chapter_position(project: &EditProject, id: ChapterId) -> Result<usize, NleEr
 }
 
 /// The edit error for an annotation marker that does not exist.
-fn missing_annotation(id: AnnotationId) -> NleError {
+pub(crate) fn missing_annotation(id: AnnotationId) -> NleError {
     NleError::EditError(format!("annotation {} does not exist", id.0))
 }
 
@@ -604,6 +774,20 @@ fn annotation_position(project: &EditProject, id: AnnotationId) -> Result<usize,
         .iter()
         .position(|annotation| annotation.id == id)
         .ok_or_else(|| missing_annotation(id))
+}
+
+/// The edit error for a zoom marker that does not exist.
+fn missing_zoom(id: ZoomId) -> NleError {
+    NleError::EditError(format!("zoom {} does not exist", id.0))
+}
+
+/// The index of zoom `id` in the zooms of the project, or an edit error.
+fn zoom_position(project: &EditProject, id: ZoomId) -> Result<usize, NleError> {
+    project
+        .zooms
+        .iter()
+        .position(|zoom| zoom.id == id)
+        .ok_or_else(|| missing_zoom(id))
 }
 
 /// The index of clip `id` in the clips of the project, or an edit error.
@@ -625,13 +809,16 @@ fn track_position(project: &EditProject, id: TrackId) -> Result<usize, NleError>
 }
 
 /// What the editor keeps of the render of its project: the recording, the
-/// marks, and the time map. The recording and the time map are shared, so the
-/// preview holds them with no copy.
+/// marks, the time map, the stages, and the times of the redactions. The
+/// recording and the time map are shared, so the preview holds them with no
+/// copy.
 #[derive(Debug, Clone, PartialEq)]
 struct Kept {
     recording: Arc<Recording>,
     marks: Vec<Mark>,
     time_map: Arc<TimeMap>,
+    stages: Vec<Stage>,
+    redactions: Vec<f64>,
 }
 
 impl From<Rendered> for Kept {
@@ -640,6 +827,30 @@ impl From<Rendered> for Kept {
             recording: Arc::new(rendered.recording),
             marks: rendered.marks,
             time_map: Arc::new(rendered.time_map),
+            stages: rendered.stages,
+            redactions: rendered.redactions,
+        }
+    }
+}
+
+/// The renders that the editor keeps of its project in its present state. One
+/// value holds them all, so a change of the state empties them together.
+#[derive(Debug, Default)]
+struct Renders {
+    /// The render of the project, after the check of the last edit or a read
+    /// of the render made it.
+    own: OnceCell<Kept>,
+    /// The recording of the last `render_in` that rendered a copy of the
+    /// project, and its theme. One window has one preview theme, thus one
+    /// theme is sufficient.
+    in_theme: RefCell<Option<(crate::export::Theme, Arc<Recording>)>>,
+}
+
+impl From<Kept> for Renders {
+    fn from(kept: Kept) -> Self {
+        Self {
+            own: kept.into(),
+            ..Self::default()
         }
     }
 }
@@ -662,17 +873,20 @@ struct Applied {
 #[derive(Debug)]
 pub struct Editor {
     project: EditProject,
-    /// The recording and the marks of the render of `project`, after the check
-    /// of the last edit or a read of the render made them. Each change of
-    /// `project` empties it, so it never holds the render of an earlier state.
-    kept: OnceCell<Kept>,
+    /// The renders of `project`. Each change of `filters`, and each edit that
+    /// changes the render, empties them, so they never hold the render of an
+    /// earlier state.
+    renders: Renders,
     undo: Vec<Applied>,
     redo: Vec<Edit>,
     filters: Arc<FilterRegistry>,
+    /// The renderers that a video export can use.
+    renderers: Arc<RendererRegistry>,
 }
 
 impl Editor {
-    /// Make an editor for `project`, with an empty history.
+    /// Make an editor for `project`, with an empty history. It has no renderer
+    /// until a call of `set_renderers`.
     ///
     /// # Errors
     /// Returns the `NleError::InvalidProject` of `EditProject::validate`.
@@ -680,10 +894,11 @@ impl Editor {
         project.validate()?;
         Ok(Self {
             project,
-            kept: OnceCell::new(),
+            renders: Renders::default(),
             undo: Vec::new(),
             redo: Vec::new(),
             filters,
+            renderers: Arc::default(),
         })
     }
 
@@ -691,6 +906,20 @@ impl Editor {
     #[must_use]
     pub fn project(&self) -> &EditProject {
         &self.project
+    }
+
+    /// Take `filters` for each render from now on. The project and the history
+    /// stay. The next read of the render makes it again, thus a filter that is
+    /// new in `filters` applies, and a filter that is gone fails the render.
+    pub fn set_filters(&mut self, filters: Arc<FilterRegistry>) {
+        self.filters = filters;
+        self.renders = Renders::default();
+    }
+
+    /// Take `renderers` for each video export from now on. The project, the
+    /// history, and the render stay, because a renderer changes no event.
+    pub fn set_renderers(&mut self, renderers: Arc<RendererRegistry>) {
+        self.renderers = renderers;
     }
 
     /// Apply `edit`. On success the edit goes on the undo history and the
@@ -744,7 +973,11 @@ impl Editor {
         edit.apply_to(&mut next)?;
         let kept = check(&next)?;
         let before = std::mem::replace(&mut self.project, next);
-        self.kept = kept.map_or_else(OnceCell::new, OnceCell::from);
+        if let Some(kept) = kept {
+            self.renders = kept.into();
+        } else if edit.changes_render() {
+            self.renders = Renders::default();
+        }
         self.undo.push(Applied { edit, before });
         Ok(())
     }
@@ -755,7 +988,9 @@ impl Editor {
             return false;
         };
         self.project = applied.before;
-        self.kept = OnceCell::new();
+        if applied.edit.changes_render() {
+            self.renders = Renders::default();
+        }
         self.redo.push(applied.edit);
         true
     }
@@ -801,26 +1036,37 @@ impl Editor {
     /// rendered this state. A render that fails is not kept, so the next read
     /// renders again.
     fn kept(&self) -> Result<&Kept, NleError> {
-        if let Some(kept) = self.kept.get() {
+        if let Some(kept) = self.renders.own.get() {
             return Ok(kept);
         }
         let rendered = self.filters.render_with_marks(&self.project)?;
-        Ok(self.kept.get_or_init(|| Kept::from(rendered)))
+        Ok(self.renders.own.get_or_init(|| Kept::from(rendered)))
     }
 
     /// The recording of the render of the project as a web page or a video
     /// export in `theme` renders it. The preview uses it. When `theme`
     /// changes no keystroke HUD filter, it is the recording of `render`, so
     /// a kept render gives it with no second render. Else it renders a copy
-    /// of the project, and the editor does not keep that render.
+    /// of the project. The editor keeps that render with its theme until the
+    /// state changes or a call for a different theme replaces it. A render
+    /// that fails is not kept.
     ///
     /// # Errors
     /// Returns the errors of `FilterRegistry::render`.
     pub fn render_in(&self, theme: crate::export::Theme) -> Result<Arc<Recording>, NleError> {
-        match self.project_in(Some(theme)) {
-            None => self.render(),
-            Some(project) => self.filters.render(&project).map(Arc::new),
+        let Some(project) = self.project_in(Some(theme)) else {
+            return self.render();
+        };
+        if let Some((kept_theme, recording)) = &*self.renders.in_theme.borrow() {
+            if *kept_theme == theme {
+                return Ok(Arc::clone(recording));
+            }
         }
+        let recording = Arc::new(self.filters.render(&project)?);
+        self.renders
+            .in_theme
+            .replace(Some((theme, Arc::clone(&recording))));
+        Ok(recording)
     }
 
     /// A copy of the project in which each keystroke HUD filter takes
@@ -840,39 +1086,50 @@ impl Editor {
     /// the preview. When that theme changes no keystroke HUD filter and the
     /// editor keeps the render of the state, the export writes the kept render
     /// with no copy. Else the export renders a copy of the state on a blocking
-    /// thread. The future borrows nothing from the editor. It reports
-    /// `ExportProgress::Rendering` first, then the stages of
+    /// thread. The renderers of the project draw on each frame of a video, and no
+    /// other export takes them. The future borrows nothing from the editor. It
+    /// reports `ExportProgress::Rendering` first, then the stages of
     /// `export::export_recording`.
     ///
     /// # Errors
-    /// The future gives the errors of `FilterRegistry::render` and of
-    /// `export::export_recording`, and `NleError::TaskError` when the render
-    /// panics.
+    /// The future gives the errors of `RendererRegistry::prepare` before the first
+    /// stage, thus the file at the output path stays. It also gives the errors of
+    /// `FilterRegistry::render` and of `export::export_recording`, and
+    /// `NleError::TaskError` when the render panics.
     pub fn export(
         &self,
         request: ExportRequest,
         progress: impl FnMut(ExportProgress) + Send + 'static,
     ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
-        self.export_with(request, progress, std::env::var_os)
+        self.export_with(request, progress, Machine::of_the_user())
     }
 
-    /// `export` with the variables of the environment from `var`, so that a
-    /// test finds a `beta` of its own.
+    /// `export` on `machine`, so that a test finds a `beta` and an FFmpeg of its
+    /// own.
     pub(crate) fn export_with(
         &self,
         request: ExportRequest,
         mut progress: impl FnMut(ExportProgress) + Send + 'static,
-        var: impl Fn(&'static str) -> Option<std::ffi::OsString> + Send + Sync + 'static,
+        machine: Machine,
     ) -> impl std::future::Future<Output = Result<PathBuf, NleError>> + Send + 'static {
         let (kept, project) = match self.project_in(request.target.theme()) {
             Some(themed) => (None, themed),
             None => (
-                self.kept.get().map(|kept| Arc::clone(&kept.recording)),
+                self.renders
+                    .own
+                    .get()
+                    .map(|kept| Arc::clone(&kept.recording)),
                 self.project.clone(),
             ),
         };
         let filters = Arc::clone(&self.filters);
+        let renderers = if request.target.takes_renderers() {
+            self.renderers.prepare(&self.project.renderers)
+        } else {
+            Ok(PreparedRenderers::default())
+        };
         async move {
+            let renderers = renderers?;
             progress(ExportProgress::Rendering);
             let recording = match kept {
                 Some(kept) => kept,
@@ -881,7 +1138,8 @@ impl Editor {
                         .await?
                 }
             };
-            crate::export::export_recording_with(recording, request, progress, var).await
+            crate::export::export_recording_with(recording, renderers, request, progress, machine)
+                .await
         }
     }
 
@@ -916,6 +1174,46 @@ impl Editor {
     /// Returns the errors of `FilterRegistry::render`.
     pub fn rendered_time_map(&self) -> Result<Arc<TimeMap>, NleError> {
         self.kept().map(|kept| Arc::clone(&kept.time_map))
+    }
+
+    /// The stages of the render of the project in its present state: entry `i`
+    /// is the timeline that filter `i` of the project gets, and the last entry
+    /// is the timeline of the rendered recording (see
+    /// `crate::pipeline::Rendered::stages`).
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::render`.
+    pub fn rendered_stages(&self) -> Result<&[Stage], NleError> {
+        self.kept().map(|kept| kept.stages.as_slice())
+    }
+
+    /// The times of the project timeline where a redaction of the project
+    /// changed the data of an event, in time order (see
+    /// `crate::pipeline::Rendered::redactions`). They come from the render that
+    /// the editor keeps, so a read runs no filter again.
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::render`.
+    pub fn rendered_redactions(&self) -> Result<&[f64], NleError> {
+        self.kept().map(|kept| kept.redactions.as_slice())
+    }
+
+    /// Run `filters` in place of the filters of the project, and let `fit`
+    /// change each one before it runs (see `FilterRegistry::fit_filters`). The
+    /// project does not change.
+    ///
+    /// # Errors
+    /// Returns the errors of `FilterRegistry::fit_filters`.
+    pub(crate) fn fit_filters(
+        &self,
+        filters: Vec<AppliedFilter>,
+        fit: impl FnMut(usize, &AppliedFilter, &Stage) -> AppliedFilter,
+    ) -> Result<Vec<AppliedFilter>, NleError> {
+        let project = EditProject {
+            filters,
+            ..self.project.clone()
+        };
+        self.filters.fit_filters(&project, fit)
     }
 
     /// Write the rendered recording of this state to `path`.

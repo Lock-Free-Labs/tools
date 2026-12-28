@@ -48,23 +48,25 @@ fn range(name: &str, start: f64, end: f64) -> AppliedFilter {
 }
 
 /// Moves each event to `map(time)`.
-fn mapper(map: fn(f64) -> f64) -> impl Fn(&[Event], &FilterOptions) -> Vec<Event> + Send + Sync {
+fn mapper(
+    map: fn(f64) -> f64,
+) -> impl Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String> + Send + Sync {
     move |events, _| {
-        events
+        Ok(events
             .iter()
             .map(|e| Event {
                 time: map(e.time),
                 ..e.clone()
             })
-            .collect()
+            .collect())
     }
 }
 
-fn double() -> impl Fn(&[Event], &FilterOptions) -> Vec<Event> + Send + Sync {
+fn double() -> impl Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String> + Send + Sync {
     mapper(|t| t * 2.0)
 }
 
-fn add_one() -> impl Fn(&[Event], &FilterOptions) -> Vec<Event> + Send + Sync {
+fn add_one() -> impl Fn(&[Event], &FilterOptions) -> Result<Vec<Event>, String> + Send + Sync {
     mapper(|t| t + 1.0)
 }
 
@@ -149,7 +151,7 @@ fn spy_registry(
     let mut registry = FilterRegistry::new();
     registry.register(kind("spy"), move |events, _| {
         captured.lock().unwrap().push(events.to_vec());
-        answer(events)
+        Ok(answer(events))
     });
     (registry, seen)
 }
@@ -241,7 +243,7 @@ fn an_event_at_the_end_of_a_range_is_after_the_range_and_moves_by_the_shift() {
 fn registry_answering(time: f64) -> FilterRegistry {
     let mut registry = FilterRegistry::new();
     registry.register(kind("bad"), move |events, _| {
-        events.iter().map(|e| Event { time, ..e.clone() }).collect()
+        Ok(events.iter().map(|e| Event { time, ..e.clone() }).collect())
     });
     registry
 }
@@ -277,10 +279,31 @@ fn a_filter_that_answers_a_time_below_zero_on_the_timeline_fails() {
     );
 }
 
+/// A registry with an event filter that answers an error.
+fn grumpy_event_registry() -> FilterRegistry {
+    let mut registry = FilterRegistry::new();
+    registry.register(kind("grumpy"), |_, _| Err("bad options".to_string()));
+    registry
+}
+
+#[test]
+fn an_event_filter_that_fails_fails_the_run_with_its_kind_and_message() {
+    let result = grumpy_event_registry().run(events(&[1.0]), &[all("grumpy")]);
+
+    assert_render_error_names(result, "filter \"grumpy\" failed: bad options");
+}
+
+#[test]
+fn an_event_filter_that_fails_fails_the_render_with_its_kind_and_message() {
+    let result = grumpy_event_registry().render(&one_clip_project(vec![all("grumpy")]));
+
+    assert_error_has(result, &["filter \"grumpy\" failed: bad options"]);
+}
+
 #[test]
 fn two_shifts_that_add_up_to_infinity_fail_the_run() {
     let mut registry = FilterRegistry::new();
-    registry.register(kind("far"), |_, _| vec![ev(f64::MAX)]);
+    registry.register(kind("far"), |_, _| Ok(vec![ev(f64::MAX)]));
 
     // The first filter moves 1.0 to about f64::MAX. The second sees nothing
     // in its range, answers f64::MAX again, and its shift moves the later
@@ -337,7 +360,7 @@ fn data_event(time: f64, data: &str) -> Event {
 fn a_filter_that_answers_out_of_order_gives_a_result_in_time_order() {
     let mut registry = FilterRegistry::new();
     registry.register(kind("reverse"), |events, _| {
-        events.iter().rev().cloned().collect()
+        Ok(events.iter().rev().cloned().collect())
     });
 
     let out = registry
@@ -351,12 +374,12 @@ fn a_filter_that_answers_out_of_order_gives_a_result_in_time_order() {
 fn events_at_one_time_keep_the_order_the_filter_gave() {
     let mut registry = FilterRegistry::new();
     registry.register(kind("tie"), |_, _| {
-        vec![
+        Ok(vec![
             data_event(2.0, "late"),
             data_event(1.0, "first"),
             data_event(1.0, "second"),
             data_event(1.0, "third"),
-        ]
+        ])
     });
 
     let out = registry.run(events(&[0.0]), &[all("tie")]).unwrap();
@@ -384,6 +407,7 @@ fn source(title: &str, event_times: &[f64], duration: f64) -> Recording {
         events: event_times.iter().copied().map(ev).collect(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
     }
 }
 
@@ -468,14 +492,19 @@ fn two_clip_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
 /// The output event of a hard cut into a clip of the full size: leave the
 /// alternate screen, reset origin mode, select the ASCII character set, show
-/// the cursor, reset the attributes, reset the scroll region, clear the
-/// screen, and move the cursor home.
-const CUT: &str = "\x1b[?1049l\x1b[?6l\x1b(B\x1b[?25h\x1b[0m\x1b[r\x1b[2J\x1b[H";
+/// the cursor, give the cursor its default shape, blink, and color, reset the
+/// attributes, reset the scroll region, clear the screen, and move the cursor
+/// home.
+const CUT: &str = "\x1b[?1049l\x1b[?6l\x1b(B\x1b)B\x0f\x1b[?25h\x1b[0 q\x1b[?12l\x1b]112\x1b\\\
+    \x1b[0m\x1b[r\x1b[2J\x1b[H";
 
 #[test]
 fn render_merges_two_clips_in_time_order_and_cuts_after_the_last_event_of_the_first() {
@@ -537,6 +566,9 @@ fn render_puts_a_hard_cut_at_the_start_of_each_clip_after_the_first() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -607,6 +639,9 @@ fn the_hard_cut_gives_the_next_clip_none_of_the_modes_of_the_earlier_clip() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -640,6 +675,47 @@ fn the_hard_cut_gives_the_next_clip_none_of_the_modes_of_the_earlier_clip() {
     assert_eq!(first_row.trim_end(), "b0");
 }
 
+#[test]
+fn the_hard_cut_undoes_the_selection_of_g1_of_the_earlier_clip() {
+    // Clip "a" puts the line drawing set into G1 and selects it with SO. Then
+    // it enters the alternate screen, which saves both, thus the exit of the
+    // cut gives them back.
+    let mut earlier = source("a", &[], 1.0);
+    earlier.events = vec![data_event(0.0, "\x1b)0\x0e\x1b[?1049h")];
+    let project = EditProject {
+        clips: vec![
+            clip_of(1, earlier, 0.0),
+            clip_of(2, texts("b", &[0.0], 1.0), 1.0),
+        ],
+        timeline: vec![TimelineTrack {
+            id: TrackId(1),
+            clips: vec![ClipId(1), ClipId(2)],
+        }],
+        filters: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
+        chapters: Vec::new(),
+        annotations: Vec::new(),
+        zooms: Vec::new(),
+    };
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+    let stream: String = rendered.events.iter().map(|e| e.data.as_str()).collect();
+    let mut terminal = termstate::TerminalState::new(
+        usize::from(rendered.width),
+        usize::from(rendered.height),
+        termstate::TerminalTheme::auto(),
+    );
+    terminal.process_output(&stream).unwrap();
+
+    let first_row: String = terminal
+        .get_grid()
+        .first()
+        .map(|row| row.iter().map(|cell| cell.ch).collect())
+        .unwrap_or_default();
+    assert_eq!(first_row.trim_end(), "b0");
+}
+
 /// A project with one clip on each track, in the order of `clips`.
 fn one_clip_per_track(clips: Vec<Clip>) -> EditProject {
     let timeline = clips
@@ -652,6 +728,9 @@ fn one_clip_per_track(clips: Vec<Clip>) -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -720,6 +799,9 @@ fn three_sizes_project() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -772,7 +854,8 @@ fn render_sets_the_scroll_region_at_a_cut_into_a_shorter_clip() {
             (0.0, "b0"),
             (
                 1.0,
-                "\x1b[?1049l\x1b[?6l\x1b(B\x1b[?25h\x1b[0m\x1b[1;24r\x1b[2J\x1b[H",
+                "\x1b[?1049l\x1b[?6l\x1b(B\x1b)B\x0f\x1b[?25h\x1b[0 q\x1b[?12l\x1b]112\x1b\\\
+                 \x1b[0m\x1b[1;24r\x1b[2J\x1b[H",
             ),
             (1.0, "a0"),
             (2.0, CUT),
@@ -842,6 +925,9 @@ fn render_puts_no_cut_at_a_clip_that_plays_nothing() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -974,7 +1060,7 @@ fn render_never_ends_before_the_last_event() {
     assert_eq!(rendered.duration, 18.0);
 
     let mut registry = FilterRegistry::new();
-    registry.register(kind("far"), |_, _| vec![ev(50.0)]);
+    registry.register(kind("far"), |_, _| Ok(vec![ev(50.0)]));
     let rendered = registry
         .render(&one_clip_project(vec![range("far", 20.0, 30.0)]))
         .unwrap();
@@ -1017,6 +1103,9 @@ fn render_of_a_clip_whose_events_overflow_the_timeline_fails() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
 
     let result = FilterRegistry::new().render(&project);
@@ -1037,6 +1126,9 @@ fn render_of_a_clip_whose_end_overflows_the_timeline_fails() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
 
     let result = FilterRegistry::new().render(&project);
@@ -1073,6 +1165,9 @@ fn chapter_project(
         filters,
         chapters: markers,
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -1161,7 +1256,7 @@ fn a_marker_whose_time_overflows_is_dropped_and_the_render_works() {
     // marker at f64::MAX is after the range and moves to infinity, which is
     // after the end.
     let mut registry = FilterRegistry::new();
-    registry.register(kind("far"), |_, _| vec![ev(1e308)]);
+    registry.register(kind("far"), |_, _| Ok(vec![ev(1e308)]));
     let project = chapter_project(
         &[0.0, 1.0],
         1.0,
@@ -1256,10 +1351,10 @@ fn a_range_filter_moves_the_markers_after_it_and_not_those_before_it() {
 fn dropping_registry() -> FilterRegistry {
     let mut registry = FilterRegistry::new();
     registry.register(kind("drop-last"), |events, _| {
-        events
+        Ok(events
             .split_last()
             .map(|(_, rest)| rest.to_vec())
-            .unwrap_or_default()
+            .unwrap_or_default())
     });
     registry
 }
@@ -1336,7 +1431,7 @@ fn when_a_filter_returns_no_event_a_marker_up_to_the_last_seen_event_goes_to_the
     // 5 go to the region start. The marker 6 is after the last seen event and
     // moves by the shift, as do the marker 7 at the range end and the marker 9.
     let mut registry = FilterRegistry::new();
-    registry.register(kind("drop-all"), |_, _| Vec::new());
+    registry.register(kind("drop-all"), |_, _| Ok(Vec::new()));
     let project = chapter_project(
         &[1.0, 3.0, 5.0, 8.0],
         10.0,
@@ -1364,7 +1459,7 @@ fn in_a_range_that_holds_no_event_a_marker_after_the_region_start_moves_by_the_s
     // stays. The marker 4 is after it and moves by the shift, as does the
     // marker 7 after the range.
     let mut registry = FilterRegistry::new();
-    registry.register(kind("insert"), |_, _| vec![ev(1.0)]);
+    registry.register(kind("insert"), |_, _| Ok(vec![ev(1.0)]));
     let project = chapter_project(
         &[1.0, 7.0],
         10.0,
@@ -2620,6 +2715,9 @@ fn a_clip_then_a_wider_clip_that_plays_nothing() -> EditProject {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     }
 }
 
@@ -2678,6 +2776,9 @@ fn render_takes_the_size_from_the_header_clip_when_no_clip_plays() {
         filters: Vec::new(),
         chapters: Vec::new(),
         annotations: Vec::new(),
+        zooms: Vec::new(),
+        analyzers: Vec::new(),
+        renderers: Vec::new(),
     };
 
     let rendered = FilterRegistry::new().render(&project).unwrap();
@@ -2950,7 +3051,7 @@ fn a_span_filter_after_an_event_step_that_answered_its_inputs_first_is_told_so()
     let (mut registry, seen) = context_spy_registry();
     register_output_rewriter(&mut registry);
     registry.register(kind("inputs-first"), |events, _| {
-        inputs_first(events.to_vec())
+        Ok(inputs_first(events.to_vec()))
     });
 
     registry
@@ -3295,7 +3396,10 @@ fn a_cut_filter_gets_the_size_of_a_vt100_from_run_and_the_size_of_a_screen_filte
 
 // Tests of the annotations in the render.
 
-use crate::annotation::{Annotation, AnnotationId, AnnotationMarker, AnnotationPreset};
+use crate::annotation::{
+    Annotation, AnnotationContent, AnnotationId, AnnotationMarker, AnnotationPreset,
+    AnnotationShape, AnnotationTransition, Highlight,
+};
 
 fn note(id: u64, start: f64, duration: f64, text: &str) -> AnnotationMarker {
     AnnotationMarker {
@@ -3320,7 +3424,7 @@ fn annotation_spans(recording: &Recording) -> Vec<(String, f64, f64)> {
     recording
         .annotations
         .iter()
-        .map(|a| (a.content.text.clone(), a.start, a.duration))
+        .map(|a| (a.content.text().text.clone(), a.start, a.duration))
         .collect()
 }
 
@@ -3350,6 +3454,35 @@ fn a_time_dilation_at_speed_two_halves_the_start_and_the_duration() {
     let rendered = registry.render(&project).unwrap();
 
     assert_eq!(annotation_spans(&rendered), [("a".to_string(), 1.0, 2.0)]);
+}
+
+#[test]
+fn a_time_dilation_moves_a_highlight_and_keeps_its_region() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("fast"), scale_span(0.5));
+    let content = AnnotationContent {
+        shape: AnnotationShape::Highlight {
+            highlight: Highlight::Rows {
+                first_row: 5,
+                last_row: 10,
+            },
+        },
+        transition: AnnotationTransition::Instant,
+    };
+    let marker = AnnotationMarker {
+        content: content.clone(),
+        ..note(1, 2.0, 4.0, "")
+    };
+    let project = annotated_project(vec![marker], vec![all("fast")]);
+
+    let rendered = registry.render(&project).unwrap();
+
+    let expected = Annotation {
+        start: 1.0,
+        duration: 2.0,
+        content,
+    };
+    assert_eq!(rendered.annotations, [expected]);
 }
 
 #[test]
@@ -3388,7 +3521,7 @@ fn an_annotation_inside_a_cut_is_dropped() {
     let texts: Vec<&str> = rendered
         .annotations
         .iter()
-        .map(|a| a.content.text.as_str())
+        .map(|a| a.content.text().text.as_str())
         .collect();
     assert_eq!(texts, ["stays"]);
 }
@@ -3409,7 +3542,7 @@ fn two_annotations_with_one_start_keep_their_id_order() {
     let texts: Vec<&str> = rendered
         .annotations
         .iter()
-        .map(|a| a.content.text.as_str())
+        .map(|a| a.content.text().text.as_str())
         .collect();
     assert_eq!(texts, ["first", "two", "five"]);
 }
@@ -3435,6 +3568,148 @@ fn a_chapter_and_an_annotation_in_one_render_each_get_their_own_moved_time() {
     assert_eq!(
         annotation_spans(&rendered),
         [("note".to_string(), 3.0, 1.0)]
+    );
+}
+
+// Tests of the zooms in the render.
+
+use crate::zoom::{Zoom, ZoomContent, ZoomId, ZoomMarker, ZoomRegion};
+
+/// What a zoom of the tests shows. The level tells the zooms apart.
+fn zoom_content(level: f64) -> ZoomContent {
+    ZoomContent {
+        level,
+        region: ZoomRegion {
+            first_row: 5,
+            last_row: 10,
+            first_column: 0,
+            last_column: 39,
+        },
+        transition_duration: Seconds::new(0.5).unwrap(),
+    }
+}
+
+fn zoom_marker(id: u64, start: f64, duration: f64, level: f64) -> ZoomMarker {
+    ZoomMarker {
+        id: ZoomId(id),
+        start: Seconds::new(start).unwrap(),
+        duration: Seconds::new(duration).unwrap(),
+        content: zoom_content(level),
+    }
+}
+
+fn rendered_zoom(start: f64, duration: f64, level: f64) -> Zoom {
+    Zoom {
+        start,
+        duration,
+        content: zoom_content(level),
+    }
+}
+
+/// The project of `one_clip_project`: events at 0 and 8, and 10 s long.
+fn zoomed_project(zooms: Vec<ZoomMarker>, filters: Vec<AppliedFilter>) -> EditProject {
+    let mut project = one_clip_project(filters);
+    project.zooms = zooms;
+    project
+}
+
+#[test]
+fn with_no_filter_the_rendered_zooms_equal_the_source_zooms() {
+    // The duration must come back from the marker, as for an annotation:
+    // 0.1 + 0.2 - 0.1 is not 0.2 in floats.
+    let mut recording = source("zoomed", &[0.0, 1.0, 2.0], 3.0);
+    recording.zooms = vec![rendered_zoom(0.1, 0.2, 2.0)];
+    let project = EditProject::from_recording(Arc::new(recording.clone())).unwrap();
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!(rendered, recording);
+}
+
+#[test]
+fn a_time_dilation_moves_a_zoom_and_keeps_its_region_and_its_transition() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("fast"), scale_span(0.5));
+    let project = zoomed_project(vec![zoom_marker(1, 2.0, 4.0, 2.0)], vec![all("fast")]);
+
+    let rendered = registry.render(&project).unwrap();
+
+    assert_eq!(rendered.zooms, [rendered_zoom(1.0, 2.0, 2.0)]);
+}
+
+#[test]
+fn a_zoom_after_the_end_is_dropped_and_one_that_crosses_the_end_stops_at_it() {
+    let project = zoomed_project(
+        vec![
+            zoom_marker(1, 11.0, 1.0, 2.0),
+            zoom_marker(2, 8.0, 5.0, 3.0),
+            zoom_marker(3, 10.0, 1.0, 4.0),
+        ],
+        Vec::new(),
+    );
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    assert_eq!(rendered.zooms, [rendered_zoom(8.0, 2.0, 3.0)]);
+}
+
+#[test]
+fn a_zoom_inside_a_cut_is_dropped() {
+    let mut registry = FilterRegistry::new();
+    registry.register_cut(kind("cut"), |events, _, _| Ok(vec![true; events.len()]));
+    let mut project =
+        EditProject::from_recording(Arc::new(source("cut", &[0.0, 1.0, 2.0, 3.0, 8.0], 10.0)))
+            .unwrap();
+    project.filters = vec![range("cut", 1.0, 4.0)];
+    project.zooms = vec![zoom_marker(1, 1.2, 0.6, 2.0), zoom_marker(2, 6.0, 1.0, 3.0)];
+
+    let rendered = registry.render(&project).unwrap();
+
+    let levels: Vec<f64> = rendered.zooms.iter().map(|z| z.content.level).collect();
+    assert_eq!(levels, [3.0]);
+}
+
+#[test]
+fn two_zooms_with_one_start_keep_their_id_order() {
+    let project = zoomed_project(
+        vec![
+            zoom_marker(5, 1.0, 1.0, 5.0),
+            zoom_marker(2, 1.0, 1.0, 2.0),
+            zoom_marker(3, 0.5, 1.0, 3.0),
+        ],
+        Vec::new(),
+    );
+
+    let rendered = FilterRegistry::new().render(&project).unwrap();
+
+    let levels: Vec<f64> = rendered.zooms.iter().map(|z| z.content.level).collect();
+    assert_eq!(levels, [3.0, 2.0, 5.0]);
+}
+
+#[test]
+fn a_chapter_an_annotation_and_a_zoom_in_one_render_each_get_their_own_moved_time() {
+    // The render moves all of the times in one list: the chapters, then the
+    // annotations, then the zooms. Each kind must read its own part of it.
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("fast"), scale_span(0.5));
+    let mut project = zoomed_project(
+        vec![zoom_marker(1, 1.0, 5.0, 2.0), zoom_marker(2, 7.0, 1.0, 3.0)],
+        vec![all("fast")],
+    );
+    project.chapters = vec![marker(1, 4.0, "chapter")];
+    project.annotations = vec![note(1, 6.0, 2.0, "note")];
+
+    let rendered = registry.render(&project).unwrap();
+
+    let chapter_times: Vec<f64> = rendered.chapters.iter().map(|c| c.time).collect();
+    assert_eq!(chapter_times, [2.0]);
+    assert_eq!(
+        annotation_spans(&rendered),
+        [("note".to_string(), 3.0, 1.0)]
+    );
+    assert_eq!(
+        rendered.zooms,
+        [rendered_zoom(0.5, 2.5, 2.0), rendered_zoom(3.5, 0.5, 3.0)]
     );
 }
 
@@ -3593,6 +3868,72 @@ fn filters_that_change_no_time_give_a_time_map_with_no_knot() {
     );
 
     assert!(map.knots().is_empty(), "{map:?}");
+}
+
+/// The end of each of the stages of `rendered`, in order.
+fn stage_ends(rendered: &Rendered) -> Vec<f64> {
+    rendered.stages.iter().map(|stage| stage.end).collect()
+}
+
+#[test]
+fn a_render_gives_the_timeline_that_each_filter_gets_and_the_one_after_the_last() {
+    // The first filter makes 2 s to 6 s two times faster. The second one
+    // cuts the stretch from 1 s to 3 s of its own timeline.
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), knotted(&[], -2.0));
+    registry.register_span(kind("cut"), knotted(&[(1.0, 1.0), (3.0, 1.0)], -2.0));
+    let project = one_clip_project(vec![range("halve", 2.0, 6.0), all("cut")]);
+
+    let rendered = registry.render_with_marks(&project).unwrap();
+
+    assert_eq!(stage_ends(&rendered), vec![10.0, 8.0, 6.0]);
+    let [first, second, last] = &rendered.stages[..] else {
+        panic!("three stages expected: {:?}", rendered.stages);
+    };
+    // The first filter gets the timeline of the project.
+    first.time_map.assert_to_rendered(&[(4.0, 4.0), (8.0, 8.0)]);
+    // The second filter gets the timeline after the first one.
+    second
+        .time_map
+        .assert_to_rendered(&[(1.0, 1.0), (4.0, 3.0), (8.0, 6.0)]);
+    second
+        .time_map
+        .assert_to_project(&[(1.0, 1.0), (3.0, 4.0), (6.0, 8.0)]);
+    // The last stage is the timeline of the recording.
+    assert_eq!(*last.time_map, rendered.time_map);
+    assert_eq!(last.end, rendered.recording.duration);
+}
+
+#[test]
+fn a_render_with_no_filter_has_one_stage() {
+    let rendered = FilterRegistry::new()
+        .render_with_marks(&one_clip_project(Vec::new()))
+        .unwrap();
+
+    assert_eq!(stage_ends(&rendered), vec![10.0]);
+}
+
+#[test]
+fn two_stages_share_one_time_map_when_the_filter_between_them_changes_no_time() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), knotted(&[], -2.0));
+    registry.register_in_place(kind("same in place"), |events, _, _| Ok(events.to_vec()));
+    // A redaction is a span filter that changes no time.
+    registry.register_span(kind("same span"), knotted(&[], 0.0));
+
+    let rendered = registry
+        .render_with_marks(&one_clip_project(vec![
+            range("halve", 2.0, 6.0),
+            all("same in place"),
+            all("same span"),
+        ]))
+        .unwrap();
+
+    let [_, halved, after_in_place, after_span] = &rendered.stages[..] else {
+        panic!("four stages expected: {:?}", rendered.stages);
+    };
+    assert!(Arc::ptr_eq(&halved.time_map, &after_in_place.time_map));
+    assert!(Arc::ptr_eq(&halved.time_map, &after_span.time_map));
 }
 
 #[test]
@@ -3839,4 +4180,27 @@ fn the_steps_of_a_render_compose_and_the_map_agrees_with_the_rendered_events() {
     rendered
         .time_map
         .assert_to_rendered(&[(10.0, rendered.recording.duration)]);
+}
+
+#[test]
+fn each_filter_is_fitted_on_the_stage_that_the_fitted_filters_before_it_give() {
+    let mut registry = FilterRegistry::new();
+    registry.register_span(kind("halve"), knotted(&[], -2.0));
+    registry.register_span(kind("same"), knotted(&[], 0.0));
+    let project = one_clip_project(vec![all("same"), all("same")]);
+    let mut ends = Vec::new();
+
+    let fitted = registry
+        .fit_filters(&project, |index, applied, stage| {
+            ends.push(stage.end);
+            if index == 0 {
+                all("halve")
+            } else {
+                applied.clone()
+            }
+        })
+        .unwrap();
+
+    assert_eq!(fitted, vec![all("halve"), all("same")]);
+    assert_eq!(ends, vec![10.0, 8.0]);
 }

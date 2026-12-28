@@ -12,9 +12,9 @@ use std::time::Duration;
 use crate::format::format_recorded;
 use crate::preview::playback::Rate;
 use crate::preview::PreviewTheme;
-use crate::types::{Chapter, Event, EventType, Recording, RecordingMetadata};
+use crate::types::{AppliedRenderer, Chapter, Event, EventType, Recording, RecordingMetadata};
 use dioxus::html::SerializedFormData;
-use dioxus_core::{ElementId, Mutation};
+use dioxus_core::{AttributeValue, ElementId, Mutation};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use tokio::sync::oneshot;
@@ -23,9 +23,12 @@ use crate::editor::Edit;
 use crate::error::NleError;
 use crate::export::{ExportProgress, ExportRequest, ExportTarget, Theme};
 use crate::filters::fast_forward::{self, Acceleration, Mode};
+use crate::settings::PluginLimits;
 use crate::types::{ClipId, Seconds};
-use crate::ui::export::SaveDialog;
+use crate::ui::export::{ExportKind, SaveDialog};
 use std::num::NonZeroU32;
+
+mod plugins;
 
 const FIXTURE_PATH: &str = "/home/user/recordings/demo.json";
 /// The number of events in the fixture.
@@ -60,6 +63,7 @@ pub(super) fn fixture() -> LoadedRecording {
                 .collect(),
             chapters: Vec::new(),
             annotations: Vec::new(),
+            zooms: Vec::new(),
         },
         metadata: RecordingMetadata {
             file_path: FIXTURE_PATH.into(),
@@ -118,13 +122,16 @@ fn panels_root() -> Element {
     let transport = preview::use_transport();
     let theme = use_signal(PreviewTheme::default);
     let rendered = preview::use_rendered(loaded, theme);
+    let pause_tool = use_pause_tool();
     let view = use_signal(View::default);
-    let selection = use_signal(|| None::<Selection>);
+    let selection = use_signal(|| None::<Selected>);
     let banner = use_signal(|| None::<String>);
+    let plugins = use_plugins(no_plugins(), PluginLimits::default(), loaded);
+    let analyses = use_analyses(loaded, move || plugins.analyzers());
     rsx! {
-        PreviewPane { rendered, transport, theme }
-        Timeline { loaded, rendered, transport, view, selection, banner }
-        PropertiesPanel { loaded, on_result: |_| {} }
+        PreviewPane { loaded, rendered, transport, theme }
+        Timeline { loaded, rendered, analyses, transport, view, selection, pause_tool, banner }
+        PropertiesPanel { loaded, selection, rendered, pause_tool, plugins, analyses, on_result: |_| {} }
     }
 }
 
@@ -167,7 +174,7 @@ fn preview_root() -> Element {
     input.transport.set(Some(transport));
     let theme = use_signal(PreviewTheme::default);
     rsx! {
-        PreviewPane { rendered, transport, theme }
+        PreviewPane { loaded: use_signal(|| None), rendered, transport, theme }
     }
 }
 
@@ -192,7 +199,7 @@ fn theme_root() -> Element {
     input.theme.set(Some(theme));
     input.rendered.set(Some(rendered));
     rsx! {
-        PreviewPane { rendered, transport: preview::use_transport(), theme }
+        PreviewPane { loaded, rendered, transport: preview::use_transport(), theme }
     }
 }
 
@@ -280,7 +287,7 @@ const FRAMES_BEFORE_THE_RENDER_GOES: usize = 3;
 /// each round. It stops at the first round that gets no work.
 async fn run_rounds(dom: &mut VirtualDom, rounds: usize) {
     for _ in 0..rounds {
-        if tokio::time::timeout(SETTLE_ROUND_TIMEOUT, dom.wait_for_work())
+        if tokio::time::timeout(SETTLE_ROUND, dom.wait_for_work())
             .await
             .is_err()
         {
@@ -328,8 +335,10 @@ fn render_empty_app() -> String {
 
 /// The most rounds that `settle` waits for.
 const MAX_SETTLE_ROUNDS: usize = 50;
-/// The longest that one round of `settle` waits for work.
-const SETTLE_ROUND_TIMEOUT: Duration = Duration::from_millis(100);
+/// The time with no work that ends `settle`.
+const SETTLE_ROUND: Duration = Duration::from_millis(100);
+/// The text below an analyzer during a run.
+const ANALYZERS_RUN: &str = "The analyzers run now.";
 /// The text of the Open Recording button.
 const OPEN_LABEL: &str = "Open Recording";
 /// The text of the Add Recording button.
@@ -382,6 +391,11 @@ struct FakeExport {
 struct ExportCall {
     request: ExportRequest,
     render: Recording,
+    /// The renderers of the project of the editor.
+    renderers: Vec<AppliedRenderer>,
+    /// The debug text of the editor. It names the kind of each filter that the
+    /// editor can render, and of each renderer that it can run.
+    editor: String,
 }
 
 /// What the fakes saw and what they will answer.
@@ -401,13 +415,32 @@ struct Script {
 /// A fake dialog and a fake load. Each takes its answer from a queue.
 struct Fakes {
     script: Arc<Mutex<Script>>,
+    /// The plugins of the window.
+    plugins: PluginStore,
+}
+
+/// A store with no plugin, with no settings file, and with no host.
+fn no_plugins() -> PluginStore {
+    let absent = PathBuf::from("/nle-test-no-such-directory");
+    PluginStore::new(
+        Some(absent.join("plugins")),
+        Some(absent.join("settings.json")),
+        || panic!("no plugin needs the host"),
+    )
 }
 
 impl Fakes {
     fn new() -> Self {
         Self {
             script: Arc::default(),
+            plugins: no_plugins(),
         }
+    }
+
+    /// Gives the window the plugins and the settings of `plugins`.
+    fn plugins(mut self, plugins: PluginStore) -> Self {
+        self.plugins = plugins;
+        self
     }
 
     fn script(&self) -> std::sync::MutexGuard<'_, Script> {
@@ -510,7 +543,12 @@ impl Fakes {
             move |editor, request, sender| {
                 let render = Recording::clone(&editor.render().expect("a render"));
                 let mut script = export_script.lock().expect("the script lock");
-                script.exports.push(ExportCall { request, render });
+                script.exports.push(ExportCall {
+                    request,
+                    render,
+                    renderers: editor.project().renderers.clone(),
+                    editor: format!("{editor:?}"),
+                });
                 let fake = script
                     .export_answers
                     .pop_front()
@@ -521,6 +559,7 @@ impl Fakes {
                 }
                 Box::pin(fake.outcome.resolve())
             },
+            self.plugins.clone(),
         )
     }
 }
@@ -536,22 +575,35 @@ fn text_between(page: &str, start: &str, end: &str) -> String {
     text.to_owned()
 }
 
+/// The number of the fields for the limits of the plugins. The first render
+/// creates them, before each other field.
+const LIMIT_INPUTS: usize = 3;
+/// The number of the fields of the Plugins section: the fields for the limits,
+/// then the field for the URL of a plugin.
+const PLUGIN_INPUTS: usize = LIMIT_INPUTS + 1;
+/// The number of the buttons of the Plugins section in the first render: Apply
+/// Limits, then Download Plugin.
+const PLUGIN_BUTTONS: usize = 2;
 /// The place of the first field of the speed panel in `Window::open_inputs`.
 const SPEED_INPUTS: usize = 0;
 /// The place of the first field of the fast-forward panel.
 const FAST_FORWARD_INPUTS: usize = 3;
 /// The place of the first field of the idle panel.
 const IDLE_INPUTS: usize = 8;
+/// The place of the field of the pause panel for the next pause.
+const PAUSE_INPUTS: usize = 12;
 /// The place of the first field of the redaction panel.
-const REDACTION_INPUTS: usize = 12;
+const REDACTION_INPUTS: usize = 13;
 /// The place of the first field of the color scheme panel.
-const COLOR_SCHEME_INPUTS: usize = 17;
+const COLOR_SCHEME_INPUTS: usize = 18;
 /// The place of the first field of the keystroke HUD panel.
-const HUD_INPUTS: usize = 19;
+const HUD_INPUTS: usize = 20;
 /// The place of the first field of the chapter panel.
-const CHAPTER_INPUTS: usize = 29;
+const CHAPTER_INPUTS: usize = 30;
 /// The place of the first field of the annotation panel.
-const ANNOTATION_INPUTS: usize = 32;
+const ANNOTATION_INPUTS: usize = 33;
+/// The place of the first field of the zoom panel.
+const ZOOM_INPUTS: usize = 46;
 
 /// A window of the app that a test drives: it renders, it clicks, and it
 /// reads the page as text.
@@ -584,18 +636,26 @@ struct Window {
     play: Option<ElementId>,
     /// The Stop button, when a test noted it.
     stop: Option<ElementId>,
+    /// The Pause Tool button of the timeline, when a test noted it.
+    pause_tool: Option<ElementId>,
     /// The Zoom in button of the timeline, when a test noted it.
     zoom_in: Option<ElementId>,
+    /// The changes that the newest render sent to the webview.
+    sent: Vec<Mutation>,
 }
 
 impl Window {
     /// Builds the app with the services of `fakes` and renders it once.
     fn open(fakes: &Fakes) -> Self {
+        Self::of(VirtualDom::new(App).with_root_context(fakes.services()))
+    }
+
+    /// Renders `dom` for the first time.
+    fn of(mut dom: VirtualDom) -> Self {
         static CONVERTER: Once = Once::new();
         CONVERTER.call_once(|| {
             dioxus::html::set_event_converter(Box::new(dioxus::html::SerializedHtmlEventConverter));
         });
-        let mut dom = VirtualDom::new(App).with_root_context(fakes.services());
         let edits = dom.rebuild_to_vec().edits;
         let mut window = Self {
             dom,
@@ -612,7 +672,9 @@ impl Window {
             add_hud: None,
             play: None,
             stop: None,
+            pause_tool: None,
             zoom_in: None,
+            sent: Vec::new(),
         };
         window.note_listeners(&edits);
         window.first_render = window.clicks.clone();
@@ -649,34 +711,48 @@ impl Window {
     fn render(&mut self) {
         let edits = self.dom.render_immediate_to_vec().edits;
         self.note_listeners(&edits);
+        self.sent = edits;
+    }
+
+    /// The Apply Limits button of the Plugins section. It is the first click
+    /// listener of the first render, because the properties panel mounts before
+    /// the menu bar.
+    fn apply_limits_button(&self) -> ElementId {
+        self.first_render[0]
+    }
+
+    /// The Download Plugin button of the first render. It comes after the Apply
+    /// Limits button.
+    fn download_plugin_button(&self) -> ElementId {
+        self.first_render[1]
     }
 
     /// The button of the menu bar at `position`. The first render creates the
-    /// click listeners of the menu bar in this order: Open Recording, Add
-    /// Recording, Undo, Redo.
+    /// click listeners of the menu bar after the buttons of the Plugins section,
+    /// in this order: Open Recording, Add Recording, Undo, Redo.
     fn menu_button(&self, position: usize, name: &str) -> ElementId {
         self.first_render
-            .get(position)
+            .get(position + PLUGIN_BUTTONS)
             .copied()
             .unwrap_or_else(|| panic!("no {name} button in {:?}", self.first_render))
     }
 
-    /// The Open Recording button. It is the first click listener of the first render.
+    /// The Open Recording button, the first button of the menu bar.
     fn open_button(&self) -> ElementId {
         self.menu_button(0, OPEN_LABEL)
     }
 
-    /// The Add Recording button. It is the second click listener of the first render.
+    /// The Add Recording button, the second button of the menu bar.
     fn add_button(&self) -> ElementId {
         self.menu_button(1, ADD_LABEL)
     }
 
-    /// The Undo button. It is the third click listener of the first render.
+    /// The Undo button, the third button of the menu bar.
     fn undo_button(&self) -> ElementId {
         self.menu_button(2, UNDO_TEXT)
     }
 
-    /// The Redo button. It is the fourth click listener of the first render.
+    /// The Redo button, the fourth button of the menu bar.
     fn redo_button(&self) -> ElementId {
         self.menu_button(3, REDO_TEXT)
     }
@@ -693,15 +769,14 @@ impl Window {
         self.newest[0]
     }
 
-    /// The Export button. It is the fifth click listener that the app ever
-    /// made: the first four are the Open Recording, Add Recording, Undo, and
-    /// Redo buttons of the first render, and the export bar appears with the
-    /// first document, before any banner.
+    /// The Export button. It is the first click listener after the listeners of
+    /// the first render, because the export bar appears with the first document,
+    /// before any banner.
     fn export_button(&self) -> ElementId {
         assert!(self.html().contains(EXPORT_BAR_TAG), "no export bar");
         let clicks = &self.listeners["click"];
-        assert!(clicks.len() >= 5, "{clicks:?}");
-        clicks[4]
+        assert!(clicks.len() > self.first_render.len(), "{clicks:?}");
+        clicks[self.first_render.len()]
     }
 
     /// The select of the kind of file. It is the first `change` listener that
@@ -826,13 +901,68 @@ impl Window {
     /// Sends the pointer event `name` of the primary button at `client_x`, with
     /// `buttons` held, to the area of the ruler and the tracks, and renders.
     fn pointer_on_timeline(&mut self, name: &str, client_x: f64, buttons: u16) {
-        let view = self.timeline_view();
+        self.pointer_on(self.timeline_view(), name, client_x, buttons);
+    }
+
+    /// Sends the pointer event `name` of the primary button at `client_x`, with
+    /// `buttons` held, to the element, and renders.
+    fn pointer_on(&mut self, id: ElementId, name: &str, client_x: f64, buttons: u16) {
         let data = Rc::new(PlatformEventData::new(Box::new(pointer_data(
             client_x, buttons, 0,
         ))));
         let event = dioxus::prelude::Event::new(data as Rc<dyn Any>, true);
-        self.dom.runtime().handle_event(name, event, view);
+        self.dom.runtime().handle_event(name, event, id);
         self.render();
+    }
+
+    /// The area of the tracks of the timeline: the element of the rows. It has
+    /// the second pointer down listener after the view, because Dioxus creates
+    /// the listeners of the template in document order: the view, the scroll
+    /// container, and the rows. A press on it that no clip takes starts a
+    /// selection.
+    fn timeline_tracks(&self) -> ElementId {
+        let view = self.timeline_view();
+        self.listeners["pointerdown"]
+            .iter()
+            .copied()
+            .filter(|id| *id != view)
+            .nth(1)
+            .expect("an area of the tracks")
+    }
+
+    /// Selects the region from `start` to `end`, in seconds of a project of
+    /// `FIXTURE_DURATION` seconds, with a drag on an empty area of a track, and
+    /// runs the tasks of the app. The view must show the whole project.
+    async fn select_region(&mut self, start: f64, end: f64) {
+        let tracks = self.timeline_tracks();
+        self.pointer_on(tracks, "pointerdown", timeline_x(start), 1);
+        self.pointer_on_timeline("pointermove", timeline_x(end), 1);
+        self.pointer_on_timeline("pointerup", timeline_x(end), 0);
+        self.settle().await;
+    }
+
+    /// The text that the Start, End, and Speed fields of the speed panel show,
+    /// read from the page.
+    fn speed_field_texts(&self) -> [String; 3] {
+        self.field_texts("<h3>Speed</h3>", ">Apply Speed</button>")
+    }
+
+    /// The text that the Start, End, Speed, First lines, and Last lines fields
+    /// of the fast-forward panel show, read from the page.
+    fn fast_forward_field_texts(&self) -> [String; 5] {
+        self.field_texts("<h3>Fast-Forward</h3>", ">Skip to End</button>")
+    }
+
+    /// The text that each field between `start` and `end` of the page shows.
+    fn field_texts<const N: usize>(&self, start: &str, end: &str) -> [String; N] {
+        let texts: Vec<String> = text_between(&self.html(), start, end)
+            .split("<input")
+            .skip(1)
+            .map(|input| text_between(input, " value=\"", "\""))
+            .collect();
+        texts.try_into().unwrap_or_else(|texts: Vec<String>| {
+            panic!("the page shows the fields {texts:?} after {start}")
+        })
     }
 
     /// Presses and releases the primary button at `client_x` on the timeline,
@@ -896,18 +1026,23 @@ impl Window {
     /// The input listeners that the open render of one recording created, in
     /// creation order: the Start, End, and Speed fields of the speed panel,
     /// then the five fields of the fast-forward panel, then the four fields of
-    /// the idle panel, then the Find, Pattern, Replace with, Replacement text,
+    /// the idle panel, then the field of the pause panel for the next pause,
+    /// then the Find, Pattern, Replace with, Replacement text,
     /// and Events fields of the redaction panel, then the Start and End fields
     /// of the color scheme panel, then the ten fields of the keystroke HUD
     /// panel, then the time, the label, and the search fields of the chapter
-    /// panel, then the Start, Duration, Text, Position, Background, Text color,
-    /// Font scale, Corner radius, and Transition fields of the annotation
-    /// panel, and its Fade time, Row, and Column fields. An export bar that
-    /// shows no video settings has no `input` listener.
-    fn open_inputs(&self) -> [ElementId; 44] {
+    /// panel, then the Start, Duration, Kind, and Transition fields of the
+    /// annotation panel, and its Fade time, Text, Position, Row, Column,
+    /// Background, Text color, Font scale, and Corner radius fields, then the
+    /// eight fields of the zoom panel, from the last one to the first one. An
+    /// export bar that shows no video settings has no `input` listener.
+    ///
+    /// The fields of the Plugins section come from the first render, thus they
+    /// are not in this list.
+    fn open_inputs(&self) -> [ElementId; 54] {
         self.listeners
             .get("input")
-            .cloned()
+            .map(|inputs| inputs[PLUGIN_INPUTS..].to_vec())
             .unwrap_or_default()
             .try_into()
             .unwrap_or_else(|ids: Vec<ElementId>| panic!("the page has the inputs {ids:?}"))
@@ -939,8 +1074,15 @@ impl Window {
         self.open_inputs_at(IDLE_INPUTS)
     }
 
+    /// The field of the pause panel for the duration of the next pause. It
+    /// comes after the four fields of the idle panel.
+    fn next_pause_field(&self) -> ElementId {
+        let [field] = self.open_inputs_at(PAUSE_INPUTS);
+        field
+    }
+
     /// The Find, Pattern, Replace with, Replacement text, and Events fields,
-    /// in this order. They come after the four fields of the idle panel.
+    /// in this order. They come after the field of the pause panel.
     fn redaction_fields(&self) -> [ElementId; 5] {
         self.open_inputs_at(REDACTION_INPUTS)
     }
@@ -964,12 +1106,12 @@ impl Window {
         self.open_inputs_at(CHAPTER_INPUTS)
     }
 
-    /// The text fields and the text area of the annotation panel, in creation
-    /// order: the Start, Duration, Text, Font scale, and Corner radius fields,
-    /// then the Fade time, Row, and Column fields. The color wells and the
-    /// Position and Transition menus are not in this list.
+    /// The text fields and the text area of the annotation panel: the Start,
+    /// Duration, Text, Font scale, Corner radius, Fade time, Row, and Column
+    /// fields. The color wells and the Kind, Position, and Transition menus are
+    /// not in this list.
     fn annotation_fields(&self) -> [ElementId; 8] {
-        let [start, duration, text, _, _, _, font_scale, corner_radius, _, fade, row, column] =
+        let [start, duration, _, _, fade, text, _, row, column, _, _, font_scale, corner_radius] =
             self.open_inputs_at(ANNOTATION_INPUTS);
         [
             start,
@@ -985,9 +1127,15 @@ impl Window {
 
     /// The Background and the Text color wells of the annotation panel.
     fn annotation_color_wells(&self) -> [ElementId; 2] {
-        let [_, _, _, _, background, foreground, ..]: [ElementId; 12] =
+        let [_, _, _, _, _, _, _, _, _, background, foreground, ..]: [ElementId; 13] =
             self.open_inputs_at(ANNOTATION_INPUTS);
         [background, foreground]
+    }
+
+    /// The fields of the zoom panel: Transition time, Last column, First column,
+    /// Last row, First row, Level, Duration, and Start, in this order.
+    fn zoom_fields(&self) -> [ElementId; 8] {
+        self.open_inputs_at(ZOOM_INPUTS)
     }
 
     /// The Compress Idle Time button. `open_recording` noted it.
@@ -1014,13 +1162,13 @@ impl Window {
     /// Time of the idle panel, Apply Redaction of the redaction panel, Apply
     /// Color Scheme of the color scheme panel, Add Keystroke HUD of the
     /// keystroke HUD panel, Add Chapter of the chapter panel, Add Annotation and
-    /// the two presets of the annotation panel, the Add Track, Cut, Zoom out,
-    /// Zoom in, and Fit buttons of the timeline, then Play and Stop of the
-    /// preview toolbar. The properties panel mounts before the timeline, and
+    /// the three presets of the annotation panel, Add Zoom of the zoom panel, the
+    /// Add Track, Cut, Pause Tool, Zoom out, Zoom in, and Fit buttons of the timeline, then Play and Stop of
+    /// the preview toolbar. The properties panel mounts before the timeline, and
     /// the timeline before the preview toolbar, as for the input listeners. Each more clip adds the two
     /// buttons of its row, and a recording with chapters adds the buttons of its
     /// rows, thus this list is for a recording with one clip and no chapter.
-    fn load_buttons(&self) -> [ElementId; 21] {
+    fn load_buttons(&self) -> [ElementId; 24] {
         let export = self.export_button();
         let buttons: Vec<ElementId> = self
             .newest
@@ -1058,8 +1206,8 @@ impl Window {
     }
 
     /// Notes the Apply Speed, Skip to End, Accelerate, Summarize, Compress
-    /// Idle Time, Apply Redaction, Apply Color Scheme, Add Keystroke HUD, Zoom
-    /// in, Play, and Stop buttons of the render of an open recording.
+    /// Idle Time, Apply Redaction, Apply Color Scheme, Add Keystroke HUD, Pause
+    /// Tool, Zoom in, Play, and Stop buttons of the render of an open recording.
     /// `Window::load_buttons` gives their order, thus the recording must hold
     /// one clip and no chapter. The speed panel, the fast-forward panel, the
     /// idle panel, and the redaction panel come in the order of the page.
@@ -1080,7 +1228,7 @@ impl Window {
             ),
             "the page does not hold {APPLY_SPEED_LABEL}, then {SKIP_TO_END_LABEL}, then {APPLY_IDLE_LABEL}, then {APPLY_REDACTION_LABEL}: {page}"
         );
-        let [_, _, apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, _, _, zoom_in, _, play, stop] =
+        let [_, _, apply, skip, accelerate, summarize, compress, redact, apply_color, add_hud, _, _, _, _, _, _, _, _, pause_tool, _, zoom_in, _, play, stop] =
             self.load_buttons();
         self.apply = Some(apply);
         self.fast_forward_buttons = Some([skip, accelerate, summarize]);
@@ -1088,6 +1236,7 @@ impl Window {
         self.redact = Some(redact);
         self.apply_color = Some(apply_color);
         self.add_hud = Some(add_hud);
+        self.pause_tool = Some(pause_tool);
         self.zoom_in = Some(zoom_in);
         self.play = Some(play);
         self.stop = Some(stop);
@@ -1126,6 +1275,12 @@ impl Window {
         add
     }
 
+    /// The Add Annotation button of the render of a recording with no chapter.
+    fn add_annotation_button(&self) -> ElementId {
+        let [_, _, _, _, _, _, _, _, _, _, _, add, ..] = self.load_buttons();
+        add
+    }
+
     /// Fills the ten fields of the keystroke HUD panel with `text`, and clicks
     /// Add Keystroke HUD.
     fn add_keystroke_hud(&mut self, text: &HudText) {
@@ -1143,6 +1298,11 @@ impl Window {
     /// The Stop button. `open_recording` noted it.
     fn stop_button(&self) -> ElementId {
         self.stop.expect("a window with an open recording")
+    }
+
+    /// The Pause Tool button of the timeline. `open_recording` noted it.
+    fn pause_tool_button(&self) -> ElementId {
+        self.pause_tool.expect("a window with an open recording")
     }
 
     /// The Zoom in button of the timeline. `open_recording` noted it.
@@ -1204,10 +1364,18 @@ impl Window {
     }
 
     /// Runs the tasks of the app until they have no more work, and renders
-    /// after each round. Each wait has a bound.
+    /// after each round. Each wait has a bound. A run of the analyzers on its
+    /// thread gives no work until it ends, thus this wait can end before it.
+    ///
+    /// # Panics
+    /// When the analyzers run.
     async fn settle(&mut self) {
+        assert!(
+            !self.html().contains(ANALYZERS_RUN),
+            "`settle` does not wait for the end of a run of the analyzers"
+        );
         for _ in 0..MAX_SETTLE_ROUNDS {
-            if tokio::time::timeout(SETTLE_ROUND_TIMEOUT, self.dom.wait_for_work())
+            if tokio::time::timeout(SETTLE_ROUND, self.dom.wait_for_work())
                 .await
                 .is_err()
             {
@@ -1430,8 +1598,9 @@ async fn app_with_no_recording_has_an_enabled_open_button_and_no_dialog() {
     let fakes = Fakes::new();
     let window = Window::open(&fakes);
     assert!(!window.open_is_disabled(), "{}", window.html());
-    // Open Recording, Add Recording, Undo, and Redo.
-    assert_eq!(window.first_render.len(), 4);
+    // Apply Limits, Download Plugin, Open Recording, Add Recording, Undo, and
+    // Redo.
+    assert_eq!(window.first_render.len(), PLUGIN_BUTTONS + 4);
     assert_eq!((fakes.picks(), fakes.loads().len()), (0, 0));
 }
 
@@ -1596,6 +1765,14 @@ fn properties_of_an_open_document_show_the_annotation_panel() {
 }
 
 #[test]
+fn properties_of_an_open_document_show_the_zoom_panel() {
+    let page = render_panels(fixture());
+    assert!(page.contains("class=\"zooms-panel\""), "{page}");
+    assert!(page.contains(">Zooms<"), "{page}");
+    assert!(page.contains("No zooms yet"), "{page}");
+}
+
+#[test]
 fn properties_with_no_recording_show_no_chapter_panel() {
     let page = render_empty_app();
     assert!(!page.contains("class=\"chapters-panel\""), "{page}");
@@ -1679,6 +1856,31 @@ async fn a_second_recording_starts_the_chapter_panel_with_no_edit_and_no_search(
     );
 }
 
+#[tokio::test]
+async fn a_second_recording_starts_the_zoom_panel_with_an_empty_form() {
+    let mut second = fixture();
+    second.recording.title = "Second Recording".into();
+    second.metadata.title = "Second Recording".into();
+    let fakes = fakes_with_recording()
+        .pick(picked())
+        .load(Answer::Ready(Ok(second)));
+    let mut window = window_with_recording(&fakes).await;
+    let start_text = |window: &Window| {
+        let [start, ..] = window.field_texts::<8>("<h3>Zooms</h3>", ">Add Zoom</button>");
+        start
+    };
+    let [.., start] = window.zoom_fields();
+    window.type_into(start, "5");
+    assert_eq!(start_text(&window), "5", "{}", window.html());
+
+    window.click(window.open_button());
+    window.settle().await;
+
+    let page = window.html();
+    assert!(page.contains("Second Recording"), "{page}");
+    assert_eq!(start_text(&window), "", "{page}");
+}
+
 /// The `class` attribute of the export bar. The style sheet in the page names
 /// the class too, so the bare class name proves nothing.
 const EXPORT_BAR_TAG: &str = "class=\"export-bar\"";
@@ -1707,7 +1909,7 @@ async fn window_with_recording(fakes: &Fakes) -> Window {
 /// The longest that the open of the fixture recording can take before
 /// `opening_a_recording_ends_its_render` calls its render endless. The open
 /// takes about 0.1 s.
-const OPEN_BOUND: Duration = Duration::from_secs(60);
+const OPEN_BOUND: Duration = testwait::EVENT_BOUND;
 
 #[test]
 fn opening_a_recording_ends_its_render() {
@@ -1781,6 +1983,7 @@ async fn a_video_export_shows_its_progress_and_blocks_a_second_click() {
         ExportProgress::Frames {
             done: 30,
             total: 300,
+            percent: 10,
         },
     ];
     let fakes = fakes_with_recording()
@@ -1797,7 +2000,10 @@ async fn a_video_export_shows_its_progress_and_blocks_a_second_click() {
     assert!(page.contains("<progress"), "{page}");
     assert!(page.contains("value=\"30\""), "{page}");
     assert!(page.contains("max=\"300\""), "{page}");
-    assert!(page.contains("Step 2 of 2: frame 30 of 300"), "{page}");
+    assert!(
+        page.contains("Step 2 of 2: frame 30 of 300 (10%)"),
+        "{page}"
+    );
     assert!(window.export_is_disabled(), "{page}");
     window.click(button);
     window.settle().await;
@@ -1847,9 +2053,9 @@ async fn a_failed_export_shows_the_banner_until_an_export_works() {
     window.settle().await;
     let page = window.html();
     assert!(page.contains("role=\"alert\""), "{page}");
-    assert!(
-        page.contains("Export failed: beta export failed: boom"),
-        "{page}"
+    assert_eq!(
+        banner_text(&page).as_deref(),
+        Some("Export failed: beta export failed: boom")
     );
     assert!(!page.contains("role=\"status\""), "{page}");
     assert!(!window.export_is_disabled(), "{page}");
@@ -1960,6 +2166,42 @@ async fn each_kind_shows_its_own_controls() {
             "controls of {key} (Theme, FPS, Resolution, Optimize, Compress): {page}"
         );
     }
+}
+
+/// Decision D-863-1: only a web page draws the highlights. A video leaves them
+/// out, and the export bar says so.
+#[tokio::test]
+async fn the_export_bar_says_that_a_video_does_not_show_the_highlights() {
+    let notice = "<span class=\"export-notice\" role=\"status\">\
+                  A video does not show the highlights. Export a web page to show them.</span>";
+    let mut window = open_recording().await;
+    let add = window.add_annotation_button();
+    // The presets come after the Add Annotation button, and the arrow is the last.
+    let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, arrow, ..] = window.load_buttons();
+    let [start, _, text, ..] = window.annotation_fields();
+    let shown = |window: &mut Window| {
+        ExportKind::ALL.map(|kind| {
+            window.choose(window.kind_select(), kind.key());
+            (kind, window.html().contains(notice))
+        })
+    };
+
+    window.type_into(start, "1");
+    window.type_into(text, "Build");
+    window.click(add);
+    assert!(!window.html().contains("No annotations yet"));
+    assert_eq!(
+        shown(&mut window),
+        ExportKind::ALL.map(|kind| (kind, false))
+    );
+
+    window.type_into(start, "1");
+    window.click(arrow);
+    window.click(add);
+    assert_eq!(
+        shown(&mut window),
+        ExportKind::ALL.map(|kind| (kind, matches!(kind, ExportKind::Mp4 | ExportKind::Gif)))
+    );
 }
 
 #[tokio::test]
@@ -2586,11 +2828,16 @@ async fn choosing_a_fade_changes_the_render_and_choosing_a_cut_changes_it_back()
     assert_eq!(cut.events, cut_again.events);
 }
 
-/// The text of the banner of `page`, or `None` when no banner shows.
+/// The message of the banner of `page`, or `None` when no banner shows. The
+/// message has an element of its own, and the Dismiss button is directly after
+/// that element.
 fn banner_text(page: &str) -> Option<String> {
-    let (_, after) = page.split_once("role=\"alert\"")?;
-    let (_, after) = after.split_once('>')?;
-    Some(text_between(after, "", "<"))
+    let (_, banner) = page.split_once("role=\"alert\"")?;
+    Some(text_between(
+        banner,
+        "<div class=\"error-text\">",
+        "</div><button",
+    ))
 }
 
 #[tokio::test]
@@ -2810,7 +3057,8 @@ async fn the_speed_panel_shows_its_fields_and_the_edited_duration() {
     let page = window.html();
     for text in [
         "Speed",
-        "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.",
+        "A region that you select on the timeline fills the start and the end.",
+        "Times are in seconds, on the timeline after the speed changes, idle compressions, fast-forwards, and pauses that you applied before.",
         "Start (s)",
         "End (s)",
         "Apply Speed",
@@ -3005,7 +3253,7 @@ fn counting_filters() -> (Arc<FilterRegistry>, Arc<std::sync::atomic::AtomicUsiz
         crate::types::FilterKind::new(COUNTED_KIND),
         move |events, _| {
             counter.fetch_add(1, Ordering::SeqCst);
-            events.to_vec()
+            Ok(events.to_vec())
         },
     );
     (Arc::new(registry), renders)
@@ -3219,6 +3467,46 @@ async fn a_speed_change_after_an_idle_compression_moves_the_mark() {
     assert!(page.contains("left: 67.74%"), "{page}");
 }
 
+/// The page of a recording with outputs at 0 s, 1 s, 3 s, and 9 s, to which a
+/// pause removal with `threshold` and a max pause of 1 s applies.
+fn page_with_pause_removal(threshold: f64) -> String {
+    let mut loaded = fixture();
+    let events = &mut loaded.recording.events;
+    events.truncate(4);
+    for (event, time) in events.iter_mut().zip([0.0, 1.0, 3.0, 9.0]) {
+        event.time = time;
+    }
+    let filter = AppliedFilter {
+        kind: crate::types::FilterKind::new(crate::filters::PAUSE_REMOVAL),
+        region: FilterRegion::All,
+        options: crate::types::FilterOptions::new()
+            .with("threshold", threshold)
+            .with("max_pause", 1.0),
+    };
+    render_edited_panels(loaded, vec![Edit::AddFilter { index: 0, filter }])
+}
+
+#[test]
+fn the_timeline_marks_each_gap_that_pause_removal_shortened_with_the_time_that_it_lost() {
+    let page = page_with_pause_removal(2.0);
+
+    // The gap of 6 s from 3 s loses 5 s. The gap of 2 s is at the threshold,
+    // so it has no mark.
+    assert!(page.contains("1 mark on the edited recording"), "{page}");
+    let mark = "title=\"Pause shortened by 0m 5.0s at 0m 3.0s\"";
+    assert!(page.contains(mark), "{mark} missing in {page}");
+    // 3 s of the 60.3 s that stay.
+    assert!(page.contains("left: 4.98%"), "{page}");
+}
+
+#[test]
+fn the_timeline_has_no_mark_when_pause_removal_shortens_no_gap() {
+    let page = page_with_pause_removal(6.0);
+
+    assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
+    assert!(!page.contains(MARK_STRIP), "{page}");
+}
+
 // The pure parts of the fast-forward panel.
 
 /// The text of the fields of a fresh fast-forward panel, with a region.
@@ -3403,13 +3691,16 @@ async fn the_fast_forward_panel_shows_its_fields_buttons_and_hint() {
         assert!(page.contains(text), "{text} missing in {page}");
     }
     // The two line counts of the fast-forward panel, the idle threshold of the
-    // idle panel, and the Duration field of the annotation panel.
-    assert_eq!(page.matches("value=\"3\"").count(), 4, "{page}");
+    // idle panel, and the Duration fields of the annotation panel and of the zoom
+    // panel.
+    assert_eq!(page.matches("value=\"3\"").count(), 5, "{page}");
     // The speed panel, the fast-forward panel, the color scheme panel, and the
     // keystroke HUD panel.
     assert_eq!(page.matches("Start (s)").count(), 4, "{page}");
     assert_eq!(page.matches("End (s)").count(), 4, "{page}");
-    let hint = "Times are in seconds, on the timeline after the speed changes, idle compressions, and fast-forwards that you applied before.";
+    let hint = "Times are in seconds, on the timeline after the speed changes, idle compressions, fast-forwards, and pauses that you applied before.";
+    assert_eq!(page.matches(hint).count(), 2, "{page}");
+    let hint = "A region that you select on the timeline fills the start and the end.";
     assert_eq!(page.matches(hint).count(), 2, "{page}");
     assert_eq!(page.matches("Edited duration").count(), 1, "{page}");
     assert_eq!(window.fast_forward_fields().len(), 5);
@@ -3759,6 +4050,55 @@ async fn removing_a_redaction_row_removes_it() {
     assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
 }
 
+/// The start tag of the mark of a redaction at `time` on the timeline, in the
+/// view of the whole project.
+fn redaction_mark_at(time: f64) -> String {
+    let x = timeline_x(time);
+    format!("class=\"redaction-mark\" style=\"left: min({x}px, 100% - 1px);\"")
+}
+
+/// The count of the marks of redactions in `page`. The page also holds the
+/// style sheet, which names the class.
+fn redaction_mark_count(page: &str) -> usize {
+    page.matches("class=\"redaction-mark\"").count()
+}
+
+#[tokio::test]
+async fn the_timeline_marks_the_events_that_a_redaction_changes_until_its_remove() {
+    // The output shows the password two times: across the events at 1.0 s and
+    // 1.1 s, and in the event at 4.0 s.
+    let mut loaded = fixture();
+    for (index, data) in [(10, "日本 hun"), (11, "ter2 🎉"), (40, "hunter2")] {
+        loaded.recording.events[index].data = data.into();
+    }
+    let mut window = open_loaded(loaded).await;
+    assert_eq!(redaction_mark_count(&window.html()), 0);
+
+    window.apply_redaction("text", PASSWORD, "asterisks", "", "output");
+
+    let page = window.html();
+    for (time, title) in [
+        (1.0, "2 redactions from 0:01.0 to 0:01.1"),
+        (4.0, "Redaction at 0:04.0"),
+    ] {
+        let mark = redaction_mark_at(time);
+        assert!(page.contains(&mark), "{mark} missing in {page}");
+        assert!(page.contains(title), "{title} missing in {page}");
+    }
+    // No other event has a mark, for example the event at 2.0 s.
+    assert_eq!(redaction_mark_count(&page), 2, "{page}");
+    // The strip under the tracks shows only the marks that filters add.
+    assert!(!page.contains("class=\"mark-strip\""), "{page}");
+
+    window.click(window.remove_button());
+    let page = window.html();
+    assert_eq!(redaction_mark_count(&page), 0, "{page}");
+
+    window.click(window.undo_button());
+    let page = window.html();
+    assert!(page.contains(&redaction_mark_at(4.0)), "{page}");
+}
+
 #[tokio::test]
 async fn each_remove_button_keeps_the_rows_of_the_other_panel() {
     let speed = speed_row("10 s to 20 s", "2");
@@ -3835,6 +4175,9 @@ async fn a_click_and_a_drag_on_the_timeline_move_the_preview() {
 async fn the_timeline_has_no_range_input_for_the_playhead() {
     let window = open_recording().await;
     let page = window.html();
+    // The stylesheet names the range inputs of the form that the Plugin Filters
+    // panel and the Analyzers panel share.
+    let (_, page) = page.split_once("</style>").expect("the stylesheet");
     assert!(!page.contains("type=\"range\""), "{page}");
     assert!(!page.contains("class=\"playhead\""), "{page}");
 }
@@ -3894,6 +4237,40 @@ async fn a_new_recording_opens_with_the_whole_timeline() {
     assert_eq!(window.clip_style(), whole);
 }
 
+/// Decision D-864-2: a drag of the bar of the annotation that the form edits
+/// keeps the edit open.
+#[tokio::test]
+async fn a_drag_of_the_bar_of_the_annotation_in_edit_keeps_the_edit_open() {
+    let mut window = open_recording().await;
+    let add = window.add_annotation_button();
+    let [start, duration, text, ..] = window.annotation_fields();
+    window.type_into(start, "10");
+    window.type_into(duration, "5");
+    window.type_into(text, "Build");
+    window.click(add);
+    // The row of the annotation has the buttons Edit and Remove, in this order.
+    let edit = window.newest[0];
+    let bars = window.newest_listeners_of("pointerdown");
+    let [bar] = bars[..] else {
+        panic!("one bar expected: {bars:?}")
+    };
+    window.click(edit);
+    window.type_into(text, "Typed");
+
+    window.pointer_on(bar, "pointerdown", timeline_x(12.0), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(19.0), 1);
+    window.pointer_on_timeline("pointerup", timeline_x(19.0), 0);
+
+    let form = text_between(&window.html(), "<h3>Annotations</h3>", "Cancel</button>");
+    assert!(form.contains("Save Annotation"), "{form}");
+    for value in ["17", "5", "Typed"] {
+        assert!(
+            form.contains(&format!("value=\"{value}\"")),
+            "{value} in {form}"
+        );
+    }
+}
+
 /// The key `i` of the selection, with no modifier.
 const SELECT_FROM_KEY: Press = Press {
     text: "i",
@@ -3923,6 +4300,292 @@ async fn a_new_recording_opens_with_no_selection() {
 
 /// The class of the band of the selection.
 const SELECTION_CLASS: &str = "class=\"timeline-selection\"";
+
+#[tokio::test]
+async fn a_selected_region_gets_a_speed_with_no_typed_times() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    assert_eq!(window.speed_field_texts(), ["10", "20", ""]);
+
+    let [_, _, speed_field] = window.speed_fields();
+    window.type_into(speed_field, "2");
+    window.click(window.apply_button());
+
+    let page = window.html();
+    assert!(page.contains(&speed_row("10 s to 20 s", "2")), "{page}");
+    assert!(page.contains(&edited_row("1m 0.3s")), "{page}");
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+#[tokio::test]
+async fn a_selection_fills_the_times_after_the_edits_before_it() {
+    let mut window = open_recording().await;
+    window.apply_speed("0", "10", "2");
+    let remove = window.remove_button();
+
+    // The timeline shows the times before the filters. The speed of 2 on the
+    // first 10 s moves the selected region 5 s to the left.
+    window.select_region(20.0, 30.0).await;
+    assert_eq!(window.speed_field_texts(), ["15", "25", "2"]);
+
+    // The new speed makes the region 5 s long. The selection stays on the
+    // same content, so its times follow each edit.
+    window.click(window.apply_button());
+    let page = window.html();
+    assert!(page.contains(&speed_row("15 s to 25 s", "2")), "{page}");
+    assert!(page.contains(&edited_row("0m 55.3s")), "{page}");
+    assert_eq!(window.speed_field_texts(), ["15", "20", "2"]);
+
+    // The Remove button of the first speed: the second one now covers 15 s to
+    // 25 s of the timeline, which holds the first half of the selection.
+    window.click(remove);
+    assert_eq!(window.speed_field_texts(), ["17.5", "25", "2"]);
+}
+
+#[tokio::test]
+async fn a_selection_fills_whole_milliseconds() {
+    let mut window = open_recording().await;
+    // The speed of 3 makes the first 10 s 3.333... s long.
+    window.apply_speed("0", "10", "3");
+    window.select_region(20.0, 30.0).await;
+    assert_eq!(window.speed_field_texts(), ["13.333", "23.333", "3"]);
+}
+
+#[tokio::test]
+async fn a_person_types_over_the_times_of_the_selection() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [start_field, end_field, speed_field] = window.speed_fields();
+    window.type_into(end_field, "16");
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+    window.type_into(start_field, "12");
+    assert_eq!(window.speed_field_texts(), ["12", "16", ""]);
+
+    window.type_into(speed_field, "2");
+    window.click(window.apply_button());
+
+    let page = window.html();
+    assert!(page.contains(&speed_row("12 s to 16 s", "2")), "{page}");
+    assert!(page.contains(&edited_row("1m 3.3s")), "{page}");
+    // The typed times are not the times of the selection, so no edit moves
+    // them.
+    assert_eq!(window.speed_field_texts(), ["12", "16", "2"]);
+}
+
+#[tokio::test]
+async fn a_new_selection_fills_the_times_that_a_person_typed_over() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [start_field, end_field, _] = window.speed_fields();
+    window.type_into(end_field, "16");
+
+    window.select_region(30.0, 40.0).await;
+    assert_eq!(window.speed_field_texts(), ["30", "40", ""]);
+
+    // The key `i` at the playhead, which is at the start of the selection,
+    // selects the same region again.
+    window.type_into(start_field, "35");
+    assert_eq!(window.speed_field_texts(), ["35", "40", ""]);
+    window.press(window.timeline_view(), &SELECT_FROM_KEY);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["30", "40", ""]);
+}
+
+#[tokio::test]
+async fn a_drag_over_the_same_region_fills_the_times_that_a_person_typed_over() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [_, end_field, _] = window.speed_fields();
+    window.type_into(end_field, "16");
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+
+    // The one move of this drag gives the region that is selected already. It
+    // is a new selection, as after a drag with more moves.
+    window.select_region(10.0, 20.0).await;
+    assert_eq!(window.speed_field_texts(), ["10", "20", ""]);
+}
+
+#[tokio::test]
+async fn escape_during_a_click_on_a_track_keeps_the_typed_times() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [_, end_field, _] = window.speed_fields();
+    window.type_into(end_field, "16");
+
+    // The pointer does not move, so the press selects nothing, and the cancel
+    // has no selection to put back.
+    let tracks = window.timeline_tracks();
+    window.pointer_on(tracks, "pointerdown", timeline_x(30.0), 1);
+    window.press_named(window.timeline_view(), Key::Escape);
+    window.settle().await;
+
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+}
+
+#[tokio::test]
+async fn a_cancel_of_a_region_drag_puts_back_the_typed_times() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [_, end_field, _] = window.speed_fields();
+    window.type_into(end_field, "16");
+
+    // Escape during a drag puts back the state of before the press: the
+    // earlier selection, and the typed times over it.
+    let tracks = window.timeline_tracks();
+    window.pointer_on(tracks, "pointerdown", timeline_x(30.0), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(40.0), 1);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["30", "40", ""]);
+    window.press_named(window.timeline_view(), Key::Escape);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+
+    // A cancel of the pointer does the same.
+    let tracks = window.timeline_tracks();
+    window.pointer_on(tracks, "pointerdown", timeline_x(30.0), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(40.0), 1);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["30", "40", ""]);
+    window.pointer_on_timeline("pointercancel", timeline_x(40.0), 0);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["10", "16", ""]);
+}
+
+#[tokio::test]
+async fn the_typed_times_come_back_when_the_selection_goes_away() {
+    let mut window = open_recording().await;
+    let [start_field, end_field, _] = window.speed_fields();
+    window.type_into(start_field, "1");
+    window.type_into(end_field, "2");
+
+    // Escape during a drag puts back the state of before the press: no
+    // selection, and the typed times.
+    let tracks = window.timeline_tracks();
+    window.pointer_on(tracks, "pointerdown", timeline_x(10.0), 1);
+    window.pointer_on_timeline("pointermove", timeline_x(20.0), 1);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["10", "20", ""]);
+    window.press_named(window.timeline_view(), Key::Escape);
+    window.settle().await;
+    assert_eq!(window.speed_field_texts(), ["1", "2", ""]);
+}
+
+#[tokio::test]
+async fn a_selected_region_gets_each_fast_forward_with_no_typed_times() {
+    // The region holds lines 6 to 15. Each case: the button, the mode in the
+    // row, and the duration after the edit.
+    let cases = [
+        (FastForwardButton::SkipToEnd, "skip to end", 55.3),
+        // 10 s at 20 times the speed take 0.5 s.
+        (
+            FastForwardButton::Accelerate,
+            "accelerate at 20\u{d7}",
+            55.8,
+        ),
+        // The summary drops lines 9 to 12, which hold 3 s.
+        (
+            FastForwardButton::Summarize,
+            "summary of the first 3 and the last 3 lines",
+            62.3,
+        ),
+    ];
+    for (button, mode, duration) in cases {
+        let mut loaded = line_recording();
+        loaded.recording.duration = FIXTURE_DURATION;
+        loaded.metadata.duration = FIXTURE_DURATION;
+        let mut window = open_loaded(loaded).await;
+        window.select_region(5.5, 15.5).await;
+        assert_eq!(
+            window.fast_forward_field_texts(),
+            ["5.5", "15.5", "20", "3", "3"]
+        );
+
+        window.click(window.fast_forward_button(button));
+
+        let page = window.html();
+        let row = fast_forward_row(&format!("5.5 s to 15.5 s: {mode}"));
+        assert!(page.contains(&row), "{row} missing in {page}");
+        let edited = edited_row(&format_duration(duration));
+        assert!(page.contains(&edited), "{edited} missing in {page}");
+        assert!(!page.contains("role=\"alert\""), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn a_selection_fills_the_fast_forward_times_after_the_edits_before_it() {
+    let mut window = open_recording().await;
+    window.apply_speed("0", "10", "2");
+
+    // The timeline shows the times before the filters. The speed of 2 on the
+    // first 10 s moves the selected region 5 s to the left.
+    window.select_region(20.0, 30.0).await;
+    assert_eq!(
+        window.fast_forward_field_texts(),
+        ["15", "25", "20", "3", "3"]
+    );
+    window.click(window.fast_forward_button(FastForwardButton::Accelerate));
+    let page = window.html();
+    let row = fast_forward_row("15 s to 25 s: accelerate at 20\u{d7}");
+    assert!(page.contains(&row), "{row} missing in {page}");
+    assert!(page.contains(&edited_row(&format_duration(50.8))), "{page}");
+
+    // The region is 0.5 s long now, and its times stay on the same content.
+    assert_eq!(
+        window.fast_forward_field_texts(),
+        ["15", "15.5", "20", "3", "3"]
+    );
+}
+
+#[tokio::test]
+async fn a_fast_forward_of_a_selection_with_no_length_left_shows_the_reason() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let skip = window.fast_forward_button(FastForwardButton::SkipToEnd);
+    window.click(skip);
+    assert_eq!(
+        window.fast_forward_field_texts(),
+        ["10", "10", "20", "3", "3"]
+    );
+
+    window.click(skip);
+    let page = window.html();
+    let banner = "Failed to fast-forward: the end must come after the start";
+    assert!(page.contains(banner), "{banner} missing in {page}");
+    assert_eq!(page.matches(": skip to end").count(), 1, "{page}");
+    assert!(page.contains(&edited_row(&format_duration(55.3))), "{page}");
+}
+
+#[tokio::test]
+async fn a_person_types_over_the_times_of_the_selection_in_one_panel_only() {
+    let mut window = open_recording().await;
+    window.select_region(10.0, 20.0).await;
+    let [start_field, end_field, ..] = window.fast_forward_fields();
+    window.type_into(end_field, "16");
+    assert_eq!(
+        window.fast_forward_field_texts(),
+        ["10", "16", "20", "3", "3"]
+    );
+    window.type_into(start_field, "12");
+    assert_eq!(
+        window.fast_forward_field_texts(),
+        ["12", "16", "20", "3", "3"]
+    );
+    assert_eq!(window.speed_field_texts(), ["10", "20", ""]);
+
+    window.click(window.fast_forward_button(FastForwardButton::SkipToEnd));
+    let page = window.html();
+    let row = fast_forward_row("12 s to 16 s: skip to end");
+    assert!(page.contains(&row), "{row} missing in {page}");
+    assert!(page.contains(&edited_row(&format_duration(61.3))), "{page}");
+
+    // A new selection takes the place of the typed times. It comes after the
+    // 4 s that the fast-forward removed.
+    window.select_region(30.0, 40.0).await;
+    assert_eq!(
+        window.fast_forward_field_texts(),
+        ["26", "36", "20", "3", "3"]
+    );
+}
 
 #[tokio::test]
 async fn a_click_past_an_edge_of_the_timeline_seeks_that_end() {
@@ -4131,6 +4794,119 @@ fn rule_body(selector: &str) -> String {
     text_between(STYLE, &format!("{selector} {{"), "}")
 }
 
+/// The marks of the redactions are children of the rows of the tracks. Thus
+/// their labels stay over the first track when the tracks scroll.
+#[test]
+fn the_marks_of_the_redactions_start_at_the_top_of_the_rows() {
+    let rows = rule_body(".timeline-rows");
+    assert!(rows.contains("position: relative;"), "{rows}");
+    let mark = rule_body(".redaction-mark");
+    assert!(mark.contains("top: 0;"), "{mark}");
+}
+
+/// A mark goes from its line to the right edge of the rows. Thus its label
+/// stays at the line when it fits, and moves to the left when it does not.
+#[test]
+fn the_label_of_a_mark_of_a_redaction_moves_left_at_the_right_edge() {
+    let mark = rule_body(".redaction-mark");
+    for declaration in ["right: 0;", "display: flex;", "justify-content: flex-end;"] {
+        assert!(mark.contains(declaration), "{declaration} in {mark}");
+    }
+    let label = rule_body(".redaction-mark-label");
+    for declaration in ["flex: none;", "margin-right: auto;"] {
+        assert!(label.contains(declaration), "{declaration} in {label}");
+    }
+    assert!(!label.contains("position: absolute;"), "{label}");
+    let line = format!(
+        "border-left: {}px solid",
+        crate::ui::timeline::REDACTION_LINE_WIDTH
+    );
+    assert!(mark.contains(&line), "{line} in {mark}");
+}
+
+/// The `z-index` of the rule that starts with `selector`, or `None` when the
+/// rule sets none.
+fn z_index(selector: &str) -> Option<i32> {
+    rule_body(selector)
+        .split(';')
+        .find_map(|declaration| declaration.trim().strip_prefix("z-index:"))
+        .map(|value| value.trim().parse().expect("a whole z-index"))
+}
+
+/// The label of a redaction scrolls with the tracks, and the label of a size
+/// change does not. When the two meet, the label of the redaction is on top, so
+/// its count shows and its press gets to the clip.
+#[test]
+fn the_label_of_a_redaction_is_above_the_label_of_a_size_change() {
+    let size = z_index(".size-mark").expect("a z-index of the size mark");
+    let label = z_index(".redaction-mark-label");
+    assert!(label > Some(size), "{label:?} is not above {size}");
+    // A z-index of the mark makes a stacking context, and the z-index of the
+    // label then counts only in that mark.
+    assert_eq!(z_index(".redaction-mark"), None);
+}
+
+/// The bar of an annotation takes the press that starts its drag. A drag that
+/// starts on selected text starts a drag of the browser, which cancels the
+/// pointer, thus nobody can select the text of a bar.
+#[test]
+fn the_bar_of_an_annotation_takes_the_pointer_and_its_text_is_not_selectable() {
+    let bar = rule_body(".annotation-mark");
+    assert!(!bar.contains("pointer-events: none;"), "{bar}");
+    for declaration in [
+        "cursor: grab;",
+        "-webkit-user-select: none;",
+        "user-select: none;",
+    ] {
+        assert!(bar.contains(declaration), "{declaration} in {bar}");
+    }
+    let handle = rule_body(".annotation-mark-handle");
+    for declaration in ["position: absolute;", "cursor: ew-resize;"] {
+        assert!(handle.contains(declaration), "{declaration} in {handle}");
+    }
+}
+
+/// A drag can put a bar over a bar that the view draws later. The bar of the drag
+/// stays above it, and under the playhead.
+#[test]
+fn the_bar_of_a_drag_is_above_the_other_bars_and_under_the_playhead() {
+    let bar = z_index(".annotation-mark");
+    let playhead = z_index(".timeline-playhead");
+    for class in [".annotation-mark-dragged", ".annotation-mark-resized"] {
+        let dragged = z_index(class);
+        assert!(dragged > bar && dragged < playhead, "{class}: {dragged:?}");
+    }
+}
+
+/// The number of pixels of the declaration `property` in the rule `selector`.
+fn pixels(selector: &str, property: &str) -> u32 {
+    rule_body(selector)
+        .split(';')
+        .find_map(|declaration| declaration.trim().strip_prefix(property))
+        .and_then(|value| value.strip_prefix(':'))
+        .and_then(|value| value.trim().trim_end_matches("px").parse().ok())
+        .unwrap_or_else(|| panic!("{selector} has no {property} in pixels"))
+}
+
+/// The bars of the zooms, the bars of the annotations, and the labels of the
+/// pauses are at the bottom of the view. None of them covers another kind. The
+/// bar of a zoom has no drag, thus a press on it goes to the clip below it.
+#[test]
+fn the_bar_of_a_zoom_is_above_the_annotations_and_below_the_label_of_a_pause() {
+    let annotations_end =
+        pixels(".annotation-mark", "bottom") + pixels(".annotation-mark", "height");
+    let zoom = pixels(".zoom-mark", "bottom");
+    assert!(zoom >= annotations_end, "{zoom} < {annotations_end}");
+    let zooms_end = zoom + pixels(".zoom-mark", "height");
+    let pause = pixels(".pause-mark-label", "bottom");
+    assert!(pause >= zooms_end, "{pause} < {zooms_end}");
+
+    let bar = rule_body(".zoom-mark");
+    assert!(bar.contains("pointer-events: none;"), "{bar}");
+    let label = rule_body(".zoom-mark-label");
+    assert!(label.contains("pointer-events: auto;"), "{label}");
+}
+
 /// The selectors of the rules of the style sheet, in source order.
 fn style_selectors() -> Vec<&'static str> {
     STYLE
@@ -4256,6 +5032,34 @@ fn the_dismiss_button_keeps_its_own_hover_color() {
             "{selector} {:?} beats .error-dismiss:hover {dismiss:?}",
             rank(selector)
         );
+    }
+}
+
+/// An error of `beta` holds line feeds, and its last line can be a command to
+/// copy. The banner must not join its lines.
+#[test]
+fn the_error_banner_keeps_the_lines_of_a_message() {
+    let banner = rule_body(".error-banner");
+    assert!(banner.contains("white-space: pre-wrap;"), "{banner}");
+    assert!(banner.contains("overflow-wrap: anywhere;"), "{banner}");
+    // The button inherits both rules, thus a long message can make it narrow.
+    let dismiss = rule_body(".error-dismiss");
+    assert!(dismiss.contains("flex-shrink: 0;"), "{dismiss}");
+}
+
+/// A long output of FFmpeg goes below the window, which does not scroll. The
+/// reason is near the end of the output.
+#[test]
+fn a_long_error_scrolls_in_the_banner() {
+    let text = rule_body(".error-text");
+    for declaration in [
+        "flex: 1;",
+        "display: flex;",
+        "flex-direction: column-reverse;",
+        "max-height: 200px;",
+        "overflow: auto;",
+    ] {
+        assert!(text.contains(declaration), "no {declaration} in {text}");
     }
 }
 
@@ -5314,21 +6118,27 @@ const REDO_KEYS: Press = Press {
 impl Window {
     /// The Start, End, and Speed fields of the speed panel, the Start, End,
     /// Speed, First lines, and Last lines fields of the fast-forward panel, the
-    /// four fields of the idle panel, the Pattern and Replacement text fields
+    /// four fields of the idle panel, the field of the pause panel for the next
+    /// pause, the Pattern and Replacement text fields
     /// of the redaction panel, the Start and End fields of the color scheme
     /// panel, the Start, End, Duration, and Fade fields of the keystroke HUD
-    /// panel, and the text fields and the text area of the annotation panel.
+    /// panel, the time, the label, and the search fields of the chapter panel,
+    /// the text fields and the text area of the annotation panel, and the fields
+    /// of the zoom panel.
     /// The two text fields of the export bar show only for a video kind, thus
     /// `video_fields` gives them.
-    fn text_fields(&self) -> [ElementId; 28] {
+    fn text_fields(&self) -> [ElementId; 40] {
         let [start, end, speed] = self.speed_fields();
         let [ff_start, ff_end, ff_speed, first, last] = self.fast_forward_fields();
         let [threshold, compress_to, top, bottom] = self.idle_fields();
         let [_, pattern, _, replacement, _] = self.redaction_fields();
         let [color_start, color_end] = self.color_fields();
         let [hud_start, hud_end, _, hud_duration, hud_fade, ..] = self.hud_fields();
+        let [chapter_time, chapter_label, chapter_search] = self.chapter_fields();
         let [a_start, a_duration, a_text, font_scale, corner_radius, fade, row, column] =
             self.annotation_fields();
+        let [move_time, last_column, first_column, last_row, first_row, level, z_duration, z_start] =
+            self.zoom_fields();
         [
             start,
             end,
@@ -5342,6 +6152,7 @@ impl Window {
             compress_to,
             top,
             bottom,
+            self.next_pause_field(),
             pattern,
             replacement,
             color_start,
@@ -5350,6 +6161,9 @@ impl Window {
             hud_end,
             hud_duration,
             hud_fade,
+            chapter_time,
+            chapter_label,
+            chapter_search,
             a_start,
             a_duration,
             a_text,
@@ -5358,6 +6172,14 @@ impl Window {
             fade,
             row,
             column,
+            z_start,
+            z_duration,
+            level,
+            first_row,
+            last_row,
+            first_column,
+            last_column,
+            move_time,
         ]
     }
 
@@ -5449,10 +6271,13 @@ async fn a_key_with_no_step_changes_nothing() {
     assert!(!window.html().contains("role=\"alert\""));
 
     let mut empty = Window::open(&Fakes::new());
+    // The end of the load changes the Plugins section, thus it comes first.
+    empty.plugins_loaded().await;
+    let before = empty.html();
     for keys in [&UNDO_KEYS, &REDO_KEYS] {
         assert!(empty.press(empty.open_button(), keys));
     }
-    assert_eq!(empty.html(), render_empty_app());
+    assert_eq!(empty.html(), before);
 }
 
 #[tokio::test]
@@ -5501,6 +6326,351 @@ fn the_tooltip_of_each_button_names_its_keys() {
             "{tooltip} missing in {page}"
         );
     }
+}
+
+/// The class of the view of the timeline while the pause tool is on.
+const PAUSING_VIEW: &str = "class=\"timeline-view timeline-view-pausing\"";
+
+impl Window {
+    /// Whether the pause tool is on, read from the page.
+    fn pause_tool_is_on(&self) -> bool {
+        self.html().contains(PAUSING_VIEW)
+    }
+
+    /// Clicks the Pause Tool button, and gives back the view of the timeline.
+    fn turn_pause_tool_on(&mut self) -> ElementId {
+        self.click(self.pause_tool_button());
+        assert!(self.pause_tool_is_on(), "{}", self.html());
+        self.timeline_view()
+    }
+
+    /// Adds a pause at `seconds` of a project of `FIXTURE_DURATION` seconds,
+    /// with a click of the pause tool, and turns the tool off. The view must
+    /// show the whole project.
+    async fn add_pause(&mut self, seconds: f64) {
+        let view = self.turn_pause_tool_on();
+        self.pointer_on(view, "pointerdown", timeline_x(seconds), 1);
+        self.click(self.pause_tool_button());
+        self.settle().await;
+    }
+}
+
+/// The part of the page from the heading of the pause panel to the duration
+/// after the edits, which comes after the panel.
+fn pause_panel(window: &Window) -> String {
+    text_between(&window.html(), "<h3>Pauses</h3>", "Edited duration")
+}
+
+/// The label and the value of each field of the pause panel, read from the
+/// page: the field for the next pause, then the field of each pause.
+fn pause_fields(window: &Window) -> Vec<(String, String)> {
+    pause_panel(window)
+        .split("<label class=\"edit-field\">")
+        .skip(1)
+        .map(|field| {
+            let (label, input) = field.split_once("<input").expect("a field with an input");
+            (label.to_owned(), text_between(input, " value=\"", "\""))
+        })
+        .collect()
+}
+
+/// The field for the next pause with `next`, then one field for each pause of
+/// `pauses`: its time as the timeline shows it, and its duration.
+fn expected_pause_fields(next: &str, pauses: &[(&str, &str)]) -> Vec<(String, String)> {
+    let next = ("Pause duration (s)".to_owned(), next.to_owned());
+    let rows = pauses.iter().map(|(time, duration)| {
+        (
+            format!("Pause at {time}, duration (s)"),
+            (*duration).to_owned(),
+        )
+    });
+    std::iter::once(next).chain(rows).collect()
+}
+
+/// A window with a pause of 1 s at 30 s, then one of 1 s at 10 s, and the
+/// field and the Remove button of the pause at 10 s.
+async fn open_with_two_pauses() -> (Window, ElementId, ElementId) {
+    let mut window = open_recording().await;
+    window.add_pause(30.0).await;
+    window.add_pause(10.0).await;
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:10.0", "1"), ("0:30.0", "1")])
+    );
+    let fields = window.newest_listeners_of("change");
+    let [field] = fields[..] else {
+        panic!("the new pause made the fields {fields:?}")
+    };
+    let remove = window.remove_button();
+    (window, field, remove)
+}
+
+#[tokio::test]
+async fn the_pause_panel_shows_its_field_before_the_first_pause() {
+    let window = open_recording().await;
+    assert_eq!(pause_fields(&window), expected_pause_fields("1", &[]));
+    let panel = pause_panel(&window);
+    assert!(
+        panel.contains("Turn on the Pause Tool of the timeline, and click the time of the pause. The new pause gets this duration."),
+        "{panel}"
+    );
+}
+
+#[tokio::test]
+async fn the_next_click_uses_the_duration_of_the_pause_panel() {
+    let mut window = open_recording().await;
+    window.type_into(window.next_pause_field(), "2.5");
+    window.add_pause(20.0).await;
+
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("2.5", &[("0:20.0", "2.5")])
+    );
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 7.8s")), "{page}");
+
+    window.click(window.undo_button());
+    assert_eq!(pause_fields(&window), expected_pause_fields("2.5", &[]));
+}
+
+#[tokio::test]
+async fn the_field_of_a_pause_changes_its_duration_as_one_edit() {
+    let (mut window, field, _) = open_with_two_pauses().await;
+    window.choose(field, "4");
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:10.0", "4"), ("0:30.0", "1")])
+    );
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 10.3s")), "{page}");
+
+    window.click(window.undo_button());
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:10.0", "1"), ("0:30.0", "1")])
+    );
+}
+
+#[tokio::test]
+async fn the_same_duration_of_a_pause_adds_no_undo_step() {
+    let (mut window, field, _) = open_with_two_pauses().await;
+    window.choose(field, "1.0");
+
+    // The first undo removes the pause at 10 s, which is the last edit.
+    window.click(window.undo_button());
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:30.0", "1")])
+    );
+}
+
+#[tokio::test]
+async fn a_duration_of_a_pause_that_is_no_time_changes_nothing_and_shows_the_reason() {
+    let (mut window, field, _) = open_with_two_pauses().await;
+    for (text, reason) in [
+        ("", "the duration is not a number"),
+        (
+            "-1",
+            "Invalid time: -1 (a time must be finite and not below zero)",
+        ),
+        (
+            "inf",
+            "Invalid time: inf (a time must be finite and not below zero)",
+        ),
+    ] {
+        window.choose(field, text);
+        let page = window.html();
+        let banner = format!("Failed to change the pause: {reason}");
+        assert!(page.contains(&banner), "{text}: {page}");
+        assert_eq!(
+            pause_fields(&window),
+            expected_pause_fields("1", &[("0:10.0", "1"), ("0:30.0", "1")]),
+            "{text}"
+        );
+    }
+
+    window.choose(field, "2");
+    let page = window.html();
+    assert!(!page.contains("role=\"alert\""), "{page}");
+}
+
+#[tokio::test]
+async fn a_duration_of_a_pause_that_the_engine_refuses_keeps_each_pause() {
+    let mut window = open_recording().await;
+    // Each of the two durations is a time, but their sum is not finite.
+    let longest = "1e308";
+    window.type_into(window.next_pause_field(), longest);
+    window.add_pause(30.0).await;
+    window.type_into(window.next_pause_field(), "1");
+    window.add_pause(10.0).await;
+    let fields = window.newest_listeners_of("change");
+    let [field] = fields[..] else {
+        panic!("the new pause made the fields {fields:?}")
+    };
+    let before = pause_fields(&window);
+
+    window.choose(field, longest);
+
+    let page = window.html();
+    assert!(
+        page.contains("Failed to change the pause: Render failed: "),
+        "{page}"
+    );
+    assert_eq!(pause_fields(&window), before);
+}
+
+#[tokio::test]
+async fn a_removal_of_a_pause_that_the_engine_refuses_keeps_the_pause() {
+    // The keystroke HUD draws the key at 42 s into 40 s to 50 s. The pause then
+    // moves that part to 50 s to 60 s, after the region of the summary. With no
+    // pause, the summary gets a part that a screen filter wrote, and it fails.
+    let mut loaded = fixture();
+    loaded.recording.events.push(Event {
+        time: 42.0,
+        event_type: EventType::Input,
+        data: "k".into(),
+    });
+    let mut window = open_loaded(loaded).await;
+    window.add_keystroke_hud(&HudText {
+        start: "40".to_owned(),
+        end: "50".to_owned(),
+        ..HudText::default()
+    });
+    window.type_into(window.next_pause_field(), "10");
+    window.add_pause(10.0).await;
+    let remove = window.remove_button();
+    window.fast_forward(FastForwardButton::Summarize, "30", "45");
+    let page = window.html();
+    assert!(!page.contains("role=\"alert\""), "{page}");
+
+    window.click(remove);
+
+    let page = window.html();
+    let banner = "Failed to remove the pause: Render failed: ";
+    assert!(page.contains(banner), "{page}");
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("10", &[("0:10.0", "10")])
+    );
+}
+
+#[tokio::test]
+async fn a_refused_text_gives_the_field_of_a_pause_its_duration_again() {
+    let (mut window, field, _) = open_with_two_pauses().await;
+
+    window.choose(field, "-1");
+
+    // The webview keeps the text of the person until a render sends the value.
+    let sends_value = window.sent.iter().any(|edit| {
+        matches!(edit, Mutation::SetAttribute { name: "value", value, id, .. }
+            if *id == field && *value == AttributeValue::Text("1".to_owned()))
+    });
+    assert!(sends_value, "{:?}", window.sent);
+}
+
+#[tokio::test]
+async fn the_field_of_a_pause_keeps_its_pause_after_a_click_adds_a_later_one() {
+    let mut window = open_recording().await;
+    window.add_pause(10.0).await;
+    let fields = window.newest_listeners_of("change");
+    let [field] = fields[..] else {
+        panic!("the new pause made the fields {fields:?}")
+    };
+
+    // The loss of focus sends the change event after the pointer down.
+    let view = window.turn_pause_tool_on();
+    window.pointer_on(view, "pointerdown", timeline_x(30.0), 1);
+    window.choose(field, "5");
+
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:10.0", "5"), ("0:30.0", "1")])
+    );
+}
+
+#[tokio::test]
+async fn remove_takes_away_only_its_pause_and_undo_puts_it_back() {
+    let (mut window, _, remove) = open_with_two_pauses().await;
+    window.click(remove);
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:30.0", "1")])
+    );
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 6.3s")), "{page}");
+
+    window.click(window.undo_button());
+    assert_eq!(
+        pause_fields(&window),
+        expected_pause_fields("1", &[("0:10.0", "1"), ("0:30.0", "1")])
+    );
+}
+
+#[tokio::test]
+async fn the_keys_of_the_window_do_nothing_in_the_field_of_a_pause() {
+    let (mut window, field, _) = open_with_two_pauses().await;
+    assert!(!window.press(field, &UNDO_KEYS));
+    assert_eq!(pause_fields(&window).len(), 3);
+}
+
+#[tokio::test]
+async fn escape_turns_the_pause_tool_off() {
+    let mut window = open_recording().await;
+    for control in [window.timeline_view(), window.pause_tool_button()] {
+        window.turn_pause_tool_on();
+        window.press_named(control, Key::Escape);
+        assert!(!window.pause_tool_is_on(), "{control:?}");
+        // With the tool off, Escape does not turn it on.
+        window.press_named(control, Key::Escape);
+        assert!(!window.pause_tool_is_on(), "{control:?}");
+    }
+}
+
+#[tokio::test]
+async fn escape_in_a_text_field_keeps_the_pause_tool_on() {
+    let mut window = open_recording().await;
+    window.turn_pause_tool_on();
+    for field in window.text_fields() {
+        window.press_named(field, Key::Escape);
+        assert!(window.pause_tool_is_on(), "{field:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_new_recording_turns_the_pause_tool_off() {
+    let fakes = Fakes::new()
+        .pick(picked())
+        .load(Answer::Ready(Ok(fixture())))
+        .pick(picked())
+        .load(Answer::Ready(Ok(fixture())));
+    let mut window = Window::open(&fakes);
+    window.click(window.open_button());
+    window.settle().await;
+    window.note_open_buttons();
+    window.turn_pause_tool_on();
+
+    window.click(window.open_button());
+    window.settle().await;
+
+    assert!(!window.pause_tool_is_on(), "{}", window.html());
+}
+
+#[tokio::test]
+async fn undo_and_redo_remove_and_restore_a_pause_of_the_pause_tool() {
+    let mut window = open_recording().await;
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
+    window.add_pause(20.0).await;
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 6.3s")), "{page}");
+
+    window.click(window.undo_button());
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 5.3s")), "{page}");
+
+    window.click(window.redo_button());
+    let page = window.html();
+    assert!(page.contains(&edited_row("1m 6.3s")), "{page}");
 }
 
 /// The data of a pointer event of a mouse at `client_x`, at the top of the

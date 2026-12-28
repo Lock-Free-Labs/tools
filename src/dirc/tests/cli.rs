@@ -136,6 +136,10 @@ const HASH_LENGTH: usize = 7;
 /// of the state.
 const UNKNOWN: &str = "unknown";
 
+/// What a build that is not a release build says in place of the hash. Only a
+/// release build names its commit.
+const DEV: &str = "dev";
+
 /// What the version line says about the tree the build came from.
 const BUILD_STATES: [&str; 3] = ["clean", "dirty", UNKNOWN];
 
@@ -416,7 +420,11 @@ fn with_built_binary(idiom: &str) -> String {
 /// fails stops the test, because a test that found no file must not report that
 /// the file agrees with the help.
 fn readme() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(README);
+    let path = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`"),
+    )
+    .join(README);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|failure| panic!("{README} is read from {path:?}: {failure}"))
 }
@@ -798,11 +806,11 @@ fn the_version_flag_writes_the_build_string() {
     );
     // The characters are counted and never the bytes, because a hash that is
     // not a hash can hold anything at all.
-    let hash_is_short = hash == UNKNOWN
+    let hash_is_short = [DEV, UNKNOWN].contains(&hash)
         || (hash.chars().count() == HASH_LENGTH && hash.chars().all(|c| c.is_ascii_hexdigit()));
     assert!(
         hash_is_short,
-        "the hash is {HASH_LENGTH} hexadecimal characters or `{UNKNOWN}`: {hash:?}"
+        "the hash is {HASH_LENGTH} hexadecimal characters, `{DEV}`, or `{UNKNOWN}`: {hash:?}"
     );
     assert!(
         BUILD_STATES.contains(&state),

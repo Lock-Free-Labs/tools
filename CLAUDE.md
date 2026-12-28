@@ -102,10 +102,10 @@ The `termbar` library provides:
   reaches it through `/dev/tty` whatever standard output points at. A test that
   compares a laid-out block against a golden therefore passes in a wide window
   and fails in a narrow one, which is the same class of defect as a test that
-  compares painted output against plain text. `src/grind/tests/cli.rs` states
-  the width on every run it builds, and
-  `src/grind/tests/controlling-terminal.rs` holds the rule itself against a
-  pseudo-terminal of a size it chose.
+  compares painted output against plain text.
+  `src/grind/tests/integration/cli.rs` states the width on every run it builds,
+  and `src/grind/tests/integration/controlling_terminal.rs` holds the rule
+  itself against a pseudo-terminal of a size it chose.
 - Progress bar width calculation that adapts to terminal size
 - Pre-built progress bar styles (copy, verify, batch, hash)
 - Escape function for template braces in filenames
@@ -165,6 +165,9 @@ Benefits of the channel-based shutdown:
 - `prhash` - Progress Hash (custom template with dynamic width)
 - `grind` - the progress bar of the replay, through `gitscratch`'s `Console` (feature `progress`)
 - `grime` - the spinner of the merge phases, through the same `Console`
+- `ccviz` - the progress bar of the read of the transcripts (batch style)
+- `wb` - the width of the status line of a limit run (`TerminalWidth` and
+  `str_display_width_as_u16`)
 
 ## Colored Output in Tests
 
@@ -238,6 +241,10 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 
 ### Crates Currently Using testcolor
 
+- `ccviz` - the end-to-end tests that read standard error, the help test, and
+  the progress bar on a terminal
+- `cdknuke` - the help test of the options that it shares with `rr` and
+  `nodenuke`, and the end-to-end tests of a dry run and a real run
 - `cdva` - the help tests: the long help of `--strict`, and the long name of
   the tool
 - `crap` - the tests of the `--expand` notes
@@ -249,11 +256,17 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `grime` - `--diff` paint tests, through a pipe and on a terminal
 - `grind` - `--diff` paint tests, through a pipe and on a terminal
 - `gsw` - render, watch, push, and update run tests
+- `nodenuke` - the help test of the options that it shares with `rr` and
+  `cdknuke`, and the end-to-end tests of a dry run and a real run
 - `nwt` - the usage error that clap gives for the removed `--tmux` flag
 - `prcp` - the `--shell-setup` refusal and help tests, and the end-to-end tests of
-  `-R`, the landing preview, and the final check
+  `-R`, the landing preview, the final check, and the stop signals
 - `prgz` - render tests of the closing report
+- `rr` - the help test of the options that it shares with `nodenuke` and
+  `cdknuke`, and the dry-run test
 - `swt` - the end-to-end helpers that read stdout and stderr of the binary
+- `wb` - the help and usage-error tests of the binary, and the end-to-end
+  tests that read the status line of a limit run on a pseudo-terminal
 - `wn` - row, plan, and graph render tests, and the end-to-end tests that read
   the rows through a wrapper and the progress line on a terminal
 
@@ -292,6 +305,8 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `aws2env` - the value of each credential it prints, when the value needs
   quotes. A value that holds only letters, digits, `_`, `-`, `.` and `/`
   prints bare, because a person reads that output before they paste it
+- `ccviz` - the command line of `sculta` that `ccviz skyline` prints when
+  `sculta` fails
 - `chf` - the session id in the shell script it runs, and in the command it
   prints for a person to paste
 - `crap` - the paths that the tests of the shell function put into the fake
@@ -306,6 +321,8 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   Mac. A leading `~/` stays outside the quotes, so the remote shell expands it
 - `gsw` - the command it asks an interactive shell to run
 - `ha` - the paths of the scripts that the browser tests put into `BROWSER`
+- `lg` - the lock path in the `rm` command of the text that `lg` gives when it
+  refuses its lock file
 - `nwt` - the worktree path and the branch in the cleanup commands it prints
   when it cannot remove a broken sparse worktree
 - `popstop` - the state directory in the stop command that a refusal prints
@@ -314,9 +331,15 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   for a person to paste
 - `vpn-tunnel` - the `--op-path` value in the `op-cache invalidate` command that
   the all-in-use error prints
+- `wb` - the name in each `wb --release` command that it prints, when the name
+  needs quotes. `release::release_command` builds each of those commands. A
+  plain name prints bare, because a person reads that output before they paste
+  it
 - `wdid` - the crate directory in the `cargo install --path` command of the
   workspace line, each shared word of a duplicate that needs quotes, and the
   paths and the history rows that the tests put into stub scripts
+- `workit` - the path in the `workit audit` command that an error prints, when
+  the directory of the run does not hold the root manifest
 
 ## GitHub REST Through `gh`
 
@@ -338,6 +361,8 @@ Take the crate with `ghrest.workspace = true`.
 - `GithubRepo::from_remote_url(url, extra_host)` - the host, the owner, and the
   name of a GitHub remote, or `None`. The caller passes `GH_HOST` as
   `extra_host`.
+- `owner_and_name(url)` - `owner/name` of a remote on any host, or `None`. Use
+  it only to name a repository in text.
 - `PullNumber` - the number of a pull request. It displays as `#547`.
 - `parse_response(text)` - the status, the headers, and the body of a
   `gh api -i` reply. Read the status line, not the exit status: `gh` exits 1
@@ -353,6 +378,7 @@ Take the crate with `ghrest.workspace = true`.
 - `cwt` - the repository of `origin`, and the numbers of its pull requests
 - `gsw` - the pull-request indicator of the watch header
 - `ha` - every `gh api -i` reply, and its `ETag` cache
+- `workit` - the name of each repository in the report of `workit audit`
 
 ### Known Exception
 
@@ -505,8 +531,9 @@ other crates own, for example the build script of a dependency. So each runner
 starts each cargo command through `without_git_environment` in
 `scripts/without-git-environment.sh`, which removes the whole prefix:
 
-- `scripts/rust-checks.sh` runs the four gates. The pre-commit hook and CI both
-  start it, so a cargo command that you add to it gets the sweep.
+- `scripts/rust-checks.sh` runs the Rust gates. The pre-commit hook, the
+  pre-push hook and CI each start it, so a cargo command that you add to it gets
+  the sweep.
 - `scripts/plugin-checks.sh` runs the checks of the claude CLI on the plugins
   under `plugins/`. The pre-commit hook and CI both start it, and it starts
   each `claude` command through the same function.
@@ -570,10 +597,12 @@ constructor or states an exemption at its site. It does not prove three things:
 
 - `clippy.toml` `disallowed-methods` — a raw `Command::new`,
   `tokio::process::Command::new` or `CommandBuilder::new` fails the build
-- `src/repo-guards/tests/pre_commit_hook.rs` — no cargo command of the hook, of
-  the `scripts/rust-checks.sh` that the hook starts, or of `test.sh`, and no
-  `claude` command of the `scripts/plugin-checks.sh` that the hook starts, sees
-  a `GIT_` variable, under a fake program that writes its environment to a file
+- `src/repo-guards/tests/integration/pre_commit_hook.rs` — no cargo command of
+  the hook, of the `scripts/rust-checks.sh` that the hook starts, or of
+  `test.sh`, and no `claude` command of the `scripts/plugin-checks.sh` that the
+  hook starts, sees a `GIT_` variable, under a fake program that writes its
+  environment to a file. A real `git push` proves the same for each cargo
+  command of `.husky/pre-push`
 - `repo_guards::git_env_sweep` (`src/repo-guards/src/git_env_sweep.rs`) — no
   file cargo compiles removes a `GIT_`-prefixed variable by name. Its companion
   test asks `cargo metadata` whether the read set holds every target root cargo
@@ -703,8 +732,9 @@ nothing is reported, so a stale entry fails too. The list holds eight entries:
   writes the entry command into the bytes of its entry write.
 - `src/altscreen/src/lib.rs`, `CSI ?1049 h` — its unit tests expect the exact
   entry bytes.
-- `src/krt/tests/terminal.rs`, `CSI ?1049 h` — the pty tests of `krt` search the
-  output for the entry sequence. They write to no user terminal.
+- `src/krt/tests/integration/terminal.rs`, `CSI ?1049 h` — the pty tests of
+  `krt` search the output for the entry sequence. They write to no user
+  terminal.
 - `src/termstate/src/tests.rs`, `CSI ?1049 h` — the tests of the emulator feed
   it the entry sequence as data. They write to no user terminal.
 - `src/termstate/src/tests.rs`, `CSI ?47 h` — two tests of the emulator feed it
@@ -732,8 +762,9 @@ nothing is reported, so a stale entry fails too. The list holds eight entries:
   "The Ban" fail the build
 - `repo_guards::alternate_screen` (`src/repo-guards/src/alternate_screen.rs`) —
   no file cargo compiles names a listed identifier or holds an entry sequence,
-  other than the exempt ones. `src/repo-guards/tests/alternate_screen.rs` holds
-  one fixture for each syntactic form, and one test that audits this workspace
+  other than the exempt ones.
+  `src/repo-guards/tests/integration/alternate_screen.rs` holds one fixture for
+  each syntactic form, and one test that audits this workspace
 
 ### Tools Currently Using altscreen
 
@@ -837,7 +868,7 @@ expectation stops being fulfilled.
 
 ### The Guard
 
-`repo_guards::arboard_wall` reads `cargo metadata`. It fails when a workspace
+`repo_guards::dependency_wall` reads `cargo metadata`. It fails when a workspace
 member other than `sysclip` has a direct dependency on the package `arboard`,
 of any kind: normal, dev or build, for every target. It matches the name of the
 package, so a renamed dependency (`clip = { package = "arboard", … }`) is
@@ -856,12 +887,14 @@ that finds no owner proves nothing.
 
 - `clippy.toml` `disallowed-types` and `disallowed-methods` — a use of
   `arboard::Clipboard` outside `sysclip` fails the build.
-  `src/repo-guards/tests/arboard_ban.rs` runs clippy on a fixture of each form
-  and reads the real `clippy.toml`.
-- `repo_guards::arboard_wall` (`src/repo-guards/src/arboard_wall.rs`) — no
-  workspace member other than `sysclip` depends on `arboard`.
-  `src/repo-guards/tests/arboard_wall.rs` holds one fixture for each kind of
-  dependency and one for the rename, and one test that audits this workspace.
+  `src/repo-guards/tests/integration/arboard_ban.rs` runs clippy on a fixture of
+  each form and reads the real `clippy.toml`.
+- `repo_guards::dependency_wall::CLIPBOARD`
+  (`src/repo-guards/src/dependency_wall.rs`) — no workspace member other than
+  `sysclip` depends on `arboard`.
+  `src/repo-guards/tests/integration/dependency_wall.rs` holds one fixture for
+  each kind of dependency and one for the rename, and one test that audits this
+  workspace.
 
 ### Crates Currently Using sysclip
 
@@ -872,9 +905,378 @@ that finds no owner proves nothing.
 - `wn` - the read of the chain, and the write of the plan. `WN_NO_CLIPBOARD`
   stays
 
+## Video Frames
+
+Every tool in this repository that makes a video of a terminal recording
+**must** draw and encode its frames through the `termvideo` library crate at
+`src/termvideo/`. A direct dependency on `ab_glyph` or on `imageproc` fails the
+guard.
+
+### Why
+
+The fonts, the draw of a frame, and the pipe to FFmpeg were private code of
+`beta`, and no other crate can use a binary crate. `nle` needs each frame in its
+own process, because its renderer plugins draw on it (issue #812). A copy of the
+code in `nle` drifts, and a video of `nle` then differs from a video of `beta`.
+
+### Usage
+
+Take the crate with `termvideo.workspace = true`, and `termstate.workspace = true`
+for the theme and the terminal of a frame. `export_video` is the one entrance:
+
+```rust
+let source = termvideo::Source { columns, rows, duration, events, chapters, annotations };
+let settings = termvideo::Settings {
+    output,
+    fps: 30,
+    resolution: None,
+    theme: termstate::TerminalTheme::dracula(),
+    optimize_web: false,
+    font: None,
+    ffmpeg: Path::new("ffmpeg"),
+};
+let frames = termvideo::export_video(&source, &settings, &mut report, Some(&mut hook))?;
+```
+
+- `report` gets each step as a `Progress`. The crate writes nothing to stdout,
+  and it denies `clippy::print_stdout`. The caller writes the text of its report.
+- `hook` gets each `Frame` after its draw and before FFmpeg gets it: the
+  `Canvas`, the place of the terminal on it, the terminal, and the time. The hook
+  owns the canvas, and it gives the canvas back. It can change each pixel, but not
+  the size of the frame. With `None`, the export calls no hook.
+- `Canvas` reads and writes pixels, fills an area, and draws text with the fonts
+  of the crate. Each function clips to the frame.
+- An error of the hook stops the export, and the caller gets that error, thus it
+  can `downcast` it. After an error or a panic, no FFmpeg process stays.
+- `termvideo::annotation` holds the rules of an annotation that a video and
+  `beta play` share.
+
+A test gives a fake `ffmpeg` in `Settings::ffmpeg`, thus it does not change the
+`PATH` of the test process. `src/termvideo/tests/export.rs` holds such tests.
+
+### What the Guard Does Not Prove
+
+- A crate that writes pixels with the crate `image` only. `image` stays open,
+  because `ic`, `krt`, `termgfx` and `wifiqr` use it for other pictures.
+- A tool that starts `ffmpeg` itself with `childenv::command`. `ic` does this to
+  read a video.
+
+### Guards Enforcing This
+
+- `repo_guards::dependency_wall::VIDEO_FRAME`
+  (`src/repo-guards/src/dependency_wall.rs`) — no workspace member other than
+  `termvideo` depends on `ab_glyph` or on `imageproc`.
+  `src/repo-guards/tests/integration/dependency_wall.rs` holds one fixture for
+  each kind of dependency on each package, and one test that audits this
+  workspace.
+
+### Tools Currently Using termvideo
+
+- `beta` - `beta export video`, with no hook, and the annotations of `beta play`
+- `nle` - the MP4 and GIF export, with a hook that gives each frame to the
+  renderers of the project
+- `nle-plugins` - the `Canvas`, which is the resource `frame` of a renderer plugin
+
+## Stop Signals
+
+Every tool in this repository that does work after a signal stops it **must**
+register its signals through the `stopsignals` library crate at
+`src/stopsignals/`. A direct registration fails the build.
+
+### Why
+
+SIGHUP, SIGINT and SIGTERM stop a tool. The tools that clean up before they end
+held their own lists of these signals, their own arithmetic for the exit status,
+and their own answers to one question: what does the tool do with a signal that
+its parent set to ignore?
+
+The lists did not agree. `krt` and `prgz` read SIGINT and SIGTERM, but not
+SIGHUP. A closed terminal window, a dropped SSH session, and a killed tmux pane
+send SIGHUP, and its default action ends the process at once. Thus no cleanup
+runs.
+
+The answers did not agree either. `nohup` starts its child with SIGHUP set to
+ignore, and a shell with no job control does the same with SIGINT for a job in
+the background. The person asked for that signal to have no effect. But
+`signal-hook` and `tokio` replace the ignored signal with a handler. Thus
+`nohup wb node -c 1 &` stopped when its terminal closed.
+
+### The Ignore Rule
+
+**A stop signal that the parent set to ignore stays ignored.** Each function of
+`stopsignals` asks the system for the disposition of each signal first, and it
+registers only the signals that the parent did not set to ignore.
+
+The rule also covers the children of the tool. `exec` keeps an ignored signal,
+but it resets a caught signal to its default action. Thus a handler takes the
+protection of `nohup` away from each child too.
+
+### Usage
+
+Take the crate with `stopsignals.workspace = true`, and take the function that
+fits the tool:
+
+| The tool | Function |
+| --- | --- |
+| reads the signals in a thread of its own | `read_in_thread(name, on_signal)` |
+| does the same, and must end that thread before the process ends | `iterator()` |
+| reads a flag in its loop | `register_flag(&flag)` |
+| reads a flag, and can block for a long time | `register_flag_then_exit(&flag)` |
+| does the same, and makes an output file | `register_flag_then_exit_with_partial_file(&flag, &partial)` |
+| waits in a future for one signal (feature `tokio`) | `first_stop_signal()` |
+| waits in a future for each signal (feature `tokio`) | `StopSignals::register()`, then `recv()` |
+
+```rust
+let stop = Arc::new(AtomicBool::new(false));
+stopsignals::register_flag(&stop)?;
+while !stop.load(Ordering::SeqCst) {
+    work();
+}
+```
+
+- `iterator()` gives `None` when the parent set each stop signal to ignore.
+  Clippy refuses the call, and a tool that must end its thread states that
+  reason with an `#[expect]`.
+- `read_in_thread` starts no thread when the parent set each stop signal to
+  ignore. Else it returns after the thread registered the signals. If the thread
+  cannot start, each signal keeps its default action.
+- `register_flag_then_exit` ends the process at the second signal, with no
+  cleanup. A run that blocks never comes back to read the flag.
+- `register_flag_then_exit_with_partial_file` does the same, but a second SIGHUP
+  removes the partial file before it ends the process. A closed terminal can send
+  SIGHUP two times, less than 2 ms apart, and no person sees the file that stays.
+  `PartialFile` holds the rule for the removal. Make the file with `create`,
+  which refuses a path that already holds a file or a link. Call `keep` when the
+  file is complete, and `remove` when the run fails.
+- `exit_status(signal)` is 128 + the number of the signal. A tool that did not
+  complete its work because of a signal exits with it, for example `swt`. `prgz`
+  is the exception: a run that the first signal stops is a failed run and exits
+  1, and only a second signal gives this status. A tool for which a stop is the
+  normal end exits 0, for example `wb` and `faulte tui`.
+- A tool that obeys more than one signal keeps one `StopSignals` for its whole
+  run. A second registration does not see a signal that arrived before it.
+- No call site needs a `#[cfg(unix)]`. On a platform with no Unix signals, the
+  functions register nothing, and `first_stop_signal` and `StopSignals` wait for
+  Ctrl-C.
+
+A test states the dispositions of the binary that it starts. `cargo test` under
+`nohup` gives an ignored SIGHUP to each child, and such a test then measures the
+test run and not the tool. Take the feature `testing` as a dev-dependency:
+
+```rust
+let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_swt"));
+stopsignals::testing::start_with_dispositions(&mut command, &[libc::SIGHUP]);
+```
+
+The second argument holds the signals that the child ignores. An empty list
+models a start from a terminal, and `&[libc::SIGHUP]` models `nohup`.
+
+### The Trap: A Full-Screen Tool Under an Ignored SIGHUP
+
+A tool that keeps SIGHUP ignored gets no signal when its terminal closes. A tool
+that writes to a file continues, and that is the purpose of `nohup`. But a
+full-screen tool has no more work to do, so it must see by itself that its
+terminal is gone.
+
+An event loop of `crossterm` does not see it. `crossterm` reads the closed
+terminal again and again, and that read never returns. `faulte tui` ran at 100%
+CPU after its terminal closed. A thread of `faulte` now looks for `POLLHUP` on
+standard input each second, and it ends the view. A full-screen tool that moves
+to `stopsignals` needs a test that closes its terminal.
+`src/faulte/tests/integration/tui_signals.rs` holds such tests.
+
+`krt` records, thus its run must outlive the terminal. Its keys arrive on a
+thread of their own (`src/krt/src/keyboard.rs`), and that thread asks `poll(2)`
+about the terminal before each read. `println!` is the second half of the trap:
+it panics on a terminal that is gone. `krt` denies `clippy::print_stdout` and
+`clippy::print_stderr`, and it prints through a function that drops the fault.
+`src/krt/src/signal_tests.rs` holds its tests.
+
+### The Ban
+
+`clippy.toml` bans these functions in `disallowed-methods`, which is `deny` in
+the workspace lint set:
+
+- `signal_hook::iterator::SignalsInfo::new`, which is also `Signals::new`
+- `signal_hook::flag::register` and `signal_hook::flag::register_usize`
+- `signal_hook::flag::register_conditional_shutdown` and
+  `signal_hook::flag::register_conditional_default`
+- `tokio::signal::ctrl_c` and `tokio::signal::unix::signal`
+- `stopsignals::iterator`, because a thread that starts after the registration
+  has the wrong start order, and `read_in_thread` holds the correct one
+
+A site that registers a different signal states its exemption with
+`#[expect(clippy::disallowed_methods, reason = "...")]`:
+
+- `termbar` - SIGWINCH, which reports a new size of the terminal
+- `wb` - SIGTSTP and SIGCONT, which suspend and continue a run, and SIGQUIT.
+  `wb` registers SIGQUIT also when its parent set it to ignore, because
+  `stopsignals` does not hold that signal
+
+A site that must end its signal thread calls `stopsignals::iterator`, and it
+states its exemption in the same way.
+
+### What the Ban Does Not Prove
+
+- The ban does not name each entrance of `signal-hook`.
+  `SignalsInfo::with_exfiltrator`, `add_signal`, and the functions of
+  `signal_hook::low_level` stay open.
+- An exempt call of `stopsignals::iterator` can still have the wrong start
+  order, because clippy does not read what the site does with the iterator.
+- A raw `libc::signal` or `libc::sigaction` stays open. `glance` sets its
+  SIGTERM handler with `libc::signal`, because launchd must see the exit status
+  0 when a person stops the status item.
+- Clippy compiles only the code of its own platform. Clippy on Linux does not
+  see a macOS site, and clippy on macOS does not see a `#[cfg(windows)]` site.
+  CI runs clippy on Linux and on macOS.
+- A dependency that registers a signal inside its own code is out of reach.
+
+### Guards Enforcing This
+
+- `clippy.toml` `disallowed-methods` — a direct registration outside
+  `stopsignals` fails the build, and a raw call of `stopsignals::iterator` fails
+  too. `src/repo-guards/tests/integration/stop_signal_ban.rs` runs clippy on a
+  fixture of each banned function and of each syntactic form, and it reads the
+  real `clippy.toml`.
+- `repo_guards::clippy_superset` — a crate with a `clippy.toml` of its own, such
+  as `ufa`, repeats each entry of the ban. Clippy reads only the nearest file.
+
+### Tools Currently Using stopsignals
+
+- `beta` - the end of `beta record`, through `read_in_thread`, and the exit
+  status
+- `swt` - the teardown of a run, through `read_in_thread`, and the exit status
+- `faulte` - the end of `faulte tui`, through `register_flag`
+- `wb` - the end of a limit run, through `register_flag`
+- `popstop` - the end of a copy, through `iterator`. A copy whose parent set
+  SIGTERM to ignore refuses to start, because `popstop --stop` sends SIGTERM
+- `krt` - the end of a trace and of a hunt, through `register_flag`
+- `bibibi` - the stop of the build or the test and the cleanup of a run,
+  through `read_in_thread`, and the exit status
+- `prgz` - the stop of a compression, through
+  `register_flag_then_exit_with_partial_file`
+- `prcp` - the final stop on SIGHUP and SIGTERM, and the cancel request on
+  SIGINT, through `StopSignals`
+- `subito` - the end of a session, through `first_stop_signal`
+
+## Time Limits of Waits in Tests
+
+Every wait of a test for an event **must** have a time limit of 60 s or more.
+Take it from the `testwait` library crate at `src/testwait/`. A shorter limit
+fails the guard.
+
+### Why
+
+A time limit of a wait only catches a hang. The wait ends when its event occurs,
+thus a long limit costs nothing in a run that passes. A short limit is a guess
+about the speed of the machine. A loaded machine makes the guess wrong, and the
+test then fails while the code under test is correct. Issue #964 found 49 such
+limits in the files of `src/*/tests/`, and two of them were 500 ms.
+
+### Usage
+
+Take the crate as a dev-dependency with `testwait.workspace = true`:
+
+```rust
+/// The longest wait for one line of the child.
+const LINE_TIMEOUT: Duration = testwait::EVENT_BOUND;
+```
+
+- **If one step holds a different wait, use a multiple**, for example
+  `testwait::EVENT_BOUND.saturating_mul(2)`.
+- **A limit has a partner.** Some tests prove that a tool does not wait for a
+  slow child, and some tests wait until a tool shows a child. Make that child
+  live longer than all of the waits of the test together.
+  `testwait::PARTNER_LIFE`, which is ten times the limit, is such a life. If the
+  child ends first, the test passes or fails for the wrong reason. Never make
+  the limit shorter.
+- **A test promises no speed.** If the product must act in 1 s, give the code a
+  clock or a time as a parameter, and do a test of that function. The unit test
+  of `ask` in `src/wn/src/build.rs` gives a grace of one hour, thus code that
+  pays the grace does not answer inside the limit.
+
+### The Names That Pass
+
+Three waits are short on purpose. The source of such a wait is the same as the
+source of a wait for an event, so the name of the constant tells them apart:
+
+| The wait | The word in the name | Example |
+| --- | --- | --- |
+| A quiet time: nothing must occur in it | `QUIET` | `QUIET_AFTER_STOP` |
+| A settle time: a moment that no event reports | `SETTLE` | `SETTLE_BEFORE_FIRST_SIGNAL` |
+| A poll interval: the pause between two looks | `POLL` | `POLL_INTERVAL` |
+
+A name that also says that it is a limit does not pass. `SETTLE_TIMEOUT` is
+refused. The words of a limit are `timeout`, `deadline`, `bound`, `limit`,
+`patience`, `budget` and `within`. The rule also reads the name of a local
+variable and of a parameter.
+
+The name of one part does not excuse a limit. `Duration::from_secs(5) + SETTLE`
+is refused, and so is `Duration::from_secs(2) * POLL_ATTEMPTS`, because the name
+of a count says nothing about the time. `QUIET * 2` passes.
+
+### The Guard
+
+`repo_guards::wait_bounds` parses each file below `src/<crate>/tests` that cargo
+compiles, and the test code below `src/<crate>/src`: each item that only a test
+build compiles, such as a `#[cfg(test)]` module, and each file that such an item
+declares. The other items of the same file are product code, and a short time is
+correct there. The guard also reads the body of each macro call. It refuses a
+time below 60 s in three positions:
+
+- An argument of a call whose name has the word `wait`, `timeout` or `deadline`
+  between its underscores, or of a helper of the tests that waits for that
+  parameter. `recv_timeout` has such a word, and `await_line` does not.
+- A deadline: a read of the clock plus a time.
+- A comparison with an elapsed time.
+
+Sample data, virtual time, an option of the product, and the argument of a
+`sleep` pass. An unused `Duration` constant has no position, thus the guard
+judges it by its name.
+
+Virtual time comes from one read of the clock in a variable, for example
+`schedule.on_change(start + Duration::from_secs(2))`. Such a sum is a limit only
+when the test compares it with a read of the clock, or waits for it.
+
+A file that does not parse is a refusal, and so is a workspace with no test
+code.
+
+### What the Guard Does Not Prove
+
+- Below `src/<crate>/src`, the guard reads whole items. It does not read a method
+  with a `#[cfg(test)]` in an `impl` of the product, a statement with one, or a
+  module that a feature also compiles, as `any(test, feature = "testing")` does.
+- The guard does not find a deadline from an instant in a variable that goes
+  through a struct field or a closure before the test compares it.
+- The guard does not compute a time that comes out of a struct field, an `if`,
+  a `match`, the fallback of `unwrap_or`, an environment variable, or a constant
+  of the product.
+- A limit with no `Duration` is out of its view: the count of the turns of a
+  loop, the integer argument of `libc::poll`, and the loop of a shell script.
+- The guard does not know the partner of a limit. Prove the pair with a mutant
+  of the code under test.
+
+### Guards Enforcing This
+
+- `repo_guards::wait_bounds` (`src/repo-guards/src/wait_bounds.rs`) — no wait of
+  a test has a time limit below 60 s.
+  `src/repo-guards/tests/integration/wait_bounds.rs` holds one fixture for each
+  form, and one test that audits this workspace.
+
+### Crates Currently Using testwait
+
+`beta`, `bibibi`, `cctop`, `ccviz`, `chf`, `cwt`, `drun`, `faulte`,
+`gitscratch`, `glance`, `gsw`, `ha`, `httpfile`, `ic`, `krt`, `lg`, `msgs`,
+`nle`, `nle-plugins`, `op-cache`, `popstop`, `prcp`, `prgz`, `repo-guards`,
+`runlimit`, `seescc`, `sirn`, `stopsignals`, `subito`, `swt`, `termbar`,
+`termgfx`, `termstate`, `termvideo`, `thermal-watch`, `ufa`, `wb`, `wdid`, `wn`.
+
+`repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
+crate takes `testwait` as a dev-dependency.
+
 ## Version Information
 
-All tools in this repository **must** display version information including git hash and dirty status when `--version` or `-V` is used.
+All tools in this repository **must** display version information when `--version` or `-V` is used. A release build gives the git hash and the dirty status. Each other build gives the fixed stamp `(dev, unknown)`.
 
 ### Why
 
@@ -890,7 +1292,25 @@ Consistent version information helps with:
 toolname 0.1.0 (abc1234, clean)
 toolname 0.1.0 (abc1234, dirty)
 toolname 0.1.0 (unknown, unknown)  # when git unavailable
+toolname 0.1.0 (dev, unknown)      # dev and test builds
 ```
+
+### Only a Release Build Names Its Commit
+
+`cargo install` makes a release build, thus an installed tool names its commit.
+A dev build and a test build do not, because the stamp is an input of each crate
+that depends on `buildinfo`. When the stamp held the commit, each commit made
+cargo compile 91 crates again, and no build cache could share them between
+worktrees. See [docs/build-cache.md](docs/build-cache.md) for the rule and for
+the cost of the release stamp.
+
+The build script of `buildinfo` reads the profile from `PROFILE`, which cargo
+sets to `release` for the release profile and for each profile that inherits
+from it. `src/repo-guards/tests/integration/build_scripts.rs` builds both stamps
+in a fixture repository.
+
+A test that reads a version line accepts `dev` as the hash, and it never
+compares the line with the commit of the checkout.
 
 ### Rust Tools
 
@@ -909,8 +1329,8 @@ struct Cli {
 
 The `version_string!()` macro captures at compile time:
 - Package version from Cargo.toml
-- Git commit hash (7 characters)
-- Dirty/clean status
+- Git commit hash (7 characters), or `dev` in a build that is not a release build
+- Dirty/clean status, or `unknown` in a build that is not a release build
 
 For tools without clap, add a manual check:
 
@@ -968,14 +1388,14 @@ So `#![deny(unsafe_code)]` in `src/main.rs` does nothing for `tests/`, `benches/
 
 A build script is the easiest one to forget, because nothing about it looks like a target. It is one: with `[lints.rust] unsafe_code = "deny"` in the manifest, an unsafe block in `build.rs` fails the build; move that lint to `#![deny(unsafe_code)]` in `src/lib.rs` and the same `build.rs` compiles clean. So `build.rs` must state a position like every other root — but a lint *it* raises never binds its siblings, since nothing links a build script into the crate.
 
-This is not hypothetical. `cwt`'s integration tests silently lost `unsafe_code` and `clippy::pedantic` when its manifest `[lints]` table was converted to a crate-root attribute. Nothing warned; the lints simply stopped applying there. `src/cwt/tests/main-worktree.rs` now repeats them:
+This is not hypothetical. `cwt`'s integration tests silently lost `unsafe_code` and `clippy::pedantic` when its manifest `[lints]` table was converted to a crate-root attribute. Nothing warned; the lints simply stopped applying there. The root of those tests, `src/cwt/tests/integration/main.rs`, now repeats them:
 
 ```rust
 #![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
 ```
 
-A target that legitimately needs a lint relaxed says so at the site, with a reason (`src/bm/tests/cli.rs`):
+A target that legitimately needs a lint relaxed says so at the site, with a reason (`src/bm/tests/integration/main.rs`):
 
 ```rust
 #![allow(
@@ -992,6 +1412,224 @@ An outer allowance is written `#[expect(lint, reason = "...")]`. `clippy::allow_
 
 - `repo_guards::workspace_lints` (`src/repo-guards/src/workspace_lints.rs`) - every workspace member manifest declares `[lints]` / `workspace = true`
 - `repo_guards::target_lints` (`src/repo-guards/src/target_lints.rs`) - every target root — library, binary, test, bench, example, build script - declares a position on each lint its crate's lib/bin roots raise. Its companion test asks `cargo metadata` whether that set of roots is the set cargo actually builds, so a target kind the guard never learned about shows up as a set difference instead of a clean report
+
+## Build Profile
+
+A dev build and a test build **must** give line tables, and no more debug info
+than that. The `[profile.dev]` section of the root `Cargo.toml` sets
+`debug = "line-tables-only"`, and that setting also applies to the dependencies.
+
+### Why
+
+Cargo gives full debug info to each crate but a proc macro or a build script by
+default, and each binary and each test binary holds a copy of it. On 2026-12-23,
+this repository wrote 110 GB to the disk of one build host in 142 minutes. For a
+build of the tests of six crates, line tables decreased the target directory
+from 8.39 GB to 5.10 GB, and the executables above 5 MB from 5.67 GB to 2.80 GB.
+
+A panic backtrace still gives the file and the line of each frame. The one cost
+is that a debugger shows no variables. To debug one crate, change the profile
+of one command, and not the manifest:
+
+```bash
+cargo build --config 'profile.dev.package.<name>.debug="full"'
+```
+
+### Guards Enforcing This
+
+- `repo_guards::dev_profile` (`src/repo-guards/src/dev_profile.rs`) — the root
+  manifest gives no crate more than line tables. It reads the dev and the test
+  profile, with each package override and the build override of the two. A dev
+  profile with no `debug` setting fails too, because cargo then gives full
+  debug info. The guard does not read a cargo config file, an environment
+  variable, or a custom profile.
+- `src/repo-guards/tests/integration/dev_profile.rs` also holds the lower limit.
+  It builds a small fixture with the `[profile]` section of the root manifest,
+  and the backtrace of a panic must give the file and the line in a dependency
+  and in a workspace crate. Thus `debug = 0` fails.
+
+## Test Targets
+
+A package **must** have at most one integration test target, and each of its
+test files **must** be in the module tree of that target. A `[[bin]]` whose
+module tree holds no test **must** set `test = false`.
+
+### Why
+
+Cargo links one binary for each file in `tests/`, and each of these binaries
+holds a copy of each dependency. Cargo also links an empty test harness for each
+binary with no test. No build cache decreases the bytes of a link, because each
+output is unique. On 2026-12-23, this workspace had 282 test targets in 125
+packages, and this repository wrote 110 GB to the disk of one build host in 142
+minutes (issue #967).
+
+Issue #967 moved the tests of ten packages. For a build of the tests of these
+packages, the change decreased the target directory from 3.69 GB to 1.82 GB, and
+the executables above 5 MB from 2.95 GB to 1.08 GB. Issue #971 moved the tests of
+the other 32 packages, which decreased the test targets of this workspace from
+165 to 71.
+
+### Usage
+
+- **Before you add a test file, look for the test target of the package** in
+  `src/<crate>/tests/`. The place of the new file depends on that target:
+  - **No target, or `tests/integration/main.rs`:** put the file in
+    `tests/integration/`, and add its `mod` line to `main.rs`.
+  - **A `main.rs` in a different directory**, for example `tests/cli/main.rs` of
+    `beta`: put the file beside that `main.rs`, and add its `mod` line there.
+  - **One file**, for example `tests/cli.rs` of `cctop`: in the same change, move
+    that file into `tests/integration/` too. Then give each of the two files a
+    `mod` line in a new `main.rs`.
+- **Use snake_case for the name of a test file**, because a `mod` line needs it.
+- **Never omit the `mod` line.** Cargo gives no warning for a file with no `mod`
+  line, and the tests of that file never run.
+- **Share helpers in a module**, for example `mod support;`, and use them as
+  `crate::support::…`. One binary uses all of them, so no helper needs a
+  `dead_code` allowance.
+- **Put a crate-root lint attribute in `main.rs`**, one time for all of the test
+  files.
+- **To run the tests of one file**, give its module as the filter:
+  `cargo test -p <crate> --test integration <module>::`. If the target has a
+  different name, give that name to `--test`, for example `cli` for
+  `tests/cli/main.rs`.
+- **When you add the first test to a binary, remove `test = false`.** That
+  setting turns off each test of the binary with no warning.
+
+### The Trap: One Process
+
+The test files of a package were separate processes before. Now all of their
+tests run as threads of one process. A test that changes or fills a part of the
+process changes its neighbors: an environment variable, the current directory,
+the global `rayon` pool, a registry in a `static`, or the table of open files.
+A test that measures the whole process, for example with a global allocator that
+counts, also reads the work of its neighbors.
+
+Run such a test in a process of its own. `gitscratch::testing::run_child_half`
+starts the test binary again on that one test, and the child calls `child_ran`
+at its end:
+
+```rust
+#[test]
+fn it_drops_each_lock_of_the_process() {
+    if std::env::var_os(CHILD_MARKER).is_some() {
+        assert_each_lock_is_dropped();
+        child_ran();
+        return;
+    }
+    let outcome = run_child_half("locks::it_drops_each_lock_of_the_process", |child| {
+        child.env(CHILD_MARKER, "1");
+    });
+    if let Err(report) = outcome {
+        panic!("{report}");
+    }
+}
+```
+
+The first argument is the full path of the test, with its module. If the path
+matches no test, `run_child_half` gives an error. Never use `--test-threads=1`
+as the repair. `childenv` has no dependencies on purpose, thus its tests use a
+copy of this helper, `src/childenv/tests/integration/child.rs`.
+
+### Guards Enforcing This
+
+- `repo_guards::test_targets` (`src/repo-guards/src/test_targets.rs`) — a second
+  test target fails, and so does a file beside the `main.rs` of a test target
+  that no `mod` line names. An empty harness fails, and so does `test = false`
+  on a binary that holds a test. The guard reads the targets from
+  `cargo metadata`, and it reads the module tree through the crate `modtree`, as
+  `workit audit` does.
+- `ALLOWED_SPLIT_TESTS` in that file excuses a package that has more than one
+  test target. The list is empty since issue #971. An entry whose package has one
+  target fails too. Never add an entry for a new package.
+
+### What the Guard Does Not Prove
+
+- It does not read the harness of a library. A library with no test also gets
+  an empty harness.
+- It does not evaluate a `cfg`. A test for one platform keeps the harness on
+  each platform.
+- It does not find a test that changes its process.
+
+## Build Cache
+
+An input of a compilation **must not** name the commit, the branch, or the checkout.
+A package thus has no build script, unless `docs/build-cache.md` holds a
+recorded exception for it. No source file reads `CARGO_MANIFEST_DIR` with
+`env!`.
+
+### Why
+
+The output of a build script is an input of each target of its package, and of
+each crate above it. The build script of `buildinfo` wrote the commit into its
+output, and 91 packages depend on `buildinfo`. Each commit thus made cargo
+compile and link those packages again, and a build cache could not share them
+between worktrees (issue #968).
+
+`env!("CARGO_MANIFEST_DIR")` puts the path of the checkout into the compiled
+target, with the same result. 13 packages had 46 such reads, all of them in test
+code (issue #972).
+
+### Usage
+
+- **Write no build script**, if the package can work without one.
+- **If a package cannot work without one, get a decision from Tim.** Then add the
+  package to `ALLOWED_BUILD_SCRIPTS`, and add its record to
+  [docs/build-cache.md](docs/build-cache.md), below `## Recorded exceptions`:
+  the reason, the measured cost, the limit, and the decision.
+- **Read `CARGO_MANIFEST_DIR` at run time.** Cargo sets the variable for the
+  process of a test:
+
+  ```rust
+  fn crate_dir() -> PathBuf {
+      std::env::var_os("CARGO_MANIFEST_DIR")
+          .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`")
+          .into()
+  }
+  ```
+
+  A path in a `const` becomes a function. If more than one test module needs the
+  function, put it in the module `support` of the test target.
+- **Give `include_str!` and `include_bytes!` a path relative to the source file**,
+  for example `include_bytes!("../../test_image.png")`.
+- **When a build misses the cache, read that file first.** It names each known
+  miss and its cause, and it gives the steps of the measurement.
+- **When you add a crate that compiles C code, or change the version of one, do
+  [the proof with two worktrees](docs/build-cache.md#c-objects-of-the-bundled-crates).**
+  If its C objects miss, do the steps of [the rule](docs/build-cache.md#the-rule).
+  `BUNDLED_C_CRATES` is empty now, because each C object of this workspace is a
+  hit.
+
+`buildinfo` and `msgs` are the two exceptions for a build script. `buildinfo`
+stamps the commit of a release build only, as
+[Version Information](#version-information) says.
+
+One more exception permits an integration test to read `CARGO_BIN_EXE_<name>` and
+`CARGO_TARGET_TMPDIR` with `env!`:
+[the record](docs/build-cache.md#integration-tests-a-compile-time-read-of-a-path-that-cargo-sets).
+It does not include `CARGO_MANIFEST_DIR`.
+
+### Guards Enforcing This
+
+- `repo_guards::manifest_dir_read` (`src/repo-guards/src/manifest_dir_read.rs`) —
+  no file that cargo compiles reads `CARGO_MANIFEST_DIR` or `CARGO_MANIFEST_PATH`
+  with `env!` or `option_env!`. The guard reads tokens, so it also finds a read in
+  a `concat!`, in an attribute, and in the body of a macro. The allow list
+  `ALLOWED_READS` is empty. An entry needs a read that it excuses, and a record in
+  `docs/build-cache.md`. The guard does not follow a macro with a different name,
+  and it does not see the code that a macro of a dependency writes.
+- `repo_guards::build_scripts` (`src/repo-guards/src/build_scripts.rs`) — each
+  build script of a workspace member has an entry in `ALLOWED_BUILD_SCRIPTS`,
+  each entry has a build script, and each entry has its record in
+  `docs/build-cache.md`. The guard reads `cargo metadata`, so a script with a
+  different file name is found too. It does not read the output of a script.
+- `src/repo-guards/tests/integration/build_scripts.rs` also builds `buildinfo`
+  in a fixture repository, at two commits and in two checkouts. The output of
+  the build script must be the same in a dev build, and a release build must
+  name the commit.
+- `repo_guards::bundled_c` (`src/repo-guards/src/bundled_c.rs`) — each crate of
+  `BUNDLED_C_CRATES` has `debug = false` of its own in the root `Cargo.toml`, and
+  each entry is in `Cargo.lock`. The guard cannot find a crate that belongs in
+  the list, and it does not see a path that `__FILE__` writes into an object.
 
 ## Tool Indexes
 
@@ -1071,23 +1709,23 @@ line break fail the same check as a nested list.
 
 The index is Markdown, thus a commit that changes only `README.md` runs no
 Rust gate. The index block of `.husky/pre-commit` therefore runs
-`cargo test -p repo-guards --test tool_index_coverage` for each staged change
-of `README.md` or of a `src/<crate>/README.md`: an edit, a deletion, or a
-rename. The guard refuses an entry whose README is gone, so a commit that only
-deletes that file must run the guard too.
+`cargo test -p repo-guards --test integration tool_index_coverage::` for each
+staged change of `README.md` or of a `src/<crate>/README.md`: an edit, a
+deletion, or a rename. The guard refuses an entry whose README is gone, so a
+commit that only deletes that file must run the guard too.
 
 ### Guards Enforcing This
 
 - `repo_guards::tool_index` (`src/repo-guards/src/tool_index.rs`) — every binary
   cargo builds has one line in `README.md` that obeys the rule above.
-  `src/repo-guards/tests/tool_index_coverage.rs` holds one mutation fixture for
-  each refused form. Its companion test asks `cargo metadata` whether the
-  guard's set of binaries is the set cargo actually builds, so a binary the
-  guard never learned to discover shows up as a set difference instead of a
-  clean report
-- `src/repo-guards/tests/pre_commit_hook.rs` — an edit, a deletion, and a
-  rename of `README.md` or of a crate README each run the index block of the
-  hook
+  `src/repo-guards/tests/integration/tool_index_coverage.rs` holds one mutation
+  fixture for each refused form. Its companion test asks `cargo metadata`
+  whether the guard's set of binaries is the set cargo actually builds, so a
+  binary the guard never learned to discover shows up as a set difference
+  instead of a clean report
+- `src/repo-guards/tests/integration/pre_commit_hook.rs` — an edit, a deletion,
+  and a rename of `README.md` or of a crate README each run the index block of
+  the hook
 
 ## 1Password Access
 
@@ -1363,19 +2001,52 @@ Every check that CI runs **must** live in `scripts/rust-checks.sh` or in
 
 ### Why
 
-The pre-commit hook and CI must run the same checks. When each caller holds
-its own list, the two lists drift apart, and a check that one list lost
-reports nothing. Thus one script holds each list. `scripts/rust-checks.sh`
-holds the checks of the Rust workspace, and `scripts/plugin-checks.sh` holds the
+The git hooks and CI must take their checks from the same lists. When each
+caller holds its own list, the lists drift apart, and a check that one list lost
+reports nothing. Thus one script holds each list. `scripts/rust-checks.sh` holds
+the checks of the Rust workspace, and `scripts/plugin-checks.sh` holds the
 checks of the Claude Code plugins under `plugins/`. `.husky/pre-commit` and
-`.github/workflows/ci.yml` each start both scripts. The hook starts a script
-only when a staged path is one that the script reads.
+`.github/workflows/ci.yml` each start both scripts. The pre-commit hook starts a
+script only when a staged path is one that the script reads.
 
-To run the full list by hand, run `./scripts/rust-checks.sh`, then
-`./scripts/plugin-checks.sh`, from the repository root. Do this at the end of a
-TDD run. A `git commit --allow-empty` stages no file, thus the hook runs no
-check in this repository. A step of issue-fleet does not run the full list. It
-obeys [Checks in an issue-fleet Step](#checks-in-an-issue-fleet-step).
+`.husky/pre-push` runs `scripts/rust-checks.sh` for each push but one that only
+deletes refs, thus the push ends a TDD run. It does not run
+`scripts/plugin-checks.sh`. If a commit with `--no-verify` changed a plugin, run
+that script by hand. To run the full list by hand, run
+`./scripts/rust-checks.sh`, then `./scripts/plugin-checks.sh`, from the
+repository root. A `git commit --allow-empty` stages no file, thus the
+pre-commit hook runs no check for it. A step of issue-fleet does not run the
+full list. It obeys
+[Checks in an issue-fleet Step](#checks-in-an-issue-fleet-step).
+
+### The dependency audit
+
+`scripts/rust-checks.sh` runs `cargo audit`, which fails when a crate of
+`Cargo.lock` has a known vulnerability. The pre-push hook and CI run it. The
+pre-commit hook gives `--skip-audit`, because the audit downloads the RustSec
+database, and a new advisory must not fail a commit that changed no dependency.
+
+- **If `cargo-audit` is not installed, the push stops.** Run
+  `cargo install cargo-audit --locked`. The script never skips the check,
+  because a skipped check reports the same result as a check that passed.
+- **When the audit refuses a push, update the crate** with
+  `cargo update -p <crate>`, or with a new version in the manifest. Obey the
+  7-day cooldown.
+- **If no applicable fix exists, add the advisory to `.cargo/audit.toml`.** Give
+  the entry its own comment, directly above it: the reason, and `Issue #N`, the
+  issue that removes the entry.
+  `src/repo-guards/tests/integration/audit_ignore_list.rs` fails for an entry
+  that names no issue.
+- **Never put `--ignore` on the command line.** The hook and CI then ignore
+  different advisories.
+- **Do not add `--deny warnings`.** `cargo audit` prints the unmaintained,
+  unsound and yanked crates, and it exits 0 for them. A crate becomes
+  unmaintained with no change in this repository, and each push then fails.
+
+The audit does not report a crate that only has a newer version.
+`.github/dependabot.yml` does: Dependabot opens one pull request each week that
+holds all of the crate updates. Its `cooldown` key leaves out each version that
+is less than 7 days old.
 
 ### What CI does
 
@@ -1396,11 +2067,15 @@ Each job of the Rust checks does these steps:
 2. Install Node.js, at the version that `NODE_VERSION` in the workflow names.
    The tests of `nle` run TypeScript under the real `node`, which needs
    Node.js 22.18 or later.
-3. Install the toolchain and the components that `rust-toolchain.toml` names.
-4. Install `cargo-machete`.
-5. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
+3. Install `pnpm`, and then the packages of the root `package.json`. A test of
+   `ccviz` starts `node_modules/.bin/sculta`, at the version that `package.json`
+   pins.
+4. Install the toolchain, the components, and the target `wasm32-wasip2` that
+   `rust-toolchain.toml` names. The tests of `nle` build plugins for that target.
+5. Install `cargo-machete` and `cargo-audit`.
+6. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
    request reads that cache.
-6. Run `scripts/rust-checks.sh`.
+7. Run `scripts/rust-checks.sh`.
 
 The job of the plugin checks does these steps:
 
@@ -1421,13 +2096,17 @@ Linux runner is small.
 ### To add a check
 
 - Add a check of the Rust workspace to `scripts/rust-checks.sh`, and a check of
-  a plugin to `scripts/plugin-checks.sh`. Do not add it to the hook or to the
+  a plugin to `scripts/plugin-checks.sh`. Do not add it to a hook or to the
   workflow.
 - If the check needs a tool that the runner does not have, add an install step
   to the workflow.
 - If a crate or a test needs a system library or a tool on Linux, add its
   package to the `apt-get install` step. The tests of `crap` need `zsh`, for
   example.
+- If a test needs a command of an npm package, pin that package in the root
+  `package.json`, and start the command from `node_modules/.bin`. Then each
+  worktree needs one `pnpm install` before `cargo test`. The tests of `ccviz`
+  need `sculta`, for example.
 - Pin each third-party action to a full commit SHA, and write its release tag
   in a comment. A tag can move, but a commit SHA cannot.
 - Run `actionlint .github/workflows/ci.yml` after each change to the workflow.
@@ -1458,12 +2137,15 @@ CI runs `scripts/rust-checks.sh` on each pull request, as
 issue, and it merges only after the CI run is green. Thus a full run in a step
 does the work of CI a second time, and it slows each other step on the machine.
 
+For the same reason, `.husky/pre-push` runs only `cargo audit` when
+`ISSUE_FLEET_RUN` is set. The audit compiles nothing, and it takes some seconds.
+
 ### The Rule
 
-1. Do not run `scripts/rust-checks.sh`, `test.sh`, `cargo test --workspace`,
-   `cargo clippy --workspace`, or a `cargo test` or a `cargo clippy` with no
-   `-p`.
-2. For each crate that the change touches, run the four checks of
+1. Do not run `scripts/rust-checks.sh` without `--only-audit`, `test.sh`,
+   `cargo test --workspace`, `cargo clippy --workspace`, or a `cargo test` or a
+   `cargo clippy` with no `-p`.
+2. For each crate that the change touches, run these four checks of
    `scripts/rust-checks.sh` for that crate, with the same flags and the same
    environment. Each member lives at `src/<crate>`:
 
@@ -1482,11 +2164,14 @@ does the work of CI a second time, and it slows each other step on the machine.
      88, of 115 members.
    - When the change touches a file that a guard of `repo-guards` reads, run
      `cargo test -p repo-guards`. The guards read each Rust file that cargo
-     compiles, each `Cargo.toml`, `README.md`, the `README.md` of each crate,
-     `clippy.toml`, `.gitignore`, `rust-toolchain.toml`, `.husky/pre-commit`,
-     the scripts that the hook starts, `test.sh`, and each file in a `specs` or
-     `plans` directory. Thus a change to Rust code also needs the tests of
-     `repo-guards`.
+     compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, the `README.md` of
+     each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
+     `.cargo/audit.toml`, `docs/build-cache.md`, `.husky/pre-commit`,
+     `.husky/pre-push`, the scripts that the hooks start, `test.sh`, and each file
+     in a `specs` or `plans` directory. Thus a change to Rust code also needs the
+     tests of `repo-guards`.
+   - When the change touches `Cargo.lock` or `.cargo/audit.toml`, run
+     `./scripts/rust-checks.sh --only-audit`.
    - When the change touches a file under `src/msgs/frontend/` or
      `src/msgs/scripts/`, run the checks of the msgs frontend: `tsc --noEmit`
      on both directories, and `vitest run`. Only the msgs block of
@@ -1496,10 +2181,10 @@ does the work of CI a second time, and it slows each other step on the machine.
      pnpm --dir src/msgs/frontend install --frozen-lockfile --prefer-offline
      pnpm --dir src/msgs/frontend run check
      ```
-3. Commit with `--no-verify`. The pre-commit hook runs the full list for each
-   commit that stages a Rust file, a `Cargo.toml`, a `Cargo.lock`,
-   `scripts/rust-checks.sh`, or the `rustfmt.toml` or the `rust-toolchain.toml`
-   at the root.
+3. Commit with `--no-verify`. The pre-commit hook runs each Rust check but the
+   audit, over the whole workspace, for each commit that stages a Rust file, a
+   `Cargo.toml`, a `Cargo.lock`, `scripts/rust-checks.sh`, or the `rustfmt.toml`
+   or the `rust-toolchain.toml` at the root.
 4. Do not end a TDD run with the full list. Make no closing
    `git commit --allow-empty`, and do not run the list by hand in its place.
    The CI run of the pull request ends the TDD run.

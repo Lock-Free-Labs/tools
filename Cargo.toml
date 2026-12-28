@@ -21,6 +21,26 @@ serde_json = "1.0"
 toml = "0.8"
 toml_edit = "0.22"
 yaml-rust2 = "0.12"
+# The version of an NLE plugin (nle-plugins).
+semver = "1"
+
+# The runtime of the NLE plugins (nle-plugins). The host stays on an LTS line,
+# which gets security fixes for 24 months: 48 until 2028-08-20, then 60. Each
+# default feature that the host does not use is off. Without `threads`, the
+# threads proposal of WASM is off too.
+wasmtime = { version = "48.0.11", default-features = false, features = ["cache", "component-model", "cranelift", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.11", default-features = false, features = ["p2"] }
+# The guest side of a plugin (nle-plugin-guest). 0.60 uses the versions of
+# wit-parser and wit-component that wasmtime 48 uses, thus the build holds one
+# copy of each.
+wit-bindgen = { version = "0.60", default-features = false, features = ["macros", "realloc", "std"] }
+# WASI 0.2 for nle-conformance-guest, which tests the sandbox of the plugins.
+wasip2 = "1"
+# The tests of nle-plugins build components with these crates. The version is the
+# one that wasmtime 48 uses, thus the build holds one copy.
+wat = "~1.254"
+wit-component = { version = "0.254", features = ["dummy-module"] }
+wit-parser = "0.254"
 
 # Async runtime
 tokio = { version = "1", features = ["full"] }
@@ -50,7 +70,7 @@ notify = "8.2"
 # system libgit2 puts its version-pinned Homebrew Cellar path in the build
 # cache, and each Homebrew upgrade then stops the link. The default ssh and
 # https transports are off, because no crate clones or fetches, and ssh links
-# the Homebrew OpenSSL dylib. Held by src/gitrdun/tests/vendored-libgit2.rs.
+# the Homebrew OpenSSL dylib. Held by src/gitrdun/tests/integration/vendored_libgit2.rs.
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
 gix = "0.83"
 
@@ -121,8 +141,10 @@ uuid = { version = "1", features = ["v4", "v5"] }
 sysinfo = "0.36"
 libc = "0.2"
 signal-hook = "0.3"
+# Safe calls of the system for a crate that permits no unsafe code.
+rustix = "1.1"
 which = "8.0"
-listeners = "0.2"
+listeners = "0.6"
 get_if_addrs = "0.5"
 
 # Memory mapping
@@ -141,6 +163,9 @@ open = "5.4"
 shlex = "2"
 
 # Misc
+# The HTML template of ccviz. The name of a template that ends in `.html` turns on
+# the escape of each value.
+minijinja = "2.0"
 syn = { version = "2", default-features = false, features = ["full", "parsing", "visit"] }
 proc-macro2 = "1"
 # CommonMark parser. Default features off: only the parser is wanted, not the
@@ -197,6 +222,12 @@ tokio-tungstenite = "0.30"
 # `rumqttc` re-exports neither the type nor the crate. A test that speaks MQTT
 # to the code under test therefore names `bytes` itself.
 bytes = "1"
+# The certificate of a local TLS server in a test. `aws_lc_rs` is the provider
+# that rustls uses in this workspace already.
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem"] }
+# The TLS server of a test. This is the crate that `rumqttc` uses, thus the build
+# holds one copy.
+tokio-rustls = "0.26"
 
 # Platform-specific
 procfs = "0.17"
@@ -250,7 +281,7 @@ windows-sys = { version = "0.60", features = [
 # src/msgs/frontend/package.json pins @tauri-apps/api to ~2.9 and
 # @tauri-apps/plugin-dialog to ~2.6, because the Tauri CLI refuses a build
 # when a crate and its npm package differ in the minor version.
-# src/msgs/tests/tauri-versions.rs holds that rule.
+# src/msgs/tests/integration/tauri_versions.rs holds that rule.
 #
 # Remove the pins and the two npm pins when a stable dioxus-desktop uses
 # wry >= 0.54.
@@ -277,6 +308,8 @@ buildinfo = { path = "src/buildinfo" }
 childenv = { path = "src/childenv" }
 sysclip = { path = "src/sysclip" }
 claude-transcript = { path = "src/claude-transcript" }
+nle-plugin-guest = { path = "src/nle-plugin-guest" }
+nle-plugins = { path = "src/nle-plugins" }
 op-cache = { path = "src/op-cache" }
 clipboardmon = { path = "src/clipboardmon" }
 faulte = { path = "src/faulte" }
@@ -285,6 +318,7 @@ altscreen = { path = "src/altscreen" }
 ghrest = { path = "src/ghrest" }
 gitscratch = { path = "src/gitscratch" }
 httpfile = { path = "src/httpfile" }
+modtree = { path = "src/modtree" }
 occ = { path = "src/occ" }
 portplz-core = { path = "src/portplz-core" }
 proctree = { path = "src/proctree" }
@@ -292,13 +326,31 @@ repowalker = { path = "src/repowalker" }
 runlimit = { path = "src/runlimit" }
 shellquote = { path = "src/shellquote" }
 shellsetup = { path = "src/shellsetup" }
+stopsignals = { path = "src/stopsignals" }
 termbar = { path = "src/termbar" }
 termgfx = { path = "src/termgfx" }
 termsize = { path = "src/termsize" }
 termstate = { path = "src/termstate" }
+termvideo = { path = "src/termvideo" }
 termwindow = { path = "src/termwindow" }
 testcolor = { path = "src/testcolor" }
+testwait = { path = "src/testwait" }
 textfit = { path = "src/textfit" }
+
+# The debug info of a dev build and of a test build
+#
+# Cargo gives full debug info to each crate but a proc macro or a build script by
+# default, and each binary and each test binary holds a copy of it. Line tables
+# are sufficient for a backtrace that gives the file and the line. The setting
+# also applies to the dependencies. `repo_guards::dev_profile` refuses a higher
+# level.
+#
+# A debugger shows no variables with line tables. To debug one crate, change the
+# profile of one command:
+#
+#     cargo build --config 'profile.dev.package.<name>.debug="full"'
+[profile.dev]
+debug = "line-tables-only"
 
 [workspace.lints.rust]
 # Require explicit handling of must-use values

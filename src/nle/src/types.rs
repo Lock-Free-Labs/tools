@@ -8,6 +8,7 @@ use crate::error::NleError;
 use crate::json_file;
 use crate::pipeline::TerminalSize;
 use crate::preview::PreviewTheme;
+use crate::zoom::{Zoom, ZoomMarker};
 
 /// A terminal recording, compatible with the beta recorder format.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -27,6 +28,9 @@ pub struct Recording {
     /// The annotations, in the order of their start. A recording from `beta record` has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<Annotation>,
+    /// The zooms, in the order of their start. A recording from `beta record` has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zooms: Vec<Zoom>,
 }
 
 /// A chapter of a recording: a labeled time where a part of the recording starts.
@@ -61,19 +65,8 @@ pub enum EventType {
 pub struct ExportOptions {
     pub input_path: String,
     pub output_path: String,
-    pub format: ExportFormat,
     pub theme: Option<String>,
     pub compress: Option<bool>,
-    pub fps: Option<u32>,
-    pub resolution: Option<String>,
-    pub optimize_web: Option<bool>,
-}
-
-/// The format to export a recording to.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum ExportFormat {
-    Video,
-    Web,
 }
 
 /// Response from loading a recording, includes both data and metadata.
@@ -264,7 +257,7 @@ pub struct TimelineTrack {
     pub clips: Vec<ClipId>,
 }
 
-/// The kind of a filter: its name in the filter registry.
+/// The kind of a filter or of an analyzer: its name in the registry.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FilterKind(String);
@@ -282,7 +275,7 @@ impl FilterKind {
     }
 }
 
-/// The options of one filter: a JSON object.
+/// The options of one filter or of one analyzer: a JSON object.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct FilterOptions(serde_json::Map<String, serde_json::Value>);
@@ -305,6 +298,12 @@ impl FilterOptions {
     #[must_use]
     pub fn get(&self, key: &str) -> Option<&serde_json::Value> {
         self.0.get(key)
+    }
+
+    /// The options as a JSON object.
+    #[must_use]
+    pub fn as_object(&self) -> &serde_json::Map<String, serde_json::Value> {
+        &self.0
     }
 
     /// Parse the options as the type `O`.
@@ -333,8 +332,25 @@ pub struct AppliedFilter {
     pub options: FilterOptions,
 }
 
-/// An edit project: clips of source recordings placed on tracks, and the
-/// filters that apply to the result. It never changes a source.
+/// An analyzer that the project applies after each render. It reads the edited
+/// recording, and it changes nothing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppliedAnalyzer {
+    pub kind: FilterKind,
+    pub options: FilterOptions,
+}
+
+/// A renderer that the project applies to each frame of a video export. It draws
+/// on the frame, and it changes no event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AppliedRenderer {
+    pub kind: FilterKind,
+    pub options: FilterOptions,
+}
+
+/// An edit project: clips of source recordings placed on tracks, the filters
+/// that apply to the result, the analyzers that read it, and the renderers that
+/// draw on its video. It never changes a source.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(
     into = "crate::project::ProjectFile",
@@ -348,6 +364,13 @@ pub struct EditProject {
     pub chapters: Vec<ChapterMarker>,
     /// The annotations, in the order that they were added.
     pub annotations: Vec<AnnotationMarker>,
+    /// The zooms, in the order that they were added.
+    pub zooms: Vec<ZoomMarker>,
+    /// The analyzers, in the order that they were added.
+    pub analyzers: Vec<AppliedAnalyzer>,
+    /// The renderers, in the order that they draw. A later one draws over an
+    /// earlier one.
+    pub renderers: Vec<AppliedRenderer>,
 }
 
 impl Recording {
@@ -422,6 +445,7 @@ impl Recording {
             ],
             chapters: Vec::new(),
             annotations: Vec::new(),
+            zooms: Vec::new(),
         }
     }
 }

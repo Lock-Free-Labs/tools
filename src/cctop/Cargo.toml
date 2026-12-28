@@ -12,6 +12,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "cctop"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 altscreen = { workspace = true, features = ["ratatui"] }
@@ -32,6 +33,7 @@ thiserror.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+testwait.workspace = true
 unicode-width.workspace = true
 
 [lints]

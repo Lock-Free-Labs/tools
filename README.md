@@ -16,6 +16,8 @@ A shared Rust library for walking repository directories with intelligent filter
 - Skipping `node_modules` directories
 - Configurable filtering options
 
+Its feature `cli` gives the cleanup tools `rr`, `nodenuke` and `cdknuke` one option set. `CleanupArgs` holds `--no-root`, `--dry-run` and `--worktrees`, and finds the directory where the walk starts. `Removals` is the list of the paths that one run of `nodenuke` or `cdknuke` removes, thus a dry run names exactly the paths that a real run removes. The feature keeps `clap` out of the other users of `repowalker`.
+
 See [src/repowalker/README.md](src/repowalker/README.md) for detailed documentation.
 
 ### filewalker
@@ -70,6 +72,31 @@ A shared Rust library that runs a child program with a time limit. It drains std
 so a chatty child cannot fill a pipe. It kills and reaps a child that does not finish in time, so a hung child
 cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
 
+### modtree
+A shared Rust library that reads the module tree of a Rust target. It gives the files of the tree, and it says whether
+the tree holds a test. It follows each `mod` item to the file that rustc reads for it, with `#[path]`. Used by
+`workit audit` to find a test harness that no test needs, and by the guards of this repository.
+
+See [src/modtree/README.md](src/modtree/README.md) for the rules.
+
+### termvideo
+A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
+- One entry point, `export_video()`, which hides the fonts, the draw of each frame, the annotations, the chapters, and
+  the pipe to FFmpeg
+- A hook that gets each frame after its draw and before FFmpeg gets it, and that can draw on it
+- The steps of the export as values, so that each tool writes its own report
+- No FFmpeg process that stays after an export that fails
+
+Used by `beta` and `nle`, which make their videos through it, and by `nle-plugins`, whose renderer plugins draw on its
+frames.
+
+### nle-plugins and nle-plugin-guest
+The two sides of a plugin of `nle`, which is a filter, an analyzer, or a renderer. `nle-plugins` loads a plugin folder
+and runs its WASM component in a sandbox, with limits for its work, its memory, and its time. `nle-plugin-guest` is
+the crate that the author of a plugin uses.
+
+See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guide.
+
 ## The tools
 
 - [aa](src/aa/README.md) — Quickly prints your AWS caller identity as JSON, no pager.
@@ -78,6 +105,7 @@ cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
 - [bibibi](src/bibibi/README.md) — Finds the commit that caused a regression, with a test from a later commit.
 - [bm](src/bm/README.md) — Bulk Move — recursively find and move files matching a pattern to a destination.
 - [cctop](src/cctop/README.md) — Claude Code top — one row for each live Claude Code session with its state, and a macOS notification when a session needs you.
+- [ccviz](src/ccviz/README.md) — Claude Code visualizer — draws the Claude Code transcripts as a stream graph, a replay of the sessions of a project, or a 3D model of one year.
 - [cdknuke](src/cdknuke/README.md) — Removes `cdk.out` directories from AWS CDK projects throughout a repo.
 - [cdva](src/cdva/README.md) — cloc DVA — counts the lines of a tree the way `cloc` does, and reports the test code apart from the production code.
 - [cf](src/cf/README.md) — Count Files — recursively counts files, with optional suffix/prefix/substring filters.
@@ -113,6 +141,7 @@ cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
 - [jsonboard](src/jsonboard/README.md) — Pretty-prints JSON on the clipboard and puts it back.
 - [kitchen-sync](src/kitchen-sync/README.md) — Installs every Rust binary from a git repo with one command.
 - [krt](src/krt/README.md) — Knights of the Round Trip — records the network path to a destination, hop by hop.
+- [lg](src/lg/README.md) — Runs the max of all CPU load requests on the machine, not their sum, so parallel agents do not overload it.
 - [msgs](src/msgs/README.md) — A macOS desktop app to browse, search, and export iMessage conversations.
 - [ng](src/ng/README.md) — Navel-Gaze — watches JS/TS files and re-runs `pnpm lint` (or `--typecheck`) on change.
 - [nle](src/nle/README.md) — Non-Linear Editor — a Dioxus desktop editor for `beta` terminal recordings.
@@ -153,12 +182,13 @@ cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
 - [update-aws-credentials](src/update-aws-credentials/README.md) — Writes AWS SSO clipboard credentials into your AWS config file.
 - [uuidplz](src/uuidplz/README.md) — Prints a random v4 UUID, or a repeatable v5 UUID seeded from a string, a file's contents, or stdin.
 - [vpn-tunnel](src/vpn-tunnel/README.md) — Generates Docker-based gluetun + ProtonVPN + WireGuard tunnels with helper scripts.
+- [wb](src/wb/README.md) — Whoa, Buddy! — holds the combined CPU use of all processes of one name to a limit on macOS, and resumes them when it exits.
 - [wdid](src/wdid/README.md) — What do I do — counts which tools of this workspace the atuin history uses, and `wdid defs` does the same for each shell alias and function.
 - [whyslow](src/whyslow/README.md) — Why slow — one 1 s sample names the likely cause when a Mac is slow: which resource is short, and which groups of processes use it.
 - [wifiqr](src/wifiqr/README.md) — Generates WiFi QR codes (with optional logo) for automatic device connection.
 - [wl](src/wl/README.md) — Shows which process is listening on a given port, and says so when it cannot see the owner.
 - [wn](src/wn/README.md) — What's next — walks a chain of GitHub issues, or each stream of a parallel-work plan, in order and names the first one still open.
 - [wolly](src/wolly/README.md) — Wake-on-LAN tool that sends magic packets with auto subnet broadcast detection.
-- [workit](src/workit/README.md) — Builds a Cargo workspace manifest from a directory tree — finds every `Cargo.toml` that is a package, and writes those directories into the members list.
+- [workit](src/workit/README.md) — Builds a Cargo workspace manifest from a directory tree, and audits each workspace of a tree against the build rules.
 - [wu](src/wu/README.md) — Cross-platform "who's using" a file/directory/device (process name, PID, user, mode).
 - [zth](src/zth/README.md) — Zero the Hero — recursively finds non-empty files that contain nothing but zero bytes.

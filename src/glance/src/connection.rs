@@ -1,6 +1,6 @@
-//! The `ssh` connection to a second Mac.
+//! The `ssh` connection to a second host.
 //!
-//! The local `glance` opens one `ssh` connection. The remote Mac runs
+//! The local `glance` opens one `ssh` connection. The remote host runs
 //! `glance --stream`, and this module reads one JSON line for each sample.
 //!
 //! # The two threads
@@ -99,6 +99,16 @@ impl Destination {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// Whether the name of a lock file keeps `byte` of a destination as it is.
+    ///
+    /// The name keeps a lowercase ASCII letter, a digit, `.`, `-`, `_`, and `@`,
+    /// and it writes each other byte as `%` and two hex digits. These are the
+    /// bytes of a usual destination, thus [`crate::font`] has a glyph for each.
+    #[must_use]
+    pub fn lock_file_keeps(byte: u8) -> bool {
+        byte.is_ascii_lowercase() || byte.is_ascii_digit() || b".-_@".contains(&byte)
+    }
 }
 
 impl fmt::Display for Destination {
@@ -145,7 +155,7 @@ impl fmt::Display for RemoteBinaryError {
 
 impl std::error::Error for RemoteBinaryError {}
 
-/// The path of `glance` on the remote Mac.
+/// The path of `glance` on the remote host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteBinary(String);
 
@@ -271,17 +281,17 @@ fn ssh_arguments(
 pub enum Event {
     /// One sample line.
     Sample {
-        /// The short name of the remote Mac.
+        /// The short name of the remote host.
         host: HostName,
         /// The sample.
         sample: Sample,
     },
-    /// One error line of the remote Mac, or a line that does not parse.
+    /// One error line of the remote host, or a line that does not parse.
     ///
-    /// `host` is `Some` for an error line of the remote Mac. It is `None` for a
+    /// `host` is `Some` for an error line of the remote host. It is `None` for a
     /// line that does not parse.
     ReadError {
-        /// The remote Mac that reported the error, if there is one.
+        /// The remote host that reported the error, if there is one.
         host: Option<HostName>,
         /// The reason of the error.
         reason: String,
@@ -462,34 +472,34 @@ impl Drop for Connection {
 /// The program that starts each connection in production.
 pub const SSH_PROGRAM: &str = "ssh";
 
-/// The name that the status item shows for a second Mac.
+/// The name that the charts show for a second host.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum HostNaming {
     /// The SSH destination, as the user typed it. The name stays the same
-    /// for the full life of the status item.
+    /// for the full life of the run.
     #[default]
     Destination,
-    /// The name that the newest line of the second Mac reports, as
+    /// The name that the newest line of the second host reports, as
     /// `hostname -s` gives it there. Before the first line, the name is the
     /// destination. The flag `--resolve` selects this name.
     Reported,
 }
 
-/// The second Mac that a feed shows, and the path of `glance` there.
+/// The second host that a feed shows, and the path of `glance` there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Remote {
     /// The SSH destination, as the user typed it.
     pub destination: Destination,
-    /// The path of `glance` on the second Mac.
+    /// The path of `glance` on the second host.
     pub remote_binary: RemoteBinary,
-    /// The name that the status item shows for the second Mac.
+    /// The name that the charts show for the second host.
     pub naming: HostNaming,
 }
 
 /// The start of the reason when the program of a connection does not start.
 const START_FAILED: &str = "cannot start";
 
-/// A connection to a second Mac that starts again after each end.
+/// A connection to a second host that starts again after each end.
 ///
 /// The first poll starts the first connection. After each end, the next
 /// connection starts when the delay of a [`Backoff`] is over, and a sample
@@ -499,7 +509,7 @@ const START_FAILED: &str = "cannot start";
 pub struct Feed {
     /// The program that starts each connection.
     program: PathBuf,
-    /// The second Mac.
+    /// The second host.
     remote: Remote,
     /// The time between two samples.
     interval: Interval,
