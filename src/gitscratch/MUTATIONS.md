@@ -102,6 +102,14 @@ now `tests/integration/pty.rs`, and the command for one module is
 | `a_linked_worktree_with_no_valid_marker_stays` (`tests/integration/sweep.rs`) | The format line of the marker, case three | `src/sweep.rs`, `parse_marker` — accept any first line | widen |
 | `a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict` (`tests/integration/sweep.rs`) | The rule that the sweep never fails a replay | `src/sweep.rs`, `sweep` — return an error when a removal fails, and add `?` at the call in `Scratch::create` | add |
 | `a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict` (`tests/integration/sweep.rs`) | The order "git removes the worktree, then the folder goes" | `src/sweep.rs`, `sweep` — remove the root folder when git refused, with no `if removed` | remove |
+| `a_scratch_folder_has_mode_0700` (`tests/integration/sweep.rs`) | The mode 0700 of each scratch folder | `src/sweep.rs`, `private_dir` — drop `.permissions(...)` | remove |
+| `a_leftover_in_a_folder_that_other_users_can_write_stays` (`tests/integration/sweep.rs`) | The mode check of the folder, before the sweep trusts a marker | `src/sweep.rs`, `is_private_to` — drop the mode check | remove |
+| `a_leftover_in_a_folder_that_other_users_can_write_stays` (`tests/integration/sweep.rs`) | The bit for the group in the mode mask | `src/sweep.rs`, `SHARED_WRITE_BITS` — use `0o002` | narrow |
+| `only_a_write_permission_of_other_users_makes_a_folder_not_private` (`src/sweep.rs`) | The bit for other users in the mode mask | `src/sweep.rs`, `SHARED_WRITE_BITS` — use `0o020` | narrow |
+| `a_fifo_owner_file_in_a_shared_folder_does_not_block_a_scratch` (`tests/integration/sweep.rs`) | The order "check the folder, then read the marker" | `src/sweep.rs`, `sweep` — call `read_marker` before `is_private_to` | remove |
+| `a_folder_is_not_private_to_a_different_user` (`src/sweep.rs`) | The check of the owner of the folder | `src/sweep.rs`, `is_private_to` — drop the `uid` check | remove |
+| `a_regular_file_is_not_a_private_folder` (`src/sweep.rs`) | The check that the path is a folder | `src/sweep.rs`, `is_private_to` — drop the `is_dir` check | remove |
+| `a_linked_worktree_with_a_different_name_stays` (`tests/integration/sweep.rs`) | The check of the name `worktree` | `src/sweep.rs`, `sweep` — drop the check of the file name | remove |
 
 ## What keeps each test honest
 
@@ -2368,7 +2376,9 @@ helper.
 A signal stops a process with no `Drop`, so its scratch worktree stays
 registered. Each new scratch runs `sweep` before `git worktree add`. The
 sweep removes a leftover only when its `owner` marker is valid and `kill(pid,
-0)` gives `ESRCH`. Five tests in `tests/integration/sweep.rs` pin this. Slices 2, 3 and 4
+0)` gives `ESRCH`. It also needs the name `worktree` and a private folder.
+Thirteen tests pin this: eight in `tests/integration/sweep.rs` and five unit
+tests in `src/sweep.rs`. Slices 2, 3 and 4
 passed on their first run, because the code of slice 1 already held the
 behavior. So each of them has its proof from a mutant and not from a red
 commit. The run of each mutant was
@@ -2518,6 +2528,104 @@ thread 'a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_ver
 ```
 
 No other test failed under 4a or 4b.
+
+**Slices 5 to 8, the private folder.** A review found that the sweep trusted an
+`owner` file in a folder that other users can write into. Each of these slices
+had a red commit. The run of each mutant was
+`CLICOLOR_FORCE=1 COLORTERM=truecolor cargo test --locked --no-fail-fast -p
+gitscratch --lib --test integration sweep::`, on git 2.56.1, with a umask of
+002. Mutants 1a, 1b, 1c, 2a, 2b, 3a, 3b, 4a, and 4b were run again with this
+command after the change, and each one still made its own test fail.
+
+**Slice 5, `a_scratch_folder_has_mode_0700`.** Dropping `.permissions(...)` in
+`private_dir` (5a) gives the folder the mode of the umask:
+
+```text
+thread 'sweep::a_scratch_folder_has_mode_0700' panicked at src/gitscratch/tests/integration/sweep.rs:425:5:
+assertion `left == right` failed: the mode of "/tmp/.tmpZGx6yu"
+  left: 509
+ right: 448
+```
+
+The SIGKILL test of slice 1 failed too, with `the leftover is still
+registered`, because the sweep keeps an entry in a folder of mode 0775.
+
+**Slice 6, `a_leftover_in_a_folder_that_other_users_can_write_stays` and
+`a_fifo_owner_file_in_a_shared_folder_does_not_block_a_scratch`.** Dropping the
+mode check in `is_private_to` (6a) removes both leftovers and the unrelated
+file:
+
+```text
+thread 'sweep::a_leftover_in_a_folder_that_other_users_can_write_stays' panicked at src/gitscratch/tests/integration/sweep.rs:463:5:
+[
+    "mode 1777: the leftover is no longer registered",
+    "mode 1777: the worktree folder is gone",
+    "mode 1777: the root folder is gone",
+    "mode 1777: the unrelated file is gone",
+    "mode 0775: the leftover is no longer registered",
+    ...
+]
+```
+
+The FIFO test and the unit test of the modes failed too. A mask with only the
+bit for other users (6b, `0o002`) fails the case of mode 0775 and the unit
+test:
+
+```text
+[
+    "mode 0775: the leftover is no longer registered",
+    "mode 0775: the worktree folder is gone",
+    "mode 0775: the root folder is gone",
+    "mode 0775: the unrelated file is gone",
+]
+```
+
+A mask with only the bit for the group (6c, `0o020`) keeps each integration
+test green, because both of their modes have that bit. Only the unit test with
+mode 0702 fails:
+
+```text
+thread 'sweep::tests::only_a_write_permission_of_other_users_makes_a_folder_not_private' panicked at src/gitscratch/src/sweep.rs:294:13:
+assertion `left == right` failed: mode 702
+  left: true
+ right: false
+```
+
+Reading the marker before the check of the folder (6d) blocks on the FIFO. The
+test fails after 60 s, and no other test fails:
+
+```text
+thread 'sweep::a_fifo_owner_file_in_a_shared_folder_does_not_block_a_scratch' panicked at src/gitscratch/tests/integration/sweep.rs:494:10:
+the sweep blocked on the FIFO with the name `owner`: Timeout
+```
+
+**Slice 7, the owner and the type of the folder.** A test cannot make a folder
+of a different user, thus unit tests of `is_private_to` hold these two rules.
+Dropping the `uid` check (7a) fails one test:
+
+```text
+thread 'sweep::tests::a_folder_is_not_private_to_a_different_user' panicked at src/gitscratch/src/sweep.rs:266:9:
+assertion failed: !is_private_to(folder.path(), uid.wrapping_add(1))
+```
+
+Dropping the `is_dir` check (7b) fails one test:
+
+```text
+thread 'sweep::tests::a_regular_file_is_not_a_private_folder' panicked at src/gitscratch/src/sweep.rs:276:9:
+assertion failed: !is_private_to(&file, uid)
+```
+
+**Slice 8, `a_linked_worktree_with_a_different_name_stays`.** Dropping the check
+of the name (8a) removes a worktree with the name `my-work`:
+
+```text
+thread 'sweep::a_linked_worktree_with_a_different_name_stays' panicked at src/gitscratch/tests/integration/sweep.rs:313:5:
+[
+    "a worktree with the name my-work: the leftover is no longer registered",
+    "a worktree with the name my-work: the worktree folder is gone",
+    "a worktree with the name my-work: the root folder is gone",
+]
+```
 
 ## This is not a one-time ritual
 
@@ -2674,8 +2782,11 @@ code moves. Every place below is load-bearing for the whole table:
   format out by hand. Only the error `ESRCH` of `kill(pid, 0)` proves a death.
   Success and `EPERM` mean "alive". A missing or invalid marker keeps the entry.
   Git removes the worktree first, and the folder goes only after that removal
-  succeeds. The sweep never fails a replay. Change one of these and run the
-  mutants 1a to 4b above again.
+  succeeds. The sweep never fails a replay. The scratch folder has mode 0700.
+  The sweep looks only at a linked worktree with the name `worktree`. It reads
+  the marker only in a real folder of the same user, with no write permission
+  for the group or for other users. Change one of these and run the mutants 1a
+  to 8a above again.
 
 Anyone touching those should re-run the relevant mutation and update this file
 with what they saw. A guard added without ever being watched to fail is back to
