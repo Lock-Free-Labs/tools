@@ -302,21 +302,24 @@ install_verus() {
 
 # Prove the kernels of src/proven.
 #
-#   --target-dir      Cargo does not see the options of Verus. In a directory that
-#                     another call shares, a crate that passed with different
-#                     options counts as fresh, and nothing proves it again.
-#   --no-cheating     Refuse `assume`, `admit`, and each other statement that
-#                     Verus believes with no proof. Only the root crate gets it,
-#                     because `vstd` states its axioms in that way.
+# --no-cheating refuses `assume`, `admit`, and each other statement that Verus
+# believes with no proof. Only the root crate gets it, because `vstd` states its
+# axioms in that way.
+#
+# Cargo does not see the options of Verus. After a run by hand with no
+# --no-cheating, the crate counts as proved, also when a kernel holds an `assume`.
+# Thus `cargo clean` first removes the result of the last run. It keeps `vstd`,
+# and the proofs take some seconds.
 run_verus() {
     if ! has_pinned_verus; then
         install_verus
     fi
-    local verus=(verus verify --locked --target-dir target/verus -p proven
-        --fwd-verus-args-to roots -- --no-cheating)
+    local crate=(--locked --target-dir target/verus -p proven)
+    local verus=(verus verify "${crate[@]}" --fwd-verus-args-to roots -- --no-cheating)
 
     echo "$LOG_PREFIX running cargo ${verus[*]}"
     local started=$SECONDS
+    without_git_environment cargo clean "${crate[@]}"
     without_git_environment env PATH="$VERUS_ROOT/$VERUS_VERSION:$PATH" cargo "${verus[@]}"
     echo "$LOG_PREFIX cargo verus took $((SECONDS - started)) s (build and proofs)"
 }
