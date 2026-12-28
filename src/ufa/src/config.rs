@@ -3566,7 +3566,7 @@ mod connection_test_tests {
 mod key_prompt_tests {
     use super::*;
     use crate::prompt::Scripted;
-    use crate::test_support::FAKE_CONTROLLER_KEY;
+    use crate::test_support::{FAKE_CLOUD_KEY, FAKE_CONTROLLER_KEY};
 
     /// The controller key the user pastes does not show on the screen. A key
     /// that shows stays in the scrollback, in a screen share and in a
@@ -3636,10 +3636,8 @@ mod key_prompt_tests {
         }
     }
 
-    /// The Site Manager fields of a config with no Site Manager credential,
-    /// after setup records `answer` in it.
-    fn saved_over_nothing(answer: SiteManagerAnswer) -> Saved {
-        let mut config = Config::default();
+    /// The Site Manager fields of `config` after setup records `answer` in it.
+    fn saved_over(mut config: Config, answer: SiteManagerAnswer) -> Saved {
         config.set_site_manager(answer);
         Saved {
             reference: config.sm_op_path,
@@ -3649,41 +3647,191 @@ mod key_prompt_tests {
         }
     }
 
-    /// The Site Manager answer does not show on the screen, whether it is the
-    /// key itself, a 1Password reference, or an empty line that skips.
+    /// The Site Manager fields of a config with no Site Manager credential,
+    /// after setup records `answer` in it.
+    fn saved_over_nothing(answer: SiteManagerAnswer) -> Saved {
+        saved_over(Config::default(), answer)
+    }
+
+    /// The answer to the menu that chooses a 1Password reference.
+    const CHOOSE_REFERENCE: &str = "1\n";
+
+    /// The answer to the menu that chooses the key itself.
+    const CHOOSE_KEY: &str = "2\n";
+
+    /// The answer to the menu that chooses to skip.
+    const CHOOSE_SKIP: &str = "3\n";
+
+    /// A valid 1Password reference of a Site Manager key.
+    const SITE_MANAGER_REFERENCE: &str = "op://Private/ufa/site manager key";
+
+    /// Setup asks how the user gives the credential, and the next question
+    /// depends on that answer. An answer that names no choice is asked again.
     #[test]
-    fn the_site_manager_answer_is_read_without_showing_it() {
-        for (typed, answer) in [
+    fn the_choice_comes_before_the_site_manager_credential() {
+        let reference_line = format!("  {SITE_MANAGER_REFERENCE}  \n");
+        let key_line = format!("  {FAKE_CLOUD_KEY}  \n");
+
+        // The answers, what setup saves, and the count of the questions that
+        // show the answer and of the questions that hide it.
+        for (answers, saved, shown, hidden) in [
             (
-                "  sm-key-from-the-clipboard  \n",
-                Saved::key("sm-key-from-the-clipboard"),
+                vec![CHOOSE_REFERENCE, &reference_line],
+                Saved::reference(SITE_MANAGER_REFERENCE),
+                2,
+                0,
             ),
             (
-                "op://Private/ufa/site manager key\n",
-                Saved::reference("op://Private/ufa/site manager key"),
+                vec![CHOOSE_KEY, &key_line],
+                Saved::key(FAKE_CLOUD_KEY),
+                1,
+                1,
             ),
-            ("\n", Saved::default()),
+            (vec![CHOOSE_SKIP], Saved::default(), 1, 0),
+            (vec!["\n"], Saved::default(), 1, 0),
+            (
+                vec!["0\n", "4\n", "key\n", CHOOSE_KEY, &key_line],
+                Saved::key(FAKE_CLOUD_KEY),
+                4,
+                1,
+            ),
         ] {
-            let mut console = Scripted::terminal(&[typed]);
+            let mut console = Scripted::terminal(&answers);
 
-            let read = prompt_for_site_manager_key(&mut console)
-                .expect("a scripted answer must be readable");
+            let answer = prompt_for_site_manager_key(&mut console)
+                .unwrap_or_else(|error| panic!("{answers:?} must be sufficient, got {error:#}"));
 
             assert_eq!(
-                saved_over_nothing(read),
-                answer,
-                "{typed:?} must be saved as {answer:?}"
+                saved_over_nothing(answer),
+                saved,
+                "{answers:?} must be saved as {saved:?}"
             );
             assert_eq!(
-                console.asked(),
-                "",
-                "the Site Manager answer must not be read with a question that shows it"
+                (
+                    console.asked().lines().count(),
+                    console.asked_hidden().lines().count()
+                ),
+                (shown, hidden),
+                "{answers:?} must get {shown} shown and {hidden} hidden questions"
             );
-            assert_eq!(
-                console.asked_hidden(),
-                SITE_MANAGER_KEY_QUESTION,
-                "the Site Manager answer must be read with a hidden question"
-            );
+            for option in ["1. A 1Password reference", "2. The key itself", "3. Skip"] {
+                assert!(
+                    console.told().contains(option),
+                    "the menu must offer {option:?}, got {}",
+                    console.told()
+                );
+            }
         }
+    }
+
+    /// The key does not show on the screen: only the hidden question reads it,
+    /// and no message repeats it.
+    #[test]
+    fn the_site_manager_key_is_read_without_showing_it() {
+        let mut console = Scripted::terminal(&[CHOOSE_KEY, FAKE_CLOUD_KEY]);
+
+        prompt_for_site_manager_key(&mut console).expect("the scripted answers are sufficient");
+
+        assert_eq!(
+            console.asked_hidden(),
+            SITE_MANAGER_KEY_QUESTION,
+            "the key must be read with a hidden question"
+        );
+        assert_eq!(
+            console.asked().lines().count(),
+            1,
+            "only the menu can show its answer, got {}",
+            console.asked()
+        );
+        assert!(
+            !console.told().contains(FAKE_CLOUD_KEY),
+            "no message can repeat the key"
+        );
+    }
+
+    /// A 1Password reference is not a secret, so the user sees it while they
+    /// type it, and the text in front of the question gives an example.
+    #[test]
+    fn the_site_manager_reference_is_read_with_a_question_that_shows_it() {
+        let mut console = Scripted::terminal(&[CHOOSE_REFERENCE, SITE_MANAGER_REFERENCE]);
+
+        prompt_for_site_manager_key(&mut console).expect("the scripted answers are sufficient");
+
+        assert_eq!(
+            console.asked_hidden(),
+            "",
+            "the reference must not be read with a hidden question"
+        );
+        assert!(
+            console
+                .asked()
+                .lines()
+                .last()
+                .is_some_and(|question| question.contains("1Password reference")),
+            "the last question must ask for the reference, got {}",
+            console.asked()
+        );
+        assert!(
+            console.told().contains(SITE_MANAGER_REFERENCE),
+            "the text must give an example, got {}",
+            console.told()
+        );
+    }
+
+    /// Each way to skip keeps the credential that the config file has.
+    #[test]
+    fn a_skip_keeps_the_current_site_manager_credential() {
+        for answers in [
+            vec![CHOOSE_SKIP],
+            vec!["\n"],
+            vec![CHOOSE_REFERENCE, "\n"],
+            vec![CHOOSE_KEY, "\n"],
+        ] {
+            for current in [
+                Saved::reference(SITE_MANAGER_REFERENCE),
+                Saved::key(FAKE_CLOUD_KEY),
+            ] {
+                let mut console = Scripted::terminal(&answers);
+                let config = Config {
+                    sm_op_path: current.reference.clone(),
+                    site_manager_api_key: current.key.as_deref().map(Secret::from),
+                    ..Config::default()
+                };
+
+                let answer = prompt_for_site_manager_key(&mut console).unwrap_or_else(|error| {
+                    panic!("{answers:?} must be sufficient, got {error:#}")
+                });
+
+                assert_eq!(
+                    saved_over(config, answer),
+                    current,
+                    "{answers:?} must keep the current credential"
+                );
+            }
+        }
+    }
+
+    /// A pipe cannot answer, so setup refuses before it shows the menu, and
+    /// the refusal says that a terminal is missing.
+    #[test]
+    fn a_pipe_is_not_asked_for_the_site_manager_credential() {
+        let mut console = Scripted::not_a_terminal();
+
+        let error = prompt_for_site_manager_key(&mut console)
+            .expect_err("a pipe cannot give the credential");
+
+        assert!(
+            format!("{error:#}").contains("terminal"),
+            "the refusal must say a terminal is what is missing, got {error:#}"
+        );
+        assert!(
+            !console.was_asked(),
+            "nothing can be asked when there is no terminal"
+        );
+        assert_eq!(
+            console.told(),
+            "",
+            "a menu that nobody can answer must not be shown"
+        );
     }
 }
