@@ -2,8 +2,8 @@
 //! front of it.
 //!
 //! An edit knows the text of the target and nothing about the tree. It only
-//! proposes, and [`repair::plan`](crate::repair::plan) finds out whether a
-//! proposal resolves.
+//! proposes, and [`Planner::plan`](crate::repair::Planner::plan) finds out
+//! whether a proposal resolves.
 
 use std::ffi::{OsStr, OsString};
 

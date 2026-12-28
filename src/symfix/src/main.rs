@@ -124,6 +124,11 @@ struct Cli {
     )]
     to: Option<PathBuf>,
 
+    /// When a target is not at the same path under --to, use the one file there
+    /// that has its name
+    #[arg(long, requires = "from")]
+    match_basename: bool,
+
     /// Put this string in front of a broken symlink target
     //
     // An `OsString` and not a `String`, for the same reason and one more: a
@@ -208,7 +213,7 @@ fn fix_mode(cli: &Cli) -> Result<Fix, RootError> {
     if let (Some(from), Some(to)) = (&cli.from, &cli.to) {
         return Roots::check(from, to).map(|roots| Fix::Remap {
             roots,
-            match_basename: false,
+            match_basename: cli.match_basename,
         });
     }
     if cli.prepend_to_fix.is_none() && cli.remove_to_fix.is_none() {

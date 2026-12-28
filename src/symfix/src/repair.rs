@@ -2,13 +2,14 @@
 //! exactly the target it will write, and the new link then takes the place of
 //! the old one in one step.
 //!
-//! A strategy gives a [`Proposal`] and nothing more. [`plan`] checks the
+//! A strategy gives a [`Proposal`] and nothing more. [`Planner::plan`] checks the
 //! proposals in their order, and the first one that resolves is the repair.
 //! [`Repair`] has private fields, and its check is the only code that makes
 //! one, thus no strategy can write a target that nobody checked. The tool this
 //! port replaces has that defect: each of its two repair branches checks one
 //! path and writes another.
 
+use std::cell::OnceCell;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::fs;
@@ -17,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::files::Files;
+use crate::remap::Roots;
 use crate::{line, Fix, Options};
 
 /// How many names the replacement tries before it gives the collision back.
@@ -36,6 +39,9 @@ pub enum Strategy {
     Remove,
     /// The new target is the same path below a different root.
     Remap,
+    /// The new target is the one file below a different root that has the name
+    /// of the old target.
+    Basename,
 }
 
 impl Strategy {
@@ -50,6 +56,7 @@ impl Strategy {
             Self::Prepend => "prepending",
             Self::Remove => "removing prefix",
             Self::Remap => "remapping",
+            Self::Basename => "matching the basename",
         }
     }
 
@@ -59,6 +66,7 @@ impl Strategy {
             Self::Prepend => "Prepended target",
             Self::Remove => "Target with removed prefix",
             Self::Remap => "Remapped target",
+            Self::Basename => "Matched target",
         }
     }
 }
@@ -109,33 +117,91 @@ pub enum Refusal {
     Missing(OsString),
 }
 
-/// Finds the repair of the broken link at `link`, which holds `target` today.
+/// Finds the repairs of one run.
 ///
-/// `None` says that the run repairs nothing, so there was no question to
-/// answer. A [`Refusal`] says why there is no repair.
-///
-/// The text edits propose in an order, and the first proposal that passes the
-/// check ends the search. A proposal that fails the check leaves the next one
-/// its turn, and there is no flag that can disagree with the order.
-pub fn plan(
-    options: &Options,
-    link: &Path,
-    target: &OsStr,
-    err: &mut dyn Write,
-) -> Option<Result<Repair, Refusal>> {
-    let mut check = |proposal| Repair::check(options, link, target, proposal, err);
+/// It holds what the run learns once and uses for each link.
+#[derive(Debug)]
+pub struct Planner<'a> {
+    /// The options of the run.
+    options: &'a Options,
+    /// The files below the new root. The first link that needs them pays for the
+    /// walk, thus a run that needs no name pays nothing.
+    files: OnceCell<Files>,
+}
 
-    match &options.fix {
-        Fix::ReportOnly => None,
-        Fix::Edit(edit) => Some(
-            edit.proposals(target)
-                .find_map(|proposal| check(proposal).ok())
-                .ok_or(Refusal::NoEdit),
-        ),
-        Fix::Remap { roots, .. } => Some(match roots.proposal(link, target) {
-            Some(proposal) => check(proposal).map_err(Refusal::Missing),
-            None => Err(Refusal::Outside),
-        }),
+impl<'a> Planner<'a> {
+    /// A planner for a run with `options`.
+    #[must_use]
+    pub fn new(options: &'a Options) -> Self {
+        Self {
+            options,
+            files: OnceCell::new(),
+        }
+    }
+
+    /// Finds the repair of the broken link at `link`, which holds `target`
+    /// today.
+    ///
+    /// `None` says that the run repairs nothing, so there was no question to
+    /// answer. A [`Refusal`] says why there is no repair.
+    ///
+    /// The text edits propose in an order, and the first proposal that passes
+    /// the check ends the search. A proposal that fails the check leaves the
+    /// next one its turn, and there is no flag that can disagree with the order.
+    pub fn plan(
+        &self,
+        link: &Path,
+        target: &OsStr,
+        err: &mut dyn Write,
+    ) -> Option<Result<Repair, Refusal>> {
+        match &self.options.fix {
+            Fix::ReportOnly => None,
+            Fix::Edit(edit) => Some(
+                edit.proposals(target)
+                    .find_map(|proposal| {
+                        Repair::check(self.options, link, target, proposal, err).ok()
+                    })
+                    .ok_or(Refusal::NoEdit),
+            ),
+            Fix::Remap {
+                roots,
+                match_basename,
+            } => Some(self.remap(roots, *match_basename, link, target, err)),
+        }
+    }
+
+    /// Finds the repair of a link into a tree that moved.
+    ///
+    /// The same path below the new root always comes first. The name of the
+    /// target is a weaker clue, so the run looks for it only when the caller
+    /// asked, and only when there is nothing at that path.
+    fn remap(
+        &self,
+        roots: &Roots,
+        match_basename: bool,
+        link: &Path,
+        target: &OsStr,
+        err: &mut dyn Write,
+    ) -> Result<Repair, Refusal> {
+        let stale = roots.stale(link, target).ok_or(Refusal::Outside)?;
+
+        let missing = match Repair::check(self.options, link, target, stale.moved(), err) {
+            Ok(repair) => return Ok(repair),
+            Err(missing) => missing,
+        };
+
+        let files = match stale.name() {
+            Some(name) if match_basename => self
+                .files
+                .get_or_init(|| Files::below(roots.new_root(), self.options, err))
+                .named(name),
+            _ => &[],
+        };
+        match files {
+            [file] => Repair::check(self.options, link, target, stale.matched(file), err)
+                .map_err(Refusal::Missing),
+            _ => Err(Refusal::Missing(missing)),
+        }
     }
 }
 

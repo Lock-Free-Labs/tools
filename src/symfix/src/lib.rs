@@ -30,6 +30,7 @@
 #![cfg_attr(not(test), warn(clippy::expect_used))]
 
 pub mod edit;
+mod files;
 pub mod pathbytes;
 pub mod remap;
 pub mod repair;

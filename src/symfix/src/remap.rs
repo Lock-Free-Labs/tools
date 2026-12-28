@@ -3,8 +3,8 @@
 //!
 //! The caller names two directories and not two strings. This module takes the
 //! part of a target that comes after the old root, and puts it below the new
-//! root. It only proposes, and [`repair::plan`](crate::repair::plan) finds out
-//! whether a proposal resolves.
+//! root. It only proposes, and [`Planner::plan`](crate::repair::Planner::plan)
+//! finds out whether a proposal resolves.
 //!
 //! All of the arithmetic is on path components and never on bytes, so a name of
 //! any script stays whole and `/older` is not under `/old`.
@@ -136,40 +136,24 @@ impl Roots {
         })
     }
 
-    /// The target below the new root that matches `target` below the old root,
-    /// or `None` when `target` does not sit under the old root.
-    ///
-    /// `target` is what the link at `link` holds. A relative target gives a
-    /// relative proposal, and an absolute one gives an absolute proposal.
-    pub(crate) fn proposal(&self, link: &Path, target: &OsStr) -> Option<Proposal> {
+    /// The directory that holds the tree now, as the caller spells it.
+    pub(crate) fn new_root(&self) -> &Path {
+        &self.to
+    }
+
+    /// Reads `target`, which the broken link at `link` holds, or gives `None`
+    /// when `target` does not sit under the old root.
+    pub(crate) fn stale<'a>(&'a self, link: &Path, target: &'a OsStr) -> Option<Stale<'a>> {
         // The operating system resolves `..` from the real directory of the
         // link, and not from the name that the walk has for it.
         let link_dir = place_of(link.parent()?);
         let target = Path::new(target);
         let rest = self.rest_of(&link_dir.join(target))?;
-
-        let mut moved = if target.is_absolute() {
-            self.to.clone()
-        } else {
-            relative_path(&link_dir, &self.real_to)
-        };
-        // A push of an empty path adds a separator and nothing else, so a
-        // target that is the old root itself takes no push here.
-        if rest != Path::new("") {
-            moved.push(rest);
-        }
-        if moved == Path::new("") {
-            moved.push(Component::CurDir);
-        }
-        // A separator at the end says that the target is a directory, and the
-        // components of a path do not hold it.
-        if ends_with_separator(target) {
-            moved.push("");
-        }
-
-        Some(Proposal {
-            target: moved.into_os_string(),
-            strategy: Strategy::Remap,
+        Some(Stale {
+            roots: self,
+            link_dir,
+            target,
+            rest,
         })
     }
 
@@ -187,6 +171,65 @@ impl Roots {
             let rest = path.strip_prefix(start).ok()?;
             (stays_below(rest) && place_of(start) == self.from).then(|| rest.to_path_buf())
         })
+    }
+}
+
+/// A broken target that sits under the old root.
+#[derive(Debug)]
+pub(crate) struct Stale<'a> {
+    /// The roots of the tree that moved.
+    roots: &'a Roots,
+    /// The real directory of the link.
+    link_dir: PathBuf,
+    /// What the link holds.
+    target: &'a Path,
+    /// The part of the target that comes after the old root.
+    rest: PathBuf,
+}
+
+impl Stale<'_> {
+    /// The name of the file that the target names, or `None` when the target
+    /// ends in `..`.
+    pub(crate) fn name(&self) -> Option<&OsStr> {
+        self.target.file_name()
+    }
+
+    /// Proposes the same path below the new root.
+    pub(crate) fn moved(&self) -> Proposal {
+        self.below_new_root(&self.rest, Strategy::Remap)
+    }
+
+    /// Proposes `file`, a path below the new root that has the name of the
+    /// target.
+    pub(crate) fn matched(&self, file: &Path) -> Proposal {
+        self.below_new_root(file, Strategy::Basename)
+    }
+
+    /// The target that leads to `rest` below the new root. A relative target
+    /// gives a relative one, and an absolute target gives an absolute one.
+    fn below_new_root(&self, rest: &Path, strategy: Strategy) -> Proposal {
+        let mut target = if self.target.is_absolute() {
+            self.roots.to.clone()
+        } else {
+            relative_path(&self.link_dir, &self.roots.real_to)
+        };
+        // A push of an empty path adds a separator and nothing else, so a
+        // target that is the old root itself takes no push here.
+        if rest != Path::new("") {
+            target.push(rest);
+        }
+        if target == Path::new("") {
+            target.push(Component::CurDir);
+        }
+        // A separator at the end says that the target is a directory, and the
+        // components of a path do not hold it.
+        if ends_with_separator(self.target) {
+            target.push("");
+        }
+        Proposal {
+            target: target.into_os_string(),
+            strategy,
+        }
     }
 }
 
