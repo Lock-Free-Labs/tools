@@ -283,18 +283,24 @@ impl Canvas {
         Ok(())
     }
 
-    /// Mixes `color` into the pixel at `(x, y)`. `coverage` is the part of the
-    /// pixel that the color covers, and 255 is all of it.
+    /// Does what [`blend_pixel`] does, on the pixels of the canvas.
     fn blend(&mut self, x: u32, y: u32, color: Color, coverage: u8) {
-        const FULL: u32 = u8::MAX as u32 * u8::MAX as u32;
-        let Some(Rgb(pixel)) = self.image.get_pixel_mut_checked(x, y) else {
-            return;
-        };
-        let opacity = u32::from(color.alpha) * u32::from(coverage);
-        for (target, source) in pixel.iter_mut().zip([color.red, color.green, color.blue]) {
-            let sum = u32::from(source) * opacity + u32::from(*target) * (FULL - opacity);
-            *target = u8::try_from((sum + FULL / 2) / FULL).unwrap_or(u8::MAX);
-        }
+        blend_pixel(&mut self.image, (x, y), color, coverage);
+    }
+}
+
+/// Mixes `color` into the pixel of `image` at `(x, y)`. `coverage` is the part of
+/// the pixel that the color covers, and 255 is all of it. A place outside the
+/// image changes nothing.
+pub(crate) fn blend_pixel(image: &mut RgbImage, (x, y): (u32, u32), color: Color, coverage: u8) {
+    const FULL: u32 = u8::MAX as u32 * u8::MAX as u32;
+    let Some(Rgb(pixel)) = image.get_pixel_mut_checked(x, y) else {
+        return;
+    };
+    let opacity = u32::from(color.alpha) * u32::from(coverage);
+    for (target, source) in pixel.iter_mut().zip([color.red, color.green, color.blue]) {
+        let sum = u32::from(source) * opacity + u32::from(*target) * (FULL - opacity);
+        *target = u8::try_from((sum + FULL / 2) / FULL).unwrap_or(u8::MAX);
     }
 }
 

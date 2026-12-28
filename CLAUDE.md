@@ -168,6 +168,15 @@ Benefits of the channel-based shutdown:
 - `ccviz` - the progress bar of the read of the transcripts (batch style)
 - `wb` - the width of the status line of a limit run (`TerminalWidth` and
   `str_display_width_as_u16`)
+- `bibibi` - the width that each progress line fits (`TerminalWidth`)
+- `bm` - the progress bar of each file that it moves (copy style)
+- `gitscratch` - the `Console` that `grind` and `grime` use (feature `progress`)
+- `prgz` - the progress bar of the compression (copy style)
+- `r2-bucket-cleaner` - the progress bar of the deletion (custom template with
+  dynamic width)
+- `whyslow` - the display width of each label (`str_display_width_as_u16`)
+- `zth` - the progress bar of the scan (custom template with dynamic width)
+- `wu` - the width that wraps its table (`TerminalWidth`)
 
 ## Colored Output in Tests
 
@@ -269,6 +278,7 @@ in a terminal that does not set `COLORTERM`, set it on the command:
   binary and of the generated scripts
 - `wb` - the help and usage-error tests of the binary, and the end-to-end
   tests that read the status line of a limit run on a pseudo-terminal
+- `whyslow` - the end-to-end tests that read the output of the binary
 - `wn` - row, plan, and graph render tests, and the end-to-end tests that read
   the rows through a wrapper and the progress line on a terminal
 
@@ -334,6 +344,8 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   fake `ssh`, and the path of that `ssh` in `GIT_SSH_COMMAND`
 - `swt` - the path of a `.swt-check` override, and the command lines it prints
   for a person to paste
+- `sysclip` - the message in the script of the `pbpaste` that refuses, which
+  `testing::FakeShims` writes
 - `vpn-tunnel` - the `--op-path` value in the `vpn-tunnel invalidate` command
   that the all-in-use error prints, the `--dir` value in the commands that
   `generate` and a failed health check print, and the paths that the tests put
@@ -345,6 +357,7 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `wdid` - the crate directory in the `cargo install --path` command of the
   workspace line, each shared word of a duplicate that needs quotes, and the
   paths and the history rows that the tests put into stub scripts
+- `wn` - the paths that a test puts into the script of the fake `claude`
 - `workit` - the path in the `workit audit` command that an error prints, when
   the directory of the run does not hold the root manifest
 
@@ -804,6 +817,7 @@ nothing is reported, so a stale entry fails too. The list holds eight entries:
 - `ha` - the full-screen view, through the ratatui session
 - `ic` - the video player, with raw mode off, because termion holds raw mode
 - `krt` - the live view
+- `portcul` - the table of the processes, through the ratatui session
 - `runat` - the countdown view, through the ratatui session, with mouse capture
 - `seescc` - the watch view
 
@@ -1184,6 +1198,8 @@ states its exemption in the same way.
 - `prcp` - the final stop on SIGHUP and SIGTERM, and the cancel request on
   SIGINT, through `StopSignals`
 - `subito` - the end of a session, through `first_stop_signal`
+- `portcul` - the tests of its two signals, through
+  `testing::start_with_dispositions`
 
 ## Time Limits of Waits in Tests
 
@@ -1291,15 +1307,48 @@ code.
 
 ### Crates Currently Using testwait
 
-`beta`, `bibibi`, `cctop`, `ccviz`, `chf`, `cwt`, `drun`, `faulte`,
-`gitscratch`, `glance`, `gsw`, `ha`, `httpfile`, `ic`, `krt`, `lg`, `msgs`,
-`nle`, `nle-plugins`, `op-cache`, `popstop`, `prcp`, `prgz`, `repo-guards`,
-`runlimit`, `seescc`, `sirn`, `stopsignals`, `subito`, `swt`, `termbar`,
-`termgfx`, `termstate`, `termvideo`, `thermal-watch`, `ufa`, `vpn-tunnel`, `wb`,
-`wdid`, `wn`.
+Each crate but `repo-guards` takes `testwait` as a dev-dependency.
 
-`repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
-crate takes `testwait` as a dev-dependency.
+- `beta`
+- `bibibi`
+- `cctop`
+- `ccviz`
+- `chf`
+- `cwt`
+- `drun`
+- `faulte`
+- `gitscratch`
+- `glance`
+- `gsw`
+- `ha`
+- `httpfile`
+- `ic`
+- `krt`
+- `lg`
+- `msgs`
+- `nle`
+- `nle-plugins`
+- `op-cache`
+- `popstop`
+- `prcp`
+- `prgz`
+- `repo-guards` - the value of `testwait::EVENT_BOUND`, for the guard
+- `runlimit`
+- `seescc`
+- `sirn`
+- `stopsignals`
+- `subito`
+- `swt`
+- `termbar`
+- `termgfx`
+- `termstate`
+- `termvideo`
+- `thermal-watch`
+- `ufa`
+- `vpn-tunnel`
+- `wb`
+- `wdid`
+- `wn`
 
 ## Version Information
 
@@ -1341,7 +1390,8 @@ compares the line with the commit of the checkout.
 
 ### Rust Tools
 
-Use the `buildinfo` library crate located at `src/buildinfo/`:
+All Rust tools use buildinfo for version information. Use the `buildinfo`
+library crate located at `src/buildinfo/`:
 
 ```rust
 use buildinfo::version_string;
@@ -1372,10 +1422,6 @@ fn main() {
     // ...
 }
 ```
-
-### Tools Currently Using buildinfo
-
-All Rust tools use buildinfo for version information.
 
 ## Lint Configuration
 
@@ -1736,10 +1782,13 @@ line break fail the same check as a nested list.
 
 The index is Markdown, thus a commit that changes only `README.md` runs no
 Rust gate. The index block of `.husky/pre-commit` therefore runs
-`cargo test -p repo-guards --test integration tool_index_coverage::` for each
-staged change of `README.md` or of a `src/<crate>/README.md`: an edit, a
-deletion, or a rename. The guard refuses an entry whose README is gone, so a
-commit that only deletes that file must run the guard too.
+`cargo test -p repo-guards --test integration -- tool_index_coverage:: library_users::`
+for each staged change of `README.md`, of `CLAUDE.md`, or of a
+`src/<crate>/README.md`: an edit, a deletion, or a rename. The guard refuses an
+entry whose README is gone, so a commit that only deletes that file must run the
+guard too. The filter `library_users::` runs the guard of the
+[lists of the users of a library](#lists-of-the-users-of-a-library), which
+`README.md` and `CLAUDE.md` hold.
 
 ### Guards Enforcing This
 
@@ -1751,8 +1800,72 @@ commit that only deletes that file must run the guard too.
   binary the guard never learned to discover shows up as a set difference
   instead of a clean report
 - `src/repo-guards/tests/integration/pre_commit_hook.rs` — an edit, a deletion,
-  and a rename of `README.md` or of a crate README each run the index block of
-  the hook
+  and a rename of `README.md`, of `CLAUDE.md`, or of a crate README each run the
+  index block of the hook
+
+## Lists of the Users of a Library
+
+Each list of the users of a shared library **must** agree with `cargo metadata`.
+When a crate starts to use a listed library, or stops, change each list of that
+library in the same commit.
+
+### Why
+
+This file and `README.md` name the users of the shared libraries. A crate that
+starts to use a library is born out of the list. The omission is spelled as an
+*absence*, thus no build step reported it. On 2026-12-28, nine of these lists
+lacked 27 users in total.
+
+### The Two Forms
+
+- **In this file**, a heading `### Tools Currently Using <library>` or
+  `### Crates Currently Using <library>` opens a list. Each top-level list item
+  up to the next heading is one user. The item starts with the name of the crate
+  in a code span:
+
+  ```markdown
+  - `wn` - the paths that a test puts into the script of the fake `claude`
+  ```
+
+- **In `README.md`**, each heading below `## Shared Libraries` is the name of one
+  library. The entry has one paragraph with a sentence that starts with
+  `Used by`. Each code span from `Used by` to the end of the paragraph is the
+  name of a user, thus no other code span can be there:
+
+  ```markdown
+  Used by `portplz`, which prints the port, and `sirn`, which serves on it.
+  ```
+
+### Which Crate Is a User
+
+Tim decided this on 2026-12-28 (issue #562):
+
+- **In this file, each kind of dependency makes a user:** normal, build, and dev.
+  The lists of `testcolor` and `testwait` hold crates that take the library only
+  for their tests.
+- **In `README.md`, only a normal or a build dependency makes a user.**
+
+An optional dependency, a renamed one, and one of a target table count too. A
+library that takes itself as a dev-dependency is not its own user. `buildinfo`
+has no list, because all Rust tools use it.
+
+### What the Guard Does Not Prove
+
+- The text after a name, for example what the crate uses the library for.
+- That a library has a list. A library with no heading is out of its view, for
+  example `childenv`.
+- The lists in the README of a library, for example `src/repowalker/README.md`.
+
+### Guards Enforcing This
+
+- `repo_guards::library_users` (`src/repo-guards/src/library_users.rs`) — a user
+  that a list does not name fails `cargo test`, and so does a name that is not a
+  user. A heading with no list that the guard can read is a refusal, and so are
+  an item that does not start with a code span, a heading that names no workspace
+  member, and a document with no list.
+  `src/repo-guards/tests/integration/library_users.rs` holds one mutation fixture
+  for each form of a list, and one test that audits this workspace. That test
+  also names each list of today, thus a list that leaves its document fails too
 
 ## 1Password Access
 
@@ -2193,8 +2306,8 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      88, of 115 members.
    - When the change touches a file that a guard of `repo-guards` reads, run
      `cargo test -p repo-guards`. The guards read each Rust file that cargo
-     compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, the `README.md` of
-     each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
+     compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, `CLAUDE.md`, the
+     `README.md` of each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
      `.cargo/audit.toml`, `docs/build-cache.md`, `.husky/pre-commit`,
      `.husky/pre-push`, the scripts that the hooks start, `test.sh`, each file
      in `zellij-install/`, and each file in a `specs` or `plans` directory. Thus
