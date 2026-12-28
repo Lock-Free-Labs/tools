@@ -1361,6 +1361,24 @@ mod tests {
         );
     }
 
+    /// The reader knows more about a refusal than this loop does, for example
+    /// the token file that `op` got its token from. Thus the caller gets the
+    /// last error of the reader, and not a new one.
+    #[test]
+    fn the_last_error_of_the_reader_is_the_error_of_the_listing() {
+        let error = field_labels_from(
+            |attempt| Err(Error::OpReadFailed(format!("attempt {attempt}"))),
+            &ufa_item(),
+            Duration::ZERO,
+        )
+        .expect_err("an op that refuses every attempt answers nothing");
+
+        assert!(
+            matches!(&error, Error::OpReadFailed(named) if named == "attempt 3"),
+            "the last error of the reader must reach the caller, got {error:?}"
+        );
+    }
+
     /// A name of nothing but blank space names nothing at all. A leading `-`
     /// and a shell metacharacter are refused as defence in depth, for the
     /// reason that the doc of `OpItem` gives.

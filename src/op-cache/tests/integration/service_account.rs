@@ -514,3 +514,61 @@ fn op_cache_reads_the_token_file_one_time_for_all_attempts() {
         .count();
     assert_eq!(attempts, 3, "each attempt gets the token: {environment}");
 }
+
+/// The last line of the standard error of `output`, which is the error.
+fn error_line(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .last()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+/// The threads run the operations at the same time, because each one waits
+/// between its attempts.
+#[test]
+fn an_op_that_gives_no_value_for_the_token_of_the_file_names_the_file() {
+    thread::scope(|scope| {
+        for Request { args, .. } in REQUESTS {
+            scope.spawn(move || {
+                let fixture = Fixture::new();
+                fixture.write_token_file(service_account_token("refused"), PRIVATE_MODE);
+                fixture.install_fake_op("echo 'isn\\'t a vault in this account' >&2\nexit 1");
+
+                let output = fixture.command().args(args).output().expect("run op-cache");
+
+                assert!(!output.status.success(), "{args:?} passed");
+                let error = error_line(&output);
+                for part in [
+                    args[1],
+                    "after 3 attempts",
+                    &fixture.token_file().to_string_lossy(),
+                    "make sure that the service account can read the vault",
+                    "A service account can never read the Private vault",
+                ] {
+                    assert!(error.contains(part), "{args:?}: no {part:?} in {error}");
+                }
+            });
+        }
+    });
+}
+
+/// A token file that op-cache did not use is not the cause of the failure.
+#[test]
+fn an_op_that_gives_no_value_without_the_token_of_the_file_names_no_file() {
+    let fixture = Fixture::new();
+    fixture.write_token_file(service_account_token("ignored"), PRIVATE_MODE);
+    fixture.install_fake_op("exit 1");
+
+    let output = fixture
+        .command()
+        .args(["read", REFERENCE])
+        .env("OP_SERVICE_ACCOUNT_TOKEN", "from-the-shell")
+        .output()
+        .expect("run op-cache");
+
+    assert_eq!(
+        error_line(&output),
+        format!("error: failed to read \"{REFERENCE}\" from 1Password after 3 attempts")
+    );
+}
