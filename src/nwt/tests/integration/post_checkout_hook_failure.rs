@@ -554,6 +554,27 @@ fn a_git_that_a_signal_stops_during_the_hook_names_the_signal() {
     assert_says_the_run_made(&branch, &output);
 }
 
+/// A hook renames the branch of the run, and then a signal stops the add. The
+/// branch is not there, so no line says that it stays.
+#[test]
+fn a_signal_after_a_rename_does_not_say_that_the_branch_stays() {
+    let (temp, repo) = init_repo();
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    let renamed = shellquote::shell_quote(&unique_branch("renamed"));
+    install_post_checkout_hook(
+        &repo,
+        hooks.path(),
+        &format!("git branch -m {renamed}\nkill -KILL \"$PPID\"\n"),
+    );
+
+    let branch = unique_branch("rename-killed");
+    let output = run_nwt(&repo, &["-b", &branch]);
+
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    assert_the_signal_stopped_the_add(&repo, &worktree, &output);
+    assert_no_made_branch_line(&output);
+}
+
 /// A `-c <ref>` run whose add a signal stops made no branch, so it says nothing
 /// about one.
 #[test]
