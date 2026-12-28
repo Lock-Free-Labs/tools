@@ -11,6 +11,7 @@
 )]
 
 mod cli;
+mod dry_run;
 mod remap;
 mod repair;
 mod scan;
