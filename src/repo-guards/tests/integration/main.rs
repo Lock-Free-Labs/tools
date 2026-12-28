@@ -19,6 +19,7 @@ mod doc_links;
 mod doc_placement;
 mod git_env_sweep;
 mod gix_open_ban;
+mod kani_harnesses;
 mod manifest_dir_read;
 mod op_wall;
 mod pre_commit_hook;

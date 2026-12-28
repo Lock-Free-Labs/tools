@@ -2147,6 +2147,31 @@ fn only_the_full_option_runs_the_proofs() {
     );
 }
 
+/// The proofs must cover each crate that has a Kani harness, and only those.
+/// `cargo kani` passes on a crate with no harness, and nothing runs the harness
+/// of a crate that the command does not name.
+#[test]
+fn the_full_list_proves_each_crate_with_a_harness() {
+    let calls = cargo_calls_of_the_check_script(&["--full"]);
+    let call = calls.last().expect("the run starts cargo");
+    let words: Vec<&str> = call.split_whitespace().collect();
+    let proved: Vec<String> = words
+        .windows(2)
+        .filter(|pair| pair[0] == "-p")
+        .map(|pair| pair[1].to_owned())
+        .collect();
+
+    let with_harness: Vec<String> = repo_guards::kani_harnesses::crates(&repository_root())
+        .expect("the guard reads the workspace")
+        .into_iter()
+        .collect();
+    assert_eq!(
+        proved, with_harness,
+        "KANI_CRATES of scripts/rust-checks.sh must name each crate that has a Kani harness, \
+         in alphabetical order. Add or remove the crates that differ."
+    );
+}
+
 /// A push must fail when a proof fails. Each other cargo command passes, so
 /// only the proofs can refuse the push.
 #[test]
