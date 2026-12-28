@@ -48,16 +48,9 @@ fn repo_with_branch(branch: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     (temp, repo)
 }
 
-#[test]
-fn a_branch_that_exists_is_named_as_a_branch() {
-    let branch = unique_branch("taken");
-    let (_temp, repo) = repo_with_branch(&branch);
-
-    let output = nwt_command(&repo)
-        .args(["-b", &branch, "--no-bootstrap-hooks"])
-        .output()
-        .expect("failed to run nwt");
-
+/// Demand that `output` is a run that failed because `branch` was there before
+/// the run, and that the advice is the one that solves this collision.
+fn assert_names_the_branch_that_exists(branch: &str, output: &Output) {
     let stderr = String::from_utf8_lossy(&output.stderr);
 
     assert_eq!(
@@ -72,6 +65,51 @@ fn a_branch_that_exists_is_named_as_a_branch() {
     assert!(
         stderr.contains("Use --checkout"),
         "the advice must be the one that solves a branch collision:\n{stderr}"
+    );
+}
+
+#[test]
+fn a_branch_that_exists_is_named_as_a_branch() {
+    let branch = unique_branch("taken");
+    let (_temp, repo) = repo_with_branch(&branch);
+
+    let output = nwt_command(&repo)
+        .args(["-b", &branch, "--no-bootstrap-hooks"])
+        .output()
+        .expect("failed to run nwt");
+
+    assert_names_the_branch_that_exists(&branch, &output);
+}
+
+/// `HEAD` can name a branch that has no commit while the repository has other
+/// branches, for example after `git checkout --orphan`. Git then refuses the
+/// add because of `HEAD`, but the branch collision is the reason to tell: the
+/// advice of `nwt` works in this state.
+#[test]
+fn a_branch_that_exists_is_named_when_head_has_no_commit() {
+    let branch = unique_branch("taken-unborn-head");
+    let (_temp, repo) = repo_with_branch(&branch);
+    let unborn = format!("refs/heads/{}", unique_branch("unborn"));
+    assert!(
+        run_git(&repo, &["symbolic-ref", "HEAD", &unborn]),
+        "git symbolic-ref failed"
+    );
+
+    let output = nwt_command(&repo)
+        .args(["-b", &branch, "--no-bootstrap-hooks"])
+        .output()
+        .expect("failed to run nwt");
+
+    assert_names_the_branch_that_exists(&branch, &output);
+
+    let advised = nwt_command(&repo)
+        .args(["-c", &branch, "--no-bootstrap-hooks"])
+        .output()
+        .expect("failed to run nwt");
+    assert!(
+        advised.status.success(),
+        "the advice must work:\n{}",
+        String::from_utf8_lossy(&advised.stderr)
     );
 }
 
