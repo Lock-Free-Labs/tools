@@ -776,34 +776,39 @@ mod tests {
     }
 
     /// Text in a column of times is not a time, and it is not a blank. It
-    /// has a place of its own, so an unexpected format moves no other row.
+    /// has a place of its own, so an unexpected format moves no other row. Two
+    /// such texts have the order of their text, in the direction of the column.
     #[test]
     fn a_value_that_does_not_parse_sorts_after_the_others_and_before_a_blank() {
-        for (kind, blank, unreadable, readable) in [
+        for (kind, blank, early, late, readable) in [
             (
                 "time",
                 SortKey::time(None),
-                SortKey::time("yesterday"),
+                SortKey::time("today"),
+                SortKey::time("Yesterday"),
                 SortKey::time("2026-01-01T00:00:00Z"),
             ),
             (
                 "address",
                 SortKey::address(None),
                 SortKey::address("0-not-an-address"),
+                SortKey::address("1-not-an-address"),
                 SortKey::address("10.0.0.1"),
             ),
         ] {
             let values = [
                 ("blank", blank),
-                ("unreadable", unreadable),
+                ("late", late),
+                ("early", early),
                 ("readable", readable),
             ];
 
             let (up, down) = both_ways(&values);
 
-            let expected = ["readable", "unreadable", "blank"];
-            assert_eq!(up, expected, "{kind}, ascending");
-            assert_eq!(down, expected, "{kind}, descending");
+            let ascending = ["readable", "early", "late", "blank"];
+            let descending = ["readable", "late", "early", "blank"];
+            assert_eq!(up, ascending, "{kind}, ascending");
+            assert_eq!(down, descending, "{kind}, descending");
         }
     }
 
