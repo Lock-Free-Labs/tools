@@ -2256,8 +2256,9 @@ enum WorktreeResult {
     BranchExists(String),
     /// Ref is already checked out in another worktree
     RefInUse(String),
-    /// Other git error. `stderr` holds what git wrote. `made_branch` names the
-    /// branch that the failed run made and left.
+    /// Other git error. `stderr` holds what git wrote, or the reason of
+    /// [`branch_failure_reason`]. `made_branch` names the branch that the failed
+    /// run made and left.
     GitError {
         stderr: String,
         made_branch: Option<String>,
@@ -2444,6 +2445,18 @@ fn run_showing_stderr(mut command: Command) -> io::Result<(ExitStatus, String)> 
     Ok((status, stderr))
 }
 
+/// The reason for a `git branch` that failed with `status` and wrote `stderr`.
+///
+/// Git writes nothing when a signal stops it, so the reason then names the
+/// signal.
+fn branch_failure_reason(status: ExitStatus, stderr: String) -> String {
+    if status.code().is_none() {
+        format!("a signal stopped 'git branch' ({status})")
+    } else {
+        stderr
+    }
+}
+
 /// Make the branch `branch_name` of a run that makes a new branch, before its
 /// worktree add.
 ///
@@ -2499,7 +2512,7 @@ fn make_new_branch(
             WorktreeResult::BranchExists(branch_name.to_string())
         } else {
             WorktreeResult::GitError {
-                stderr,
+                stderr: branch_failure_reason(status, stderr),
                 made_branch: None,
             }
         });
@@ -2522,7 +2535,7 @@ fn make_new_branch(
         Ok(())
     } else {
         Err(WorktreeResult::GitError {
-            stderr,
+            stderr: branch_failure_reason(status, stderr),
             made_branch: Some(branch_name.to_string()),
         })
     }
