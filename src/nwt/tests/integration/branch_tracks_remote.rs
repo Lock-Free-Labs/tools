@@ -1019,9 +1019,10 @@ fn run_tracked_sparse_nwt_whose_hook_fails(extra: &[&str]) -> (Fixture, Output) 
 }
 
 /// Demand that `output` is a tracked run whose `post-checkout` hook failed, or
-/// whose add a signal stopped, and that the run kept what git made: exit 7, no path on stdout, the worktree
-/// `issue-33`, and the branch `issue-33` with `origin/issue-33` as its
-/// upstream. The function hands back the path of the worktree.
+/// whose add a signal stopped, and that the run kept what git made: exit 7, no
+/// path on stdout, the worktree `issue-33`, and the branch `issue-33` with
+/// `origin/issue-33` as its upstream. The function hands back the path of the
+/// worktree.
 ///
 /// The upstream proves that the run took the remote branch as its start
 /// point, so a missing `Tracking` line is a missing report and not a run that

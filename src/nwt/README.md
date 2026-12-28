@@ -260,6 +260,12 @@ Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). The new worktr
 
 Git can keep a lock on such a worktree, so the command has two `--force` options.
 
+When the run made the branch, nwt also prints this line. It prints the same line when `git worktree add` fails for a different reason after it made the branch:
+
+```text
+This run made the branch 'issue-42', and the branch stays. Before you run the same command again, delete the branch with: git branch -D 'issue-42'
+```
+
 A run with `--sparse-exclude` obeys the same rules (see [Sparse worktrees](#sparse-worktrees)).
 
 ## Hook Bootstrap
