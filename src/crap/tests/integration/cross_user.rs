@@ -21,6 +21,8 @@ const FOREIGN_ID: &str = "11111111-2222-3333-4444-555555555555";
 const SELF_ID: &str = "aaaaaaaa-1111-2222-3333-444444444444";
 /// A well-formed session id that is never planted anywhere.
 const MISSING_ID: &str = "99999999-8888-7777-6666-555555555555";
+/// A session id represented only by Claude's metadata directory.
+const METADATA_ONLY_ID: &str = "bbbbbbbb-1111-2222-3333-444444444444";
 
 /// `crap`'s exit code for "no session with that id" (`exit_codes::SESSION_NOT_FOUND`
 /// in `main.rs`); re-stated here rather than reaching into the binary's private
@@ -84,6 +86,13 @@ fn plant_waiting_session(projects: &Path, project_folder: &str, id: &str) {
          \"content\":[{\"type\":\"text\"}]}}\n",
     )
     .unwrap();
+}
+
+/// Writes only the metadata directory Claude uses for a subagent session.
+fn plant_metadata_only_session(projects: &Path, project_folder: &str, id: &str) {
+    let metadata = projects.join(project_folder).join(id).join("subagents");
+    fs::create_dir_all(&metadata).unwrap();
+    fs::write(metadata.join("agent-x.meta.json"), "{}\n").unwrap();
 }
 
 /// Whether any `<id>.jsonl` exists anywhere under the current user's own
@@ -191,6 +200,31 @@ fn run_crap(root: &Path, args: &[&str]) -> Output {
         .args(args)
         .output()
         .expect("crap binary should run")
+}
+
+#[test]
+fn metadata_only_session_is_not_reported_as_missing() {
+    let tmp = unique_root("metadata-only");
+    let root = tmp.path();
+    plant_metadata_only_session(
+        &root.join("home/.claude/projects"),
+        "-proj",
+        METADATA_ONLY_ID,
+    );
+
+    for args in [vec![METADATA_ONLY_ID], vec!["--here", METADATA_ONLY_ID]] {
+        let out = run_crap(root, &args);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!out.status.success(), "stderr: {stderr}");
+        assert!(
+            stderr.contains("no transcript to resume"),
+            "metadata-only sessions need a distinct message: {stderr}"
+        );
+        assert!(
+            !stderr.contains("no Claude session found"),
+            "metadata-only sessions must not look absent: {stderr}"
+        );
+    }
 }
 
 #[test]

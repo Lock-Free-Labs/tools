@@ -273,6 +273,36 @@ fn find_session_file(projects_dir: &Path, session_id: &str) -> Option<PathBuf> {
     None
 }
 
+/// Locates a session metadata directory under any immediate project folder.
+///
+/// Claude stores subagent metadata in `<session_id>/` beside the transcript.
+/// Some non-interactive sessions only leave that directory, so they exist on
+/// disk but cannot be resumed.
+fn find_session_metadata_dir(projects_dir: &Path, session_id: &str) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(projects_dir).ok()?.flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) {
+            let candidate = entry.path().join(session_id);
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Locates a metadata-only session across the searched project roots.
+fn find_session_metadata_across(roots: &[UserProjects], session_id: &str) -> Option<PathBuf> {
+    for root in roots {
+        if matches!(root.owner, Owner::UnlistedBackups(_)) {
+            continue;
+        }
+        if let Some(metadata_dir) = find_session_metadata_dir(&root.projects_dir, session_id) {
+            return Some(metadata_dir);
+        }
+    }
+    None
+}
+
 /// Who owns a search root.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Owner {
@@ -1307,6 +1337,13 @@ enum HereResolveError {
         /// The owner-only directories skipped while searching, in scan order.
         skipped: Vec<SkippedDir>,
     },
+    /// A metadata directory exists, but there is no transcript to resume.
+    SessionNotResumable {
+        /// The metadata directory that identified the non-resumable session.
+        metadata_dir: PathBuf,
+        /// The owner-only directories skipped while searching, in scan order.
+        skipped: Vec<SkippedDir>,
+    },
     /// Creating the project folder, or the symlink/copy, failed.
     Io(std::io::Error),
 }
@@ -1341,7 +1378,15 @@ fn locate_here_source(
     }
     match find_session_across(roots, session_id) {
         FoundSession::Found { path, root } => Ok((path, root)),
-        FoundSession::NotFound { skipped } => Err(HereResolveError::SessionNotFound { skipped }),
+        FoundSession::NotFound { skipped } => {
+            match find_session_metadata_across(roots, session_id) {
+                Some(metadata_dir) => Err(HereResolveError::SessionNotResumable {
+                    metadata_dir,
+                    skipped,
+                }),
+                None => Err(HereResolveError::SessionNotFound { skipped }),
+            }
+        }
     }
 }
 
@@ -2405,6 +2450,31 @@ fn exit_session_not_found(session_id: &str, roots: &[UserProjects], skipped: &[S
     exit(exit_codes::SESSION_NOT_FOUND);
 }
 
+/// Reports a metadata-only session that has no transcript to resume.
+fn exit_session_not_resumable(
+    session_id: &str,
+    metadata_dir: &Path,
+    roots: &[UserProjects],
+    skipped: &[SkippedDir],
+) -> ! {
+    eprintln!(
+        "{} session '{session_id}' has no transcript to resume",
+        "Error:".red().bold()
+    );
+    eprintln!(
+        "       found a metadata directory (subagent/non-interactive session) at {} but no {session_id}.jsonl",
+        metadata_dir.display()
+    );
+    eprint!("{}", format_searched_roots(roots));
+    let pwd = std::env::current_dir().unwrap_or_default();
+    eprint!(
+        "{}",
+        format_owner_only_guidance(session_id, roots, skipped, &pwd)
+    );
+    eprint!("{}", format_unreadable_backups(skipped));
+    exit(exit_codes::SESSION_NOT_FOUND);
+}
+
 /// Handles `crap --here <id> [<new-id>] [--user <name>]`: import the session
 /// into the current directory's project folder and emit the here-mode output
 /// the shell function consumes.
@@ -2494,6 +2564,12 @@ fn exit_for_here_error(err: &HereResolveError, session_id: &str, roots: &[UserPr
         }
         HereResolveError::SessionNotFound { skipped } => {
             exit_session_not_found(session_id, roots, skipped);
+        }
+        HereResolveError::SessionNotResumable {
+            metadata_dir,
+            skipped,
+        } => {
+            exit_session_not_resumable(session_id, metadata_dir, roots, skipped);
         }
         HereResolveError::Io(err) => {
             eprintln!(
@@ -3077,7 +3153,12 @@ fn run_resume(
     let (path, root) = match find_session_across(roots, session_id) {
         FoundSession::Found { path, root } => (path, root),
         FoundSession::NotFound { skipped } => {
-            exit_session_not_found(session_id, roots, &skipped);
+            match find_session_metadata_across(roots, session_id) {
+                Some(metadata_dir) => {
+                    exit_session_not_resumable(session_id, &metadata_dir, roots, &skipped)
+                }
+                None => exit_session_not_found(session_id, roots, &skipped),
+            }
         }
     };
 
