@@ -80,7 +80,7 @@ impl Keepalive {
 ///
 /// This wait runs once, at the end of a run, so it looks at the state of the
 /// ramp again and again. The audio thread sets that state, and it must not
-/// take a lock, thus it cannot tell the main thread through a channel.
+/// take a lock, thus it cannot tell the device thread through a channel.
 fn wait_for_silence(stop: &StopHandle) {
     let deadline = Instant::now() + RAMP_DOWN_BOUND;
     while !stop.is_ramp_down_complete() && Instant::now() < deadline {
