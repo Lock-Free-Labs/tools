@@ -219,6 +219,12 @@ impl TestDir {
         self.find_the_processes(&mut childenv::fixture_command("pgrep"))
     }
 
+    /// Waits until no process runs whose command line names this directory.
+    /// Tells whether each one ended.
+    fn each_process_ends(&self) -> bool {
+        wait_until(|| !self.has_a_process().expect("look for the processes"))
+    }
+
     /// Kills each process whose command line names this directory, and tells
     /// whether it found one.
     fn kill_the_processes(&self) -> io::Result<bool> {
@@ -1025,7 +1031,7 @@ fn a_background_start_that_gives_up_names_its_bound_and_leaves_no_copy() {
         "a problem goes to stderr, thus a script that reads stdout sees nothing"
     );
     assert!(
-        wait_until(|| !temp.has_a_process().expect("look for the copy")),
+        temp.each_process_ends(),
         "the start gave up, and its copy still runs"
     );
 }
@@ -2089,6 +2095,12 @@ fn a_stop_ends_a_background_copy_whose_device_never_opens() {
         fs::read_to_string(&log).expect("read the log"),
         call_runs + &reason,
         "the log of the copy holds the reason too"
+    );
+    // The copy releases the lock before it ends, thus the report of the stop
+    // does not prove the end of the copy.
+    assert!(
+        temp.each_process_ends(),
+        "the stop reported the end of the copy, and the copy still runs"
     );
 }
 
