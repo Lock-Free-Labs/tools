@@ -291,6 +291,7 @@ pub type FrameHook<'a> = dyn FnMut(Frame<'_>) -> Result<Canvas> + 'a;
 /// - Without a resolution, the annotations make the frame higher than an MP4 or
 ///   a GIF can have.
 /// - The frame has a larger area than FFmpeg can open.
+/// - A zoom scales a terminal that has a larger area than such a frame.
 /// - The export cannot create or write the chapters file.
 /// - The font file is not a font, or the system has no font.
 /// - FFmpeg does not start, or it fails.
@@ -361,7 +362,7 @@ struct FramePainter {
 
 impl FramePainter {
     /// The painter of the frames of `source`. It refuses a frame that an MP4 or a
-    /// GIF cannot have.
+    /// GIF cannot have, and a picture that is too large for the memory.
     fn new(source: &Source, resolution: Option<Resolution>) -> Result<Self> {
         let (columns, rows) = (source.columns, source.rows);
         let annotations = AnnotationLayer::new(source.annotations, columns, rows);
@@ -383,6 +384,7 @@ impl FramePainter {
         } else {
             layout
         };
+        picture.check_zoomed_area()?;
         Ok(Self {
             layout,
             picture,

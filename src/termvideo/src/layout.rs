@@ -185,7 +185,7 @@ impl FrameLayout {
     /// fails stops the process.
     pub fn check_frame_area(&self) -> anyhow::Result<()> {
         let (width, height) = self.size();
-        if height <= max_opened_height(width) {
+        if self.has_opened_area() {
             return Ok(());
         }
         anyhow::bail!(
@@ -193,6 +193,27 @@ impl FrameLayout {
              {} million pixels. Set a smaller resolution, for example 1920x1080.",
             MAX_PADDED_AREA / 1_000_000
         )
+    }
+
+    /// Refuses a layout of [`with_full_terminal`](Self::with_full_terminal) that has
+    /// a larger area than FFmpeg can open. FFmpeg does not get a picture of that
+    /// size, but the process must get the memory for it.
+    pub fn check_zoomed_area(&self) -> anyhow::Result<()> {
+        let (width, height) = self.size();
+        if self.has_opened_area() {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "A zoom needs a picture of the full terminal, which is {width} x {height} px, and a \
+             picture can have at most about {} million pixels. Remove the zooms of the \
+             recording, or export a web page.",
+            MAX_PADDED_AREA / 1_000_000
+        )
+    }
+
+    /// Tells if FFmpeg can open a frame of this size.
+    fn has_opened_area(&self) -> bool {
+        self.height <= max_opened_height(self.width)
     }
 
     /// The size of each part, as a multiple of its natural size.
