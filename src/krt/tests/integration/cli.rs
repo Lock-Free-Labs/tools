@@ -15,6 +15,7 @@
 //! failure. The `replay` command prints the table of the run it folded in the
 //! place of the block, and `replay.rs` covers that table.
 
+use crate::support::fixture;
 use std::process::Command;
 
 // Only the macOS tests write a recorded file, thus only they use these.
@@ -117,9 +118,6 @@ const TTL_ABOVE_THE_TRACER: &str = "255";
 /// The parser rejects the command line that names it, and it does so before
 /// anything opens a file, so no test needs the file to exist.
 const A_RECORDED_FILE: &str = "old.jsonl";
-
-/// The recorded file the repository holds, which carries two runs.
-const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/two-runs.jsonl");
 
 /// Invoke the freshly built `krt` binary.
 fn krt() -> Command {
@@ -496,10 +494,11 @@ fn a_destination_beside_a_replay_fails_and_names_both() {
 /// reads the exit status only.
 #[test]
 fn a_replay_needs_no_destination() {
-    let result = run(&[REPLAY, FIXTURE]);
+    let result = run(&[REPLAY, &fixture()]);
     assert!(
         result.success,
-        "`krt {REPLAY} {FIXTURE}` must exit with success; stderr: {}",
+        "`krt {REPLAY} {}` must exit with success; stderr: {}",
+        fixture(),
         result.stderr
     );
 }

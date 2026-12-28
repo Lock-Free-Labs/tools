@@ -810,10 +810,17 @@ mod tests {
         assert_ne!(source_1.hash_input(), source_2.hash_input());
     }
 
+    /// The directory of this crate. The read is at run time, so that the compiled
+    /// test does not name the checkout.
+    fn crate_dir() -> std::path::PathBuf {
+        std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`")
+            .into()
+    }
+
     #[test]
     fn test_get_repo_root_name_returns_valid_basename() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let repo = gix::discover(path).expect("Should find git repo");
+        let repo = gix::discover(crate_dir()).expect("Should find git repo");
         let name = get_repo_root_name(&repo);
         assert!(
             name.is_some(),
@@ -828,8 +835,7 @@ mod tests {
     #[test]
     fn test_worktree_and_main_repo_share_root_name() {
         // Discover repo from the current path (may be a worktree)
-        let worktree_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let worktree_repo = gix::discover(worktree_path).expect("Should find repo");
+        let worktree_repo = gix::discover(crate_dir()).expect("Should find repo");
         let worktree_name = get_repo_root_name(&worktree_repo).expect("Should get repo root name");
 
         // Discover repo from the main repo root (parent of common_dir)

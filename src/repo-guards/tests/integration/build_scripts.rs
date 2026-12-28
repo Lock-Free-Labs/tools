@@ -17,9 +17,8 @@ use std::path::{Path, PathBuf};
 
 use crate::support::{isolated_cargo, repository_root, write};
 use gitscratch::testing::TestRepo;
-use repo_guards::build_scripts::{
-    audit, audit_with, AllowedScript, BuildScriptsError, Report, RECORD_FILE,
-};
+use repo_guards::build_scripts::{audit, audit_with, AllowedScript, BuildScriptsError, Report};
+use repo_guards::cache_records::{CacheRecordsError, RECORD_FILE};
 use serde_json::Value;
 use tempfile::TempDir;
 use toml::Table;
@@ -408,14 +407,20 @@ fn a_record_file_that_the_guard_cannot_use_is_a_refusal() {
     let temp = workspace(&[("stamp", "")], &["stamp"], "# Cache\n\n## Rules\n");
     let error = audit_with(temp.path(), &ALLOWED).expect_err("no section is a refusal");
     assert!(
-        matches!(error, BuildScriptsError::NoRecordSection),
+        matches!(
+            error,
+            BuildScriptsError::Records(CacheRecordsError::NoSection)
+        ),
         "{error}"
     );
 
     fs::remove_file(temp.path().join(RECORD_FILE)).expect("remove the record file");
     let error = audit_with(temp.path(), &ALLOWED).expect_err("no file is a refusal");
     assert!(
-        matches!(error, BuildScriptsError::RecordFile { .. }),
+        matches!(
+            error,
+            BuildScriptsError::Records(CacheRecordsError::ReadFile { .. })
+        ),
         "{error}"
     );
 }

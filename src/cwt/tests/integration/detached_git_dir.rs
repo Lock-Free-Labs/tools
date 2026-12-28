@@ -288,7 +288,9 @@ fn the_help_says_which_path_the_main_entry_names() {
     // A user who lands in `~/.local/share/yadm/repo.git` has to be able to
     // learn from `cwt` itself why the shortcut took them to a directory whose
     // name ends in `.git`. The long help of `--main` is where it says so.
-    let output = cwt(Path::new(env!("CARGO_MANIFEST_DIR")), &["--help"]);
+    let package = std::env::var_os("CARGO_MANIFEST_DIR")
+        .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`");
+    let output = cwt(Path::new(&package), &["--help"]);
     assert_eq!(code(&output), 0, "cwt --help failed: {}", combined(&output));
 
     let help = stdout(&output);

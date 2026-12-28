@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::support::repository_root;
 use repo_guards::op_wall::{self, OpWallError};
 use repo_guards::workspace_lints;
 use tempfile::TempDir;
@@ -215,11 +216,6 @@ fn tree(sources: &[(&str, &str)]) -> TempDir {
     dir
 }
 
-/// The repository this workspace lives in.
-fn repo_root() -> PathBuf {
-    canonical(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-}
-
 /// `path`, with every symbolic link resolved.
 ///
 /// This checkout is reachable as both `/Users/...` and `/Volumes/...`, so two
@@ -285,8 +281,8 @@ fn every_spelling_of_a_spawn_is_an_offender() {
 /// other crate.
 #[test]
 fn the_guard_sees_the_spawn_inside_op_cache() {
-    let report =
-        op_wall::audit_sources(&repo_root().join(OP_CACHE)).expect("the audit reaches a verdict");
+    let report = op_wall::audit_sources(&repository_root().join(OP_CACHE))
+        .expect("the audit reaches a verdict");
 
     assert!(
         !report.is_compliant(),
@@ -376,7 +372,7 @@ fn a_fixture_is_neither_read_nor_parsed() {
 /// The rule itself, against the workspace it protects.
 #[test]
 fn only_op_cache_runs_the_op_binary() {
-    let report = op_wall::audit(&repo_root()).expect("the audit reaches a verdict");
+    let report = op_wall::audit(&repository_root()).expect("the audit reaches a verdict");
 
     assert!(report.is_compliant(), "{report}");
 }
@@ -386,7 +382,7 @@ fn only_op_cache_runs_the_op_binary() {
 /// file the guard read, and `op-cache` must contribute none.
 #[test]
 fn every_member_but_op_cache_is_read() {
-    let root = repo_root();
+    let root = repository_root();
     let report = op_wall::audit(&root).expect("the audit reaches a verdict");
 
     let read: BTreeSet<PathBuf> = report.files().iter().map(|file| canonical(file)).collect();
@@ -425,7 +421,7 @@ fn every_member_but_op_cache_is_read() {
 /// opens it would have reported the workspace clean on the day it was written.
 #[test]
 fn the_guard_reads_the_file_the_rule_was_written_for() {
-    let root = repo_root();
+    let root = repository_root();
     let report = op_wall::audit(&root).expect("the audit reaches a verdict");
 
     let wanted = canonical(&root.join(THE_FILE_THE_RULE_WAS_WRITTEN_FOR));

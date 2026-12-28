@@ -23,7 +23,9 @@ fn help_name(command: &str) -> String {
 
 /// The committed help of the docker command `command`.
 fn committed_help(command: &str) -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let package = std::env::var_os("CARGO_MANIFEST_DIR")
+        .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`");
+    let path = Path::new(&package)
         .join("tests/fixtures/help")
         .join(format!("{}.txt", help_name(command)));
     std::fs::read_to_string(&path).expect("the committed help exists")

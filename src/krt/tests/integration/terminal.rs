@@ -46,6 +46,7 @@
 //! asks a public service for the address that the internet sees, and every
 //! `cargo test` then reaches the internet.
 
+use crate::support::fixture;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 #[cfg(target_os = "macos")]
 use rustix::process::{kill_process, Pid, Signal};
@@ -97,9 +98,6 @@ const PATIENCE: Duration = testwait::EVENT_BOUND;
 
 /// The time between two reads of the state that a wait waits for.
 const POLL: Duration = Duration::from_millis(20);
-
-/// The recorded file that the repository holds, which carries two runs.
-const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/two-runs.jsonl");
 
 /// The name of the command that folds a recorded file.
 const REPLAY: &str = "replay";
@@ -829,7 +827,7 @@ impl Drop for Terminal {
 
 #[test]
 fn a_replay_under_a_terminal_draws_the_table_at_the_width_of_that_terminal() {
-    let mut terminal = Terminal::open(WIDE, &[REPLAY, FIXTURE]);
+    let mut terminal = Terminal::open(WIDE, &[REPLAY, &fixture()]);
     terminal.wait_for_exit();
     let frame = terminal.frame();
 
@@ -847,7 +845,7 @@ fn a_replay_under_a_terminal_draws_the_table_at_the_width_of_that_terminal() {
 
 #[test]
 fn a_replay_under_a_narrow_terminal_drops_the_columns_that_drop_first() {
-    let mut terminal = Terminal::open(NARROW, &[REPLAY, FIXTURE]);
+    let mut terminal = Terminal::open(NARROW, &[REPLAY, &fixture()]);
     terminal.wait_for_exit();
     let frame = terminal.frame();
     let header = frame

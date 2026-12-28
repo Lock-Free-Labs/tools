@@ -43,6 +43,7 @@
 //! read, never modified, so two copies of this file running at once cannot
 //! tread on each other.
 
+use crate::support::{crate_dir, repository_root};
 use cdva::{
     lines, walk, Counter, FileCount, Language, ParseStatus, PathRules, PathVerdict, Rule, Span,
     TreeMode, TreeRules, WalkOptions,
@@ -51,7 +52,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The directory that holds one directory of fixtures per language.
-const FIXTURE_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+fn fixture_root() -> PathBuf {
+    crate_dir().join("tests/fixtures")
+}
 
 /// The prefix that marks a test row in an expectation.
 const TEST_PREFIX: &str = "T ";
@@ -63,7 +66,7 @@ const PRODUCTION_PREFIX: &str = ". ";
 struct Corpus {
     /// The language the fixtures are counted under.
     language: Language,
-    /// The directory under [`FIXTURE_ROOT`] that holds them.
+    /// The directory under [`fixture_root`] that holds them.
     directory: &'static str,
     /// The extension every source file of this corpus carries, which is also
     /// what [`Language::from_path`] reads the language out of.
@@ -316,7 +319,7 @@ impl Corpus {
 
     /// The directory the fixtures live in.
     fn root(&self) -> PathBuf {
-        PathBuf::from(FIXTURE_ROOT).join(self.directory)
+        fixture_root().join(self.directory)
     }
 
     /// The source of a fixture.
@@ -1339,8 +1342,8 @@ fn every_language_with_a_tree_rule_has_a_corpus_and_every_corpus_a_tree_rule() {
 
 #[test]
 fn every_directory_of_the_fixture_tree_belongs_to_a_corpus() {
-    let on_disk: BTreeSet<String> = std::fs::read_dir(FIXTURE_ROOT)
-        .unwrap_or_else(|error| panic!("{FIXTURE_ROOT}: {error}"))
+    let on_disk: BTreeSet<String> = std::fs::read_dir(fixture_root())
+        .unwrap_or_else(|error| panic!("{}: {error}", fixture_root().display()))
         .filter_map(|entry| {
             let path = entry.ok()?.path();
             if !path.is_dir() {
@@ -1675,18 +1678,6 @@ const GENEROUS: &[(&str, &str)] = &[
         "pub fn label() -> &'static str {\n    \"テスト test bench\"\n}\n",
     ),
 ];
-
-/// The root of the repository this crate is built from.
-///
-/// `src/cdva` is two levels below it. Nothing here shells out to `git`: a test
-/// that ran `git rev-parse` would answer for whatever repository the
-/// environment of the run pointed it at, which under a pre-commit hook is not
-/// the one the sources are in.
-fn repository_root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("..")
-        .join("..")
-}
 
 /// Asserts that the two modes said the same thing about a file.
 ///

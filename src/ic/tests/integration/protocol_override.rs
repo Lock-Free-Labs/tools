@@ -19,7 +19,9 @@ use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
 use crate::common::pty::take_the_terminal_away;
-use crate::common::{find, unreachable_path_dir, MoshProcessTable, SIXEL_START, TEST_IMAGE};
+use crate::common::{
+    find, test_image_path, unreachable_path_dir, MoshProcessTable, SIXEL_START, TEST_IMAGE,
+};
 
 /// The name that this module puts in the `PATH` of its children.
 const TARGET_NAME: &str = "protocol-override";
@@ -43,9 +45,6 @@ const GHOSTTY_TERMINAL: &[(&str, &str)] = &[("TERM", "xterm-ghostty")];
 /// The arguments that draw the image of stdin at a fixed size, so no test
 /// reads the size of a terminal.
 const STDIN_ARGS: &[&str] = &["--stdin", "--width", "10", "--height", "5"];
-
-/// The test image as a file on disk, for the path that reads a file argument.
-const TEST_IMAGE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_image.png");
 
 /// Build a command that runs `ic` in a cleared environment.
 ///
@@ -181,7 +180,7 @@ fn a_file_draws_in_the_protocol_of_the_choice() {
             "5",
             "--protocol",
             "iterm2",
-            TEST_IMAGE_PATH,
+            &test_image_path(),
         ],
     )
     .stdin(Stdio::null())
