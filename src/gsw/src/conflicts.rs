@@ -41,11 +41,11 @@ const WAITING_NOTICE: &str = concat!("Waiting for ", tools!(), " to finish…");
 /// What joins the parts of a measured line.
 const SEPARATOR: &str = " · ";
 
-/// The last part of a measured line when the work tree held uncommitted work.
+/// What the last part of a measured line says about the uncommitted files.
 ///
 /// `grind` and `grime` say the same thing on stderr. A replay starts from HEAD,
-/// so a count never includes that work.
-const DIRTY_NOTE: &str = "uncommitted work not included";
+/// so a count of conflicts never includes those files.
+const NOT_INCLUDED: &str = "not included";
 
 /// Whether the words of one half name the count of stops.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +124,7 @@ impl ConflictsOutcome {
                     half("merge", merge, StopWords::Omitted),
                 ];
                 if *uncommitted != Uncommitted::new(0) {
-                    parts.push(DIRTY_NOTE.to_owned());
+                    parts.push(format!("{} {NOT_INCLUDED}", uncommitted.phrase()));
                 }
                 format!("{branch}: {}", parts.join(SEPARATOR))
             }
