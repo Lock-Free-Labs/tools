@@ -81,6 +81,7 @@ readonly LOG_PREFIX="rust-checks:"
 # The version of Kani that each machine runs. The script installs it when the
 # machine has none or a different one, because two versions can give two
 # verdicts. Before you change it, make sure that the release is 7 days old.
+# The run stops when PATH still gives a different version after the install.
 readonly KANI_VERSION="0.68.0"
 
 # Each crate that has a Kani harness. The test
@@ -167,6 +168,13 @@ run_kani() {
         echo "$LOG_PREFIX Kani $KANI_VERSION not found; installing it once (cargo install kani-verifier, then cargo kani setup)…"
         without_git_environment cargo install --locked --version "$KANI_VERSION" kani-verifier
         without_git_environment cargo kani setup
+        if ! has_pinned_kani; then
+            local found
+            found="$(command -v cargo-kani || echo none)"
+            echo "$LOG_PREFIX cargo installed Kani $KANI_VERSION, but PATH gives a different cargo-kani: $found" >&2
+            echo "    Put the bin directory of cargo install (usually ~/.cargo/bin) first on PATH, then run the checks again." >&2
+            exit 1
+        fi
     fi
 
     local packages=() crate

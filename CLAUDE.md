@@ -2043,7 +2043,8 @@ The harnesses of issue #733 found four such panics in code that had tests:
 ### Install It
 
 `scripts/rust-checks.sh --full` installs the version that `KANI_VERSION` in that
-script names. To install it by hand, give that version:
+script names. The run stops when `PATH` still gives a different version after
+the install. To install it by hand, give that version:
 
 ```bash
 cargo install --locked --version <KANI_VERSION> kani-verifier
