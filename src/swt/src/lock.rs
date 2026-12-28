@@ -1263,14 +1263,14 @@ mod tests {
     }
 
     /// Calls [`acquire`] on a lock that a different run holds until the call
-    /// times out. The notice is due after `notice_after`. Returns how many
-    /// times `on_wait` ran.
-    fn notices_of_a_wait(notice_after: Duration) -> usize {
+    /// times out after `wait_at_most`. The notice is due after `notice_after`.
+    /// Returns how many times `on_wait` ran.
+    fn notices_of_a_wait(wait_at_most: Duration, notice_after: Duration) -> usize {
         let dir = TempDir::new().expect("temp dir");
         let lock = dir.path().join(LOCK_FILE);
         fs::write(&lock, "a different run").expect("lock file");
         let timings = LockTimings {
-            wait_at_most: TEST_TIMEOUT,
+            wait_at_most,
             notice_after,
             ..FAST
         };
@@ -1284,13 +1284,20 @@ mod tests {
 
     #[test]
     fn a_short_wait_gives_no_notice() {
-        assert_eq!(notices_of_a_wait(testwait::PARTNER_LIFE), 0);
+        assert_eq!(notices_of_a_wait(TEST_TIMEOUT, testwait::PARTNER_LIFE), 0);
     }
 
     // The loop makes many passes after the notice is due, and only the first one
     // gives it.
     #[test]
     fn a_long_wait_gives_one_notice() {
-        assert_eq!(notices_of_a_wait(Duration::ZERO), 1);
+        assert_eq!(notices_of_a_wait(TEST_TIMEOUT, Duration::ZERO), 1);
+    }
+
+    // One pass can take longer than the whole wait on a loaded machine. The wait
+    // of zero is such a pass on each machine.
+    #[test]
+    fn a_wait_that_ends_in_its_first_pass_gives_a_notice_that_is_due() {
+        assert_eq!(notices_of_a_wait(Duration::ZERO, Duration::ZERO), 1);
     }
 }
