@@ -41,7 +41,9 @@
 //! staleness window loses its lock to a waiter, which then creates its own file
 //! at the same path. Each release removes the file only while it still holds the
 //! token of this process. Without that check, two runs get into one locked
-//! region.
+//! region. The registry stays borrowed while a lock file appears or goes and the
+//! registry records that change, so the signal teardown never reads between the
+//! two.
 //!
 //! **That a reap only ever removes the file it judged.** A lock older than the
 //! staleness window is presumed abandoned, and deleting it is the one place
@@ -95,15 +97,17 @@ const LOCK_FAILURE_EXIT_STATUS: i32 = 1;
 /// Process-global because the responsibility is: teardown triggered from
 /// anywhere has to be able to find every lock this process owns, whichever call
 /// created it. The token is what makes removal *safe* — see [`release`].
+///
+/// A borrow covers each change of a lock file together with the change of the
+/// map. Another thread thus finds each lock file of this process in the map.
 static HELD_LOCKS: Mutex<BTreeMap<PathBuf, Vec<u8>>> = Mutex::new(BTreeMap::new());
 
 /// Borrows the registry, ignoring poisoning.
 ///
 /// Refusing to release a lock because some other thread panicked while holding
-/// this mutex for the length of one set operation would leave a stale lock
-/// behind until its reap — precisely the failure this module exists to prevent.
-/// There is no half-updated state to protect against either: every mutation is
-/// a single insert, removal or take.
+/// this mutex would leave a stale lock behind until its reap — precisely the
+/// failure this module exists to prevent. There is no half-updated map to
+/// protect against either: every mutation is a single insert, removal or take.
 fn held_locks() -> MutexGuard<'static, BTreeMap<PathBuf, Vec<u8>>> {
     HELD_LOCKS.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -117,8 +121,10 @@ fn held_locks() -> MutexGuard<'static, BTreeMap<PathBuf, Vec<u8>>> {
 /// this lock after [`LockTimings::stale_after`], and then create its own file.
 /// Removing either file would let two runs into one locked region.
 fn release(path: &Path) {
-    let owner = held_locks().remove(path);
-    if let Some(owner) = owner {
+    // Borrowed until the file is gone. A signal teardown that finds the registry
+    // empty ends the process, and the file then stays behind.
+    let mut registry = held_locks();
+    if let Some(owner) = registry.remove(path) {
         // Best effort: a lock that stays is reaped after the staleness window.
         remove_if_owned_by(path, &owner);
     }
@@ -170,7 +176,8 @@ fn remove_if_owned_by(lock_path: &Path, owner: &[u8]) -> bool {
 ///
 /// - **Idempotent and latched.** The registry is emptied up front, so a second
 ///   call — a signal arriving after an explicit release — finds nothing left to
-///   do rather than repeating work.
+///   do rather than repeating work. The registry stays borrowed until the files
+///   are gone, so a different thread cannot read it as empty before that.
 /// - **Safe to interleave with a live region.** A [`LockGuard`] still on the
 ///   stack when this runs will find its path already gone from the registry and
 ///   remove nothing, so a lock a *successor* process has since taken is never
@@ -179,9 +186,9 @@ fn remove_if_owned_by(lock_path: &Path, owner: &[u8]) -> bool {
 ///   it must be called from ordinary code — a signal-handling thread, or an
 ///   exit hook — never from inside a raw `signal(2)` handler.
 pub fn release_all_held_locks() {
-    // Latched by taking the paths out of the registry up front.
-    let locks = std::mem::take(&mut *held_locks());
-    for (path, owner) in locks {
+    let mut registry = held_locks();
+    // Latched by taking the locks out of the registry up front.
+    for (path, owner) in std::mem::take(&mut *registry) {
         // Best effort: the process is going down and there is nothing useful to
         // report to.
         remove_if_owned_by(&path, &owner);
@@ -194,7 +201,8 @@ pub fn release_all_held_locks() {
 /// process created is one of the two things a signal would orphan, and a lock
 /// left behind blocks every later run that takes the same lock, until its reap.
 /// The answer is also what keeps `swt` from changing what a signal means in a
-/// window where it owns nothing.
+/// window where it owns nothing. While a lock is created or released, the
+/// answer waits until the file and the registry agree.
 pub(crate) fn holds_any_lock() -> bool {
     !held_locks().is_empty()
 }
@@ -207,23 +215,51 @@ struct LockGuard {
 }
 
 impl LockGuard {
-    /// Records a freshly created lock as this process's responsibility.
+    /// Creates the lock file at `path` with `O_EXCL`, and records it as this
+    /// process's responsibility with what the file holds.
     ///
-    /// `path` must be a lock file this process just created with `O_EXCL`, and
-    /// `owner` what that file holds after the write of the token; registering
-    /// somebody else's would authorize deleting it.
-    fn hold(path: PathBuf, owner: Vec<u8>) -> Self {
-        // Armed before the registration, never after: the other order leaves an
-        // instant in which the registry names a lock and no thread is reading the
-        // signals that would release it. Arming early is free — a signal arriving
-        // before the insert finds nothing at risk and keeps its default
-        // disposition.
+    /// The registry stays borrowed from the creation to the record. The signal
+    /// thread asks the registry before it ends the process, thus it waits, and it
+    /// never sees a lock file of this process that the registry does not name.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the creation. Its kind is
+    /// [`ErrorKind::AlreadyExists`] when somebody else holds the lock.
+    fn create(path: &Path) -> io::Result<Self> {
+        // Armed before the borrow. The other order leaves an instant in which
+        // the registry names a lock and no thread is reading the signals that
+        // would release it. In the test build, the arming also reads the
+        // registry, which deadlocks under the borrow. Arming early is free — a
+        // signal that finds nothing at risk keeps its default disposition.
         arm_signal_teardown();
-        // Past this insert there is something a signal would orphan, and this is
-        // the more expensive of the two: a leaked lock blocks each run of the
-        // repository that takes it.
-        held_locks().insert(path.clone(), owner);
-        Self { path }
+        let mut registry = held_locks();
+        // `create_new` is `O_CREAT | O_EXCL`: the kernel decides who wins, so
+        // two processes reaching here at the same instant cannot both succeed.
+        // Anything short of that — probing for the file and then creating it —
+        // has a window between the two calls, and that window is the bug.
+        let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        // The lock is the file's *existence*, not the open handle, so the handle
+        // is let go as soon as the owner token is in it: keeping it would only
+        // add a second thing to get right on the release path, and a process
+        // that dies still leaves the file behind either way — which is what the
+        // staleness reap is for, and what the token in it makes safe.
+        //
+        // Deliberately best effort. A token that could not be written costs this
+        // lock only its name in somebody's future reap — it still excludes, and
+        // it reads back as the old format or as a part of a token, which is
+        // reapable. Failing out here instead would leak the lock and block the
+        // repository.
+        let _ = file.write_all(UniqueToken::mint().to_string().as_bytes());
+        drop(file);
+        // The registry records what the file holds, not the token that this run
+        // made. After a failed or short write, the two differ, and the run must
+        // still release its own lock.
+        let owner = lock_owner(path).unwrap_or_default();
+        registry.insert(path.to_path_buf(), owner);
+        Ok(Self {
+            path: path.to_path_buf(),
+        })
     }
 }
 
@@ -509,36 +545,8 @@ fn acquire(
     let start = Instant::now();
     let mut on_wait = Some(on_wait);
     loop {
-        // `create_new` is `O_CREAT | O_EXCL`: the kernel decides who wins, so
-        // two processes reaching here at the same instant cannot both succeed.
-        // Anything short of that — probing for the file and then creating it —
-        // has a window between the two calls, and that window is the bug.
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(lock_path)
-        {
-            Ok(mut file) => {
-                // The lock is the file's *existence*, not the open handle, so
-                // the handle is let go as soon as the owner token is in it:
-                // keeping it would only add a second thing to get right on the
-                // release path, and a process that dies still leaves the file
-                // behind either way — which is what the staleness reap below is
-                // for, and what the token in it makes safe.
-                // Deliberately best effort. A token that could not be written
-                // costs this lock only its name in somebody's future reap — it
-                // still excludes, and it reads back as the old format or as a
-                // part of a token, which is reapable. Failing out here instead
-                // would leak the lock and block the repository.
-                let _ = file.write_all(UniqueToken::mint().to_string().as_bytes());
-                drop(file);
-                // The registry records what the file holds, not the token that
-                // this run made. After a failed or short write, the two differ,
-                // and the run must still release its own lock.
-                let owner = lock_owner(lock_path).unwrap_or_default();
-                let guard = LockGuard::hold(lock_path.to_path_buf(), owner);
-                return Ok(guard);
-            }
+        match LockGuard::create(lock_path) {
+            Ok(guard) => return Ok(guard),
             // Somebody else holds it. Fall through and wait.
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
             // Not contention: a missing git directory, a read-only filesystem.

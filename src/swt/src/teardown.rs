@@ -32,12 +32,13 @@
 //! killed tmux pane send SIGHUP. Four properties of that are load-bearing:
 //!
 //! - **It is scoped.** [`arm_signal_teardown`] is called only in the act of
-//!   taking a responsibility — never at startup, and never for its own sake — and
-//!   a signal arriving with nothing at risk gets the default action once any
-//!   teardown in flight is done, so `swt` never makes a signal mean something
-//!   new in a window where there is nothing to protect. Within that act the
-//!   arming comes *first* and the state that records the responsibility second,
-//!   so the two can never disagree in the direction that matters.
+//!   taking a responsibility, or of trying to take a lock file — never at
+//!   startup, and never for its own sake — and a signal arriving with nothing at
+//!   risk gets the default action once any teardown in flight is done, so `swt`
+//!   never makes a signal mean something new in a window where there is nothing
+//!   to protect. Within that act the arming comes *first* and the state that
+//!   records the responsibility second, so the two can never disagree in the
+//!   direction that matters.
 //! - **An inherited "ignore" stays.** A parent can start `swt` with a signal set
 //!   to ignore, and `nohup` does this for SIGHUP. A registration replaces
 //!   SIG_IGN with a handler. A child that `exec` starts keeps SIG_IGN but loses a
@@ -224,12 +225,12 @@ fn handle_signal(signal: c_int) {
 
 /// Installs `swt`'s signal teardown, once per process.
 ///
-/// Called only where a responsibility is taken — an unverified worktree, a lock
-/// file — and never at startup, so an interruption arriving while `swt` owns
-/// nothing keeps its default disposition rather than being routed through
-/// machinery with nothing to do. It stays installed afterwards, which costs
-/// nothing: a signal arriving once everything has been given up is handed back to
-/// the default handler by [`handle_signal`].
+/// Called only where a responsibility is taken — an unverified worktree — or can
+/// be taken — an attempt on a lock file — and never at startup. A run that waits
+/// for a lock is thus armed before it owns something. That costs nothing: a
+/// signal arriving while `swt` owns nothing is handed back to the default handler
+/// by [`handle_signal`], and so is one that arrives once everything has been
+/// given up. The handler stays installed afterwards.
 ///
 /// Every caller arms *before* it records what it took, which is free in exactly
 /// the same way — a signal landing in the gap sees nothing at risk — and closes
