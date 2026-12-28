@@ -977,7 +977,8 @@ signature, or the prompt of a model. Such a call says so at its site with
 - `beta` - the default title of a recording
 - `cctop` - the clock of the change log
 - `chf` - the date and the clock of each row
-- `crap` - the `STARTED` and `LAST` columns of `crap --status`
+- `crap` - the `STARTED` and `LAST` columns of `crap --status`, and the times of
+  `crap --forks`
 - `faulte` - the clock of each watch line, and the clocks of `faulte tui`
 - `gitrdun` - the clock after the long date of the start and of the end
 - `gr8` - the reset times, and the time of the report

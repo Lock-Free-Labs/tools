@@ -359,12 +359,14 @@ crap --forks 9f8e7d6c-5b4a-4210-8edc-ba9876543210
 
 ```text
 Forks of 9f8e7d6c-5b4a-4210-8edc-ba9876543210 in the fork log:
-  3c2b1a09-8f7e-4d6c-9b5a-4f3e2d1c0b9a  2026-10-28T03:00:41Z  not saved  /Users/me/code/app-worktrees/issue-8
+  3c2b1a09-8f7e-4d6c-9b5a-4f3e2d1c0b9a  2026-10-27 11:00:41 PM  not saved  /Users/me/code/app-worktrees/issue-8
 
 Sources of 9f8e7d6c-5b4a-4210-8edc-ba9876543210 in the fork log:
-  9f8e7d6c-5b4a-4210-8edc-ba9876543210 is a fork of 57570685-2d64-4431-8ab6-c021a12fa1af, made 2026-10-28T01:51:22Z (here) in /Users/me/code/app-worktrees/issue-7
+  9f8e7d6c-5b4a-4210-8edc-ba9876543210 is a fork of 57570685-2d64-4431-8ab6-c021a12fa1af, made 2026-10-27 9:51:22 PM (here) in /Users/me/code/app-worktrees/issue-7
   57570685-2d64-4431-8ab6-c021a12fa1af is not a fork in the fork log.
 ```
+
+The report shows each time in your local time zone, in the 12-hour format.
 
 - If the session is a source, the report lists each fork with its time, `saved` or `not saved`, and its directory. `saved` means that `crap --status <fork-id>` finds the fork transcript, so `crap <fork-id>` can resume the fork. An `--expand` fork has `(expanded)` after its directory.
 - If the session is a fork, the report shows its source, then the source of that source, up to a session that is not a fork. An `--expand` fork shows `(here, expanded)` or `(fork-at, expanded)`.

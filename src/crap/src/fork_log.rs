@@ -207,13 +207,14 @@ pub struct ForkLine<'a> {
 /// The report has a section for the forks of `id` and a section for its chain
 /// of sources. A section with nothing in it does not print. When both are empty,
 /// the report is one line that says so. The text has no colors and ends with a
-/// newline.
+/// newline. Each time is in `zone`, the time zone of the reader, in the
+/// 12-hour format.
 #[must_use]
 pub fn format_log_report<Tz: chrono::TimeZone>(
     id: &str,
     forks: &[ForkLine<'_>],
     chain: &SourceChain<'_>,
-    _zone: &Tz,
+    zone: &Tz,
 ) -> String
 where
     Tz::Offset: std::fmt::Display,
@@ -237,8 +238,11 @@ where
             };
             let _ = writeln!(
                 out,
-                "  {}  {}  {status:<9}  {}{mark}",
-                fork.record.fork_id, fork.record.time, fork.record.fork_dir
+                "  {}  {:<width$}  {status:<9}  {}{mark}",
+                fork.record.fork_id,
+                clocktext::rfc3339_date_clock_seconds(&fork.record.time, zone),
+                fork.record.fork_dir,
+                width = clocktext::DATE_CLOCK_SECONDS_WIDTH
             );
         }
     }
@@ -260,7 +264,10 @@ where
             let _ = writeln!(
                 out,
                 "  {} is a fork of {}, made {} ({kind}) in {}",
-                record.fork_id, record.source_id, record.time, record.fork_dir
+                record.fork_id,
+                record.source_id,
+                clocktext::rfc3339_date_clock_seconds(&record.time, zone),
+                record.fork_dir
             );
         }
         match (&chain.looped_at, chain.links.last()) {
