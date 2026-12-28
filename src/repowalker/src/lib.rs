@@ -345,8 +345,7 @@ impl RepoWalker {
             .filter_map(|e| e.ok())
     }
 
-    /// Walks the tree with the `ignore` crate, and gives each entry that no
-    /// option of the walker skips.
+    /// Walks the tree with the `ignore` crate, which also obeys `.ignore` files.
     ///
     /// The options work together: with [`skip_node_modules`] and
     /// [`skip_worktrees`] both on, the walk goes into no `node_modules`
