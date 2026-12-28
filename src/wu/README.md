@@ -64,17 +64,17 @@ Default output shows a table with:
 - **FILE**: The specific file or directory being accessed
 
 ```
-┌───────┬───────┬──────┬────────┬─────────────────────────┐
-│ PID   ┆ NAME  ┆ USER ┆ ACCESS ┆ FILE                    │
-╞═══════╪═══════╪══════╪════════╪═════════════════════════╡
-│ 4242  ┆ tail  ┆ 1000 ┆ fd:3   ┆ /var/log/myapp.log      │
-├╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
-│ 51873 ┆ myapp ┆ 1000 ┆ fd:7   ┆ /var/log/myapp.log      │
-└───────┴───────┴──────┴────────┴─────────────────────────┘
+┌───────┬───────┬──────┬────────┬────────────────────┐
+│ PID   ┆ NAME  ┆ USER ┆ ACCESS ┆ FILE               │
+╞═══════╪═══════╪══════╪════════╪════════════════════╡
+│ 4242  ┆ tail  ┆ 1000 ┆ fd:3   ┆ /var/log/myapp.log │
+├╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┤
+│ 51873 ┆ myapp ┆ 1000 ┆ fd:7   ┆ /var/log/myapp.log │
+└───────┴───────┴──────┴────────┴────────────────────┘
 ```
 
 The table shows each value in full. In a terminal, a long value wraps at the width of the terminal. The PID never wraps.
-In a pipe, each process stays on one line, thus `wu . | grep node` finds the whole line. To wrap the table at a different
+In a pipe, each row stays on one line, thus `wu . | grep node` finds the whole line. To wrap the table at a different
 width, set `COLUMNS`:
 
 ```
