@@ -118,8 +118,8 @@ where
     Tz: TimeZone,
     Tz::Offset: Display,
 {
-    let _ = zone;
-    text.to_string()
+    DateTime::parse_from_rfc3339(text)
+        .map_or_else(|_| text.to_string(), |at| date_clock_seconds(&at, zone))
 }
 
 /// Gives `at` in `zone`, as the chrono format `format` writes it.
