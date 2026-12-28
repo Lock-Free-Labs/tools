@@ -254,6 +254,54 @@ describe("a --ref that a shell reads as more than one word", () => {
   });
 });
 
+// Both guards read the standard output and the standard error as one string.
+// Thus a warning looked like an answer, and a failure with no text looked like
+// a clean tree.
+describe("a guard whose git command writes to stderr or fails", () => {
+  it("names the bad ref, and does not offer --force", (t) => {
+    const fixture = makeFixture(t);
+    const { stderr } = assertRefused(fixture, () => fixture.run("--ref", "no-such-ref"));
+    assert.match(stderr, /bad revision 'no-such-ref\.\.HEAD'/);
+    assert.doesNotMatch(stderr, /HEAD has commits/);
+    assert.doesNotMatch(stderr, /--force/);
+  });
+
+  it("stops before the reset when the ref is bad, also with --force", (t) => {
+    const fixture = makeFixture(t);
+    const { stderr } = assertRefused(fixture, () => fixture.run("--force", "--ref", "no-such-ref"));
+    assert.match(stderr, /bad revision 'no-such-ref\.\.HEAD'/);
+    assert.doesNotMatch(stderr, /git reset/);
+  });
+
+  it("does not read a warning about the ref as a commit", (t) => {
+    const fixture = makeFixture(t);
+    // A tag with the name of the remote branch. Git warns that the name is
+    // ambiguous, and it takes the tag, which is the current HEAD.
+    fixture.git("tag", `${REMOTE}/${BRANCH}`);
+    const outcome = fixture.run();
+    assert.match(outcome.stderr, /refname 'upstream\/main' is ambiguous/);
+    assert.equal(outcome.status, 0, outcome.stderr);
+    assert.equal(readFileSync(fixture.dest, "utf8"), BUILD_CONTENT);
+  });
+
+  it("does not read a warning of git status as an uncommitted change", (t) => {
+    const fixture = makeFixture(t);
+    fixture.git("config", "core.fsmonitor", "/nonexistent/fsmonitor-hook");
+    const outcome = fixture.run();
+    assert.equal(outcome.status, 0, outcome.stderr);
+    assert.equal(fixture.git("rev-parse", "HEAD"), fixture.upstreamTip);
+  });
+
+  it("does not read a git status that fails with no output as a clean tree", (t) => {
+    const fixture = makeFixture(t);
+    const realGit = succeed("sh", ["-c", "command -v git"], fixture.repo, process.env);
+    writeFileSync(join(fixture.repo, TRACKED_FILE), "work in progress");
+    fixture.fake("git", `[ "$1" = status ] && exit 1\nexec '${realGit}' "$@"`);
+    const { stderr } = assertRefused(fixture, () => fixture.run());
+    assert.match(stderr, /git status/);
+  });
+});
+
 describe("the report of the running servers", () => {
   // lsof writes warnings to stderr and exits 1 when it cannot read one of the
   // processes. The records of the other processes are still correct.
