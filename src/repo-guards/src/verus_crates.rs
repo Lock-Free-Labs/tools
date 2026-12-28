@@ -17,7 +17,12 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use serde_json::Value;
+
 use crate::cargo::{str_field, workspace_members, MetadataError};
+
+/// The place of the setting in the entry of a package in `cargo metadata`.
+const VERIFY: &str = "/metadata/verus/verify";
 
 /// The names of the workspace members that `cargo verus verify` proves.
 ///
@@ -28,9 +33,8 @@ use crate::cargo::{str_field, workspace_members, MetadataError};
 pub fn crates(repo_root: &Path) -> Result<BTreeSet<String>, MetadataError> {
     let mut crates = BTreeSet::new();
     for package in workspace_members(repo_root)? {
-        let name = str_field(&package, "name", "packages[]")?;
-        if name.is_empty() {
-            crates.insert(name.to_owned());
+        if package.pointer(VERIFY) == Some(&Value::Bool(true)) {
+            crates.insert(str_field(&package, "name", "packages[]")?.to_owned());
         }
     }
     Ok(crates)

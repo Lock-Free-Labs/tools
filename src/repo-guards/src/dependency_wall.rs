@@ -79,7 +79,7 @@ pub static VIDEO_FRAME: Wall = Wall {
 
 /// Only `proven` may depend on `vstd`, which gives the macro `verus!`.
 pub static VERUS: Wall = Wall {
-    packages: &[],
+    packages: &["vstd"],
     owner: "proven",
     remedy: "put the kernel into it, as \"Verus Proofs\" in CLAUDE.md tells",
 };
