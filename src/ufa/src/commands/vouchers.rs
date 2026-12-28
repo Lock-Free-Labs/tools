@@ -122,7 +122,7 @@ impl VoucherRow {
     ///
     /// * `voucher` - The voucher the controller reported.
     /// * `zone` - The time zone of the reader, for the Created At cell.
-    fn new<Tz>(voucher: &Voucher, _zone: &Tz) -> Self
+    fn new<Tz>(voucher: &Voucher, zone: &Tz) -> Self
     where
         Tz: chrono::TimeZone,
         Tz::Offset: std::fmt::Display,
@@ -138,7 +138,7 @@ impl VoucherRow {
                 .unwrap_or("unlimited".to_string()),
             guest_count: voucher.authorized_guest_count.to_string(),
             expired: voucher.expired.to_string(),
-            created_at: voucher.created_at.clone(),
+            created_at: clocktext::rfc3339_date_clock_seconds(&voucher.created_at, zone),
         }
     }
 }

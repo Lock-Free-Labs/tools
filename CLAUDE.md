@@ -960,8 +960,8 @@ signature, or the prompt of a model. Such a call says so at its site with
 
 - A `DateTime` that a tool prints with `{}`.
 - A format that a tool writes by hand, for example `format!("{hour:02}:{minute:02}")`.
-- A text that an API gave and a tool prints as it is. The `Connected At` and
-  `Created At` columns of `ufa` are such texts.
+- A text that an API gave and a tool prints as it is. The `Field` and `Value`
+  table of `ufa clients get` shows the API document in this way.
 - The other methods of chrono that write a time, for example `format_with_items`
   and `to_rfc2822`.
 
@@ -987,7 +987,8 @@ signature, or the prompt of a model. Such a call says so at its site with
 - `runat` - the current time and the target time
 - `seescc` - the clock of the header
 - `spv` - the start time of a process
-- `ufa` - the `Last Seen` column of the cloud hosts
+- `ufa` - the `Last Seen` column of the cloud hosts, the `Connected At` column
+  of the clients, and the `Created At` column of the vouchers
 
 ## Video Frames
 

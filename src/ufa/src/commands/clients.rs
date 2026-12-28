@@ -100,6 +100,27 @@ fn address_or_blank<A: std::fmt::Display>(address: Option<&A>) -> String {
     address.map(ToString::to_string).unwrap_or_default()
 }
 
+/// Spell the connection time of a client for the listing.
+///
+/// # Arguments
+///
+/// * `connected` - The time as the controller sent it, if it sent one.
+/// * `zone` - The time zone of the reader.
+///
+/// # Returns
+///
+/// The time in `zone`, as a date and a 12-hour clock, when it is RFC 3339. An
+/// empty cell when it is absent. The text as the controller sent it otherwise.
+fn connected_at_cell<Tz>(connected: Option<&str>, zone: &Tz) -> String
+where
+    Tz: chrono::TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
+    connected
+        .map(|text| clocktext::rfc3339_date_clock_seconds(text, zone))
+        .unwrap_or_default()
+}
+
 impl ClientRow {
     /// Build the row of one client.
     ///
@@ -107,7 +128,7 @@ impl ClientRow {
     ///
     /// * `client` - The client the controller reported.
     /// * `zone` - The time zone of the reader, for the Connected At cell.
-    fn new<Tz>(client: &Client, _zone: &Tz) -> Self
+    fn new<Tz>(client: &Client, zone: &Tz) -> Self
     where
         Tz: chrono::TimeZone,
         Tz::Offset: std::fmt::Display,
@@ -119,7 +140,7 @@ impl ClientRow {
                 client_type: "WIRED".to_string(),
                 ip_address: address_or_blank(c.ip_address.as_ref()),
                 mac_address: c.mac_address.to_string(),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
+                connected_at: connected_at_cell(c.connected_at.as_deref(), zone),
             },
             Client::Wireless(c) => ClientRow {
                 id: c.id.to_string(),
@@ -127,7 +148,7 @@ impl ClientRow {
                 client_type: "WIRELESS".to_string(),
                 ip_address: address_or_blank(c.ip_address.as_ref()),
                 mac_address: c.mac_address.to_string(),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
+                connected_at: connected_at_cell(c.connected_at.as_deref(), zone),
             },
             Client::Vpn(c) => ClientRow {
                 id: c.id.to_string(),
@@ -135,7 +156,7 @@ impl ClientRow {
                 client_type: "VPN".to_string(),
                 ip_address: address_or_blank(c.ip_address.as_ref()),
                 mac_address: NOT_APPLICABLE.to_string(),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
+                connected_at: connected_at_cell(c.connected_at.as_deref(), zone),
             },
             Client::Teleport(c) => ClientRow {
                 id: c.id.to_string(),
@@ -143,7 +164,7 @@ impl ClientRow {
                 client_type: "TELEPORT".to_string(),
                 ip_address: address_or_blank(c.ip_address.as_ref()),
                 mac_address: NOT_APPLICABLE.to_string(),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
+                connected_at: connected_at_cell(c.connected_at.as_deref(), zone),
             },
             // A client kind this build does not know still belongs in the
             // listing, described with whatever the controller did say about it.
@@ -156,7 +177,7 @@ impl ClientRow {
                     .mac_address
                     .as_ref()
                     .map_or_else(|| NOT_APPLICABLE.to_string(), ToString::to_string),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
+                connected_at: connected_at_cell(c.connected_at.as_deref(), zone),
             },
         }
     }

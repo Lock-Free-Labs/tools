@@ -95,10 +95,7 @@ where
 {
     match changed {
         None | Some("") => NO_DATA.to_string(),
-        Some(text) => chrono::DateTime::parse_from_rfc3339(text).map_or_else(
-            |_| text.to_string(),
-            |time| clocktext::date_clock_seconds(&time, zone),
-        ),
+        Some(text) => clocktext::rfc3339_date_clock_seconds(text, zone),
     }
 }
 
