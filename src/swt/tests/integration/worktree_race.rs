@@ -3,8 +3,8 @@
 //! `git worktree add` creates the file `commondir` of its new entry, and then it
 //! writes the content. Between the two steps the file is empty. Each git command
 //! that reads all entries in that window stops with `fatal: failed to read …
-//! commondir`. `git worktree add`, `git worktree remove` and `git branch -D` are
-//! such commands. Git has no lock against this, so `swt` has one (issue #666).
+//! commondir`. `git worktree add`, `git worktree list`, `git worktree remove` and
+//! `git branch -D` are such commands. Git has no lock against this, so `swt` has one (issue #666).
 //!
 //! The window is some microseconds long, so no test can wait for it to occur. A
 //! shim makes it a fact instead. It writes such an entry when the
@@ -20,7 +20,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::support::running::{release_wait, scratch, HeldGit, RunningSwt, POLL};
-use crate::support::{exiting_check, unique, write_swt_check, TestRepo};
+use crate::support::{exiting_check, run_swt, unique, write_swt_check, TestRepo};
 use gitscratch::testing::git_shim::GitShim;
 use shellquote::shell_quote;
 
@@ -74,6 +74,18 @@ fn calls_of(git: &GitShim, arguments: &[&str]) -> usize {
         .iter()
         .filter(|call| call.has_arguments(arguments))
         .count()
+}
+
+/// Makes one child of the branch of `repo` with a `swt create` that ends, and
+/// returns the path that it printed.
+fn create_child(repo: &TestRepo) -> String {
+    let created = run_swt(repo.path(), &["create", &unique("child")]);
+    assert!(
+        created.status.success(),
+        "precondition: the create of the child failed:\n{}",
+        String::from_utf8_lossy(&created.stderr)
+    );
+    String::from_utf8_lossy(&created.stdout).trim().to_string()
 }
 
 /// The second run of a test: a `swt` whose git calls are logged.
@@ -284,6 +296,76 @@ fn the_removal_at_the_end_of_a_merge_waits_for_the_worktree_add_of_a_create() {
         Some(0),
         "the create failed:\n{}",
         first.stderr_text()
+    );
+}
+
+// `git worktree list` reads all entries too. Without a second read under the lock,
+// `swt list` fails in the window of a concurrent create, and a hook that checks
+// the status of `swt list` then reports a failure.
+#[test]
+fn a_list_waits_for_the_worktree_add_of_a_concurrent_create() {
+    let repo = TestRepo::new();
+    write_swt_check(repo.path(), &exiting_check(0));
+    create_child(&repo);
+    let scratch = scratch();
+    let held = add_held_in_its_window(&repo, scratch.path());
+
+    let mut first = RunningSwt::spawn(repo.path(), &["create", &unique("first")], Some(&held.dir));
+    first.wait_for(&held.sentinel, "the worktree add to start");
+    let mut list = SecondRun::start(repo.path(), &["list"]);
+    let git = &list.git;
+    list.run
+        .wait_until_ended_or("the list to ask for its lock", || {
+            calls_of(git, &LOCK_QUERY) >= 1
+        });
+    held.release();
+
+    let first_status = first.wait();
+    let list_status = list.run.wait();
+    let stderr = list.run.stderr_text();
+    assert_eq!(
+        list_status.code(),
+        Some(0),
+        "the list failed because of the add of a different run:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("fatal:") && !stderr.contains("No child worktrees"),
+        "the list must give the child, and no error:\n{stderr}"
+    );
+    assert_eq!(
+        first_status.code(),
+        Some(0),
+        "the create failed:\n{}",
+        first.stderr_text()
+    );
+}
+
+// The lock is for a second read only. An add holds it for the checkout and the
+// `post-checkout` hook, and a list that can read the registry must not wait.
+#[test]
+fn a_list_that_can_read_the_registry_does_not_wait_for_the_worktree_lock() {
+    let repo = TestRepo::new();
+    write_swt_check(repo.path(), &exiting_check(0));
+    let child = create_child(&repo);
+    let lock = worktree_lock(&repo);
+    fs::write(&lock, "an add in progress").expect("the lock of an add");
+
+    let list = run_swt(repo.path(), &["list"]);
+    let stdout = String::from_utf8_lossy(&list.stdout);
+    let stderr = String::from_utf8_lossy(&list.stderr);
+
+    assert_eq!(list.status.code(), Some(0), "the list failed:\n{stderr}");
+    assert!(
+        stdout.contains(&child),
+        "the list must give the child {child}:\n{stdout}"
+    );
+    assert!(
+        lock.exists(),
+        "the list removed the lock of a different run"
+    );
+    assert!(
+        !stderr.contains("Waiting for the worktree lock"),
+        "the list waited for the lock:\n{stderr}"
     );
 }
 
