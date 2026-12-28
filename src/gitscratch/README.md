@@ -726,9 +726,9 @@ index 1edf9f2,a1ec13b..0000000
 
 A section starts with a stop heading, `stop {i} of {n} - {stopped}`, which
 names the stop and the stopped commit. A halt with no stopped commit gets
-`stop {i} of {n}`. `Report::naming_stops_of` a merge removes the stop headings and no
-other line. A merge halts once and has no stopped commit, so `grime` prints the
-halt diff of its one halt alone, under the empty line.
+`stop {i} of {n}`. `Report::naming_stops_of(Operation::Merge)` removes the stop
+headings and no other line. A merge halts once and has no stopped commit, so
+`grime` prints the halt diff of its one halt alone, under the empty line.
 
 Under the heading is the text `git diff` showed at that halt, less its last
 newline. Only that newline goes. A trim removes more: a line of a diff can end

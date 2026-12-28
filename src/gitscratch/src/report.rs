@@ -377,8 +377,8 @@ impl<'a> Report<'a> {
     /// A section starts with a heading that names the stop and the stopped
     /// commit: `stop 2 of 3 - 9910691 feat two`. A merge has no stopped
     /// commit, so the heading of its halt is `stop 1 of 1`.
-    /// [`naming_stops_of`] a merge removes that heading and no other line, so
-    /// `grime` prints its halt diff alone.
+    /// For [`Operation::Merge`], [`naming_stops_of`] removes that heading and no
+    /// other line, so `grime` prints its halt diff alone.
     ///
     /// Under the heading is the text `git diff` showed at the halt. The last
     /// newline of that text goes, and no other character. A trim removes more:
