@@ -2117,7 +2117,8 @@ fn mark(drag: ClipDrag, project: &EditProject) -> Option<(f64, usize)> {
 /// and moves the pointer to `time` seconds. The mark must then be `shown`. After
 /// an undo with the button held, the mark must be `after` with no new move of
 /// the pointer. The release at the same place must give the reorder to the index
-/// of `after`, or no edit for no mark. The undo must stay possible to redo.
+/// of `after`, or no edit for no mark. The editor then applies that edit. The
+/// redo of the undo stays only when the drop gives no edit.
 fn assert_a_reorder_after_an_undo(
     time: f64,
     shown: Option<(f64, usize)>,
@@ -2131,19 +2132,27 @@ fn assert_a_reorder_after_an_undo(
 
     assert!(editor.undo(), "one undo");
 
-    let undone = editor.project();
-    assert_eq!(mark(drag, undone), after, "{time} s, after the undo");
-    let released = moved_to(drag, undone, time);
-    assert_eq!(mark(released, undone), after, "{time} s, at the release");
+    let undone = editor.project().clone();
+    assert_eq!(mark(drag, &undone), after, "{time} s, after the undo");
+    let released = moved_to(drag, &undone, time);
+    assert_eq!(mark(released, &undone), after, "{time} s, at the release");
+    let dropped = released.drop_edit(&undone).expect("no error");
     assert_eq!(
-        released.drop_edit(undone).expect("no error"),
+        dropped,
         after.map(|(_, index)| Edit::ReorderClip {
             id: ClipId(1),
             index
         }),
         "{time} s"
     );
-    assert!(editor.can_redo(), "{time} s");
+    if let Some(edit) = dropped {
+        editor.apply(edit).expect("the edit applies");
+    }
+    assert_eq!(
+        editor.can_redo(),
+        after.is_none(),
+        "{time} s, the redo after the release"
+    );
 }
 
 #[test]
