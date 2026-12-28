@@ -459,10 +459,12 @@ impl SortKey {
         })
     }
 
-    /// A version, such as `4.0.6`. Each number in it sorts as a number.
+    /// A version, such as `4.0.6`. Each number in it sorts as a number, and
+    /// text with no digit is not a version.
     pub fn version<'a>(version: impl Into<Option<&'a str>>) -> Self {
         Self::parsed(version.into(), |text| {
-            Some(Value::Version(VersionPart::all_of(text)))
+            text.contains(|character: char| character.is_ascii_digit())
+                .then(|| Value::Version(VersionPart::all_of(text)))
         })
     }
 

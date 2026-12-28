@@ -306,8 +306,9 @@ order. It needs `--sort`.
 
 **Blanks are last, with and without `--reverse`.** A blank is a value that the API did not give: an
 empty cell, `N/A`, `Unknown`, the `ERROR` of a failed statistics request, or a `Guest Limit` of
-`unlimited`. An address or a time that `ufa` cannot read comes after the readable values and before
-the blanks. Items that are equal in each column keep the order of the API.
+`unlimited`. An address, a time or a firmware version that `ufa` cannot read comes after the
+readable values and before the blanks. Items that are equal in each column keep the order of the
+API.
 
 **`--output json` has the same order as the table.**
 
