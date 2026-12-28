@@ -129,24 +129,32 @@ pub(crate) struct OpRun<'a> {
 impl<'a> OpRun<'a> {
     /// `max_attempts` is the number the caller will try at most. The
     /// notification title shows it on a retry.
+    ///
+    /// This function finds the credentials, thus all attempts of the request
+    /// use the same ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::TokenFile`] when op-cache refuses the service
+    /// account token file. `op` never starts then.
     pub(crate) fn new(
         operation: Operation<'a>,
         op_path: &'a OpPath,
         cache_path: &'a Path,
         max_attempts: u32,
-    ) -> Self {
-        Self {
+    ) -> crate::Result<Self> {
+        Ok(Self {
             operation,
             op_path,
             cache_path,
             max_attempts,
             environment: Environment::snapshot(),
-            credentials: Credentials::find(|name| std::env::var_os(name)),
+            credentials: Credentials::find(|name| std::env::var_os(name))?,
             caller: None,
             trail: None,
             trail_given_up: false,
             notification_warned: false,
-        }
+        })
     }
 
     /// True when `output`, from [`OpRun::attempt`], carries the secret. The

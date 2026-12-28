@@ -62,6 +62,8 @@ mod op_run;
 mod service_account;
 mod xdg;
 
+pub use service_account::TokenFileError;
+
 /// Maximum number of retries for 1Password CLI operations.
 const OP_MAX_RETRIES: u32 = 3;
 
@@ -93,6 +95,10 @@ pub enum Error {
     /// All retries exhausted when reading from 1Password.
     #[error("failed to read \"{0}\" from 1Password after {OP_MAX_RETRIES} attempts")]
     OpReadFailed(String),
+
+    /// op-cache refuses the service account token file. `op` did not run.
+    #[error(transparent)]
+    TokenFile(#[from] TokenFileError),
 
     /// No fields matching the given prefix were found in the 1Password item.
     #[error("no fields matching prefix \"{prefix}\" found in 1Password item \"{item}\"")]
@@ -578,7 +584,7 @@ pub fn field_labels(item: &OpItem) -> Result<Vec<String>> {
         &reference,
         Path::new(NO_CACHE_FILE),
         OP_MAX_RETRIES,
-    );
+    )?;
 
     field_labels_from(
         |attempt| fetch_item_json(&mut run, attempt, item),
@@ -739,7 +745,7 @@ fn ensure_op_available() -> Result<()> {
 
 fn fetch_from_1password(op_path: &OpPath, cache_path: &Path) -> Result<String> {
     ensure_op_available()?;
-    let mut run = OpRun::new(Operation::Read, op_path, cache_path, OP_MAX_RETRIES);
+    let mut run = OpRun::new(Operation::Read, op_path, cache_path, OP_MAX_RETRIES)?;
 
     for attempt in 1..=OP_MAX_RETRIES {
         match run.attempt(attempt) {
@@ -773,7 +779,7 @@ fn fetch_binary_from_1password(
         op_path,
         cache_path,
         OP_MAX_RETRIES,
-    );
+    )?;
 
     for attempt in 1..=OP_MAX_RETRIES {
         match run.attempt(attempt) {
@@ -812,7 +818,7 @@ fn fetch_item_from_1password(op_path: &OpPath, cache_path: &Path) -> Result<serd
         op_path,
         cache_path,
         OP_MAX_RETRIES,
-    );
+    )?;
 
     for attempt in 1..=OP_MAX_RETRIES {
         match run.attempt(attempt) {

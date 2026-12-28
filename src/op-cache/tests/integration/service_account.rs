@@ -5,7 +5,6 @@ use crate::support::{unique_token, Fixture, REFERENCE};
 use gitscratch::testing::{child_ran, run_child_half};
 use shellquote::shell_quote;
 use std::fs;
-use std::os::unix::fs::symlink;
 use std::process::{Command, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
