@@ -1991,16 +1991,16 @@ fn a_trim_after_an_undo_changes_only_the_gripped_edge_of_the_clip() {
     }
 }
 
-/// A started drag of each part of clip 1 of `one_clip`.
-fn started_drags(project: &EditProject) -> [ClipDrag; 3] {
-    [Grip::Body, Grip::Start, Grip::End].map(|grip| {
-        moved(
-            press_at_edge(project, grip, frame()),
-            project,
-            700.0,
-            PRESS_Y,
-        )
-    })
+/// A started drag of each part of clip 1 of `one_clip`, and a started reorder
+/// drag of that clip.
+fn started_drags(project: &EditProject) -> [ClipDrag; 4] {
+    [
+        press_at_edge(project, Grip::Body, frame()),
+        press_at_edge(project, Grip::Start, frame()),
+        press_at_edge(project, Grip::End, frame()),
+        reorder_press(project, 1, 25.0),
+    ]
+    .map(|press| moved(press, project, 700.0, PRESS_Y))
 }
 
 /// The tracks of `one_clip` with no clip.
@@ -2017,9 +2017,11 @@ fn a_drop_of_a_clip_that_the_project_lost_is_refused() {
                 &refused,
                 Err(NleError::EditError(message)) if message.contains("clip 1 does not exist")
             ),
-            "{:?}: {refused:?}",
+            "{:?}, {:?}: {refused:?}",
+            drag.kind(),
             drag.grip()
         );
+        assert_eq!(drag.insertion(&no_clip()), None);
     }
 }
 
@@ -2029,7 +2031,8 @@ fn a_move_of_the_pointer_after_the_project_lost_the_clip_changes_nothing() {
         assert_eq!(
             moved(drag, &no_clip(), 800.0, PRESS_Y),
             drag,
-            "{:?}",
+            "{:?}, {:?}",
+            drag.kind(),
             drag.grip()
         );
     }
