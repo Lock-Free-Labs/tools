@@ -97,18 +97,20 @@ fn an_origin_at_a_local_path_is_refused_before_any_gh_call() {
 }
 
 #[test]
-fn sidecar_add_prints_the_plan_before_it_does_it() {
-    let fixture = Fixture::new(&[]);
-    let run = fixture.run(&fixture.main_checkout(), &["add", NAME, "--yes"]);
-    assert!(
-        run.stdout.contains("sidecar add will do these steps:"),
-        "{run:?}"
-    );
-    assert!(
-        run.stdout
-            .contains("  - make the private repository fixture-owner/megarepo-data-pics on GitHub"),
-        "{run:?}"
-    );
+fn sidecar_add_prints_the_plan_with_the_host_before_it_does_it() {
+    for host in [GITHUB, ENTERPRISE] {
+        let fixture = Fixture::on_host(host, &[]);
+        let run = fixture.run_with_env(
+            &fixture.main_checkout(),
+            &["add", NAME, "--yes"],
+            &[("GH_HOST", ENTERPRISE)],
+        );
+        let plan = format!(
+            "sidecar add will do these steps:\n  \
+             - make the private repository {OWNER}/megarepo-data-pics on {host}\n"
+        );
+        assert!(run.stdout.contains(&plan), "{plan:?} not in {run:?}");
+    }
 }
 
 #[test]
