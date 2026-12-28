@@ -150,4 +150,4 @@ pub use metrics::{BranchName, Files, Hunks, Stops, Uncommitted};
 pub use progress::{Phase, ReplayObserver, ReplayProgress};
 pub use repo::{Repo, DEFAULT_BRANCHES};
 pub use report::{Report, UnwordedReport};
-pub use scratch::{Conflicts, Scratch};
+pub use scratch::{Capture, Conflicts, Scratch};

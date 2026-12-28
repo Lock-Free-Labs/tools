@@ -92,8 +92,11 @@ const MAX_RESOLUTION_ROUNDS: usize = 1_000;
 /// [`Capture::Nothing`] adds no git call. `grist` replays each step of each
 /// ordering through the plain entrance and prints no diff, so the capture must
 /// cost it nothing.
+///
+/// Public because a tool with a `--diff` flag hands its answer to
+/// [`Measurement::replay_with_progress`](crate::Measurement::replay_with_progress).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Capture {
+pub enum Capture {
     /// Capture no halt diff. The plain entrances pass this.
     Nothing,
     /// Capture the halt diff at each halt.

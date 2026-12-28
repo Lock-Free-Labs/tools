@@ -19,10 +19,13 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{bail, Context, Result};
 
+use crate::diffs::HaltDiffs;
 use crate::metrics::Uncommitted;
+use crate::progress::ReplayObserver;
 use crate::repo::Repo;
+use crate::scratch::{Capture, Conflicts};
 
 /// An operation that a [`Measurement`] replays, and the words that belong to it.
 ///
@@ -166,6 +169,32 @@ impl Measurement {
     #[must_use]
     pub fn uncommitted(&self) -> Uncommitted {
         self.uncommitted
+    }
+
+    /// Replay `operation` in a scratch worktree of HEAD, and count its conflicts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the replay gives no answer.
+    pub fn replay(&self, operation: Operation<'_>) -> Result<Conflicts> {
+        let _ = operation;
+        bail!("Measurement::replay replays nothing yet")
+    }
+
+    /// Replay `operation` as [`Measurement::replay`] does, and report the
+    /// progress to `observer`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error in each case [`Measurement::replay`] does.
+    pub fn replay_with_progress(
+        &self,
+        operation: Operation<'_>,
+        capture: Capture,
+        observer: impl ReplayObserver + 'static,
+    ) -> Result<(Conflicts, HaltDiffs)> {
+        let _ = (operation, capture, observer);
+        bail!("Measurement::replay_with_progress replays nothing yet")
     }
 }
 
