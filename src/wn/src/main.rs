@@ -406,10 +406,7 @@ fn run(
     .chain()?;
 
     let (reading, kept) = read_and_keep(&chain, (!environment.clipboard_off).then_some(write));
-    let reading = reading.map_err(|err| {
-        let claimed = err.text_was_claimed();
-        chain.blame(err, claimed)
-    })?;
+    let reading = reading.map_err(|err| refuse(&chain, err))?;
     let repo = repo_of(named.as_ref())?;
 
     let code = respond(
@@ -597,6 +594,26 @@ fn read_and_keep(
     // same money and the same minute as a run that came back as a document.
     let kept = chain.keep(reading.is_ok(), write);
     (reading, kept)
+}
+
+/// Give the refusal of a text no reader could read, and print the full answer
+/// of the run of `claude` that built it.
+///
+/// The answer stands above the refusal, because `main` prints the refusal
+/// last. The refusal is then the text next to the prompt of the shell,
+/// however long the answer is.
+///
+/// A text no run built prints nothing here.
+/// [`input::Chain::answer_of_the_run`] states why.
+fn refuse(chain: &input::Chain, err: ReadError) -> anyhow::Error {
+    if let Some(answer) = chain.answer_of_the_run() {
+        eprintln!(
+            "{} this is the full answer of claude:\n\n{answer}\n",
+            "wn:".bold()
+        );
+    }
+    let claimed = err.text_was_claimed();
+    chain.blame(err, claimed)
 }
 
 /// The repository `--repo` names, or `None` when the command line names none.
