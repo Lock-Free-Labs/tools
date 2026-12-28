@@ -193,6 +193,42 @@ fn assert_the_failed_hook_kept(repo: &Path, worktree: &Path, output: &Output) {
     );
 }
 
+/// The start of a `git switch` in a fixture hook. The switch runs no hook, so
+/// the fixture hook does not start itself again.
+const SWITCH_IN_HOOK: &str = "git -c core.hooksPath=/dev/null switch --quiet";
+
+/// Demand that a `-b <branch>` run whose hook moves `HEAD` of the new worktree
+/// with `move_head`, and then fails, is a failed hook.
+///
+/// No line says that the branch of the run stays, or that it must be deleted.
+fn assert_a_hook_that_moves_head_is_a_failed_hook(branch: &str, move_head: &str) {
+    let (temp, repo) = init_repo();
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_post_checkout_hook(
+        &repo,
+        hooks.path(),
+        &format!("{move_head}\nexit {HOOK_EXIT_STATUS}\n"),
+    );
+
+    let output = run_nwt(&repo, &["-b", branch]);
+
+    let worktree = worktrees_dir(temp.path()).join(branch);
+    assert_the_failed_hook_kept(&repo, &worktree, &output);
+    assert_names_no_collision(&output);
+    assert_no_made_branch_line(&output);
+}
+
+/// Demand that no line of `output` says that the run made a branch that stays.
+fn assert_no_made_branch_line(output: &Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line.starts_with(MADE_BRANCH_PREFIX)),
+        "no line must say that a made branch stays:\n{stderr}"
+    );
+}
+
 /// Demand that `output` says nothing about a path or a branch that is already
 /// there.
 ///
@@ -670,6 +706,32 @@ fn a_failed_post_checkout_hook_below_a_symbolic_link_names_the_hook() {
 
     assert_the_failed_hook_kept(&repo, &link.join(&branch), &output);
     assert_names_no_collision(&output);
+}
+
+/// A hook that renames the branch of the run and then fails is a failed hook.
+#[test]
+fn a_hook_that_renames_the_branch_and_fails_is_a_failed_hook() {
+    let branch = unique_branch("renames");
+    let renamed = shellquote::shell_quote(&unique_branch("renamed"));
+    assert_a_hook_that_moves_head_is_a_failed_hook(&branch, &format!("git branch -m {renamed}"));
+}
+
+/// A hook that switches to a new branch and then fails is a failed hook.
+#[test]
+fn a_hook_that_switches_to_a_new_branch_and_fails_is_a_failed_hook() {
+    let branch = unique_branch("switches");
+    let other = shellquote::shell_quote(&unique_branch("other"));
+    assert_a_hook_that_moves_head_is_a_failed_hook(
+        &branch,
+        &format!("{SWITCH_IN_HOOK} -c {other}"),
+    );
+}
+
+/// A hook that detaches `HEAD` and then fails is a failed hook.
+#[test]
+fn a_hook_that_detaches_head_and_fails_is_a_failed_hook() {
+    let branch = unique_branch("detaches");
+    assert_a_hook_that_moves_head_is_a_failed_hook(&branch, &format!("{SWITCH_IN_HOOK} --detach"));
 }
 
 /// A sparse run whose `post-checkout` hook fails keeps the same contract as a
