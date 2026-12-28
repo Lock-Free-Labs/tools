@@ -70,7 +70,7 @@ pub fn scratch() -> TempDir {
 ///
 /// A shim that shadows git on `PATH` hands over to this path. The shim is not on
 /// the `PATH` of this process, so it cannot find itself here.
-fn real_git() -> String {
+pub fn real_git() -> String {
     let resolved = childenv::fixture_command("sh")
         .arg("-c")
         .arg("command -v git")

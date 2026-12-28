@@ -16,11 +16,12 @@
 #![cfg(unix)]
 
 use std::fs;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::support::running::{release_wait, scratch, HeldGit, RunningSwt, POLL};
+use crate::support::running::{real_git, release_wait, scratch, HeldGit, RunningSwt, POLL};
 use crate::support::{exiting_check, run_swt, unique, write_swt_check, TestRepo};
 use gitscratch::testing::git_shim::GitShim;
 use shellquote::shell_quote;
@@ -31,6 +32,10 @@ const ADD: [&str; 2] = ["worktree", "add"];
 
 /// The git command that starts the removal of a worktree.
 const REMOVE: [&str; 2] = ["worktree", "remove"];
+
+/// The git command that deletes the branch of a merged worktree, after the
+/// removal of the worktree.
+const BRANCH_DELETE: [&str; 2] = ["branch", "-d"];
 
 /// The git query that `swt` runs immediately before it takes a lock. A lock file
 /// is in the directory that this query names.
@@ -48,6 +53,12 @@ const SIGTERM_STATUS: i32 = 143;
 /// the layout of the fixture and not from `swt`, so the tests pin it.
 fn worktree_lock(repo: &TestRepo) -> PathBuf {
     repo.path().join(".git/swt-worktrees.lock")
+}
+
+/// Where the merge lock must be for a fixture repository. The path comes from
+/// the layout of the fixture, as for [`worktree_lock`].
+fn merge_lock(repo: &TestRepo) -> PathBuf {
+    repo.path().join(".git/swt.lock")
 }
 
 /// A shim that holds a `git worktree add` in the window: its entry exists, and
@@ -419,7 +430,7 @@ fn a_create_does_not_wait_for_the_check_of_a_concurrent_create() {
 fn a_create_does_not_wait_for_the_merge_lock() {
     let repo = TestRepo::new();
     write_swt_check(repo.path(), &exiting_check(0));
-    let merge_lock = repo.path().join(".git/swt.lock");
+    let merge_lock = merge_lock(&repo);
     fs::write(&merge_lock, "a merge in progress").expect("the lock of a merge");
 
     let mut run = RunningSwt::spawn(repo.path(), &["create", &unique("beside-a-merge")], None);
@@ -546,6 +557,108 @@ fn a_signal_during_the_worktree_add_ends_the_git_child_before_the_lock_goes_away
         "the signal left the lock at {} behind",
         lock.display()
     );
+}
+
+/// Sends a SIGTERM to a `swt merge` alone while it runs `command`, one of the two
+/// git commands of its removal. The run must keep both lock files until that git
+/// ended, and it must complete the removal.
+fn a_signal_during_the_removal_of_a_merge_waits_for(command: [&str; 2]) {
+    let repo = TestRepo::new();
+    write_swt_check(repo.path(), &exiting_check(0));
+    let subagent = repo.add_worktree("merged");
+    let scratch = scratch();
+    let locked_at_end = scratch.path().join("locked-at-end");
+    let locks = [worktree_lock(&repo), merge_lock(&repo)];
+    let quoted = |path: &Path| shell_quote(&path.to_string_lossy());
+    // The shim runs the real git itself, so that it can look at the locks after
+    // that git ended.
+    let on_release = format!(
+        "{real_git} \"$@\"\n\
+         status=$?\n\
+         if [ -f {worktree} ] && [ -f {merge} ]; then : > {locked_at_end}; fi\n\
+         exit \"$status\"\n",
+        real_git = shell_quote(&real_git()),
+        worktree = quoted(&locks[0]),
+        merge = quoted(&locks[1]),
+        locked_at_end = quoted(&locked_at_end),
+    );
+    let held = HeldGit::around(scratch.path(), command, "", &on_release);
+
+    let mut run = RunningSwt::spawn(
+        repo.path(),
+        &["merge", subagent.path.to_str().expect("utf-8 fixture path")],
+        Some(&held.dir),
+    );
+    run.wait_for(&held.sentinel, "the git command of the removal to start");
+    for lock in &locks {
+        assert!(
+            lock.exists(),
+            "precondition: the removal must run under the lock at {}",
+            lock.display()
+        );
+    }
+    run.signal(libc::SIGTERM);
+    stay_quiet_unless_ended(&mut run);
+
+    assert!(
+        !run.has_ended(),
+        "the run ended before its git child did:\n{}",
+        run.stderr_text()
+    );
+    for lock in &locks {
+        assert!(
+            lock.exists(),
+            "the lock at {} went away while the git child still ran",
+            lock.display()
+        );
+    }
+    held.release();
+    let status = run.wait();
+    let stderr = run.stderr_text();
+
+    assert!(
+        locked_at_end.exists(),
+        "a lock went away before the git child ended:\n{stderr}"
+    );
+    for lock in &locks {
+        assert!(
+            !lock.exists(),
+            "the run left the lock at {} behind",
+            lock.display()
+        );
+    }
+    assert!(
+        !subagent.path.exists(),
+        "the signal left the worktree behind:\n{stderr}"
+    );
+    assert_eq!(
+        repo.branches(&subagent.branch),
+        Vec::<String>::new(),
+        "the signal left the branch behind:\n{stderr}"
+    );
+    // After the removal, the main thread and the signal thread race to end the
+    // run. Each of these three endings is correct.
+    assert!(
+        status.code() == Some(0)
+            || status.code() == Some(SIGTERM_STATUS)
+            || status.signal() == Some(libc::SIGTERM),
+        "the run must exit 0, exit 128 + the signal, or end by the signal: {status:?}\n{stderr}"
+    );
+}
+
+// A signal to `swt` alone leaves its git running. A lock that comes free while
+// that git removes the worktree lets the add of a different run start beside it,
+// which is the race of issue #666.
+#[test]
+fn a_signal_during_the_worktree_remove_of_a_merge_waits_for_git_before_the_locks_go_away() {
+    a_signal_during_the_removal_of_a_merge_waits_for(REMOVE);
+}
+
+// The second git command of the removal reads all entries too. A signal between
+// the two commands must not leave the branch of merged work behind.
+#[test]
+fn a_signal_during_the_branch_delete_of_a_merge_waits_for_git_before_the_locks_go_away() {
+    a_signal_during_the_removal_of_a_merge_waits_for(BRANCH_DELETE);
 }
 
 // An add that git refuses must release the lock too, and the user must see the
