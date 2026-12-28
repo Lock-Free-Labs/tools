@@ -7,6 +7,9 @@
 //! `tests/integration/pre_commit_hook.rs` thus compares the list with
 //! [`crates`].
 //!
+//! `cargo kani` runs only the harnesses below `src/<crate>/src`. Thus [`crates`]
+//! refuses a harness in each other file, for example below `tests/`.
+//!
 //! # The matcher
 //!
 //! A harness is a function with the attribute `#[kani::proof]` or
@@ -20,18 +23,36 @@
 //! # The limits
 //!
 //! - A renamed import, `use kani::proof as p`, hides the attribute `#[p]`.
-//! - A harness in a `tests/` directory counts, but `cargo kani` runs it only
-//!   with `--tests`. Put each harness next to its code.
 
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
+use thiserror::Error;
 
 use crate::git_env_sweep::{self, GitEnvSweepError};
 
 /// The attributes that make a function a harness.
 const HARNESS_ATTRIBUTES: [&str; 2] = ["proof", "proof_for_contract"];
+
+/// Everything that stops [`crates`] from giving the set of crates.
+#[derive(Debug, Error)]
+pub enum KaniHarnessesError {
+    /// The source files could not be read or parsed.
+    #[error("cannot read the set of source files: {0}")]
+    ReadSet(#[from] GitEnvSweepError),
+
+    /// A file holds a harness that `cargo kani` does not run.
+    #[error(
+        "{} holds a Kani harness, and `cargo kani` runs only the harnesses below \
+         `src/<crate>/src`; move the harness next to the code that it proves",
+        path.display()
+    )]
+    NeverRuns {
+        /// The file, relative to the repository root.
+        path: PathBuf,
+    },
+}
 
 /// The names of the crates below `src/` that have a Kani harness.
 ///
@@ -41,15 +62,20 @@ const HARNESS_ATTRIBUTES: [&str; 2] = ["proof", "proof_for_contract"];
 ///
 /// # Errors
 ///
-/// Returns an error when a source file cannot be read or parsed, and when the
-/// workspace has no source file.
-pub fn crates(repo_root: &Path) -> Result<BTreeSet<String>, GitEnvSweepError> {
+/// Returns an error when a source file cannot be read or parsed, when the
+/// workspace has no source file, and when a file outside `src/<crate>/src` holds
+/// a harness.
+pub fn crates(repo_root: &Path) -> Result<BTreeSet<String>, KaniHarnessesError> {
     let mut crates = BTreeSet::new();
     for file in git_env_sweep::source_files(repo_root)? {
         if has_harness(git_env_sweep::tokens_of(&repo_root.join(&file))?) {
-            let name = file.components().nth(1).unwrap_or_else(|| {
+            let mut parts = file.components().skip(1);
+            let name = parts.next().unwrap_or_else(|| {
                 unreachable!("a source file of a member is below src/<crate>/: {file:?}")
             });
+            if parts.next().is_none_or(|tree| tree.as_os_str() != "src") {
+                return Err(KaniHarnessesError::NeverRuns { path: file });
+            }
             crates.insert(name.as_os_str().to_string_lossy().into_owned());
         }
     }

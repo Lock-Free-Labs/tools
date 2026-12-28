@@ -11,20 +11,19 @@
 //! Parallel safety: each fixture is in a temporary directory of its own.
 
 use crate::support::write;
-use repo_guards::git_env_sweep::GitEnvSweepError;
-use repo_guards::kani_harnesses::crates;
+use repo_guards::kani_harnesses::{crates, KaniHarnessesError};
 use std::collections::BTreeSet;
 use tempfile::TempDir;
 
 /// The crates that the guard finds in a workspace of `one`, whose library is
 /// `source`, and of `two`, which has no harness.
-fn found(source: &str) -> Result<BTreeSet<String>, GitEnvSweepError> {
+fn found(source: &str) -> Result<BTreeSet<String>, KaniHarnessesError> {
     found_with(source, &[])
 }
 
 /// As [`found`], with the files of `more`. Each entry is a path below the root
 /// and a source.
-fn found_with(source: &str, more: &[(&str, &str)]) -> Result<BTreeSet<String>, GitEnvSweepError> {
+fn found_with(source: &str, more: &[(&str, &str)]) -> Result<BTreeSet<String>, KaniHarnessesError> {
     let temp = TempDir::new().expect("create the temporary directory");
     let root = temp.path();
     write(root, "Cargo.toml", "[workspace]\nmembers = [\"src/*\"]\n");

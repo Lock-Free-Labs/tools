@@ -2140,6 +2140,7 @@ the features of `image`, and `avif` is not one of them.
   `src/repo-guards/tests/integration/pre_commit_hook.rs` runs the script with a
   fake `cargo`, and it compares that set with the crates of the `cargo kani`
   command. A crate that is only in one of the two sets fails.
+  A harness outside `src/<crate>/src` fails too, because Kani does not run it.
 - The other tests of that file hold the stage: `--full` runs the proofs after the
   other checks, and the pre-commit hook runs none.
 
