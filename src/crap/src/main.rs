@@ -1372,9 +1372,8 @@ enum HereResolveError {
     /// No `<session_id>.jsonl` file was found under any *readable* location in
     /// the searched roots.
     ///
-    /// Carries the owner-only directories the scan had to step over (see
-    /// [`SkippedDir`]), so the failure the user sees can distinguish "no searched
-    /// root holds that id" from "it is not anywhere I was allowed to look".
+    /// Carries the owner-only directories the scan had to step over.
+    /// [`FoundSession::NotFound`] says what an empty list proves.
     SessionNotFound {
         /// The owner-only directories skipped while searching, in scan order.
         skipped: Vec<SkippedDir>,
