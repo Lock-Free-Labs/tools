@@ -721,6 +721,7 @@ mod tests {
         acquire, held_locks, lock_owner, locked_if_free_in_time, LockFailure, LockTimings,
         RepoLock, LOCK_FILE, NOTICE_AFTER, REAP_INTERPOSER,
     };
+    use crate::create::UniqueToken;
     use crate::teardown::serialize_at_risk;
     #[cfg(unix)]
     use crate::teardown::take_arming_witness;
@@ -854,6 +855,11 @@ mod tests {
     fn aged_lock(path: &Path, owner: &[u8], age: Duration) {
         let mut file = File::create(path).expect("lock fixture");
         file.write_all(owner).expect("the lock fixture's owner");
+        backdate(&file, age);
+    }
+
+    /// Sets the mtime of the open lock file to `age` before now.
+    fn backdate(file: &File, age: Duration) {
         let when = SystemTime::now()
             .checked_sub(age)
             .expect("backdated mtime is after the epoch");
@@ -1149,6 +1155,55 @@ mod tests {
             "the release removed the lock of a successor at {}",
             lock.display()
         );
+    }
+
+    // The add of `swt create` can last longer than the staleness window. A signal
+    // then arrives after `hold_unverified_worktree` and before the guard drops.
+    // The signal thread reaps the lock of its own process and takes a new one.
+    // The guard of the main thread then drops, and it must leave the new lock.
+    #[test]
+    fn an_old_guard_leaves_a_newer_lock_of_the_same_process_in_place() {
+        let _serial = serialize_at_risk();
+        let dir = lock_dir();
+        let lock = dir.path().join(LOCK_FILE);
+
+        let old = acquire(&lock, FAST, || ()).expect("an uncontended lock must be acquired");
+        let file = File::options()
+            .write(true)
+            .open(&lock)
+            .expect("open the held lock");
+        backdate(&file, ABANDONED_FOR);
+        // A token holds the process id and the time in milliseconds. Two tokens
+        // of one process in one millisecond are thus equal. Wait until the clock
+        // gives a different token.
+        let earlier = UniqueToken::mint().to_string();
+        while UniqueToken::mint().to_string() == earlier {
+            thread::yield_now();
+        }
+
+        let new = acquire(&lock, REAPING, || ()).expect("a stale lock must be reaped");
+        let new_owner = fs::read(&lock).expect("read the new lock");
+        drop(old);
+
+        assert_eq!(
+            fs::read(&lock).ok().as_ref(),
+            Some(&new_owner),
+            "the old guard removed the newer lock at {}",
+            lock.display()
+        );
+        // A copy, thus the borrow of the registry ends before a guard drops.
+        let recorded = held_locks().get(&lock).cloned();
+        assert_eq!(
+            recorded,
+            Some(new_owner),
+            "the old guard removed the newer lock from the registry"
+        );
+
+        drop(new);
+
+        assert!(!lock.exists(), "the newer lock outlived its guard");
+        let recorded = held_locks().get(&lock).cloned();
+        assert_eq!(recorded, None, "the registry still names a released lock");
     }
 
     // A write of the token can fail, for example on a full disk. The file then
