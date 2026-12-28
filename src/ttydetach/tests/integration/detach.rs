@@ -7,7 +7,7 @@
 //! depends on a race between two shells.
 
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -68,7 +68,7 @@ fn run_shell(
             )
             .expect("write the startup file");
         }
-        let command = quiet_command(&shell, home.path());
+        let command = command_of(&shell, home.path());
         let status = start(command, FUNCTION).status().expect("start the shell");
         assert_eq!(status.code(), Some(FUNCTION_STATUS), "{status}");
     })
@@ -82,22 +82,28 @@ fn run_shell_as_leader(filter: &str, name: &str) -> Option<BackgroundRun> {
     run_in_background(filter, testwait::EVENT_BOUND, || {
         // The shell replaces the body, thus no code after it can remove a home
         // directory. The shell asks for the terminal before it reads a file.
-        let command = quiet_command(&shell, Path::new("/nonexistent"));
+        let command = command_of(&shell, Path::new("/nonexistent"));
         let error = shell_that_keeps_the_terminal(command, "exit 0").exec();
         panic!("start the shell: {error}");
     })
 }
 
-/// A command for `shell` with no input, no output, and the startup files of
-/// `home`.
-fn quiet_command(shell: &Path, home: &Path) -> Command {
+/// A command for `shell` with no input and with the startup files of `home`. Its
+/// standard error is the terminal, because the bash 3.2 of macOS reaches the
+/// terminal only through that stream. Each other shell opens `/dev/tty`.
+fn command_of(shell: &Path, home: &Path) -> Command {
+    let terminal = File::options()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .expect("the body has a terminal");
     let mut command = childenv::fixture_command(shell);
     command
         .env("HOME", home)
         .env("ZDOTDIR", home)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(terminal);
     command
 }
 

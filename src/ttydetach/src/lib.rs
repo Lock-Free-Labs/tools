@@ -15,7 +15,9 @@
 //!
 //! - `bash` sends SIGTTIN to its whole process group. That group also holds the
 //!   parent of the shell. Under a hook, it holds `cargo test`, the hook, and the
-//!   `git commit` of the person, thus all of them stop (issue #1059).
+//!   `git commit` of the person, thus all of them stop (issue #1059). The bash
+//!   3.2 of macOS does not open `/dev/tty`, and it does this only if its standard
+//!   error is the terminal.
 //! - `zsh` makes a process group of its own and takes the foreground. If it leads
 //!   its process group already, it stops with SIGTTOU.
 //!
