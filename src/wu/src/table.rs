@@ -87,4 +87,12 @@ mod tests {
             "the ACCESS column starts at two places:\n{table}"
         );
     }
+
+    /// A person copies the PID into `kill`, thus the table never breaks it.
+    #[test]
+    fn a_narrow_table_keeps_the_pid_on_one_line() {
+        let table = render(&[process(4_194_304, "sleep", "/tmp/a")], Some(30));
+
+        assert!(table.contains("4194304"), "the PID is broken:\n{table}");
+    }
 }
