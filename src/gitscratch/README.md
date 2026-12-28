@@ -1814,20 +1814,23 @@ terminal of a child. A tool that measures `/dev/tty` then measures a known
 window, and not the window of whoever typed `cargo test`.
 `Pty::run_with_stdout_on_terminal` also puts standard output of the child on
 the terminal, and gives back a `std::process::Output`.
-`Pty::run_with_output_on_terminal` puts standard error on the terminal too, so a
-test sees the display that a person sees. So a test of `grind` or
-`grime` sees the color that a person at a terminal sees. A child whose command
-states no `TERM` gets `TERM=xterm-256color` (`Pty::TERM`), because a display
-draws nothing for no `TERM`, and a GitHub runner sets none. A `TERM` that the
-command sets or removes wins. Output processing is
-off, so the bytes come back as the child wrote them. The master end is read on
-a thread of its own, so output of any size comes back whole. The helper lives
-here because both tools need it, and two copies of the same `unsafe` code part
-company. `tests/integration/pty.rs` holds the helper to those claims.
-`tests/integration/pty_descriptors.rs` holds that the terminal reaches the child
-on its standard streams alone. Its test starts the test binary again on itself
-alone, through `run_child_half`, because a second test in the same process can
-open a terminal before the close-on-exec flag is set.
+`Pty::run_with_output_on_terminal` puts standard error on the terminal too, so
+a test sees the display that a person sees. `Pty::run_within` does the same,
+and waits for the child and not for the end of the output. It kills a child
+that does not end in the time limit, and it fails the test with the text of the
+terminal. So a test of `grind` or `grime` sees the color that a person at a
+terminal sees. A child whose command states no `TERM` gets
+`TERM=xterm-256color` (`Pty::TERM`), because a display draws nothing for no
+`TERM`, and a GitHub runner sets none. A `TERM` that the command sets or
+removes wins. Output processing is off, so the bytes come back as the child
+wrote them. The master end is read while the child runs, so output of any size
+comes back whole. The helper lives here because both tools need it, and two
+copies of the same `unsafe` code part company. `tests/integration/pty.rs` holds
+the helper to those claims. `tests/integration/pty_descriptors.rs` holds that
+the terminal reaches the child on its standard streams alone. Its test starts
+the test binary again on itself alone, through `run_child_half`, because a
+second test in the same process can open a terminal before the close-on-exec
+flag is set.
 
 It also holds `gitscratch::testing::background::run_in_background`, which runs
 the body of a test in a background process group of a pseudo-terminal. The

@@ -274,7 +274,7 @@ mod terminal {
             ])
             .env(EXEC_MARKER, "1")
             .env("HOME", home.path());
-        let output = Pty::open(COLUMNS).run_with_output_on_terminal(command);
+        let output = Pty::open(COLUMNS).run_within(BOUND, command);
         assert_eq!(
             output.status.code(),
             Some(HAS_A_TERMINAL),
