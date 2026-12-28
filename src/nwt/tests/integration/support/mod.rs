@@ -22,6 +22,9 @@
 //! directory that is private to the test process, so no configuration of the
 //! host home can change an answer. `tests/integration/private_home.rs` holds that rule.
 
+#[cfg(unix)]
+pub mod fake_git;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
