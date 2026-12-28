@@ -78,7 +78,7 @@ fn the_override_file_that_generate_prints_puts_a_service_behind_the_tunnel() {
         "the text names the file: {printed}"
     );
     assert!(
-        printed.contains("vpn-tunnel up --dir a\n"),
+        printed.contains("vpn-tunnel up --dir 'a'\n"),
         "the text names the command that starts all services: {printed}"
     );
     let example: String = printed

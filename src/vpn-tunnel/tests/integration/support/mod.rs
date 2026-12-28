@@ -334,6 +334,11 @@ impl Fixture {
         self.write(&format!("running/{name}"), key);
     }
 
+    /// The WireGuard key of the running container `name`.
+    pub fn key_of_running(&self, name: &str) -> Option<String> {
+        std::fs::read_to_string(self.root.path().join("running").join(name)).ok()
+    }
+
     /// Stops the container `name`.
     pub fn stops(&self, name: &str) {
         std::fs::remove_file(self.root.path().join("running").join(name))

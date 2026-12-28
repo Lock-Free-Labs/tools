@@ -8,6 +8,7 @@
 mod cache;
 mod compose_file;
 mod generate;
+mod older_directory;
 mod restart;
 mod scripts;
 mod start_turn;
