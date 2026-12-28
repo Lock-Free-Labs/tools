@@ -22,6 +22,8 @@ const KEY_VARIABLE: &str = "WIREGUARD_PRIVATE_KEY";
 /// Returns an error when the directory has no record, when no credential can be
 /// selected, and when docker fails.
 pub fn up(dir: &Path) -> Result<()> {
+    which::which("docker").context("docker not found in PATH — install Docker Desktop")?;
+
     let Some(record) = TunnelRecord::read(dir)? else {
         bail!("{} has no record of its 1Password item", dir.display());
     };
@@ -95,9 +97,9 @@ fn selection_note(selected: &credential::SelectedCredential) -> Option<String> {
 /// Builds the error text for a run in which a running tunnel holds each credential.
 ///
 /// The text names the holder of each credential and the ways to go on.
-/// The `op-cache` tool keeps the list of credentials with no expiry. Thus the text
-/// names the `op-cache invalidate` command, with `op_path` quoted for a shell.
-/// `op_path` is the `--op-path` value of the run. The text carries no color.
+/// op-cache keeps the list of credentials with no expiry. Thus the text names
+/// the `vpn-tunnel invalidate` command, with `op_path` quoted for a shell.
+/// `op_path` is the 1Password item of the directory. The text carries no color.
 fn all_in_use_message(err: &credential::AllCredentialsInUse, op_path: &str) -> String {
     let mut msg = "every WireGuard credential is held by a running tunnel\n".to_string();
     for usage in &err.usage {
@@ -108,11 +110,11 @@ fn all_in_use_message(err: &credential::AllCredentialsInUse, op_path: &str) -> S
     }
     msg.push_str("\n\nAdd another credential to the item in 1Password, then run");
     msg.push_str(&format!(
-        "\n  op-cache invalidate {}",
+        "\n  vpn-tunnel invalidate --op-path {}",
         shellquote::shell_quote(op_path)
     ));
     msg.push_str(
-        "\nand run vpn-tunnel generate again. op-cache keeps the old list of credentials until then.",
+        "\nand start this tunnel again. The cache keeps the old list of credentials until then.",
     );
     msg.push_str("\nOr stop an existing tunnel with: vpn-tunnel down --dir <path>");
     msg
@@ -217,8 +219,8 @@ mod tests {
     fn the_all_in_use_error_names_the_invalidate_command_with_the_quoted_item_path() {
         let text = all_in_use_message(&two_in_use(), "op://Private/ProtonVPN WireGuard key");
         assert!(
-            text.lines()
-                .any(|line| line == "  op-cache invalidate 'op://Private/ProtonVPN WireGuard key'"),
+            text.lines().any(|line| line
+                == "  vpn-tunnel invalidate --op-path 'op://Private/ProtonVPN WireGuard key'"),
             "the text names no invalidate command:\n{text}"
         );
     }
@@ -227,8 +229,9 @@ mod tests {
     fn the_all_in_use_error_quotes_a_single_quote_in_the_item_path() {
         let text = all_in_use_message(&two_in_use(), "op://Private/Tim's key");
         assert!(
-            text.lines()
-                .any(|line| line == "  op-cache invalidate 'op://Private/Tim'\\''s key'"),
+            text.lines().any(
+                |line| line == "  vpn-tunnel invalidate --op-path 'op://Private/Tim'\\''s key'"
+            ),
             "the path is not quoted:\n{text}"
         );
     }
@@ -242,8 +245,8 @@ mod tests {
             [
                 "",
                 "Add another credential to the item in 1Password, then run",
-                "  op-cache invalidate 'op://Private/ProtonVPN WireGuard key'",
-                "and run vpn-tunnel generate again. op-cache keeps the old list of credentials until then.",
+                "  vpn-tunnel invalidate --op-path 'op://Private/ProtonVPN WireGuard key'",
+                "and start this tunnel again. The cache keeps the old list of credentials until then.",
                 "Or stop an existing tunnel with: vpn-tunnel down --dir <path>",
             ]
         );
