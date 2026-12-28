@@ -206,6 +206,137 @@ fn assert_the_hook_is_not_blamed(output: &Output) {
     );
 }
 
+/// Demand that `output` is a run whose `git worktree add` a signal stopped with
+/// SIGKILL, and that `worktree` stayed.
+///
+/// The one error line of `nwt` names the signal and `worktree`, and no line
+/// names the hook. The command of that line removes the worktree.
+fn assert_the_signal_stopped_the_add(repo: &Path, worktree: &Path, output: &Output) {
+    assert_the_hook_is_not_blamed(output);
+
+    let stated = worktree.to_str().expect("a UTF-8 path");
+    let expected = format!(
+        "Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). The new worktree stays \
+         at '{stated}', and it can be incomplete. Remove it with: git worktree remove --force \
+         --force {}",
+        shellquote::shell_quote(stated)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with(NWT_ERROR_PREFIX))
+        .collect();
+    assert_eq!(
+        errors,
+        [expected.as_str()],
+        "the one error line must name the signal and the kept worktree. stderr:\n{stderr}"
+    );
+
+    assert!(
+        run_git(repo, &["worktree", "remove", "--force", "--force", stated]),
+        "the command of the error line must remove the worktree"
+    );
+    assert!(!worktree.exists(), "the worktree is gone: {stated}");
+}
+
+/// A plain add that a signal stops during the checkout keeps a locked worktree,
+/// and the repository has no hook. The error line names the signal.
+///
+/// The out-of-memory killer does the same. The checkout of `git worktree add`
+/// is a `git reset` child, and the smudge filter is a child of that one. The
+/// filter kills the add and then the reset, so no process writes into the
+/// fixture after the run.
+#[test]
+fn a_git_that_a_signal_stops_during_the_checkout_does_not_blame_a_hook() {
+    let (temp, repo) = init_repo();
+    std::fs::write(repo.join(".gitattributes"), "README.md filter=stop\n")
+        .expect("write .gitattributes");
+    assert!(run_git(&repo, &["add", ".gitattributes"]), "git add failed");
+    assert!(
+        run_git(
+            &repo,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "add filter"]
+        ),
+        "git commit failed"
+    );
+    let filters = tempfile::TempDir::new().expect("create the filter directory");
+    let filter = filters.path().join("stop-the-add");
+    write_executable(
+        &filter,
+        "#!/bin/sh\nadd=$(ps -o ppid= -p \"$PPID\" | tr -d ' ')\nkill -KILL \"$add\" \"$PPID\"\n",
+    )
+    .expect("write the smudge filter");
+    // Git starts a quoted command through `sh`. `exec` removes that shell, so
+    // the parent of the filter is the `git reset` with each `sh`.
+    let command = format!(
+        "exec {}",
+        shellquote::shell_quote(filter.to_str().expect("a UTF-8 path"))
+    );
+    assert!(
+        run_git(&repo, &["config", "filter.stop.smudge", &command]),
+        "git config filter.stop.smudge failed"
+    );
+    assert!(
+        run_git(&repo, &["config", "filter.stop.required", "true"]),
+        "git config filter.stop.required failed"
+    );
+
+    let branch = unique_branch("checkout-killed");
+    let output = run_nwt(&repo, &["-b", &branch]);
+
+    let listing = git_stdout(&repo, &["worktree", "list", "--porcelain"]);
+    assert!(
+        listing.lines().any(|line| line == "locked initializing"),
+        "the fixture must stop git before it removes its lock:\n{listing}"
+    );
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    assert_the_signal_stopped_the_add(&repo, &worktree, &output);
+}
+
+/// A plain add that a signal stops while the hook runs keeps a worktree with no
+/// lock. The error line names the signal, and not the hook.
+#[test]
+fn a_git_that_a_signal_stops_during_the_hook_names_the_signal() {
+    let (temp, repo) = init_repo();
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_post_checkout_hook(&repo, hooks.path(), "kill -KILL \"$PPID\"\n");
+
+    let branch = unique_branch("add-killed");
+    let output = run_nwt(&repo, &["-b", &branch]);
+
+    let listing = git_stdout(&repo, &["worktree", "list", "--porcelain"]);
+    assert!(
+        !listing.lines().any(|line| line.starts_with("locked")),
+        "git removes its lock before the hook runs:\n{listing}"
+    );
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    assert_the_signal_stopped_the_add(&repo, &worktree, &output);
+}
+
+/// A hook that a signal kills is a failed hook. Git does not stop: it exits 137.
+#[test]
+fn a_hook_that_a_signal_stops_is_a_failed_hook() {
+    let (temp, repo) = init_repo();
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_post_checkout_hook(&repo, hooks.path(), "kill -KILL $$\n");
+
+    let branch = unique_branch("hook-killed");
+    let output = run_nwt(&repo, &["-b", &branch]);
+
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    let expected = format!(
+        "Error: the {HOOK_NAME} hook failed (exit status: 137). The new worktree stays at '{}'.",
+        worktree.display()
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with(NWT_ERROR_PREFIX))
+        .collect();
+    assert_eq!(output.status.code(), Some(WORKTREE_FAILED), "{stderr}");
+    assert_eq!(errors, [expected.as_str()], "stderr:\n{stderr}");
+}
+
 /// A plain add for `-b <branch>` whose `post-checkout` hook fails keeps the
 /// worktree and the branch, and the error line names the hook.
 ///

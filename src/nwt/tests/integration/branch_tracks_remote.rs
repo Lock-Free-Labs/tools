@@ -971,14 +971,19 @@ const HOOK_EXIT_STATUS: i32 = 3;
 #[cfg(unix)]
 const HOOK_FAILED_ERROR: &str = "Error: the post-checkout hook failed";
 
+/// The start of the error line of a run whose `git worktree add` a signal
+/// stopped.
+#[cfg(unix)]
+const SIGNAL_STOPPED_ERROR: &str = "Error: a signal stopped 'git worktree add'";
+
 /// Make the clone of [`clone_whose_remote_branch_holds_the_heavy_dir`], give
-/// it a `post-checkout` hook that exits [`HOOK_EXIT_STATUS`], and run
+/// it a `post-checkout` hook with the body `hook_body`, and run
 /// `nwt -b issue-33` with `extra` arguments in it.
 ///
 /// The hook lives in a directory beside the clone, so it goes away with the
 /// fixture.
 #[cfg(unix)]
-fn run_tracked_nwt_whose_hook_fails(extra: &[&str]) -> (Fixture, Output) {
+fn run_tracked_nwt_with_hook(hook_body: &str, extra: &[&str]) -> (Fixture, Output) {
     let fixture = clone_whose_remote_branch_holds_the_heavy_dir(REMOTE_BRANCH);
     let hooks = fixture
         .clone
@@ -986,16 +991,19 @@ fn run_tracked_nwt_whose_hook_fails(extra: &[&str]) -> (Fixture, Output) {
         .expect("the clone has a parent")
         .join("hooks");
     fs::create_dir(&hooks).unwrap_or_else(|e| panic!("create {}: {e}", hooks.display()));
-    crate::support::install_post_checkout_hook(
-        &fixture.clone,
-        &hooks,
-        &format!("exit {HOOK_EXIT_STATUS}\n"),
-    );
+    crate::support::install_post_checkout_hook(&fixture.clone, &hooks, hook_body);
 
     let mut arguments = vec!["-b", REMOTE_BRANCH];
     arguments.extend_from_slice(extra);
     let output = run_nwt(&fixture, &arguments);
     (fixture, output)
+}
+
+/// Do [`run_tracked_nwt_with_hook`] with a hook that exits
+/// [`HOOK_EXIT_STATUS`].
+#[cfg(unix)]
+fn run_tracked_nwt_whose_hook_fails(extra: &[&str]) -> (Fixture, Output) {
+    run_tracked_nwt_with_hook(&format!("exit {HOOK_EXIT_STATUS}\n"), extra)
 }
 
 /// Do [`run_tracked_nwt_whose_hook_fails`] with `--sparse-exclude heavy` and
@@ -1060,21 +1068,21 @@ fn assert_the_failed_hook_kept_the_tracked_sparse_worktree(fixture: &Fixture, ou
 }
 
 /// Demand that the stderr of `output` holds the line that names the tracked
-/// branch, after the error line of the failed hook.
+/// branch, after the error line that starts with `error_start`.
 ///
 /// Git reports the upstream it set on its stdout, and `nwt` sends that stream
 /// to null. The `Tracking` line is thus the only report of the start point,
 /// on this path as on a run that works.
 #[cfg(unix)]
-fn assert_the_tracking_line_follows_the_hook_error(output: &Output) {
+fn assert_the_tracking_line_follows_the_error(output: &Output, error_start: &str) {
     let lines = stderr_lines(output);
     let tracking = format!("{TRACKING_WORD} {REMOTE}/{REMOTE_BRANCH}");
     let error_at = lines
         .iter()
-        .position(|line| line.starts_with(HOOK_FAILED_ERROR))
+        .position(|line| line.starts_with(error_start))
         .unwrap_or_else(|| {
             panic!(
-                "stderr must hold a line that starts with {HOOK_FAILED_ERROR:?}, but it \
+                "stderr must hold a line that starts with {error_start:?}, but it \
                  holds:\n{}",
                 lines.join("\n")
             )
@@ -1103,7 +1111,18 @@ fn assert_the_tracking_line_follows_the_hook_error(output: &Output) {
 fn a_tracked_run_whose_hook_fails_names_the_tracked_branch_after_the_error() {
     let (fixture, output) = run_tracked_nwt_whose_hook_fails(&[]);
     assert_the_failed_hook_kept_the_tracked_worktree(&fixture, &output);
-    assert_the_tracking_line_follows_the_hook_error(&output);
+    assert_the_tracking_line_follows_the_error(&output, HOOK_FAILED_ERROR);
+}
+
+/// A tracked plain run whose `git worktree add` a signal stops keeps the
+/// worktree and its tracking branch. So stderr names the tracked branch, after
+/// the error line that names the signal.
+#[cfg(unix)]
+#[test]
+fn a_tracked_run_whose_git_a_signal_stops_names_the_tracked_branch_after_the_error() {
+    let (fixture, output) = run_tracked_nwt_with_hook("kill -KILL \"$PPID\"\n", &[]);
+    assert_the_failed_hook_kept_the_tracked_worktree(&fixture, &output);
+    assert_the_tracking_line_follows_the_error(&output, SIGNAL_STOPPED_ERROR);
 }
 
 /// A tracked sparse run whose `post-checkout` hook fails keeps the worktree
@@ -1114,7 +1133,7 @@ fn a_tracked_run_whose_hook_fails_names_the_tracked_branch_after_the_error() {
 fn a_tracked_sparse_run_whose_hook_fails_names_the_tracked_branch_after_the_error() {
     let (fixture, output) = run_tracked_sparse_nwt_whose_hook_fails(&[]);
     assert_the_failed_hook_kept_the_tracked_sparse_worktree(&fixture, &output);
-    assert_the_tracking_line_follows_the_hook_error(&output);
+    assert_the_tracking_line_follows_the_error(&output, HOOK_FAILED_ERROR);
 }
 
 /// `--quiet` suppresses the line that names the tracked branch when the
