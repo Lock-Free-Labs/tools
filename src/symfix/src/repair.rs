@@ -259,13 +259,18 @@ impl<'a> Planner<'a> {
             Err(unreadable) => return Err(unreadable.into()),
         };
 
-        // `symlink_metadata` does not follow a link, so it finds a link that is
-        // at the right path and does not work yet. A search for a name then
-        // finds a different file. The link of this repair is not such a target.
+        // A link can be at the right path and not work yet. A search for a name
+        // then finds a different file. `symlink_metadata` does not follow a
+        // link, so it finds that link. An entry that works is no such link: a
+        // target that ends in a separator can be absent while its entry is a
+        // file. The link of this repair is not such a target.
         let new_path = self
             .planned
             .entry(&resolved(link.parent().unwrap_or(link), &missing));
-        if fs::symlink_metadata(&new_path).is_ok() && place_of(&new_path) != place_of(link) {
+        if fs::symlink_metadata(&new_path).is_ok()
+            && !matches!(self.classify(&new_path), LinkState::Intact)
+            && place_of(&new_path) != place_of(link)
+        {
             return Err(Refusal::AlsoBroken(missing));
         }
         if !match_basename {
@@ -297,8 +302,11 @@ impl Repair {
     /// gives the target back, with the reason, when the check fails.
     ///
     /// The check asks about the path that the new link will resolve to, as
-    /// [`resolved`] names it. [`Planner::classify`] gives the answer, so the walk
-    /// and the repair have one rule for a target that is absent.
+    /// [`resolved`] names it. [`Planner::classify`] gives the answer. The walk
+    /// never rewrites a link that it does not understand. For a new target, the
+    /// error [`io::ErrorKind::NotADirectory`] proves that nothing is there,
+    /// because a file is on the way. Thus the target is absent, as it is when
+    /// the classification is [`LinkState::Broken`].
     ///
     /// A target with no bytes in it is refused before that question, because the
     /// question cannot answer for it. The directory that holds the link, joined
@@ -351,16 +359,7 @@ impl Repair {
                 target,
                 strategy,
             }),
-            LinkState::Broken => {
-                debug(format_args!(
-                    "{} does not exist: {} -> {}",
-                    strategy.candidate(),
-                    link.display(),
-                    Path::new(&target).display()
-                ));
-                Err(Rejected::Absent(target))
-            }
-            LinkState::Unresolvable(error) => {
+            LinkState::Unresolvable(error) if error.kind() != io::ErrorKind::NotADirectory => {
                 debug(format_args!(
                     "{} cannot be read: {} -> {}: {error}",
                     strategy.candidate(),
@@ -368,6 +367,15 @@ impl Repair {
                     Path::new(&target).display()
                 ));
                 Err(Rejected::Unreadable(target, error))
+            }
+            LinkState::Broken | LinkState::Unresolvable(_) => {
+                debug(format_args!(
+                    "{} does not exist: {} -> {}",
+                    strategy.candidate(),
+                    link.display(),
+                    Path::new(&target).display()
+                ));
+                Err(Rejected::Absent(target))
             }
         }
     }

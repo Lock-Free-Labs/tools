@@ -129,7 +129,8 @@ comes after `--from`, and puts it below `--to`:
 ### A tree that also got a new layout: `--match-basename`
 
 With `--match-basename`, `symfix` searches `--to` for a file that has the name of the target. It does this only when
-there is nothing at the same path under `--to`.
+there is nothing at the same path under `--to`. A path below a file also counts as nothing, for example when a directory
+of the old tree is a file in the new one.
 
 **It repairs the link only when exactly one file has the name.** Names such as `index.ts` and `README.md` occur many
 times in one tree, so a name alone does not say which file is the correct one. If two or more files have the name, the
