@@ -5,10 +5,13 @@ use std::path::Path;
 
 use sidecar::registry::Registry;
 
-use crate::support::Fixture;
+use crate::support::{Fixture, HOST};
 
 /// The name of the new sidecar in these tests.
 const NAME: &str = "pics";
+
+/// A GitHub Enterprise host.
+const ENTERPRISE: &str = "ghe.example.com";
 
 /// The text of a file, or an empty string when the file is missing.
 fn read(path: &Path) -> String {
@@ -57,6 +60,40 @@ fn an_invalid_name_is_refused_before_any_call() {
         )
     );
     assert!(!fixture.main_clone("Bad_Name").exists());
+}
+
+/// Asserts that `sidecar add` refuses the `origin` of `fixture`, that the message holds
+/// each text of `parts`, and that the run starts no `gh` and changes nothing.
+fn assert_origin_is_refused(fixture: &Fixture, env: &[(&str, &str)], parts: &[&str]) {
+    let checkout = fixture.main_checkout();
+    let before = edited_files(&checkout);
+    let run = fixture.run_with_env(&checkout, &["add", NAME, "--yes"], env);
+    assert_eq!(run.code, 1, "{run:?}");
+    for part in parts {
+        assert!(run.stderr.contains(part), "{part:?} not in {run:?}");
+    }
+    assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
+    assert_eq!(before, edited_files(&checkout));
+    assert!(!fixture.main_clone(NAME).exists());
+}
+
+#[test]
+fn an_origin_on_a_different_host_is_refused_before_any_gh_call() {
+    let fixture = Fixture::on_host("gitlab.example.com", &[]);
+    let parts = ["gitlab.example.com", "GH_HOST"];
+    assert_origin_is_refused(&fixture, &[], &parts);
+    assert_origin_is_refused(&fixture, &[("GH_HOST", ENTERPRISE)], &parts);
+}
+
+#[test]
+fn an_origin_at_a_local_path_is_refused_before_any_gh_call() {
+    let fixture = Fixture::new(&[]);
+    let local = fixture.remote(HOST);
+    fixture.git(
+        &fixture.main_checkout(),
+        &["remote", "set-url", "origin", &local.to_string_lossy()],
+    );
+    assert_origin_is_refused(&fixture, &[], &["origin", "github.com"]);
 }
 
 #[test]
