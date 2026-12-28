@@ -781,6 +781,16 @@ mod tests {
     }
 
     #[test]
+    fn a_channel_that_no_thread_holds_names_the_signal_thread() {
+        let (sender, events) = events(None, []);
+        drop(sender);
+
+        let ended = super::ended_thread(super::SIGNAL_THREAD_NAME);
+        assert_eq!(events.wait_for_the_device(), Err(ended.clone()));
+        assert_eq!(events.wait_for_stop(), Err(ended));
+    }
+
+    #[test]
     fn a_relative_state_directory_becomes_a_full_path_and_a_full_path_stays() {
         // The test reads the working directory and never changes it: the
         // tests of this binary run on many threads, and they share it.
