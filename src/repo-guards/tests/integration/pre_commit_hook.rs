@@ -644,20 +644,27 @@ fn install_fake_cargo(dir: &Path) -> FakeRecording {
     install_fake_program(dir, "cargo", None)
 }
 
-/// The `PATH` for a child: the fake directory first, the real `PATH` after it.
-fn path_with_fake_first(bin_dir: &Path) -> std::ffi::OsString {
-    let mut paths = vec![bin_dir.to_path_buf()];
-    paths.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    ));
-    std::env::join_paths(paths).expect("join PATH")
+/// The programs of the machine that the hooks, the scripts, and the fake
+/// programs run.
+const SYSTEM_PROGRAMS: [&str; 7] = [HUSKY_SHELL, "bash", "dirname", "env", "git", "grep", "sed"];
+
+/// The `PATH` for a child with fake programs: the fake directory, then links to
+/// [`SYSTEM_PROGRAMS`], and nothing else. The child does not find a tool with no
+/// fake. Thus the test fails the same way on each machine, and it never starts
+/// that tool of the machine.
+fn closed_path(bin_dir: &Path) -> std::ffi::OsString {
+    let fixture = bin_dir
+        .parent()
+        .expect("the fake directory is in the fixture");
+    let links = directory_of_links(fixture, &SYSTEM_PROGRAMS);
+    std::env::join_paths([bin_dir, &links]).expect("join PATH")
 }
 
 /// Give `command` the fake program and three `GIT_` variables, after the sweep.
 /// One variable is a name that git has never invented.
 fn plant_fake_and_git_variables(command: &mut std::process::Command, fake: &FakeRecording) {
     command
-        .env("PATH", path_with_fake_first(&fake.bin_dir))
+        .env("PATH", closed_path(&fake.bin_dir))
         .env("GIT_CONFIG_PARAMETERS", "'hook.envleakprobe=leaked'")
         .env("GIT_AUTHOR_NAME", "Leaked Author")
         .env("GIT_SOMETHING_GIT_INVENTS_LATER", "leaked");
@@ -887,7 +894,7 @@ fn plugin_block_without_a_plugin_directory_validates_only_the_marketplace() {
     let claude = install_fake_program(&dir, "claude", None);
 
     let HookRun { passed, output } = run_hook_configured(&dir, |command| {
-        command.env("PATH", path_with_fake_first(&claude.bin_dir));
+        command.env("PATH", closed_path(&claude.bin_dir));
     });
     let calls = read_recording(&claude);
     cleanup(&dir);
@@ -902,17 +909,22 @@ const NO_CLAUDE_REFUSAL: &str = "plugin-checks: the claude CLI is not on PATH";
 
 /// Make a directory that holds a link to each of `programs` and nothing else.
 /// Each link points at the first executable match on the inherited `PATH`, as a
-/// shell finds it. A directory of `PATH` can hold a text file named `env`.
+/// shell finds it. A directory of `PATH` can hold a text file named `env`. A
+/// link that exists already stays.
 fn directory_of_links(dir: &Path, programs: &[&str]) -> PathBuf {
     let bin_dir = dir.join("links-bin");
     fs::create_dir_all(&bin_dir).expect("create links bin dir");
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     for program in programs {
+        let link = bin_dir.join(program);
+        if link.is_symlink() {
+            continue;
+        }
         let target = std::env::split_paths(&inherited)
             .map(|path| path.join(program))
             .find(|candidate| is_executable(candidate))
             .unwrap_or_else(|| panic!("{program} is not on PATH"));
-        std::os::unix::fs::symlink(&target, bin_dir.join(program))
+        std::os::unix::fs::symlink(&target, link)
             .unwrap_or_else(|e| panic!("link {program} to {}: {e}", target.display()));
     }
     bin_dir
@@ -1007,7 +1019,7 @@ fn failed_plugin_test_fails_the_commit() {
     let claude = install_fake_program(&dir, "claude", Some("plugin test"));
 
     let HookRun { passed, output } = run_hook_configured(&dir, |command| {
-        command.env("PATH", path_with_fake_first(&claude.bin_dir));
+        command.env("PATH", closed_path(&claude.bin_dir));
     });
     let calls = read_recording(&claude);
     cleanup(&dir);
@@ -1913,8 +1925,6 @@ const AUDIT_CARGO_CALL: &str = "audit";
 
 /// Make a fake `cargo` that exits 1 when its arguments start with `fails_on`,
 /// and next to it a fake of the tools that the check script looks for on `PATH`.
-/// The machine that runs this test can lack a tool. A real `cargo-kani`
-/// downloads its bundle into the home directory when it starts the first time.
 fn install_fake_cargo_and_tools(dir: &Path, fails_on: Option<&str>) -> FakeRecording {
     install_fake_program(dir, MACHETE_BINARY_NAME, None);
     install_fake_program(dir, AUDIT_BINARY_NAME, None);
@@ -1980,14 +1990,12 @@ const AUDIT_INSTALL_COMMAND: &str = "cargo install cargo-audit --locked";
 /// command. A run that skips the audit reports the same result as a run whose
 /// audit passed. The script must not install the tool itself.
 ///
-/// `PATH` holds only the fake `cargo` and the programs that the push, the hook
-/// and the script run, so a `cargo-audit` of this machine cannot be found.
+/// `PATH` is closed, so a `cargo-audit` of this machine cannot be found.
 #[test]
 fn push_without_cargo_audit_fails_and_prints_the_install_command() {
     let dir = push_fixture();
     let cargo = install_fake_cargo(&dir);
-    let links = directory_of_links(&dir, &[HUSKY_SHELL, "bash", "dirname", "env", "git", "sed"]);
-    let path = std::env::join_paths([&cargo.bin_dir, &links]).expect("join PATH");
+    let path = closed_path(&cargo.bin_dir);
 
     let PushRun { accepted, output } = push(&dir, |command| {
         command.env("PATH", path);
@@ -2096,7 +2104,7 @@ fn install_fake_kani(dir: &Path, version: &str) {
 }
 
 /// Run the real check script with `options` in a new fixture, with the fake
-/// programs first on `PATH`, and give back the arguments of each cargo call.
+/// programs on a closed `PATH`, and give back the arguments of each cargo call.
 fn cargo_calls_of_the_check_script(options: &[&str]) -> Vec<String> {
     let dir = unique_fixture_dir();
     write_toolchain_and_check_script(&dir);
@@ -2207,11 +2215,8 @@ fn the_full_list_installs_the_pinned_kani_one_time() {
         if let Some(version) = version {
             install_fake_kani(&dir, version);
         }
-        // `PATH` holds only the fakes and the programs that the push, the hook
-        // and the script run, so a `cargo-kani` of this machine cannot be found.
-        let links =
-            directory_of_links(&dir, &[HUSKY_SHELL, "bash", "dirname", "env", "git", "sed"]);
-        let path = std::env::join_paths([&cargo.bin_dir, &links]).expect("join PATH");
+        // `PATH` is closed, so a `cargo-kani` of this machine cannot be found.
+        let path = closed_path(&cargo.bin_dir);
 
         let PushRun { accepted, output } = push(&dir, |command| {
             command.env("PATH", path);
