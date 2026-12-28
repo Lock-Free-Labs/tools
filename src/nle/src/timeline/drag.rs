@@ -25,14 +25,17 @@
 //! `Edit::ReorderClip` for a reorder, `Edit::TrimClip` for the end, and
 //! `Edit::TrimClipStart` for the start. Thus one undo puts the clip back.
 //!
-//! A move and a trim hold only where the pointer puts the gripped edge. The
-//! block and the drop calculate the snap, the stops, and the edit from the
-//! project at each use, with the same functions. Thus after an undo during the
-//! drag, the drop puts the clip where its block shows, in the same window and
-//! with the same playhead. The release moves the pointer again
-//! (`ClipDrag::follow`), thus it reads a window or a playhead that the undo
-//! changed. A trim changes only the gripped edge. A move puts the clip at a
-//! whole place, the track and the start.
+//! A drag holds only where the pointer puts the gripped edge. The block, the
+//! insertion mark, and the drop calculate the snap, the stops, the insertion,
+//! and the edit from the project at each use, with the same functions. Thus
+//! after an undo during the drag, the drop of a move or of a trim puts the clip
+//! where its block shows, and the drop of a reorder puts it where the insertion
+//! mark shows, in the same window and with the same playhead. The release moves
+//! the pointer again (`ClipDrag::follow`), thus it reads a window or a playhead
+//! that the undo changed. A trim changes only the gripped edge. A move puts the
+//! clip at a whole place, the track and the start. A drag back to the place of
+//! the press changes nothing, but a move or a trim can snap to a target near
+//! that place.
 //!
 //! The rules come from
 //! `specs/2026-11-26-nle-timeline-research.md`: the threshold and the snap
@@ -725,37 +728,40 @@ impl ClipDrag {
     /// The edit of a drop of the clip on `project`. For a move drag, a press
     /// on the body gives one `Edit::MoveClip` to the placement. A press on the
     /// end handle gives one `Edit::TrimClip`, and a press on the start handle
-    /// gives one `Edit::TrimClipStart`, each calculated from `project` as
-    /// `placement` and `trim` calculate them, so the edit agrees with the
-    /// block. For a reorder drag, it is one `Edit::ReorderClip` to the index of
-    /// the insertion. Each is one edit, so one undo puts the clip back. The
-    /// answer is `None` while the press is a click. For a move or a trim, it is
-    /// also `None` when the drag leaves the gripped edge at its time and on its
-    /// track at the press, and when it gives the clip what `project` holds now,
-    /// because an edit that changes nothing clears the redo. Two times are the
-    /// same when they differ by no more than the rounding error of the
-    /// arithmetic (`ROUNDING`). For a reorder drag, it is also `None` when the
-    /// drag marks no insertion.
+    /// gives one `Edit::TrimClipStart`. For a reorder drag, it is one
+    /// `Edit::ReorderClip` to the index of the insertion. Each is calculated
+    /// from `project` as `placement`, `trim` and `insertion` calculate them, so
+    /// the edit agrees with the block and with the insertion mark. Each is one
+    /// edit, so one undo puts the clip back.
+    ///
+    /// The answer is `None` while the press is a click. It is also `None` when
+    /// the drag leaves the gripped edge at its time and on its track at the
+    /// press, and when it gives the clip what `project` holds now, because an
+    /// edit that changes nothing clears the redo. For a reorder, `project` holds
+    /// the place of the clip in the play order, and a drag onto another track
+    /// gives `None` too. Two times are the same when they differ by no more than
+    /// the rounding error of the arithmetic (`ROUNDING`).
     ///
     /// # Errors
-    /// Returns `NleError::EditError` when a move or a trim finds no clip in
-    /// the project, and `NleError::InvalidTime` when the start or a point of
-    /// the trim is not a valid time.
+    /// Returns `NleError::EditError` when a started drag finds no clip in the
+    /// project, and `NleError::InvalidTime` when the start or a point of the
+    /// trim is not a valid time.
     pub fn drop_edit(&self, project: &EditProject) -> Result<Option<Edit>, NleError> {
-        if self.kind == DragKind::Reorder {
-            return Ok(self.insertion(project).map(|place| Edit::ReorderClip {
-                id: self.clip,
-                index: place.index,
-            }));
-        }
         let Some(Change { pointed, rows }) = self.change else {
             return Ok(None);
         };
         let held = Held::find(project, self.clip).ok_or_else(|| missing_clip(self.clip))?;
-        if self.grip == Grip::Body {
-            self.move_edit(held, self.move_at(pointed, rows, held, project), project)
-        } else {
-            self.trim_edit(held, self.trim_at(pointed, held, project))
+        match (self.kind, self.grip) {
+            (DragKind::Reorder, _) => Ok(self.insertion(project).map(|place| Edit::ReorderClip {
+                id: self.clip,
+                index: place.index,
+            })),
+            (DragKind::Move, Grip::Body) => {
+                self.move_edit(held, self.move_at(pointed, rows, held, project), project)
+            }
+            (DragKind::Move, Grip::Start | Grip::End) => {
+                self.trim_edit(held, self.trim_at(pointed, held, project))
+            }
         }
     }
 
