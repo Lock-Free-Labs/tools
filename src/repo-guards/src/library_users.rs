@@ -147,7 +147,7 @@ pub enum LibraryUsersError {
     },
     /// A document holds no list at all.
     #[error(
-        "{document} has no {}: the guard finds no list, so it proves nothing. Restore the heading",
+        "{document} has no list of the users of a library, so the guard proves nothing. Write {}, with its list",
         document.heading_form()
     )]
     NoLists {
