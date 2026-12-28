@@ -616,6 +616,18 @@ fn a_name_that_no_file_has_is_reported_as_such() {
 }
 
 #[test]
+fn a_target_that_ends_in_two_dots_has_no_name_to_look_for() {
+    let tree = Moved::with_files(&["foo.txt"]);
+    let link = link_at(&tree.links, "link", tree.old.join("gone/.."));
+
+    let run = run_with(&tree.options_with_basename());
+
+    assert_eq!(run.summary.unfixable, 1, "{}", run.out);
+    let line = missing_line(&link, &tree.new.join("gone/.."));
+    assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
+}
+
+#[test]
 fn a_link_and_a_directory_with_the_name_are_no_candidates() {
     // A link often has the name of its own target. One link here has it and
     // works, so a search that counted links finds a tie.
