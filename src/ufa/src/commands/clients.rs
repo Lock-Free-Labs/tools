@@ -100,13 +100,18 @@ fn address_or_blank<A: std::fmt::Display>(address: Option<&A>) -> String {
     address.map(ToString::to_string).unwrap_or_default()
 }
 
-impl From<&Client> for ClientRow {
-    /// Describe one client as a row of the listing.
+impl ClientRow {
+    /// Build the row of one client.
     ///
     /// # Arguments
     ///
     /// * `client` - The client the controller reported.
-    fn from(client: &Client) -> Self {
+    /// * `zone` - The time zone of the reader, for the Connected At cell.
+    fn new<Tz>(client: &Client, _zone: &Tz) -> Self
+    where
+        Tz: chrono::TimeZone,
+        Tz::Offset: std::fmt::Display,
+    {
         match client {
             Client::Wired(c) => ClientRow {
                 id: c.id.to_string(),
@@ -154,6 +159,17 @@ impl From<&Client> for ClientRow {
                 connected_at: c.connected_at.clone().unwrap_or_default(),
             },
         }
+    }
+}
+
+impl From<&Client> for ClientRow {
+    /// Describe one client as a row of the listing.
+    ///
+    /// # Arguments
+    ///
+    /// * `client` - The client the controller reported.
+    fn from(client: &Client) -> Self {
+        Self::new(client, &chrono::Local)
     }
 }
 
@@ -352,6 +368,18 @@ mod row_tests {
     /// When a sample client connected.
     const A_TIMESTAMP: &str = "2026-09-07T03:27:25Z";
 
+    /// [`A_TIMESTAMP`] as a reader in [`reader_zone`] sees it.
+    const A_LOCAL_TIME: &str = "2026-09-06 11:27:25 PM";
+
+    /// A connection time that is not RFC 3339.
+    const NOT_A_TIMESTAMP: &str = "yesterday at noon";
+
+    /// The time zone of the reader, four hours west of UTC. Thus the date and
+    /// the hour of the cell differ from the date and the hour of the API.
+    fn reader_zone() -> chrono::FixedOffset {
+        chrono::FixedOffset::west_opt(4 * 3600).expect("a valid offset")
+    }
+
     /// The name a sample client reports.
     const A_NAME: &str = "a client";
 
@@ -489,28 +517,28 @@ mod row_tests {
     /// belong in the row.
     #[test]
     fn a_wired_client_row_carries_its_type_and_both_addresses() {
-        let row = ClientRow::from(&wired());
+        let row = ClientRow::new(&wired(), &reader_zone());
 
         assert_eq!(row.id, WIRED_ID.to_string());
         assert_eq!(row.name, A_NAME);
         assert_eq!(row.client_type, "WIRED");
         assert_eq!(row.ip_address, AN_IP);
         assert_eq!(row.mac_address, A_MAC);
-        assert_eq!(row.connected_at, A_TIMESTAMP);
+        assert_eq!(row.connected_at, A_LOCAL_TIME);
     }
 
     /// A wireless client carries the same fields as a wired one and must not
     /// be shown as one.
     #[test]
     fn a_wireless_client_row_carries_its_type_and_both_addresses() {
-        let row = ClientRow::from(&wireless());
+        let row = ClientRow::new(&wireless(), &reader_zone());
 
         assert_eq!(row.id, WIRELESS_ID.to_string());
         assert_eq!(row.name, A_NAME);
         assert_eq!(row.client_type, "WIRELESS");
         assert_eq!(row.ip_address, AN_IP);
         assert_eq!(row.mac_address, A_MAC);
-        assert_eq!(row.connected_at, A_TIMESTAMP);
+        assert_eq!(row.connected_at, A_LOCAL_TIME);
     }
 
     /// A VPN client reaches the controller over a tunnel, so it has no
@@ -518,40 +546,58 @@ mod row_tests {
     /// "the controller did not say", which is a different thing.
     #[test]
     fn a_vpn_client_row_says_it_has_no_hardware_address() {
-        let row = ClientRow::from(&vpn());
+        let row = ClientRow::new(&vpn(), &reader_zone());
 
         assert_eq!(row.id, VPN_ID.to_string());
         assert_eq!(row.client_type, "VPN");
         assert_eq!(row.ip_address, AN_IP);
         assert_eq!(row.mac_address, NO_ADDRESS);
-        assert_eq!(row.connected_at, A_TIMESTAMP);
+        assert_eq!(row.connected_at, A_LOCAL_TIME);
     }
 
     /// A Teleport client has no hardware address either, and it is its own
     /// kind rather than a VPN.
     #[test]
     fn a_teleport_client_row_says_it_has_no_hardware_address() {
-        let row = ClientRow::from(&teleport());
+        let row = ClientRow::new(&teleport(), &reader_zone());
 
         assert_eq!(row.id, TELEPORT_ID.to_string());
         assert_eq!(row.client_type, "TELEPORT");
         assert_eq!(row.ip_address, AN_IP);
         assert_eq!(row.mac_address, NO_ADDRESS);
-        assert_eq!(row.connected_at, A_TIMESTAMP);
+        assert_eq!(row.connected_at, A_LOCAL_TIME);
     }
 
     /// A client kind this build does not know still belongs in the listing,
     /// described by the `type` the controller sent rather than by a guess.
     #[test]
     fn an_unknown_client_row_carries_the_type_the_controller_named() {
-        let row = ClientRow::from(&unknown());
+        let row = ClientRow::new(&unknown(), &reader_zone());
 
         assert_eq!(row.id, UNKNOWN_ID.to_string());
         assert_eq!(row.name, A_NAME);
         assert_eq!(row.client_type, A_FUTURE_KIND);
         assert_eq!(row.ip_address, AN_IP);
         assert_eq!(row.mac_address, A_MAC);
-        assert_eq!(row.connected_at, A_TIMESTAMP);
+        assert_eq!(row.connected_at, A_LOCAL_TIME);
+    }
+
+    /// A connection time that `ufa` cannot read still reaches the reader, as
+    /// the API sent it.
+    #[test]
+    fn a_connection_time_that_is_not_rfc_3339_stays_unchanged() {
+        let row = ClientRow::new(
+            &Client::Vpn(VpnClient {
+                id: VPN_ID,
+                name: A_NAME.to_string(),
+                connected_at: Some(NOT_A_TIMESTAMP.to_string()),
+                ip_address: None,
+                access: ClientAccess::Default,
+            }),
+            &reader_zone(),
+        );
+
+        assert_eq!(row.connected_at, NOT_A_TIMESTAMP);
     }
 
     /// A kind that has a network address, on a run where the controller
@@ -559,15 +605,18 @@ mod row_tests {
     /// claiming the client has no address of that kind.
     #[test]
     fn a_client_that_reported_no_network_address_gets_an_empty_cell() {
-        let row = ClientRow::from(&Client::Wired(WiredClient {
-            id: WIRED_ID,
-            name: A_NAME.to_string(),
-            connected_at: None,
-            ip_address: None,
-            mac_address: A_MAC.into(),
-            uplink_device_id: UPLINK_ID,
-            access: ClientAccess::Default,
-        }));
+        let row = ClientRow::new(
+            &Client::Wired(WiredClient {
+                id: WIRED_ID,
+                name: A_NAME.to_string(),
+                connected_at: None,
+                ip_address: None,
+                mac_address: A_MAC.into(),
+                uplink_device_id: UPLINK_ID,
+                access: ClientAccess::Default,
+            }),
+            &reader_zone(),
+        );
 
         assert_eq!(row.ip_address, "");
         assert_eq!(row.connected_at, "");
@@ -581,15 +630,18 @@ mod row_tests {
     /// `type`, so every other cell has to fall back on its own.
     #[test]
     fn an_unknown_client_that_reported_nothing_but_a_type_gets_empty_cells() {
-        let row = ClientRow::from(&Client::Unknown(UnknownClient {
-            client_type: A_FUTURE_KIND.to_string(),
-            id: None,
-            name: None,
-            connected_at: None,
-            ip_address: None,
-            mac_address: None,
-            other_fields: serde_json::Map::new(),
-        }));
+        let row = ClientRow::new(
+            &Client::Unknown(UnknownClient {
+                client_type: A_FUTURE_KIND.to_string(),
+                id: None,
+                name: None,
+                connected_at: None,
+                ip_address: None,
+                mac_address: None,
+                other_fields: serde_json::Map::new(),
+            }),
+            &reader_zone(),
+        );
 
         assert_eq!(row.id, "");
         assert_eq!(row.name, "");
@@ -665,6 +717,47 @@ mod listing_tests {
             notice.contains("--limit") && notice.contains("--offset"),
             "the note must say how to reach the rest, got: {notice}"
         );
+    }
+
+    /// One page that holds a client with a connection time.
+    const ONE_CONNECTED_CLIENT: &str = r#"{
+        "offset": 0, "limit": 1, "count": 1, "totalCount": 1,
+        "data": [
+            {
+                "type": "VPN",
+                "id": "00000000-0000-0000-0000-000000000002",
+                "name": "laptop",
+                "connectedAt": "2026-09-07T03:27:25Z",
+                "access": { "type": "DEFAULT" }
+            }
+        ]
+    }"#;
+
+    /// A program reads `--output json`, so the connection time stays as the API
+    /// sent it.
+    #[tokio::test]
+    async fn a_json_client_listing_keeps_the_time_of_the_api() {
+        let controller = TestServer::replying(&json_response(ONE_CONNECTED_CLIENT)).await;
+        let client = UnifiClient::new(controller.origin(), API_KEY, false)
+            .expect("a loopback URL must build a client");
+
+        let listing = list_clients(
+            &client,
+            Some(Uuid::new_v4()),
+            Selection::Page {
+                limit: 1,
+                offset: 0,
+            },
+            None,
+            OutputFormat::Json,
+        )
+        .await
+        .expect("the controller answered the listing");
+
+        let document: serde_json::Value =
+            serde_json::from_str(listing.document().expect("a listing has a document"))
+                .expect("the document is JSON");
+        assert_eq!(document["data"][0]["connectedAt"], "2026-09-07T03:27:25Z");
     }
 
     /// A collection that holds nothing, as the API writes it.
