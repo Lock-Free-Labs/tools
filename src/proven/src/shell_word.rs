@@ -118,6 +118,71 @@ pub open spec fn only_escapes_outside_quotes(text: Seq<char>) -> bool {
         }
 }
 
+/// One more character moves the model by one step.
+broadcast proof fn lemma_push(text: Seq<char>, next: char)
+    ensures
+        #![trigger text.push(next)]
+        mode_after(text.push(next)) == next_mode(mode_after(text), next),
+        word_after(text) matches Some(word) ==> word_after(text.push(next)) == next_word(
+            mode_after(text),
+            word,
+            next,
+        ),
+{
+    assert(text.push(next).drop_last() =~= text);
+}
+
+/// The model takes each character of a text that it can read, at the mode that
+/// the text before the character gives.
+proof fn lemma_each_step_is_read(text: Seq<char>, i: int)
+    requires
+        word_after(text) is Some,
+        0 <= i < text.len(),
+    ensures
+        word_after(text.take(i)) matches Some(word) && next_word(
+            mode_after(text.take(i)),
+            word,
+            text[i],
+        ) is Some,
+        mode_after(text.take(i + 1)) == next_mode(mode_after(text.take(i)), text[i]),
+    decreases text.len(),
+{
+    let shorter = text.drop_last();
+    if i + 1 == text.len() {
+        assert(text.take(i) =~= shorter);
+        assert(text.take(i + 1) =~= text);
+    } else {
+        lemma_each_step_is_read(shorter, i);
+        assert(shorter.take(i) =~= text.take(i));
+        assert(shorter.take(i + 1) =~= text.take(i + 1));
+    }
+}
+
+/// A text that the shell reads as one word has only `\'` escapes outside its
+/// quotes.
+proof fn lemma_a_word_has_only_escapes_outside_quotes(text: Seq<char>)
+    requires
+        sh_word(text) is Some,
+    ensures
+        only_escapes_outside_quotes(text),
+{
+    assert forall|i: int| 0 <= i < text.len() implies match #[trigger] mode_after(text.take(i)) {
+        ShellMode::Quoted => true,
+        ShellMode::Unquoted => text[i] == '\'' || is_part_of_an_escape(text, i),
+        ShellMode::Escaped => is_part_of_an_escape(text, i),
+    } by {
+        lemma_each_step_is_read(text, i);
+        if i + 1 < text.len() {
+            lemma_each_step_is_read(text, i + 1);
+        } else {
+            assert(text.take(i + 1) =~= text);
+        }
+        if i > 0 {
+            lemma_each_step_is_read(text, i - 1);
+        }
+    }
+}
+
 /// `value` as one single-quoted word of a shell command line.
 ///
 /// An embedded single quote closes the quotation, adds an escaped quote, and
@@ -128,9 +193,18 @@ pub fn quote(value: &[char]) -> (quoted: Vec<char>)
         sh_word(quoted@) == Some(value@),
         only_escapes_outside_quotes(quoted@),
 {
+    broadcast use lemma_push;
+
     let mut quoted: Vec<char> = Vec::with_capacity(value.len().saturating_add(2));
     quoted.push('\'');
-    for next in value.iter() {
+    assert(quoted@ =~= Seq::empty().push('\''));
+    for next in read: value.iter()
+        invariant
+            mode_after(quoted@) == ShellMode::Quoted,
+            word_after(quoted@) == Some(value@.take(read.index@)),
+    {
+        broadcast use lemma_push;
+
         let next = *next;
         if next == '\'' {
             quoted.push('\'');
@@ -140,8 +214,13 @@ pub fn quote(value: &[char]) -> (quoted: Vec<char>)
         if next == '\'' {
             quoted.push('\'');
         }
+        assert(value@.take(read.index@ + 1) =~= value@.take(read.index@).push(next));
     }
     quoted.push('\'');
+    assert(value@.take(value@.len() as int) =~= value@);
+    proof {
+        lemma_a_word_has_only_escapes_outside_quotes(quoted@);
+    }
     quoted
 }
 

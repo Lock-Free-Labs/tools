@@ -59,7 +59,7 @@
 #[must_use]
 pub fn shell_quote(value: &str) -> String {
     let value: Vec<char> = value.chars().collect();
-    proven::quote(&value).into_iter().collect()
+    proven::shell_word::quote(&value).into_iter().collect()
 }
 
 #[cfg(test)]

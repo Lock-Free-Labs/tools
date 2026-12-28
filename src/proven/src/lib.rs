@@ -10,8 +10,7 @@
 //! Proofs", gives the rules of a kernel.
 //!
 //! A kernel takes and gives plain types, such as `&[char]` and `usize`. The crate
-//! that calls it converts at its edge.
+//! that calls it converts at its edge. The modules are public, because the spec of
+//! a kernel is its contract.
 
-mod shell_word;
-
-pub use shell_word::quote;
+pub mod shell_word;
