@@ -35,6 +35,28 @@ fn the_cache_file_is_in_the_home_of_the_user_and_not_in_the_working_directory() 
 }
 
 #[test]
+fn generate_names_the_file_that_holds_the_keys() {
+    let fixture = Fixture::new();
+
+    let run = fixture.run(&["generate", "--output-dir", "a"]).success();
+
+    let in_home = files_that_hold(&fixture.home(), KEY_1);
+    let cache = in_home.first().expect("the cache file");
+    assert!(
+        run.stdout.lines().any(|line| {
+            line == "No file in a holds a key. The tunnel gets a free one when it starts."
+        }),
+        "{run:?}"
+    );
+    assert!(
+        run.stdout.contains(&cache.display().to_string()),
+        "the output names {}: {run:?}",
+        cache.display()
+    );
+    assert!(!run.stdout.contains("No file holds a key"), "{run:?}");
+}
+
+#[test]
 fn invalidate_makes_the_next_run_read_1password_again() {
     let fixture = Fixture::new();
     let other = "op://Work/Other WireGuard key";
