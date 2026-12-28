@@ -3,10 +3,12 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::slice;
 
 use walkdir::{DirEntry, WalkDir};
 
-use crate::{line, repair, Options, Summary};
+use crate::repair::{Planner, Refusal, Repair};
+use crate::{line, Options, Summary};
 
 /// What the operating system says about the target of one symbolic link.
 #[derive(Debug)]
@@ -24,6 +26,17 @@ pub enum LinkState {
     Unresolvable(io::Error),
 }
 
+/// Whether `error` proves that nothing is at the path that gave it.
+///
+/// A file on the way proves that nothing is below it. [`classify`] does not use
+/// this rule, because the walk never rewrites a link that goes through a file.
+pub(crate) fn proves_absence(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+    )
+}
+
 /// Asks the operating system to resolve the link at `path`.
 ///
 /// `fs::metadata` follows the link, so its answer is about the target and not
@@ -38,7 +51,7 @@ pub fn classify(path: &Path) -> LinkState {
     }
 }
 
-/// Walks the tree under `options.root` and reports every broken link it finds.
+/// Walks the tree under `root`.
 ///
 /// `WalkDir` does not follow links, which is what this tool needs: a link is
 /// the thing to examine, and a walk that followed one would examine the tree
@@ -57,12 +70,10 @@ pub fn classify(path: &Path) -> LinkState {
 /// its warnings with `eprintln!`, straight to the standard error of the
 /// process, and this tool writes every line through the two writers the caller
 /// gives it, which is what lets a test read the whole report back.
-pub(crate) fn scan(
-    options: &Options,
-    out: &mut dyn Write,
-    err: &mut dyn Write,
-    summary: &mut Summary,
-) {
+pub(crate) fn walk<'a>(
+    root: &Path,
+    options: &'a Options,
+) -> impl Iterator<Item = walkdir::Result<DirEntry>> + 'a {
     // `filter_entry` is what makes `--skip` a skip and not a filter: an entry
     // it refuses is never descended into, so the walk of a project never enters
     // `node_modules` at all rather than walking it and dropping what it found.
@@ -70,14 +81,25 @@ pub(crate) fn scan(
     // The predicate stays pure and writes nothing, though a `Skipping
     // directory:` line under `--verbose` would be welcome. `filter_entry` holds
     // the closure for the whole walk, so a closure that wrote to `err` would
-    // hold `err` borrowed across every iteration of the loop below, which also
-    // writes to it. A debug line is not worth a second writer, a cell, or a
+    // hold `err` borrowed across every iteration of the loop of the caller, which
+    // also writes to it. A debug line is not worth a second writer, a cell, or a
     // buffer of paths to be flushed after the walk.
-    let walk = WalkDir::new(&options.root)
+    WalkDir::new(root)
         .into_iter()
-        .filter_entry(|entry| !skipped(options, entry));
+        .filter_entry(|entry| !skipped(options, entry))
+}
 
-    for entry in walk {
+/// Reports every broken link under `options.root`, and repairs the ones that the
+/// options let it repair.
+pub(crate) fn scan(
+    options: &Options,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    summary: &mut Summary,
+) {
+    let mut planner = Planner::new(options);
+
+    for entry in walk(&options.root, options) {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
@@ -103,10 +125,13 @@ pub(crate) fn scan(
         // resolve reaches no repair at all — not by a check inside the repair,
         // which a later change could forget, but because the two states never
         // meet the same code.
-        match classify(path) {
+        //
+        // The planner answers, because a dry run must also find a link that
+        // an earlier repair makes work.
+        match planner.classify(path) {
             LinkState::Intact => {}
             LinkState::Unresolvable(error) => report_unresolvable(path, &error, err, summary),
-            LinkState::Broken => report_broken(options, path, out, err, summary),
+            LinkState::Broken => report_broken(options, &mut planner, path, out, err, summary),
         }
     }
 }
@@ -148,15 +173,16 @@ fn read_target(path: &Path, err: &mut dyn Write) -> Option<PathBuf> {
 /// every link the tool found even when a repair fails, and a run that repairs
 /// everything still says what was wrong.
 ///
-/// A repair that fails writes its warning to the error stream and counts
-/// nothing. The link is still broken, the report already says so, and a count
-/// of repairs that included the ones that did not happen would be a number a
-/// reader cannot act on.
+/// A repair that fails writes its warning to the error stream and counts in
+/// [`Summary::unfixable`]. The link is still broken, and a count of repairs that
+/// included the ones that did not happen would be a number a reader cannot act
+/// on.
 ///
-/// A run under [`Options::dry_run`] plans the repair, reports the plan, counts
-/// it in [`Summary::fixed`], and leaves the link alone.
+/// A run under [`Options::dry_run`] reports the repair as a plan and counts it
+/// in [`Summary::fixed`]. [`Planner::carry_out`] then leaves the link alone.
 fn report_broken(
     options: &Options,
+    planner: &mut Planner<'_>,
     path: &Path,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -172,31 +198,112 @@ fn report_broken(
     );
     summary.broken += 1;
 
-    let Some(plan) = repair::plan(options, path, target.as_os_str(), err) else {
-        return;
+    let plan = match planner.plan(path, target.as_os_str(), err) {
+        None => return,
+        Some(Ok(plan)) => plan,
+        Some(Err(refusal)) => {
+            report_refusal(out, path, &target, &refusal);
+            if matches!(refusal, Refusal::Outside) {
+                summary.outside += 1;
+            } else {
+                summary.unfixable += 1;
+            }
+            return;
+        }
     };
 
-    // A dry run stops here, and this is the whole of the flag. Everything above
-    // this point only read the tree: `repair::plan` builds candidates and asks
-    // the operating system whether each one resolves, and it writes nothing at
-    // all. `repair::apply` is the one call that changes the tree, thus it is the
-    // one call a dry run leaves out, and the plan a dry run reports is the plan
-    // a real run over the same tree would carry out.
-    if options.dry_run {
-        report_repair(out, "Would fix", path, &plan);
-        summary.fixed += 1;
-        return;
-    }
-
-    match repair::apply(path, &plan.target) {
+    // Everything above this point only read the tree. `Planner::carry_out` is
+    // the one call that can change it, and it writes nothing in a dry run.
+    match planner.carry_out(&plan) {
         Ok(()) => {
-            report_repair(out, "Fixed", path, &plan);
+            let opening = if options.dry_run {
+                "Would fix"
+            } else {
+                "Fixed"
+            };
+            report_repair(out, opening, &plan);
             summary.fixed += 1;
         }
-        Err(error) => line(
-            err,
-            format_args!("Warning: cannot replace {}: {error}", path.display()),
+        Err(error) => {
+            line(
+                err,
+                format_args!("Warning: cannot replace {}: {error}", path.display()),
+            );
+            summary.unfixable += 1;
+        }
+    }
+}
+
+/// Writes the line that says why the link at `link`, which holds `target`, gets
+/// no repair.
+///
+/// A text edit gives no such line. Its debug lines name each target that it
+/// built, and the closing lines hold the count.
+fn report_refusal(out: &mut dyn Write, link: &Path, target: &Path, refusal: &Refusal) {
+    let (reason, shown, candidates): (String, &Path, &[PathBuf]) = match refusal {
+        Refusal::NoEdit => return,
+        Refusal::Outside => (
+            "Left alone, the target is not under --from".into(),
+            target,
+            &[],
         ),
+        Refusal::Missing(new_target) => (
+            "Cannot fix, the new target does not exist".into(),
+            Path::new(new_target),
+            &[],
+        ),
+        Refusal::Unreadable(new_target, error) => (
+            format!(
+                "Cannot fix, symfix cannot read the new target ({error}). Remove the cause, then \
+                 run symfix again"
+            ),
+            Path::new(new_target),
+            &[],
+        ),
+        Refusal::ThroughBrokenLink(new_target, broken) => (
+            format!(
+                "Cannot fix, the new target goes through the broken link {}. Repair that link, \
+                 then run symfix again",
+                broken.display()
+            ),
+            Path::new(new_target),
+            &[],
+        ),
+        Refusal::NoSuchName(new_target) => (
+            "Cannot fix, the new target does not exist, and no file under --to has its name".into(),
+            Path::new(new_target),
+            &[],
+        ),
+        Refusal::Unsearched(new_target) => (
+            "Cannot fix, the new target does not exist, and a directory under --to that was not \
+             read can hold a file with its name. Make it readable, then run symfix again"
+                .into(),
+            Path::new(new_target),
+            &[],
+        ),
+        Refusal::Tie(files) => (
+            format!(
+                "Cannot fix, {} files under --to have this name. Choose one by hand",
+                files.len()
+            ),
+            target,
+            files,
+        ),
+        Refusal::Unproven(file) => (
+            "Cannot fix, a directory under --to was not read, and it can hold a second file with \
+             this name. Make it readable, or leave it out with --skip"
+                .into(),
+            target,
+            slice::from_ref(file),
+        ),
+    };
+
+    line(
+        out,
+        format_args!("{reason}: {} -> {}", link.display(), shown.display()),
+    );
+    for candidate in candidates {
+        line(out, format_args!("  Candidate: {}", candidate.display()));
     }
 }
 
@@ -208,14 +315,14 @@ fn report_broken(
 /// planned. The two lines differ in their first words and in nothing else, so
 /// they are one line here: a change to what a repair line names reaches both
 /// wordings, and neither one can drift away from the other.
-fn report_repair(out: &mut dyn Write, opening: &str, link: &Path, plan: &repair::Repair) {
+fn report_repair(out: &mut dyn Write, opening: &str, plan: &Repair) {
     line(
         out,
         format_args!(
             "{opening} symlink by {}: {} -> {}",
-            plan.strategy.phrase(),
-            link.display(),
-            Path::new(&plan.target).display()
+            plan.strategy().phrase(),
+            plan.link().display(),
+            Path::new(plan.target()).display()
         ),
     );
 }
@@ -268,7 +375,7 @@ fn report_unresolvable(path: &Path, error: &io::Error, err: &mut dyn Write, summ
 /// nothing reaches that arm today; it renders the whole error rather than
 /// dropping the message, because a diagnostic that says less than the walk
 /// knows is worse than one that says a path twice.
-fn report_walk_error(err: &mut dyn Write, error: &walkdir::Error) {
+pub(crate) fn report_walk_error(err: &mut dyn Write, error: &walkdir::Error) {
     let Some(path) = error.path() else {
         line(err, format_args!("Warning: {error}"));
         return;

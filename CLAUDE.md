@@ -325,6 +325,8 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   refuses its lock file
 - `nwt` - the worktree path and the branch in the cleanup commands it prints
   when it cannot remove a broken sparse worktree
+- `op-cache` - the token file in the `chmod` and `cat` commands that a refusal
+  prints
 - `popstop` - the state directory in the stop command that a refusal prints
 - `sidecar` - the fixture root that the tests put into the fake `gh` and the
   fake `ssh`, and the path of that `ssh` in `GIT_SSH_COMMAND`

@@ -2605,11 +2605,10 @@ fn the_envelope_of_a_failing_run_carries_the_reason_and_the_pipes_do_not() {
 
 #[test]
 fn a_document_the_run_built_that_does_not_parse_names_no_clipboard() {
-    // The message names the run that printed the document, carries the refusal
-    // of the reader of a JSON plan, and quotes the first line of what the run
-    // printed. It names no clipboard: the plan is not on one, and a message
-    // that named one would send the reader to look at a clipboard that holds
-    // none of it.
+    // The message names the run that printed the document, and it carries the
+    // refusal of the reader of a JSON plan. It names no clipboard: the plan is
+    // not on one, and a message that named one would send the reader to look at
+    // a clipboard that holds none of it.
     let gh = FakeGh::new(JSON_ISSUES).with_claude(&prints("{ \"version\": 1\n"));
     let output = run_building(&gh, &["--repo", REPO], &[]);
     assert_eq!(output.status.code(), Some(2), "the run could not answer");
@@ -2646,26 +2645,104 @@ fn a_run_that_wrapped_its_document_in_a_fence_is_read_and_answered() {
     assert_eq!(stdout(&output), JSON_ANSWER);
 }
 
+/// What the refusal says when no reader of `wn` knows the answer of a run.
+const ANSWERED_WITH_NO_PLAN: &str = "wn: the run of claude answered with a text that is no plan. \
+wn asked for a plan written as JSON, with the prompt /plan-parallel-work --json.";
+
 #[test]
 fn a_run_that_printed_a_text_no_reader_can_read_names_the_run() {
-    // The fence comes off and no reader can take what stands inside this one.
     // The reader typed that text nowhere and pasted it nowhere: `wn` ran
-    // `claude` and paid for the run. So the message names the run and quotes
-    // the first line, which is what tells the reader the shape of what the run
-    // printed. It names no clipboard, because the plan is not on one.
-    let gh = FakeGh::new(JSON_ISSUES).with_claude(&prints(&fenced(NO_PLAN_AT_ALL)));
+    // `claude` and paid for the run. The chain reader is the last reader, and
+    // it refuses the first word that is no issue number. That word is a word
+    // of the answer, so a message about it sends the reader to look for a typo
+    // in a text they did not write. The message names the run instead. It
+    // names no clipboard, because the answer is not on one.
+    for answer in [NO_PLAN_AT_ALL.to_string(), fenced(NO_PLAN_AT_ALL)] {
+        let gh = FakeGh::new(JSON_ISSUES).with_claude(&prints(&answer));
+        let output = run_building(&gh, &["--repo", REPO], &[]);
+        assert_eq!(output.status.code(), Some(2), "the run could not answer");
+        let message = stderr(&output);
+        assert!(message.contains(ANSWERED_WITH_NO_PLAN), "{message}");
+        assert!(!message.contains(NOT_AN_ISSUE), "{message}");
+        assert!(!message.contains("clipboard"), "{message}");
+    }
+}
+
+/// The line that opens the full answer of a run on standard error.
+const FULL_ANSWER: &str = "wn: this is the full answer of claude:";
+
+/// What a refusal of an answer tells the reader to do next.
+const AFTER_AN_UNREAD_ANSWER: &str = "\
+The full answer is above. If it holds a plan, write that plan to a file, correct it, and give \
+the file to wn:
+
+    wn < FILE
+
+If it holds no plan, run the same command again to build a new one. The new run costs money too.
+";
+
+#[test]
+fn the_full_answer_of_a_run_that_no_reader_can_read_goes_to_standard_error() {
+    // The run cost money, and the answer is the only thing the reader got for
+    // it. So the whole answer goes to standard error, under the price and
+    // above the refusal. The clipboard keeps what it held, because an answer
+    // no reader can read is an answer each later run reads again.
+    //
+    // The first answer is prose, which no reader claims. A reader claims each
+    // of the others and then refuses it: a plan written as JSON with no end, a
+    // plan of streams with a word in its order, and a picture with a cycle.
+    let prose =
+        "I read the backlog of 58 issues.\n\n| a | table |\nIssue #91 is the only open one.";
+    let broken = "{\n  \"version\": 1,\n  \"streams\": [\n    { \"id\": \"S1\" }";
+    let typo = "Stream: S1 wn\nOrder: #91 an #94";
+    let cycle = "┌──→ #1 ──→ #2 ──┐\n│                │\n└────────────────┘";
+    let faulty = |why: &str| format!("wn: the run of claude printed a plan wn cannot read: {why}");
+    for (answer, refusal) in [
+        (prose, ANSWERED_WITH_NO_PLAN.to_string()),
+        (broken, faulty("")),
+        (typo, faulty("stream \"S1 wn\": \"an\" is not an issue")),
+        (
+            cycle,
+            faulty("the order returns to #1 and #2, so this text"),
+        ),
+    ] {
+        let gh = FakeGh::new(JSON_ISSUES)
+            .with_shims(ONE_OPEN_CHAIN)
+            .with_claude(&prints(answer));
+        let output = run_through_shims(&gh, &["--refresh", "--repo", REPO], Claude::On);
+        assert_eq!(output.status.code(), Some(2), "the run could not answer");
+        assert_eq!(stdout(&output), "", "a pipe gets no part of the answer");
+        assert_eq!(gh.recorded_clipboard(), ONE_OPEN_CHAIN);
+        let message = stderr(&output);
+        let shown = format!(
+            "{}\n{FULL_ANSWER}\n\n{answer}\n\n{refusal}",
+            report_at("low")
+        );
+        assert!(message.contains(&shown), "{message}");
+        assert!(
+            message.ends_with(&format!("\n\n{AFTER_AN_UNREAD_ANSWER}")),
+            "{message}"
+        );
+        assert_eq!(message.matches(answer).count(), 1, "{message}");
+    }
+}
+
+#[test]
+fn the_full_answer_of_a_run_gives_the_terminal_no_control_character() {
+    // The skill reads the text of each issue, and anybody can write an issue in
+    // a public repository. So an answer can hold a sequence that clears the
+    // screen or changes the title of the window. The reader gets each control
+    // character as text, and only a line feed and a tab keep their work.
+    let answer = "日本語 🎉\u{1b}[2J\u{7}\n\tcafé\rgone\u{9b}31m";
+    let gh = FakeGh::new(JSON_ISSUES).with_claude(&prints(answer));
     let output = run_building(&gh, &["--repo", REPO], &[]);
     assert_eq!(output.status.code(), Some(2), "the run could not answer");
     let message = stderr(&output);
+    let shown = "日本語 🎉\\u{1b}[2J\\u{7}\n\tcafé\\rgone\\u{9b}31m";
     assert!(
-        message.contains("the run of claude printed a plan wn cannot read"),
-        "{message}"
+        message.contains(&format!("{FULL_ANSWER}\n\n{shown}\n\n")),
+        "{message:?}"
     );
-    assert!(
-        message.contains(&format!("The first line of it is \"{CODE_FENCE}json\"")),
-        "{message}"
-    );
-    assert!(!message.contains("clipboard"), "{message}");
 }
 
 #[test]
