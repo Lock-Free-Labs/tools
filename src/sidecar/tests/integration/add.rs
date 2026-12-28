@@ -309,7 +309,7 @@ fn add_prints_the_token_step_with_the_settings_url() {
 }
 
 #[test]
-fn add_prints_the_settings_url_of_the_host_of_origin() {
+fn add_prints_no_token_step_for_an_origin_on_an_enterprise_host() {
     let fixture = Fixture::on_host(ENTERPRISE, &[]);
     let run = fixture.run_with_env(
         &fixture.main_checkout(),
@@ -317,9 +317,14 @@ fn add_prints_the_settings_url_of_the_host_of_origin() {
         &[("GH_HOST", ENTERPRISE)],
     );
     assert_eq!(run.code, 0, "{run:?}");
+    let step = format!(
+        "  1. Give CI its own credential that reads {ENTERPRISE}/{OWNER}/megarepo-data-pics, \
+         for example an SSH key or a git credential helper. sidecar sends the CI token to \
+         github.com only."
+    );
+    assert!(run.stdout.contains(&step), "{run:?}");
     assert!(
-        run.stdout
-            .contains("https://ghe.example.com/settings/personal-access-tokens"),
+        !run.stdout.contains("settings/personal-access-tokens"),
         "{run:?}"
     );
 }
