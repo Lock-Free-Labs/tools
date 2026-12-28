@@ -59,6 +59,8 @@ mod audit;
 mod caller;
 mod notify;
 mod op_run;
+mod service_account;
+mod xdg;
 
 /// Maximum number of retries for 1Password CLI operations.
 const OP_MAX_RETRIES: u32 = 3;

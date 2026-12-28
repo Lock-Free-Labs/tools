@@ -4,6 +4,7 @@
 use crate::audit::{self, AuditTrail, OpEnd, OpStart, Outcome};
 use crate::caller::{self, Caller};
 use crate::notify;
+use crate::service_account::Credentials;
 use crate::OpPath;
 use std::ffi::OsString;
 use std::path::Path;
@@ -118,6 +119,7 @@ pub(crate) struct OpRun<'a> {
     cache_path: &'a Path,
     max_attempts: u32,
     environment: Environment,
+    credentials: Credentials,
     caller: Option<Caller>,
     trail: Option<AuditTrail>,
     trail_given_up: bool,
@@ -139,6 +141,7 @@ impl<'a> OpRun<'a> {
             cache_path,
             max_attempts,
             environment: Environment::snapshot(),
+            credentials: Credentials::find(|name| std::env::var_os(name)),
             caller: None,
             trail: None,
             trail_given_up: false,
@@ -184,10 +187,12 @@ impl<'a> OpRun<'a> {
 
         let notification = self.start_notification(attempt);
 
+        let mut op = childenv::command("op");
+        op.args(self.operation.args(self.op_path.as_ref()));
+        self.credentials.give_to(&mut op);
+
         let started = Instant::now();
-        let result = childenv::command("op")
-            .args(self.operation.args(self.op_path.as_ref()))
-            .output();
+        let result = op.output();
         // Read the clock before the reap, so that `duration_ms` measures `op`
         // alone and not the time to stop osascript.
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
