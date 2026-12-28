@@ -138,7 +138,7 @@ A fetch needs the network, and it can stop to ask for credentials, so nwt leaves
 
 A remote branch that no fetch refspec maps is stale, for example after `git remote set-branches`. nwt ignores it, as git does, and a remote without a fetch refspec gives no branch.
 
-**Negative refspecs.** A negative refspec such as `^refs/heads/issue-33` keeps its remote from giving the branch, and the new branch then starts at `HEAD`. `git checkout` differs here: after a pattern refspec, it takes the stale `origin/issue-33` and sets no upstream. `git worktree add --track`, which nwt runs, refuses that ref, so nwt honors the negative refspec. For `-c <name>` with `--sparse-exclude`, nwt then finds no remote branch, and the run exits 7, where `-c <name>` without the flag takes the stale ref.
+**Negative refspecs.** A negative refspec such as `^refs/heads/issue-33` keeps its remote from giving the branch, and the new branch then starts at `HEAD`. `git checkout` differs here: after a pattern refspec, it takes the stale `origin/issue-33` and sets no upstream. `git branch --set-upstream-to`, which nwt runs, refuses that ref, so nwt honors the negative refspec. For `-c <name>` with `--sparse-exclude`, nwt then finds no remote branch, and the run exits 7, where `-c <name>` without the flag takes the stale ref.
 
 ## Child Repository Links
 
@@ -265,7 +265,7 @@ Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). The new worktr
 
 Git can keep a lock on such a worktree, so the command has two `--force` options.
 
-When the run made the branch, nwt also prints this line. It prints the same line when `git worktree add` fails for a different reason after it made the branch:
+When the run made the branch, nwt also prints this line. The run makes the branch before `git worktree add`, so nwt prints the same line when a different step fails after that:
 
 ```text
 This run made the branch 'issue-42', and the branch stays. Before you run the same command again, delete the branch with: git branch -D 'issue-42'

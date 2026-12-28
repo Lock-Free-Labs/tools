@@ -3,7 +3,7 @@
 //!
 //! `git worktree add` runs the `post-checkout` hook after it writes the files.
 //! When the hook exits non-zero, git exits with the status of the hook, but it
-//! keeps the worktree and the branch it made. `nwt` then stops with exit code 7.
+//! keeps the worktree. The branch that `nwt` made stays too. `nwt` then stops with exit code 7.
 //! It prints no path, so the shell wrapper does not change directory. Its error
 //! line names the hook, the exit status, and the place of the kept worktree.
 //!
@@ -186,7 +186,7 @@ fn assert_the_branch_is_there(repo: &Path, branch: &str) {
     let branch_ref = format!("refs/heads/{branch}");
     assert!(
         run_git(repo, &["show-ref", "--verify", "--quiet", &branch_ref]),
-        "git keeps the branch {branch} that the add made"
+        "the branch {branch} that the run made stays"
     );
 }
 
@@ -369,7 +369,7 @@ fn a_hook_that_a_signal_stops_is_a_failed_hook() {
 /// A plain add for `-b <branch>` whose `post-checkout` hook fails keeps the
 /// worktree and the branch, and the error line names the hook.
 ///
-/// The add made the branch, so the question "is this branch there?" gives yes
+/// The run made the branch, so the question "is this branch there?" gives yes
 /// after the failure. Issue #494: `nwt` answered that the branch already exists.
 #[test]
 fn a_failed_post_checkout_hook_keeps_the_worktree_and_the_branch() {
@@ -393,7 +393,7 @@ fn a_failed_post_checkout_hook_keeps_the_worktree_and_the_branch() {
 /// A plain add with a random name whose `post-checkout` hook fails keeps the
 /// worktree and the branch, and the error line names the hook.
 ///
-/// The branch takes the random name of the directory, so the add made it, as
+/// The branch takes the random name of the directory, so the run makes it, as
 /// for `-b`.
 #[test]
 fn a_failed_post_checkout_hook_with_a_random_name_names_the_hook() {
@@ -592,13 +592,13 @@ fn a_stale_entry_in_the_worktree_listing_is_not_a_failed_hook() {
     );
 }
 
-/// A directory that another program makes at the path during the add is not a
+/// A directory that another program makes at the path during the run is not a
 /// kept worktree.
 ///
 /// `nwt` looks at the path before the add, so only a directory that arrives
 /// later gets here. The fixture makes it at a known moment: git runs the
-/// `reference-transaction` hook when the add makes the branch, and that hook
-/// makes the directory with a file in it. Git then refuses the path, and it does
+/// `reference-transaction` hook when `nwt` makes the branch, before the add,
+/// and that hook makes the directory with a file in it. Git then refuses the path, and it does
 /// not list it. So the directory alone does not prove that this run made a
 /// worktree.
 #[test]
@@ -621,7 +621,7 @@ fn a_directory_that_git_does_not_list_is_not_a_failed_hook() {
     assert_says_the_run_made(&branch, &output);
     assert!(
         worktree.join("file").is_file(),
-        "the fixture must make the directory during the add: {}",
+        "the fixture must make the directory during the run: {}",
         worktree.display()
     );
 }

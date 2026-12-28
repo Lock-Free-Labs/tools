@@ -20,10 +20,10 @@
 //! So these tests read the message a user reads. They also drive the case that
 //! retries, because a wrong answer there is the expensive one.
 //!
-//! `git worktree add -b` makes the branch before the checkout. When the checkout
-//! fails, git removes the worktree and keeps the branch. That branch was not
-//! there before the run, so `nwt` gives the reason of git, and it says that this
-//! run made the branch.
+//! `nwt` makes the branch before `git worktree add`. When the checkout of the
+//! add fails, git removes the worktree, and the branch stays. That branch was
+//! not there before the run, so `nwt` gives the reason of git, and it says that
+//! this run made the branch.
 
 use std::path::Path;
 use std::process::Output;
@@ -271,7 +271,7 @@ fn assert_the_run_made_the_branch(repo: &Path, branch: &str, output: &Output) {
     let branch_ref = format!("refs/heads/{branch}");
     assert!(
         run_git(repo, &["show-ref", "--verify", "--quiet", &branch_ref]),
-        "git keeps the branch {branch} that the add made"
+        "the branch {branch} that the run made stays"
     );
 }
 

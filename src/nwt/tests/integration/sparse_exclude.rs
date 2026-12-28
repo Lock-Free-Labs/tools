@@ -1421,7 +1421,7 @@ fn a_failed_read_tree_deletes_the_branch_that_the_checkout_dwim_made() {
 
 /// Each `branch.<branch>.*` line of the local configuration of `repo`.
 ///
-/// `git worktree add --track -b <branch>`, and the checkout DWIM of
+/// `git branch --set-upstream-to`, and the checkout DWIM of
 /// `git worktree add <path> <branch>`, write `branch.<branch>.remote` and
 /// `branch.<branch>.merge` there. Only the repository configuration counts, so
 /// a key of the host configuration cannot change the answer.
@@ -1439,8 +1439,8 @@ fn branch_configuration(repo: &Path, branch: &str) -> Vec<String> {
 /// and its upstream configuration, when `git read-tree -mu HEAD` fails.
 ///
 /// The clone holds [`REMOTE_ONLY_BRANCH`] only as `origin/foo`, so
-/// `nwt -b foo` runs `git worktree add --track -b foo <path> <full ref>`. That
-/// add makes the local `foo` and writes `branch.foo.remote` and
+/// `nwt -b foo` makes the local `foo` with `git branch`, and
+/// `git branch --set-upstream-to` writes `branch.foo.remote` and
 /// `branch.foo.merge`. The run made all three, so the cleanup takes all three
 /// back with the worktree. `HEAD` of the clone does not track [`HEAVY_DIR`],
 /// so the check passes only when the run reads `origin/foo`. That proves that

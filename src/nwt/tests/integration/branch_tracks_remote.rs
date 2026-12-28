@@ -1268,8 +1268,8 @@ fn assert_starts_at_and_tracks(
 /// After `git remote set-branches origin main`, the clone still holds
 /// `refs/remotes/origin/issue-33`, but no refspec of `origin` maps
 /// `refs/heads/issue-33` to it. The checkout DWIM of git ignores such a stale
-/// ref (`fatal: invalid reference: issue-33`), and `git worktree add --track`
-/// refuses it as "not a branch".
+/// ref (`fatal: invalid reference: issue-33`), and
+/// `git branch --set-upstream-to` refuses it as "not a branch".
 ///
 /// So the lookup ignores it too. The new branch starts at `HEAD` of the clone
 /// without an upstream, as it did before the lookup existed.
@@ -1376,7 +1376,7 @@ fn a_destination_outside_refs_remotes_shows_as_the_full_ref() {
 /// A negative refspec `^refs/heads/issue-33` keeps `origin` from fetching
 /// `issue-33`. The `refs/remotes/origin/issue-33` of an earlier fetch stays.
 /// The tracking setup of git honors the negative refspec, so
-/// `git worktree add --track` refuses that ref as "not a branch".
+/// `git branch --set-upstream-to` refuses that ref as "not a branch".
 ///
 /// So the lookup honors the negative refspec too, and the new branch starts
 /// at `HEAD` without an upstream. The checkout DWIM of git 2.55 differs here:
