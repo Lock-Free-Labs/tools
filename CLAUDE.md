@@ -1201,6 +1201,125 @@ states its exemption in the same way.
 - `subito` - the end of a session, through `first_stop_signal`
 - `portcul` - the tests of its two signals, through
   `testing::start_with_dispositions`
+- `wdid` - the end of the shell that reads the definitions and the removal of
+  its temporary `ZDOTDIR`, through `read_in_thread`, and the exit status
+
+## Children Without the Terminal
+
+Every child process that must not reach the terminal of the person **must** be
+detached through the `ttydetach` library crate at `src/ttydetach/`. This rule
+includes each interactive shell that a tool or a test starts for a script. A
+direct `setsid` fails the build, and an own `-ic` fails the guard.
+
+### Why
+
+A closed standard input and captured output streams do not keep a child off the
+terminal. `ssh` opens `/dev/tty` to ask for a passphrase, and an interactive
+shell takes the foreground of the terminal for job control.
+
+The tests of `wdid` and of `chf` started such a shell from the pre-commit hook
+(issue #1059). `bash` found that a different process group had the foreground,
+and it sent SIGTTIN to its whole process group. That group also held
+`cargo test`, the hook, and the `git commit` of the person, thus all of them
+stopped. `zsh` takes the foreground from the person in the same condition.
+
+Before `ttydetach`, `gsw`, `bibibi`, `ic` and `prcp` each held a copy of the same
+`setsid`, and the copy of `gsw` ignored its error. A child then keeps the terminal
+with no message.
+
+### Usage
+
+Take the crate with `ttydetach.workspace = true` (a dev-dependency when only the
+tests need it):
+
+- **An interactive shell for a script** takes `interactive_shell`, which adds
+  `-ic` and the script, and detaches the shell:
+
+  ```rust
+  let output = ttydetach::interactive_shell(childenv::command(shell), script).output()?;
+  ```
+
+- **Each other child** takes `detach_from_terminal`:
+
+  ```rust
+  let mut command = childenv::command("git");
+  command.args(["fetch"]);
+  ttydetach::detach_from_terminal(&mut command);
+  ```
+
+The child leads a new session with no terminal. Four results are important:
+
+- **A Ctrl-C does not reach the child.** A caller that must stop the child sends
+  the signal itself. The id of the process group is the process id of the child.
+- **A failed `setsid` is an error of the spawn.** Do not also set
+  `process_group(0)`, because `setsid` fails for the leader of a process group.
+- **`bash` writes two lines about job control to its standard error.** A caller
+  that shows this stream shows these lines too.
+- **On Windows, the child gets no console.**
+
+Do not detach a child that the person talks to. `chf` replaces its own process
+with the shell of the person, and that shell keeps the terminal.
+
+A test proves that a program leaves the terminal alone with
+`gitscratch::testing::background::run_in_background`. The function runs a body in
+a background process group of a pseudo-terminal, and it tells how that body ended
+and if the foreground group changed. `src/wdid/tests/integration/shell_definitions.rs`
+holds such a test.
+
+### The Ban
+
+`clippy.toml` bans `libc::setsid` in `disallowed-methods`. A site that does a
+different job states its exemption with
+`#[expect(clippy::disallowed_methods, reason = "...")]`:
+
+- `glance`, `lg` and `popstop` detach their own process, and not a child.
+- `gitscratch::testing::pty` and the tests of `termgfx::probe` give the child a
+  different terminal after the `setsid`.
+
+### The Guard
+
+Clippy ignores the arguments of a method, thus it cannot see the flags of a
+shell. `repo_guards::interactive_shell` reads the tokens of each `arg` and `args`
+call outside `ttydetach`. It refuses a spawn that gives the interactive flag
+together with the flag of a script: `-ic`, `-lic`, `["-i", "-c"]`, or
+`.arg("-i")` and then `.arg("-c")`, also in two statements. Only flags can be
+between the two. Thus `docker exec -i -t job sh -c …` passes.
+
+`EXEMPTIONS` in that file holds one entry, the `exec` of `chf`. Its key is the
+file, the function and the flags, thus a second such shell in that file fails. An
+entry that matches nothing fails too.
+
+### What the Ban and the Guard Do Not Prove
+
+- The ban names `libc::setsid` only. The `setsid` of `nix` and of `rustix`, and
+  the program `setsid`, stay open.
+- The guard does not see a flag in a constant or in a variable, a flag that code
+  builds, a function that gives its own parameters to a command, a command line
+  in a string, or two flags with the value of a flag between them.
+- The guard does not read the name of the program, thus it also refuses
+  `grep -ic`.
+- Neither one finds a child that must be detached and is not, for example a new
+  `git fetch` that asks for a passphrase.
+
+### Guards Enforcing This
+
+- `clippy.toml` `disallowed-methods` — a direct `libc::setsid` fails the build.
+  `src/repo-guards/tests/integration/setsid_ban.rs` runs clippy on a fixture of
+  each syntactic form, and it reads the real `clippy.toml`.
+- `repo_guards::interactive_shell` (`src/repo-guards/src/interactive_shell.rs`) —
+  no file that cargo compiles starts an interactive shell for a script by itself.
+  `src/repo-guards/tests/integration/interactive_shell.rs` holds one fixture for
+  each form, and one test that audits this workspace.
+
+### Crates Currently Using ttydetach
+
+- `bibibi` - the build and the test of each commit
+- `chf` - the shell that the launch tests start
+- `gsw` - the shell that runs each command of the person, and the `git` children
+  of a push, of an abort, and of a switch of the branch
+- `ic` - the children of the tests, on a pseudo-terminal or with no terminal
+- `prcp` - the tests of the limit of open files and of the stop signals
+- `wdid` - the shell that reads the functions and the aliases of the person
 
 ## Time Limits of Waits in Tests
 
@@ -1345,6 +1464,7 @@ Each crate but `repo-guards` takes `testwait` as a dev-dependency.
 - `termstate`
 - `termvideo`
 - `thermal-watch`
+- `ttydetach`
 - `ufa`
 - `vpn-tunnel`
 - `wb`
