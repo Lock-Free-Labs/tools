@@ -4,6 +4,7 @@
 
 use gitscratch::testing::executable::write_executable;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::{Command, Output};
 use tempfile::TempDir;
@@ -54,6 +55,23 @@ impl Fixture {
     /// The audit file: `<fixture>/state/op-cache/audit.jsonl`.
     pub fn audit_file(&self) -> PathBuf {
         self.path("state").join("op-cache").join("audit.jsonl")
+    }
+
+    /// The token file: `<fixture>/config/op-cache/service-account-token`.
+    pub fn token_file(&self) -> PathBuf {
+        self.path("config")
+            .join("op-cache")
+            .join("service-account-token")
+    }
+
+    /// Writes `content` as the token file, with the mode `mode`.
+    pub fn write_token_file(&self, content: impl AsRef<[u8]>, mode: u32) {
+        let file = self.token_file();
+        fs::create_dir_all(file.parent().expect("the token file has a directory"))
+            .expect("create the token directory");
+        fs::write(&file, content).expect("write the token file");
+        fs::set_permissions(&file, fs::Permissions::from_mode(mode))
+            .expect("set the mode of the token file");
     }
 
     /// Writes `session` as the Claude session file of the test process:
