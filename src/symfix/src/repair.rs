@@ -213,7 +213,7 @@ impl<'a> Planner<'a> {
             return Err(Refusal::Missing(missing));
         }
         let Some(name) = stale.name() else {
-            return Err(Refusal::NoSuchName(missing));
+            return Err(Refusal::Missing(missing));
         };
         let new_root = roots.new_root();
         let files = self
