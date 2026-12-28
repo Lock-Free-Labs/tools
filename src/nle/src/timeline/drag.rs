@@ -475,11 +475,18 @@ impl ClipDrag {
             self.gripped,
             pointed.pixels_per_second,
         );
-        if track == self.track && same_time(start, self.gripped) {
+        if self.is_at_press(track, start) {
             held.place
         } else {
             Placement { track, start }
         }
+    }
+
+    /// Whether a drag of the body that puts the clip on the track `track` at
+    /// `start` seconds leaves it on its track and at its start at the press. The
+    /// drop of such a drag changes nothing.
+    fn is_at_press(&self, track: usize, start: f64) -> bool {
+        track == self.track && same_time(start, self.gripped)
     }
 
     /// The block of the clip of `project` during a trim, at
@@ -532,9 +539,10 @@ impl ClipDrag {
     }
 
     /// The new place that a reorder drag marks for the clip as `project` holds
-    /// it now, or `None` while the press is a click, for a move drag or a trim,
-    /// for a clip that the project does not have, and when the drop gives no
-    /// reorder.
+    /// it now, or `None` when the drop gives no reorder: while the press is a
+    /// click, for a move drag or a trim, for a clip that the project does not
+    /// have, for a drag that leaves the clip at its start and on its track at
+    /// the press, on another track, and at the place of the clip now.
     #[must_use]
     pub fn insertion(&self, project: &EditProject) -> Option<Insertion> {
         if self.kind != DragKind::Reorder {
@@ -543,7 +551,10 @@ impl ClipDrag {
         let Change { pointed, rows } = self.change?;
         let held = Held::find(project, self.clip)?;
         let block = self.reorder_at(pointed, rows, project);
-        if block.track != held.place.track {
+        // This compares the start before the rounding to a whole millisecond,
+        // because the start at the press can be between two of them.
+        let at_press = self.is_at_press(block.track, pointed.time.max(0.0));
+        if at_press || block.track != held.place.track {
             return None;
         }
         self.new_place(project, held, block.start)
@@ -573,7 +584,9 @@ impl ClipDrag {
     ///
     /// A reorder drag does not snap. Its start is on a whole millisecond. It
     /// marks an insertion when the clip is on its own track and its new place
-    /// in the play order differs from its place now (see `new_place`).
+    /// in the play order differs from its place now (see `new_place`). A drag
+    /// that leaves the start at its time and on its track at the press marks
+    /// nothing.
     ///
     /// A move drag from a handle trims an edge instead. The edge keeps the time
     /// of the press under the pointer, and it snaps to the same targets as a
