@@ -546,13 +546,16 @@ fn acquire(
             }
         }
 
-        if start.elapsed() > timings.wait_at_most {
-            return Err(LockFailure::TimedOut);
-        }
-        if start.elapsed() >= timings.notice_after {
+        // Before the timeout check: one slow pass can reach both times, and a run
+        // that gives up must also say that it waited.
+        let waited = start.elapsed();
+        if waited >= timings.notice_after {
             if let Some(notify) = on_wait.take() {
                 notify();
             }
+        }
+        if waited > timings.wait_at_most {
+            return Err(LockFailure::TimedOut);
         }
         thread::sleep(timings.retry_every);
     }
