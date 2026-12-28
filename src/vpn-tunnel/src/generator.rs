@@ -45,9 +45,9 @@ pub fn generate(
     record.write(output_dir)?;
 
     // Helper scripts
-    write_script(output_dir, "start.sh", &start_script(gluetun_name))?;
+    write_script(output_dir, "start.sh", &vpn_tunnel_script("up"))?;
     write_script(output_dir, "stop.sh", &stop_script())?;
-    write_script(output_dir, "restart.sh", &restart_script())?;
+    write_script(output_dir, "restart.sh", &vpn_tunnel_script("restart"))?;
     write_script(output_dir, "logs.sh", &logs_script())?;
     write_script(output_dir, "status.sh", &status_script(gluetun_name))?;
 
@@ -148,31 +148,25 @@ fn write_script(output_dir: &Path, name: &str, content: &str) -> Result<()> {
     Ok(())
 }
 
-fn start_script(gluetun_name: &str) -> String {
+/// A script that runs `vpn-tunnel <command>` for the directory of the script.
+///
+/// `vpn-tunnel` selects the key, so a script that calls `docker compose up`
+/// itself starts a tunnel with no key.
+fn vpn_tunnel_script(command: &str) -> String {
     format!(
         r#"#!/usr/bin/env bash
+# Runs "vpn-tunnel {command}" for the directory of this script. vpn-tunnel selects
+# the WireGuard key when the tunnel starts, so this script needs vpn-tunnel on the
+# PATH, and Docker.
 set -euo pipefail
-cd "$(dirname "$0")"
+dir="$(dirname "$(realpath "${{BASH_SOURCE[0]}}")")"
 
-echo "Starting VPN tunnel..."
-docker compose up -d
-
-echo "Waiting for VPN to become healthy..."
-for i in $(seq 1 30); do
-    status=$(docker inspect --format '{{{{.State.Health.Status}}}}' {gluetun_name} 2>/dev/null || echo "starting")
-    if [ "$status" = "healthy" ]; then
-        echo "VPN is healthy!"
-        VPN_IP=$(docker exec {gluetun_name} wget -qO- icanhazip.com 2>/dev/null || echo "unknown")
-        echo "VPN IP: $VPN_IP"
-        exit 0
-    fi
-    printf "."
-    sleep 3
-done
-echo ""
-echo "ERROR: VPN failed to become healthy within 90s"
-echo "Check logs with: ./logs.sh"
-exit 1
+if ! command -v vpn-tunnel >/dev/null; then
+    echo "ERROR: vpn-tunnel is not on the PATH. Install it with:" >&2
+    echo "  cargo install --git https://github.com/timmattison/tools vpn-tunnel" >&2
+    exit 1
+fi
+exec vpn-tunnel {command} --dir "$dir"
 "#
     )
 }
@@ -183,16 +177,6 @@ set -euo pipefail
 cd "$(dirname "$0")"
 docker compose down
 echo "VPN tunnel stopped."
-"#
-    .to_string()
-}
-
-fn restart_script() -> String {
-    r#"#!/usr/bin/env bash
-set -euo pipefail
-cd "$(dirname "$0")"
-docker compose down
-./start.sh
 "#
     .to_string()
 }

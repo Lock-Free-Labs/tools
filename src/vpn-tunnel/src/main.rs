@@ -1,4 +1,5 @@
 mod cities;
+mod compose;
 mod credential;
 mod generator;
 mod record;
@@ -207,16 +208,16 @@ fn run(cli: Cli) -> Result<()> {
         }
         Commands::Down { dir } => {
             ensure_compose_exists(&dir)?;
-            docker_compose(&dir, &["down"])?;
+            compose::run(&dir, &["down"])?;
             println!("{}", "VPN tunnel stopped.".green());
         }
         Commands::Logs { dir } => {
             ensure_compose_exists(&dir)?;
-            docker_compose(&dir, &["logs", "-f"])?;
+            compose::run(&dir, &["logs", "-f"])?;
         }
         Commands::Status { dir } => {
             ensure_compose_exists(&dir)?;
-            docker_compose(&dir, &["ps"])?;
+            compose::run(&dir, &["ps"])?;
             if let Some(field) = record::credential_field(&dir) {
                 println!("Credential: {}", field.cyan());
             }
@@ -224,8 +225,8 @@ fn run(cli: Cli) -> Result<()> {
         }
         Commands::Restart { dir } => {
             ensure_compose_exists(&dir)?;
-            docker_compose(&dir, &["down"])?;
-            docker_compose(&dir, &["up", "-d"])?;
+            println!("{}", "Restarting VPN tunnel...".blue());
+            start::restart(&dir)?;
             println!("{}", "Waiting for VPN to become healthy...".blue());
             wait_for_healthy(&dir)?;
             show_vpn_ip(&dir)?;
@@ -251,20 +252,6 @@ fn ensure_compose_exists(dir: &Path) -> Result<()> {
             "no docker-compose.yml found in {}\nRun 'vpn-tunnel generate' first.",
             dir.display()
         );
-    }
-    Ok(())
-}
-
-fn docker_compose(dir: &Path, args: &[&str]) -> Result<()> {
-    let status = childenv::command("docker")
-        .arg("compose")
-        .args(args)
-        .current_dir(dir)
-        .status()
-        .context("failed to run docker compose")?;
-
-    if !status.success() {
-        bail!("docker compose exited with status {status}");
     }
     Ok(())
 }

@@ -1,6 +1,9 @@
-//! The start of a tunnel. This module selects the WireGuard key and gives it to
-//! `docker compose up` through the environment of that process.
+//! The start of a tunnel: `vpn-tunnel up` and `vpn-tunnel restart`.
+//!
+//! A start selects the WireGuard key, and gives it to `docker compose up`
+//! through the environment of that process. No file and no argument holds it.
 
+use crate::compose;
 use crate::credential;
 use crate::record::{self, TunnelRecord};
 use crate::user_dir::UserDirectory;
@@ -8,20 +11,33 @@ use anyhow::{anyhow, bail, Context, Result};
 use colored::Colorize;
 use std::path::Path;
 
-/// The variable that carries the key from this process to the compose file, and
-/// from the compose file to gluetun.
-const KEY_VARIABLE: &str = "WIREGUARD_PRIVATE_KEY";
-
 /// Starts the tunnel of `dir` with a key that this function selects.
 ///
-/// The key goes only into the environment of `docker compose up`. No file and no
-/// argument holds it.
+/// A tunnel that runs keeps its key while a credential in 1Password holds that
+/// key. Compose then finds no change, and does not create the container again.
 ///
 /// # Errors
 ///
 /// Returns an error when the directory has no record, when no credential can be
 /// selected, and when docker fails.
 pub fn up(dir: &Path) -> Result<()> {
+    start(dir, || Ok(()))
+}
+
+/// Stops the tunnel of `dir`, and starts it as [`up`] does.
+///
+/// The selection of the key comes before the stop. So a restart that finds no
+/// key leaves the tunnel in operation.
+///
+/// # Errors
+///
+/// Returns the errors of [`up`].
+pub fn restart(dir: &Path) -> Result<()> {
+    start(dir, || compose::run(dir, &["down"]))
+}
+
+/// Selects a key, runs `before_up`, and starts the tunnel of `dir`.
+fn start(dir: &Path, before_up: impl FnOnce() -> Result<()>) -> Result<()> {
     which::which("docker").context("docker not found in PATH — install Docker Desktop")?;
 
     let user = UserDirectory::find()?;
@@ -31,6 +47,14 @@ pub fn up(dir: &Path) -> Result<()> {
     let Some(record) = TunnelRecord::read(dir)? else {
         bail!("{} has no record of its 1Password item", dir.display());
     };
+    let selected = select(&user, &record)?;
+    record::record_credential_field(dir, &selected.field_label)?;
+    before_up()?;
+    compose::up(dir, &selected.key)
+}
+
+/// Selects the credential for the tunnel of `record`, and prints its label.
+fn select(user: &UserDirectory, record: &TunnelRecord) -> Result<credential::SelectedCredential> {
     let credentials = credential::read_credentials(&user.op_cache(), &record.op_path)?;
     let running = credential::find_running_tunnels()
         .context("could not determine which credentials running tunnels hold")?;
@@ -56,18 +80,7 @@ pub fn up(dir: &Path) -> Result<()> {
     if let Some(note) = selection_note(&selected) {
         println!("{note}");
     }
-    record::record_credential_field(dir, &selected.field_label)?;
-
-    let status = childenv::command("docker")
-        .args(["compose", "up", "-d"])
-        .env(KEY_VARIABLE, &selected.key)
-        .current_dir(dir)
-        .status()
-        .context("failed to run docker compose")?;
-    if !status.success() {
-        bail!("docker compose exited with status {status}");
-    }
-    Ok(())
+    Ok(selected)
 }
 
 /// The line that says why this start selected its credential.
