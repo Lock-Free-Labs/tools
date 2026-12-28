@@ -495,7 +495,8 @@ impl Document {
 
 /// A heading, with what the guard reads up to the next heading of any level.
 struct Section {
-    /// The level of the heading.
+    /// The level of the heading. A heading in a block quote or in a list item
+    /// has the lowest level, thus it does not end the entries of the libraries.
     level: HeadingLevel,
     /// The line of the heading.
     line: usize,
@@ -613,10 +614,14 @@ fn sections(markdown: &str) -> Vec<Section> {
             depth += 1;
         }
 
-        if let (Event::Start(Tag::Heading { level, .. }), 0) = (&event, around) {
+        if let Event::Start(Tag::Heading { level, .. }) = &event {
             reading = Reading::Heading;
             sections.push(Section {
-                level: *level,
+                level: if around == 0 {
+                    *level
+                } else {
+                    HeadingLevel::H6
+                },
                 line: line(),
                 heading: String::new(),
                 items: Vec::new(),
