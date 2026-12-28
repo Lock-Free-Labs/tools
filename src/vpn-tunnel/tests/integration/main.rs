@@ -14,3 +14,4 @@ mod scripts;
 mod start_turn;
 mod support;
 mod up;
+mod with_no_key;

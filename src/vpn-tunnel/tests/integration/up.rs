@@ -242,3 +242,33 @@ fn up_stops_with_the_name_of_docker_when_no_docker_is_installed() {
     let run = Run::new(&output).failure();
     assert!(run.stderr.contains("docker not found in PATH"), "{run:?}");
 }
+
+#[test]
+fn the_health_and_the_ip_come_from_the_recorded_container() {
+    // An override file adds a service whose name also holds the word gluetun.
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    fixture.has_other_service("a-exporter-for-gluetun");
+
+    let up = fixture.run(&["up", "--dir", "a"]).success();
+    let status = fixture.run(&["status", "--dir", "a"]).success();
+
+    for run in [up, status] {
+        assert!(run.stdout.contains("VPN IP: 203.0.113.7\n"), "{run:?}");
+    }
+    let targets: Vec<_> = fixture
+        .docker_calls()
+        .into_iter()
+        .filter(|call| {
+            call.args.first().is_some_and(|first| first == "exec")
+                || call.args.iter().any(|argument| argument.contains("Health"))
+        })
+        .collect();
+    assert!(
+        !targets.is_empty()
+            && targets
+                .iter()
+                .all(|call| call.args.contains(&"a-gluetun".to_owned())),
+        "{targets:?}"
+    );
+}

@@ -68,6 +68,9 @@ cat "$dir/op/$4/$8.json"
 /// file, and the key comes from the environment, else from `.env`. `compose
 /// down` removes the file. `ps`, `inspect`, and `exec` answer from the files.
 ///
+/// The file `other-services` holds the names of the containers that `compose
+/// ps` lists before the gluetun container.
+///
 /// The file `hold-up` makes the first `compose up` wait. That call moves the file
 /// to `up-is-held`, and it continues when the file `gate-open` exists. It also
 /// ends when a test that failed removed the fixture directory, and after
@@ -125,6 +128,9 @@ case "$1 $2" in
     rm -f "$dir/running/$(own_name)"
     ;;
 "compose ps")
+    if [ -f "$dir/other-services" ]; then
+        cat "$dir/other-services"
+    fi
     if [ -f "$dir/running/$(own_name)" ]; then
         own_name
     fi
@@ -405,6 +411,11 @@ impl Fixture {
         let log = self.root.path().join("op-calls.log");
         let text = std::fs::read_to_string(log).unwrap_or_default();
         text.lines().map(str::to_owned).collect()
+    }
+
+    /// Makes `docker compose ps` list the container `name` of an override file.
+    pub fn has_other_service(&self, name: &str) {
+        self.write("other-services", &format!("{name}\n"));
     }
 
     /// Makes the first `docker compose up` wait for [`Fixture::open_the_gate`].
