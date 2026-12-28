@@ -205,9 +205,11 @@ Error: session 'b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75' has no transcript to resum
        found a metadata directory (usually of a subagent or a non-interactive session) but no b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75.jsonl:
          /Users/me/.claude/projects/-Users-me-code-foo/b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75
        looked under /Users/me/.claude/projects
+       no fix is known, because there is no transcript of this id.
+       'crap --status' lists the sessions of the current directory.
 ```
 
-`--here`, `--expand`, and `--status` give the same message, and the exit code is `1`, as for an unknown id. A transcript in a different account or in a backup comes before the directory. If the search skipped a folder that it cannot read, the message says "no *readable* transcript", because [that folder](#when-a-project-directory-is-owner-only) can hold the transcript.
+`--here`, `--expand`, and `--status` give the same message, and the exit code is `1`, as for an unknown id. A transcript in a different account or in a backup comes before the directory. If the search skipped a folder that it cannot read, the message says "no *readable* transcript", because [that folder](#when-a-project-directory-is-owner-only) can hold the transcript. The message then gives the guidance for that folder in place of the last two lines.
 
 ## When a project directory is owner-only
 

@@ -2401,14 +2401,35 @@ fn abort_if_session_live(session_id: &str, here: bool, force: bool) {
     }
 }
 
+/// The next step for an id that has a metadata directory and no transcript,
+/// indented to hang under the `Error:` line.
+///
+/// Returns an empty string when `metadata_dir` is `None`, because the id then
+/// names nothing that `crap` found. Also returns an empty string when `skipped`
+/// is not empty, because a skipped folder can hold the transcript, and the
+/// guidance for the skipped folders is then the next step.
+fn format_no_transcript_next_step(metadata_dir: Option<&Path>, skipped: &[SkippedDir]) -> String {
+    /// The hanging indent that aligns a detail line under the `Error:` prefix.
+    const INDENT: &str = "       ";
+
+    if metadata_dir.is_none() || !skipped.is_empty() {
+        return String::new();
+    }
+    format!(
+        "{INDENT}no fix is known, because there is no transcript of this id.\n\
+         {INDENT}'crap --status' lists the sessions of the current directory.\n"
+    )
+}
+
 /// Reports a session id that was not found under any searched root, and exits
 /// with [`exit_codes::SESSION_NOT_FOUND`].
 ///
 /// Every not-found path goes through here so the message is assembled in exactly
 /// one place: the headline, the "where I looked" summary, the owner-only
-/// guidance, and the list of unreadable backup directories are facets of one
-/// answer, and splitting them across call sites is how they drift. The headline
-/// hedges — "no *readable* Claude session" — precisely when the scan was refused
+/// guidance, the list of unreadable backup directories, and the next step for
+/// an id with no transcript are facets of one answer, and splitting them across
+/// call sites is how they drift. The headline hedges — "no *readable* Claude
+/// session" — precisely when the scan was refused
 /// entry somewhere, because with an opaque directory in the way "it is not here"
 /// is a certainty `crap` does not have; a clean miss keeps the flat wording it
 /// has always had.
@@ -2431,7 +2452,7 @@ fn exit_session_not_found(session_id: &str, roots: &[UserProjects], skipped: &[S
     let qualifier = if skipped.is_empty() { "" } else { "readable " };
     let prefix = "Error:".red().bold();
     let metadata_dir = find_metadata_across(roots, session_id);
-    if let Some(dir) = metadata_dir {
+    if let Some(dir) = &metadata_dir {
         eprintln!("{prefix} session '{session_id}' has no {qualifier}transcript to resume");
         eprintln!(
             "       found a metadata directory (usually of a subagent or a non-interactive \
@@ -2447,6 +2468,10 @@ fn exit_session_not_found(session_id: &str, roots: &[UserProjects], skipped: &[S
         format_owner_only_guidance(session_id, roots, skipped, &pwd)
     );
     eprint!("{}", format_unreadable_backups(skipped));
+    eprint!(
+        "{}",
+        format_no_transcript_next_step(metadata_dir.as_deref(), skipped)
+    );
     exit(exit_codes::SESSION_NOT_FOUND);
 }
 
