@@ -23,6 +23,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
+use gitscratch::testing::executable::write_executable;
+
 use crate::support::{
     git_stdout, init_repo, install_post_checkout_hook, nanos, nwt_command, run_git,
 };
@@ -184,13 +186,11 @@ fn assert_the_branch_is_there(repo: &Path, branch: &str) {
     );
 }
 
-/// Demand that `output` does not blame the hook, and that no worktree is at
-/// `worktree`.
+/// Demand that `output` is a failed run that does not blame the hook.
 ///
 /// This is the contract of a failed add that kept no worktree. The hook did not
-/// run, so an error line that names it gives the wrong reason, and a line that
-/// says where the worktree stays names a path that is not there.
-fn assert_the_hook_is_not_blamed(worktree: &Path, output: &Output) {
+/// run, so an error line that names it gives the wrong reason.
+fn assert_the_hook_is_not_blamed(output: &Output) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -200,11 +200,6 @@ fn assert_the_hook_is_not_blamed(worktree: &Path, output: &Output) {
         "the add must fail:\n{stderr}"
     );
     assert!(stdout.is_empty(), "a failed run prints no path: {stdout:?}");
-    assert!(
-        !worktree.exists(),
-        "the failed add keeps no worktree: {}",
-        worktree.display()
-    );
     assert!(
         !stderr.contains(HOOK_NAME),
         "the hook did not run, so no line names it:\n{stderr}"
@@ -386,7 +381,13 @@ fn a_branch_that_was_there_before_the_run_is_not_a_failed_hook() {
 
     let output = run_nwt(&repo, &["-b", &branch]);
 
-    assert_the_hook_is_not_blamed(&worktrees_dir(temp.path()).join(&branch), &output);
+    assert_the_hook_is_not_blamed(&output);
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    assert!(
+        !worktree.exists(),
+        "the refused add makes no worktree: {}",
+        worktree.display()
+    );
     let stderr = String::from_utf8_lossy(&output.stderr);
     let expected = format!("Error: Branch '{branch}' {COLLISION_WORDS}.");
     assert!(
@@ -422,5 +423,43 @@ fn a_stale_entry_in_the_worktree_listing_is_not_a_failed_hook() {
 
     let output = run_nwt(&repo, &["-b", &branch]);
 
-    assert_the_hook_is_not_blamed(&worktree, &output);
+    assert_the_hook_is_not_blamed(&output);
+    assert!(
+        !worktree.exists(),
+        "the refused add makes no worktree: {}",
+        worktree.display()
+    );
+}
+
+/// A directory that another program makes at the path during the add is not a
+/// kept worktree.
+///
+/// `nwt` looks at the path before the add, so only a directory that arrives
+/// later gets here. The fixture makes it at a known moment: git runs the
+/// `reference-transaction` hook when the add makes the branch, and that hook
+/// makes the directory with a file in it. Git then refuses the path, and it does
+/// not list it. So the directory alone does not prove that this run made a
+/// worktree.
+#[test]
+fn a_directory_that_git_does_not_list_is_not_a_failed_hook() {
+    let (temp, repo) = init_repo();
+    let branch = unique_branch("intruder");
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_failing_post_checkout_hook(&repo, hooks.path());
+    let intruder = shellquote::shell_quote(worktree.to_str().expect("a UTF-8 path"));
+    write_executable(
+        &hooks.path().join("reference-transaction"),
+        format!("#!/bin/sh\nmkdir -p {intruder}\necho intruder > {intruder}/file\n"),
+    )
+    .expect("write the reference-transaction hook");
+
+    let output = run_nwt(&repo, &["-b", &branch]);
+
+    assert_the_hook_is_not_blamed(&output);
+    assert!(
+        worktree.join("file").is_file(),
+        "the fixture must make the directory during the add: {}",
+        worktree.display()
+    );
 }

@@ -288,7 +288,7 @@ enum IgnoreAnswer {
 ///
 /// The text is the reason of a warning: `git <subcommand> failed: <error>`, or
 /// `git <subcommand> did not start: <error>`.
-struct GitFailure {
+pub(crate) struct GitFailure {
     /// The subcommand that gave no answer.
     subcommand: GitSubcommand,
     /// What went wrong.
@@ -476,7 +476,7 @@ impl NotChildren {
 ///
 /// `git worktree list` can name a worktree whose directory is gone. Such a path
 /// cannot be made canonical, and no candidate reaches it.
-fn canonical_or_raw(path: &Path) -> PathBuf {
+pub(crate) fn canonical_or_raw(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
@@ -488,7 +488,7 @@ fn canonical_or_raw(path: &Path) -> PathBuf {
 /// Returns a [`GitFailure`] when git does not start, or when it exits with a
 /// status that is not 0. The command goes through [`production_git_command`],
 /// as the question about an ignored path does, and each stream is captured.
-fn worktree_paths(main_worktree: &Path) -> Result<Vec<PathBuf>, GitFailure> {
+pub(crate) fn worktree_paths(main_worktree: &Path) -> Result<Vec<PathBuf>, GitFailure> {
     let mut command = production_git_command(main_worktree);
     command.args(WORKTREE_LIST).args(WORKTREE_LIST_OPTIONS);
     let output = captured_output(command, WORKTREE_LIST)?;

@@ -1465,11 +1465,12 @@ fn tracking_notice(branch: &RemoteTrackingBranch) -> String {
 /// `main` calls this function in each place where a run keeps the new branch:
 ///
 /// - After the path of a run that works.
-/// - After the error line of a sparse run whose `post-checkout` hook fails
-///   ([`WorktreeResult::PostCheckoutHookFailed`]), or whose `git hook run`
-///   cannot start ([`WorktreeResult::PostCheckoutHookNotStarted`]). The
-///   worktree, the branch, and its upstream stay, and the user must hear
-///   which start point they have.
+/// - After the error line of a run whose `post-checkout` hook fails
+///   ([`WorktreeResult::PostCheckoutHookFailed`]), or of a sparse run whose
+///   `git hook run` cannot start
+///   ([`WorktreeResult::PostCheckoutHookNotStarted`]). The worktree, the
+///   branch, and its upstream stay, and the user must hear which start point
+///   they have.
 fn print_tracking_notice(source: WorktreeSource<'_>, quiet: bool) {
     if let WorktreeSource::NewBranchTracking(branch) = source {
         if !quiet {
@@ -2163,9 +2164,10 @@ enum WorktreeResult {
     /// what else it made. The value names the step and holds what git wrote to
     /// stderr.
     SparseCheckoutFailed(String),
-    /// Git made the sparse worktree, and the `post-checkout` hook that
-    /// [`run_post_checkout_hook`] ran exited with this status. The worktree and
-    /// the branch stay, as a plain add keeps them when its hook fails.
+    /// Git made the worktree, and then the `post-checkout` hook failed with this
+    /// status. The worktree and the branch stay. A plain add runs the hook
+    /// itself and exits with the status of the hook, and
+    /// [`run_post_checkout_hook`] runs it for a sparse worktree.
     PostCheckoutHookFailed(ExitStatus),
     /// Git made the sparse worktree, but the `git hook run` of
     /// [`run_post_checkout_hook`] could not start, with this error. The
@@ -2530,6 +2532,40 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
     ))
 }
 
+/// True when a failed `git worktree add` kept the worktree at `worktree_path`.
+///
+/// Git runs the `post-checkout` hook as the last step of a plain add. When an
+/// earlier step fails, git removes the directory of the worktree and its entry
+/// in the listing, or it makes neither. When the hook fails, git keeps both, and
+/// it exits with the status of the hook. So a kept worktree means that the hook
+/// failed.
+///
+/// The answer comes from the disk and from `git worktree list`, and not from the
+/// stderr of git. That stderr also holds all that the hook wrote.
+///
+/// Both halves are necessary. A person who removes a worktree with `rm -rf`
+/// leaves its entry in the listing, and git then refuses an add at that path. A
+/// directory that git does not list is not a worktree. The comparison uses
+/// canonical paths, because git lists the resolved path, and
+/// [`WORKTREES_DIR_KEY`] can state a path through a symbolic link.
+///
+/// The caller asks only after a failed add, and `main` starts no add at a path
+/// that exists. So the add made what this function finds, unless a second run
+/// made a worktree at the same path in the short time between the two.
+///
+/// A git that does not give the listing makes the answer false.
+fn failed_add_kept_worktree(repo_root: &Path, worktree_path: &Path) -> bool {
+    let Ok(kept) = fs::canonicalize(worktree_path) else {
+        return false;
+    };
+
+    children::worktree_paths(repo_root).is_ok_and(|listed| {
+        listed
+            .iter()
+            .any(|path| children::canonical_or_raw(path) == kept)
+    })
+}
+
 /// Attempts to create a git worktree at the given path.
 ///
 /// Returns a `WorktreeResult` indicating success or the type of failure.
@@ -2546,15 +2582,18 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
 ///   upstream. The full ref, and not the short form, makes sure that a tag or
 ///   a local branch with the name of the short form cannot shadow it.
 ///
+/// A plain add runs the `post-checkout` hook itself. When
+/// [`failed_add_kept_worktree`] finds the worktree after a failed add, the hook
+/// failed, and the result is [`WorktreeResult::PostCheckoutHookFailed`].
+///
 /// When `sparse_excludes` is not empty, the add runs with `--no-checkout`, and
 /// [`apply_sparse_checkout`] then writes the files without those directories.
 /// When that step fails, [`remove_broken_sparse_worktree`] removes what the run
 /// made, and the result is [`WorktreeResult::SparseCheckoutFailed`].
 /// [`run_post_checkout_hook`] then runs the hook that the add did not run. A
-/// hook that fails keeps the worktree, and the result is
-/// [`WorktreeResult::PostCheckoutHookFailed`]. A `git hook run` that cannot
-/// start keeps the worktree too, and the result is
-/// [`WorktreeResult::PostCheckoutHookNotStarted`].
+/// hook that fails keeps the worktree, and the result is the same as for a
+/// plain add. A `git hook run` that cannot start keeps the worktree too, and the
+/// result is [`WorktreeResult::PostCheckoutHookNotStarted`].
 ///
 /// This function displays git's progress output (e.g., "Updating files: X%") in real-time
 /// while also capturing stderr for error classification. This is done by spawning a thread
@@ -2719,6 +2758,14 @@ fn try_create_worktree(
             Err(e) => WorktreeResult::PostCheckoutHookNotStarted(e),
         }
     } else {
+        // A kept worktree means that the add worked and the hook failed. This
+        // question comes first. The add made the branch, so `branch_exists`
+        // says yes about it, and the stderr of git holds what the hook wrote,
+        // so a hook can write the words that the checks below look for.
+        if failed_add_kept_worktree(repo_root, Path::new(worktree_path)) {
+            return WorktreeResult::PostCheckoutHookFailed(status);
+        }
+
         // Ask git whether the branch is there. Do not read the reason it gave.
         //
         // Git states that reason in prose, and prose is not a contract. The
@@ -3652,11 +3699,11 @@ fn main() {
                 exit(exit_codes::WORKTREE_FAILED);
             }
             WorktreeResult::PostCheckoutHookFailed(status) => {
-                // A plain add keeps the worktree when its hook fails, and so
-                // does this path. No path goes to stdout, so the shell wrapper
-                // stays put, and this line tells the user where the worktree is.
-                // The branch and its upstream stay too, so the tracking notice
-                // follows the error line.
+                // Git keeps the worktree of a plain add when its hook fails,
+                // and nwt keeps a sparse one. No path goes to stdout, so the
+                // shell wrapper stays put, and this line tells the user where
+                // the worktree is. The branch and its upstream stay too, so the
+                // tracking notice follows the error line.
                 error!(
                     config.quiet,
                     "Error: the post-checkout hook failed ({}). The new worktree stays at '{}'.",
