@@ -268,7 +268,11 @@ impl TextBox {
 /// The part of the pixel at `(x, y)` that a box with round corners covers,
 /// from 0 to 1. The box has `width` and `height` pixels, and it starts at
 /// `(0, 0)`. The `radius` of its corners is at most half its shorter side.
-fn rounded_box_coverage((x, y): (u32, u32), (width, height): (u32, u32), radius: f64) -> f64 {
+pub(super) fn rounded_box_coverage(
+    (x, y): (u32, u32),
+    (width, height): (u32, u32),
+    radius: f64,
+) -> f64 {
     let radius = radius.min(f64::from(width.min(height)) / 2.0);
     // How far the middle of the pixel is in the corner part of one axis.
     let into_corner = |position: u32, length: u32| {

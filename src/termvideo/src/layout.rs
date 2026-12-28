@@ -9,8 +9,9 @@ use termstate::CursorShape;
 use crate::video::Grid;
 
 /// The number of pixels for one unit of the frame design. The frames are at 4
-/// times the design size, for sharp text.
-const SCALE: u32 = 4;
+/// times the design size, for sharp text. A CSS pixel of the web export is about
+/// one unit.
+pub const SCALE: u32 = 4;
 
 /// The width of a cell, in pixels: 0.25 units tighter than the design.
 pub const CELL_WIDTH: u32 = 6 * SCALE - 1;
