@@ -42,10 +42,14 @@ restart of the Docker daemon, the container starts again with the key that it ha
 
 ## After a change in 1Password
 
-`vpn-tunnel` keeps the credentials in one op-cache file for each user, with mode 600. The file is
-`~/.config/vpn-tunnel/.op-cache.json` on Linux, and
-`~/Library/Application Support/vpn-tunnel/.op-cache.json` on macOS. The cache has no expiry. After you
-add or change a credential, forget the cached copy, and start the tunnel again:
+`vpn-tunnel` keeps the credentials in one op-cache file for each user, with mode 600:
+
+- **Linux:** `$XDG_CONFIG_HOME/vpn-tunnel/.op-cache.json`. If `XDG_CONFIG_HOME` is not set, the file is
+  `~/.config/vpn-tunnel/.op-cache.json`.
+- **macOS:** `~/Library/Application Support/vpn-tunnel/.op-cache.json`.
+
+The cache has no expiry. After you add or change a credential, forget the cached copy, and start the
+tunnel again:
 
 ```bash
 vpn-tunnel invalidate           # or --op-path 'op://vault/item'

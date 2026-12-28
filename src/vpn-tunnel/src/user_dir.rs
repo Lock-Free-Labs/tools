@@ -15,9 +15,11 @@ const OP_CACHE_FILE: &str = ".op-cache.json";
 /// because a start that removes it lets two others lock two different files.
 const START_LOCK_FILE: &str = "start.lock";
 
-/// The directory of `vpn-tunnel` in the config directory of the user:
-/// `~/.config/vpn-tunnel` on Linux, and
-/// `~/Library/Application Support/vpn-tunnel` on macOS.
+/// The directory of `vpn-tunnel` in the config directory of the user.
+///
+/// On Linux, it is `$XDG_CONFIG_HOME/vpn-tunnel`, with the default
+/// `~/.config/vpn-tunnel`. On macOS, it is
+/// `~/Library/Application Support/vpn-tunnel`.
 ///
 /// The location does not depend on the working directory or on the tunnel
 /// directory. Thus `generate` and `up` find the same cache, and a tunnel
