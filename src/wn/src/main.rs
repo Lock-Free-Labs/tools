@@ -406,7 +406,10 @@ fn run(
     .chain()?;
 
     let (reading, kept) = read_and_keep(&chain, (!environment.clipboard_off).then_some(write));
-    let reading = reading.map_err(|err| chain.blame(err))?;
+    let reading = reading.map_err(|err| {
+        let claimed = err.text_was_claimed();
+        chain.blame(err, claimed)
+    })?;
     let repo = repo_of(named.as_ref())?;
 
     let code = respond(
@@ -479,6 +482,25 @@ enum ReadError {
     /// The chain reader refused the line.
     #[error(transparent)]
     Chain(#[from] chain::ChainError),
+}
+
+impl ReadError {
+    /// Whether a reader knew the text for its own shape before it refused the
+    /// text.
+    ///
+    /// The JSON reader, the plan reader, and the picture reader each ask first
+    /// whether the text is theirs. The chain reader asks nothing. It takes
+    /// each text the other three left, so its refusal says only that no reader
+    /// knows the text. [`input::Chain::blame`] reads the difference.
+    ///
+    /// The match names each variant, so a reader somebody adds later has to
+    /// answer the question as well.
+    fn text_was_claimed(&self) -> bool {
+        match self {
+            Self::Json(_) | Self::Plan(_) | Self::Picture(_) => true,
+            Self::Chain(_) => false,
+        }
+    }
 }
 
 /// What `text` is, as the reader that takes it reads it.
