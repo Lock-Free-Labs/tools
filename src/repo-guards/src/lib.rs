@@ -19,6 +19,7 @@
 pub mod alternate_screen;
 pub mod build_scripts;
 pub mod bundled_c;
+pub mod cache_records;
 mod cargo;
 pub mod clippy_superset;
 pub mod dependency_wall;
