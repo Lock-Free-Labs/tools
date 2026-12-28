@@ -11,6 +11,7 @@ use std::thread;
 use std::time::Duration;
 
 use crate::device::OpenDevice;
+use crate::exit_status;
 use crate::life_cycle::{self, Event, EventSender, Failure};
 use crate::message;
 use crate::output::AudioError;
@@ -91,7 +92,8 @@ impl DeviceThread {
         drop(stays_open);
         match closed.recv_timeout(CLOSE_BOUND) {
             Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => Err(Failure::during_a_device_call(
+            Err(RecvTimeoutError::Timeout) => Err(Failure::new(
+                exit_status::ERROR,
                 message::did_not_close_within(CLOSE_BOUND),
             )),
             Err(RecvTimeoutError::Disconnected) => {

@@ -28,7 +28,6 @@
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -186,20 +185,13 @@ pub struct Failure {
     status: u8,
     /// The lines for the user. They carry the name of popstop already.
     message: String,
-    /// True when a thread of this process can still be in a call of Core
-    /// Audio.
-    device_call_runs: bool,
 }
 
 impl Failure {
     /// Makes a failure with the status `status` and the whole text for the
     /// user. The text carries the name of popstop already.
     pub(crate) fn new(status: u8, message: String) -> Self {
-        Self {
-            status,
-            message,
-            device_call_runs: false,
-        }
+        Self { status, message }
     }
 
     /// Makes the failure of a problem that ends a run, with the status
@@ -207,15 +199,6 @@ impl Failure {
     /// popstop here.
     pub(crate) fn error(problem: &dyn fmt::Display) -> Self {
         Self::new(exit_status::ERROR, message::problem_line(problem))
-    }
-
-    /// Makes the failure of a copy that ends while a call of Core Audio runs,
-    /// with the status [`exit_status::ERROR`] and the whole text for the user.
-    pub(crate) fn during_a_device_call(message: String) -> Self {
-        Self {
-            device_call_runs: true,
-            ..Self::new(exit_status::ERROR, message)
-        }
     }
 
     /// Gives the exit status of the copy.
@@ -231,22 +214,17 @@ impl Failure {
     }
 
     /// Ends a copy of popstop because of this failure. The caller wrote the
-    /// message already, and it returns the exit code from `main`.
+    /// message already. This function ends the process and does not return.
     ///
-    /// When a call of Core Audio can still run, this function ends the process
-    /// itself and does not return. A return from `main` runs the exit handlers
-    /// of each library, and a handler that waits for a lock of that call keeps
-    /// the copy alive.
-    #[must_use]
-    pub fn end_the_copy(&self) -> ExitCode {
-        if self.device_call_runs {
-            // A write that fails has no other place to report.
-            let _ = io::stdout().flush();
-            // SAFETY: `_exit` takes a number by value and does not return. The
-            // kernel closes each file and releases the lock.
-            unsafe { libc::_exit(self.status.into()) }
-        }
-        ExitCode::from(self.status)
+    /// A call of Core Audio can still run when a copy failed. A return from
+    /// `main` runs the exit handlers of each library. A handler that waits for
+    /// a lock of that call keeps the copy alive.
+    pub fn end_the_copy(&self) -> ! {
+        // A write that fails has no other place to report.
+        let _ = io::stdout().flush();
+        // SAFETY: `_exit` takes a number by value and does not return. The
+        // kernel closes each file and releases the lock.
+        unsafe { libc::_exit(self.status.into()) }
     }
 }
 
@@ -542,7 +520,8 @@ impl Events {
             Ok(Event::ThreadEnded(thread)) => return Err(ended_thread(thread)),
             Err(RecvTimeoutError::Disconnected) => return Err(ended_thread(EACH_THREAD)),
         };
-        Err(Failure::during_a_device_call(
+        Err(Failure::new(
+            exit_status::ERROR,
             message::stopped_before_the_device_opened(&reason),
         ))
     }
@@ -712,7 +691,7 @@ mod tests {
     }
 
     #[test]
-    fn a_stop_before_the_device_opened_leaves_a_call_that_can_still_run() {
+    fn a_stop_before_the_device_opened_names_its_cause() {
         for (deadline, sent, cause) in [
             (None, vec![Event::Signal(libc::SIGTERM)], "SIGTERM arrived"),
             (Some(Instant::now()), Vec::new(), "the time limit passed"),
@@ -726,10 +705,6 @@ mod tests {
             assert_eq!(
                 failure.message(),
                 message::stopped_before_the_device_opened(&cause)
-            );
-            assert!(
-                failure.device_call_runs,
-                "the copy runs the exit handlers while a call of Core Audio can run"
             );
         }
     }

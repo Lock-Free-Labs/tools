@@ -172,9 +172,11 @@ pub fn start(settings: &Settings) -> Result<Report, Failure> {
     }
 }
 
-/// Runs the life cycle as the copy that a background start made, and gives
-/// the exit code of the copy for `main` to return (see
-/// [`Failure::end_the_copy`]).
+/// Runs the life cycle as the copy that a background start made.
+///
+/// It returns the exit code for `main` only for a copy that stopped as it must.
+/// A copy that failed ends in [`Failure::end_the_copy`], and this function does
+/// not return.
 ///
 /// The copy reports through its stdout, which is the pipe to the start. After
 /// the report it sends its stdout to the log, so its later output goes there
@@ -185,7 +187,7 @@ pub fn start(settings: &Settings) -> Result<Report, Failure> {
 /// decides which failure goes into the log (see [`send_the_failure`]). Thus
 /// the caller writes nothing.
 ///
-/// The status is [`exit_status::SUCCESS`] when the copy stopped as it must,
+/// The exit status is [`exit_status::SUCCESS`] when the copy stopped as it must,
 /// [`exit_status::ANOTHER_COPY_RUNS`] when another copy holds the lock, and
 /// [`exit_status::ERROR`] for every other problem.
 #[must_use]
