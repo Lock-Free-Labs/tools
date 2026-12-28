@@ -734,3 +734,25 @@ fn a_broken_link_at_the_new_path_is_not_replaced_by_a_file_with_its_name() {
     assert_eq!(run.summary.fixed, 1, "{}", run.out);
     assert_eq!(fs::read_link(&link).unwrap(), chain);
 }
+
+#[test]
+fn a_link_whose_new_target_is_the_link_itself_is_still_looked_for_by_name() {
+    // The new root holds links into the old one, so the same path below the new
+    // root is the link that the run examines. That link is not a target.
+    let tree = Moved::with_files(&["real/foo.txt"]);
+    let link = link_at(&tree.new, "foo.txt", tree.old.join("foo.txt"));
+
+    let exact = run_with(&tree.options());
+
+    assert_eq!(exact.summary.unfixable, 1, "{}", exact.out);
+    assert!(
+        exact.out.contains(&missing_line(&link, &link)),
+        "{}",
+        exact.out
+    );
+
+    let by_name = run_with(&tree.options_with_basename());
+
+    assert_eq!(by_name.summary.fixed, 1, "{}", by_name.out);
+    assert_eq!(fs::read_link(&link).unwrap(), tree.new.join("real/foo.txt"));
+}
