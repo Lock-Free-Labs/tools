@@ -396,8 +396,18 @@ describe("the report of the running servers", () => {
     fixture.fake("ps", `echo '4242 tim ${fixture.dest} --server /tmp/zellij-501/my-session'`);
     fixture.uninstall("lsof");
     const outcome = fixture.run("--status");
-    assert.equal(outcome.status, 0, outcome.stderr);
+    assert.equal(outcome.status, 1, outcome.stderr);
     assert.ok(outcome.stderr.includes("spawnSync lsof ENOENT"), outcome.stderr);
     assert.doesNotMatch(outcome.stderr, /stale|kill-session/);
+  });
+
+  // The report is the only work of --status. After an install, the same failure
+  // keeps the status 0, because the install succeeded.
+  it("fails with --status when ps fails", (t) => {
+    const fixture = makeFixture(t);
+    fixture.fake("ps", `echo 'ps: cannot read the process table' >&2\nexit 1`);
+    const outcome = fixture.run("--status");
+    assert.equal(outcome.status, 1, outcome.stderr);
+    assert.ok(outcome.stderr.includes("ps: cannot read the process table"), outcome.stderr);
   });
 });
