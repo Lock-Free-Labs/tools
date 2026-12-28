@@ -44,7 +44,7 @@ pub const NO_ROOT_HELP: &str = "Don't go to the git repository root before runni
 pub const DRY_RUN_HELP: &str = "Dry run - show what would be cleaned without actually cleaning";
 
 /// The help text of `--worktrees`.
-pub const WORKTREES_HELP: &str = "Include git worktrees in the search";
+pub const WORKTREES_HELP: &str = "Include git worktrees and submodules in the search";
 
 /// Each long flag of [`CleanupArgs`] with its help text, in the order of the
 /// help.
@@ -93,7 +93,8 @@ pub struct CleanupArgs {
     #[arg(long, help = DRY_RUN_HELP)]
     pub dry_run: bool,
 
-    /// Go into the linked git worktrees below the start directory.
+    /// Go into the linked git worktrees and the submodules below the start
+    /// directory.
     #[arg(long, help = WORKTREES_HELP)]
     pub worktrees: bool,
 }

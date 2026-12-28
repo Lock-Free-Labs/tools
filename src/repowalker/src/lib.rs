@@ -350,8 +350,9 @@ impl RepoWalker {
     ///
     /// The options work together: with [`skip_node_modules`] and
     /// [`skip_worktrees`] both on, the walk goes into no `node_modules`
-    /// directory and into no nested linked worktree. The walk always goes into
-    /// the root, and it prints one line for each linked worktree that it skips.
+    /// directory and into no nested linked worktree or submodule. The walk
+    /// always goes into the root, and it prints one line for each linked
+    /// worktree and each submodule that it skips.
     ///
     /// [`skip_node_modules`]: Self::skip_node_modules
     /// [`skip_worktrees`]: Self::skip_worktrees
