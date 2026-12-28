@@ -296,7 +296,8 @@ pub type FrameHook<'a> = dyn FnMut(Frame<'_>) -> Result<Canvas> + 'a;
 /// - Without a resolution, the annotations make the frame higher than an MP4 or
 ///   a GIF can have.
 /// - The frame has a larger area than FFmpeg can open.
-/// - A zoom scales a terminal that has a larger area than such a frame.
+/// - A zoom moves the view, and the picture of the full terminal has a larger
+///   area than such a frame.
 /// - The export cannot create or write the chapters file.
 /// - The font file is not a font, or the system has no font.
 /// - FFmpeg does not start, or it fails.

@@ -506,8 +506,8 @@ fn a_frame_with_too_many_pixels_fails_the_export_before_ffmpeg_starts() {
     }
 }
 
-/// A zoom scales a picture of the full terminal, also when the resolution cuts the
-/// frame. This picture has the same limit as a frame.
+/// A zoom that moves the view needs a picture of the full terminal, also when the
+/// resolution cuts the frame. This picture has the same limit as a frame.
 ///
 /// The recording is 0 s long, as in the test of the frames, thus a failed test does
 /// not fill the memory.
