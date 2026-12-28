@@ -440,6 +440,20 @@ fn a_heading_with_no_list_is_a_refusal() {
 }
 
 #[test]
+fn a_list_in_a_block_quote_is_a_refusal() {
+    let quote = "> ### Tools Currently Using rope\n>\n> - `gone` - an old tool";
+    let error = refusal(&format!("{}\n{quote}\n", good_claude()), &good_readme());
+    assert!(
+        matches!(
+            &error,
+            LibraryUsersError::NoNames { document: Document::Claude, line, library }
+                if *line == claude_heading() + 4 && library == ROPE
+        ),
+        "{error}"
+    );
+}
+
+#[test]
 fn an_entry_with_no_sentence_is_a_refusal() {
     for body in [
         "",
@@ -506,7 +520,7 @@ fn a_heading_that_names_no_member_is_a_refusal() {
             "{heading}: {error}"
         );
     }
-    for heading in ["### rope and wire", "#### More", "### gone"] {
+    for heading in ["### rope and wire", "#### More", "### gone", "> ## More"] {
         let readme = format!("{}\n{heading}\n\n{KITE_SENTENCE}\n", good_readme());
         let error = refusal(&good_claude(), &readme);
         assert!(
