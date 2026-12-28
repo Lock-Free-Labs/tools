@@ -206,6 +206,15 @@ describe("a run that the tool permits", () => {
     assert.equal(outcome.status, 0, outcome.stderr);
     assert.equal(fixture.git("rev-parse", "HEAD"), fixture.upstreamTip);
   });
+
+  // Without the `--` after the ref, git cannot tell the tag from the file, and
+  // it refuses the reset.
+  it("resets to a tag that has the name of a file of the checkout", (t) => {
+    const fixture = makeFixture(t);
+    const outcome = fixture.run("--force", "--ref", OLD_TAG);
+    assert.equal(outcome.status, 0, outcome.stderr);
+    assert.equal(fixture.git("rev-parse", "HEAD"), fixture.git("rev-parse", `refs/tags/${OLD_TAG}`));
+  });
 });
 
 describe("the guards in front of the reset", () => {
