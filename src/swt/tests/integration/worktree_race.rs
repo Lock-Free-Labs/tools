@@ -89,6 +89,15 @@ fn create_child(repo: &TestRepo) -> String {
     String::from_utf8_lossy(&created.stdout).trim().to_string()
 }
 
+/// Waits for [`QUIET_WHILE_LOCKED`], or until `run` ends. The test then reads
+/// what the run did while something held it back.
+fn stay_quiet_unless_ended(run: &mut RunningSwt) {
+    let quiet_since = Instant::now();
+    while quiet_since.elapsed() < QUIET_WHILE_LOCKED && !run.has_ended() {
+        thread::sleep(POLL);
+    }
+}
+
 /// The second run of a test: a `swt` whose git calls are logged.
 struct SecondRun {
     /// The run itself.
@@ -116,10 +125,7 @@ impl SecondRun {
             .wait_until_ended_or("the run to ask for its lock", || {
                 calls_of(git, &LOCK_QUERY) >= query
             });
-        let quiet_since = Instant::now();
-        while quiet_since.elapsed() < QUIET_WHILE_LOCKED && !self.run.has_ended() {
-            thread::sleep(POLL);
-        }
+        stay_quiet_unless_ended(&mut self.run);
         calls_of(&self.git, command) > 0
     }
 }
@@ -461,6 +467,79 @@ fn a_signal_during_the_worktree_add_releases_the_worktree_lock() {
         Some(SIGTERM_STATUS),
         "a run that holds a lock must exit 128 + the signal: {status:?}\n{}",
         run.stderr_text()
+    );
+    assert!(
+        !lock.exists(),
+        "the signal left the lock at {} behind",
+        lock.display()
+    );
+}
+
+// A lock that comes free while its add still runs lets the add of a different
+// run start beside it, which is the race of issue #666. The run must thus stop
+// its git, and release the lock only after that git ended. The shim keeps its
+// git alive after the SIGTERM until the test lets it end.
+#[test]
+fn a_signal_during_the_worktree_add_ends_the_git_child_before_the_lock_goes_away() {
+    let repo = TestRepo::new();
+    write_swt_check(repo.path(), &exiting_check(0));
+    let scratch = scratch();
+    let signalled = scratch.path().join("signalled");
+    let finish = scratch.path().join("finish");
+    let locked_at_end = scratch.path().join("locked-at-end");
+    let lock = worktree_lock(&repo);
+    let quoted = |path: &Path| shell_quote(&path.to_string_lossy());
+    let on_hold = format!(
+        "stopped() {{\n\
+         : > {signalled}\n\
+         {wait}\
+         if [ -f {lock} ]; then : > {locked_at_end}; fi\n\
+         exit {SIGTERM_STATUS}\n\
+         }}\n\
+         trap stopped TERM\n",
+        signalled = quoted(&signalled),
+        wait = release_wait(&finish),
+        lock = quoted(&lock),
+        locked_at_end = quoted(&locked_at_end),
+    );
+    let held = HeldGit::around(scratch.path(), ADD, &on_hold, "");
+
+    let mut run = RunningSwt::spawn(
+        repo.path(),
+        &["create", &unique("stopped")],
+        Some(&held.dir),
+    );
+    run.wait_for(&held.sentinel, "the worktree add to start");
+    assert!(
+        lock.exists(),
+        "precondition: the add must run under the lock at {}",
+        lock.display()
+    );
+    run.signal(libc::SIGTERM);
+    run.wait_for(&signalled, "the git child to get a SIGTERM");
+    stay_quiet_unless_ended(&mut run);
+
+    assert!(
+        !run.has_ended(),
+        "the run ended before its git child did:\n{}",
+        run.stderr_text()
+    );
+    assert!(
+        lock.exists(),
+        "the lock went away while the git child still ran"
+    );
+    fs::write(&finish, "").expect("the file that ends the git child");
+    let status = run.wait();
+
+    assert_eq!(
+        status.code(),
+        Some(SIGTERM_STATUS),
+        "a run that holds a lock must exit 128 + the signal: {status:?}\n{}",
+        run.stderr_text()
+    );
+    assert!(
+        locked_at_end.exists(),
+        "the lock went away before the git child ended"
     );
     assert!(
         !lock.exists(),
