@@ -338,9 +338,8 @@ fn main() -> ExitCode {
 /// call to `gh`, so a malformed one is refused before any input is read.
 ///
 /// Without `--repo`, the repository is resolved after the text is read, in
-/// every path. A text nobody can read is a mistake the reader made, and
-/// reporting it costs no call to `gh`. A plan whose streams wait for each
-/// other is such a mistake, so that refusal costs no call either.
+/// every path. So a text nobody can read, such as a plan whose streams wait
+/// for each other, is refused before that call to `gh`.
 ///
 /// [`respond`] then refuses a plan on the clipboard that is for another
 /// repository, and only after that does it ask GitHub for the answer.
