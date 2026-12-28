@@ -46,7 +46,8 @@ pub struct SortArgs {
     )]
     sort: Option<String>,
 
-    /// Reverse the whole order that --sort gives. An empty cell stays last
+    /// Reverse the whole order that --sort gives. A blank value, such as N/A or
+    /// unlimited, stays last
     #[clap(long, global = true)]
     reverse: bool,
 }
