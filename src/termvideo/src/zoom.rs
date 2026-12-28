@@ -5,7 +5,12 @@
 //! export has the same rules in the JavaScript of its page (`zoomProgress`,
 //! `zoomTarget`, and `ZoomLayer` in `src/beta/src/export/web.rs`).
 
+use std::ops::RangeInclusive;
+
 use serde::{Deserialize, Serialize};
+
+use crate::annotation::{ramp_at, shows_for_a_time, DIM_OPACITY};
+use crate::layout::cells;
 
 /// A zoom of a recording: the view moves into `region` at `start`, and it is
 /// back at the full screen after `duration` seconds.
@@ -43,29 +48,157 @@ pub struct ZoomRegion {
     pub last_column: u16,
 }
 
+/// The limits of the level of a zoom, as in the web export.
+const LEVELS: (f64, f64) = (1.0, 8.0);
+
 /// The zooms of a recording, ready to give the view of its screen at each time.
 #[derive(Debug, Clone)]
-pub struct ZoomTrack;
+pub struct ZoomTrack {
+    /// The zooms that show. The latest start is first. Of two zooms with one
+    /// start, the last one of the recording is first.
+    items: Vec<Item>,
+}
+
+/// One zoom of a track.
+#[derive(Debug, Clone)]
+struct Item {
+    /// The start and the duration, in seconds.
+    time: (f64, f64),
+    transition_duration: f64,
+    region: Region,
+    target: Target,
+}
+
+/// The cells of the region of a zoom that are on the screen.
+#[derive(Debug, Clone, PartialEq)]
+struct Region {
+    columns: RangeInclusive<u16>,
+    rows: RangeInclusive<u16>,
+}
+
+/// The view of a zoom at its full level. The fields have the units of the fields
+/// of [`View`].
+#[derive(Debug, Clone, Copy)]
+struct Target {
+    scale: f64,
+    left: f64,
+    top: f64,
+}
 
 impl ZoomTrack {
     /// The track of `zooms`, in any order, for a screen of `columns` and `rows`.
-    pub fn new(_zooms: &[Zoom], _columns: u16, _rows: u16) -> Self {
-        Self
+    ///
+    /// A zoom whose start is below 0 or whose duration is not above 0 does not
+    /// show. A row or a column of a region outside the screen becomes the last
+    /// one, and a region that ends before its start gets its first cell.
+    pub fn new(zooms: &[Zoom], columns: u16, rows: u16) -> Self {
+        let mut shown: Vec<&Zoom> = zooms
+            .iter()
+            .filter(|zoom| shows_for_a_time(zoom.start, zoom.duration))
+            .collect();
+        // The sort is stable, thus the last one of two equal starts stays the last.
+        shown.sort_by(|one, other| one.start.total_cmp(&other.start));
+        let items = shown.into_iter().rev().map(|zoom| {
+            let region = Region {
+                columns: cells(zoom.region.first_column, zoom.region.last_column, columns),
+                rows: cells(zoom.region.first_row, zoom.region.last_row, rows),
+            };
+            Item {
+                time: (zoom.start, zoom.duration),
+                transition_duration: zoom.transition_duration,
+                target: Target::new(zoom.level, &region, (columns, rows)),
+                region,
+            }
+        });
+        Self {
+            items: items.collect(),
+        }
     }
 
     /// Tells if the view scales the screen at a time of the recording.
     pub fn scales(&self) -> bool {
-        false
+        self.items.iter().any(|item| item.target.scale > 1.0)
     }
 
     /// The view at `time`, in seconds from the start of the recording.
-    pub fn view_at(&self, _time: f64) -> View {
-        View {
+    ///
+    /// A zoom goes over each zoom that starts before it: it gets its progress, and
+    /// the earlier zooms share the rest. Thus the view goes from one region to the
+    /// next one with no jump, except for a transition of 0 s.
+    pub fn view_at(&self, time: f64) -> View {
+        let mut view = View {
             scale: 1.0,
             left: 0.0,
             top: 0.0,
+            dims: Vec::new(),
+        };
+        let mut rest = 1.0;
+        for item in &self.items {
+            let weight = rest * item.progress(time);
+            if weight <= 0.0 {
+                continue;
+            }
+            rest -= weight;
+            view.scale += weight * (item.target.scale - 1.0);
+            view.left += weight * item.target.left;
+            view.top += weight * item.target.top;
+            view.dims.push((item.region.clone(), DIM_OPACITY * weight));
+        }
+        view
+    }
+}
+
+impl Item {
+    /// How far the view is on its way into the region at `time`, from 0 to 1. It
+    /// starts slowly and stops slowly.
+    fn progress(&self, time: f64) -> f64 {
+        let part = ramp_at(self.time, self.transition_duration, time);
+        part * part * (3.0 - 2.0 * part)
+    }
+}
+
+impl Region {
+    /// Tells if the cell at `column` and `row` is in the region.
+    fn holds(&self, column: u16, row: u16) -> bool {
+        self.columns.contains(&column) && self.rows.contains(&row)
+    }
+}
+
+impl Target {
+    /// The view of a zoom of `level` into `region` of a screen of `columns` and
+    /// `rows`.
+    ///
+    /// The scale is the level, or less for a region that does not fit into the
+    /// view at the level. The center of the region goes to the center of the view,
+    /// but the view never shows a place outside the screen.
+    fn new(level: f64, region: &Region, (columns, rows): (u16, u16)) -> Self {
+        let (lowest, highest) = LEVELS;
+        // The number of times that the region fits into the screen in one axis.
+        let fit = |count: u16, (start, end): (f64, f64)| f64::from(count) / (end - start);
+        let (across, down) = (edges(&region.columns), edges(&region.rows));
+        let scale = level
+            .min(highest)
+            .min(fit(columns, across))
+            .min(fit(rows, down))
+            .max(lowest);
+        let place = |count: u16, (start, end): (f64, f64)| {
+            let size = f64::from(count);
+            (size / 2.0 - scale * (start + end) / 2.0)
+                .max(size * (1.0 - scale))
+                .min(0.0)
+        };
+        Self {
+            scale,
+            left: place(columns, across),
+            top: place(rows, down),
         }
     }
+}
+
+/// The place where the first cell of `cells` starts, and the place where the last
+/// one ends.
+fn edges(cells: &RangeInclusive<u16>) -> (f64, f64) {
+    (f64::from(*cells.start()), f64::from(*cells.end()) + 1.0)
 }
 
 /// What a player shows of the screen at one time. The view has the size of the
@@ -80,13 +213,22 @@ pub struct View {
     /// The top edge of the scaled screen, from the top edge of the view. The unit
     /// is the height of a row with no zoom. It is never above 0.
     pub top: f64,
+    /// The region of each zoom that shows, and the opacity of the black over each
+    /// cell outside that region.
+    dims: Vec<(Region, f64)>,
 }
 
 impl View {
     /// The opacity of the black over the cell at `column` and `row`, from 0 to
-    /// [`DIM_OPACITY`](crate::annotation::DIM_OPACITY).
-    pub fn dim(&self, _column: u16, _row: u16) -> f64 {
-        0.0
+    /// [`DIM_OPACITY`]. A cell outside the regions of two zooms gets the sum of the
+    /// two opacities, thus it stays dim while the view goes from one region to the
+    /// next one.
+    pub fn dim(&self, column: u16, row: u16) -> f64 {
+        self.dims
+            .iter()
+            .filter(|(region, _)| !region.holds(column, row))
+            .map(|(_, opacity)| opacity)
+            .sum()
     }
 }
 

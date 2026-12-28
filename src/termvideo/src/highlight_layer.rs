@@ -9,7 +9,7 @@ use image::RgbImage;
 
 use super::annotation_layer::rounded_box_coverage;
 use super::canvas::{blend_pixel, Color};
-use super::layout::{to_pixels, FrameLayout, PixelBox, CELL_HEIGHT, SCALE};
+use super::layout::{cells, to_pixels, FrameLayout, PixelBox, CELL_HEIGHT, SCALE};
 use crate::annotation::{
     highlights_in_draw_order, opacity, parse_color, to_channel, Annotation, ArrowDirection,
     Highlight, HighlightAnnotation, DIM_OPACITY,
@@ -220,15 +220,6 @@ impl Arrow {
         };
         (0.0..self.length).contains(&behind) && beside < width / 2.0
     }
-}
-
-/// The rows or the columns from `first` to `last` of a screen that has `count` of
-/// them. One outside the screen becomes the last one, and a region that ends
-/// before its start gets its first one.
-fn cells(first: u16, last: u16, count: u16) -> RangeInclusive<u16> {
-    let end = count.saturating_sub(1);
-    let first = first.min(end);
-    first..=last.min(end).max(first)
 }
 
 /// Draws a border around `region`, outside its pixels, with round outer corners.

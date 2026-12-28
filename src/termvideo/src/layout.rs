@@ -306,6 +306,15 @@ impl FrameLayout {
     }
 }
 
+/// The rows or the columns from `first` to `last` of a screen that has `count` of
+/// them. One outside the screen becomes the last one, and a region that ends
+/// before its start gets its first one.
+pub fn cells(first: u16, last: u16, count: u16) -> RangeInclusive<u16> {
+    let end = count.saturating_sub(1);
+    let first = first.min(end);
+    first..=last.min(end).max(first)
+}
+
 /// The largest height of a frame of `width` pixels that FFmpeg opens. It is 0
 /// when FFmpeg opens no frame of that width.
 pub fn max_opened_height(width: u32) -> u32 {
