@@ -41,9 +41,11 @@
 //! staleness window loses its lock to a waiter, which then creates its own file
 //! at the same path. Each release removes the file only while it still holds the
 //! token of this process. Without that check, two runs get into one locked
-//! region. The registry stays borrowed while a lock file appears or goes and the
-//! registry records that change, so the signal teardown never reads between the
-//! two.
+//! region. The waiter can also be this process, when the signal teardown takes a
+//! lock that the main thread holds. Each guard thus holds its token too, and it
+//! releases nothing when the registry holds a newer one. The registry stays
+//! borrowed while a lock file appears or goes and the registry records that
+//! change, so the signal teardown never reads between the two.
 //!
 //! **That a reap only ever removes the file it judged.** A lock older than the
 //! staleness window is presumed abandoned, and deleting it is the one place
@@ -96,7 +98,8 @@ const LOCK_FAILURE_EXIT_STATUS: i32 = 1;
 ///
 /// Process-global because the responsibility is: teardown triggered from
 /// anywhere has to be able to find every lock this process owns, whichever call
-/// created it. The token is what makes removal *safe* — see [`release`].
+/// created it. The token is what makes removal *safe* — see [`release`]. A newer
+/// lock of this process at the same path replaces the entry.
 ///
 /// A borrow covers each change of a lock file together with the change of the
 /// map. Another thread thus finds each lock file of this process in the map.
@@ -112,21 +115,25 @@ fn held_locks() -> MutexGuard<'static, BTreeMap<PathBuf, Vec<u8>>> {
     HELD_LOCKS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// Gives up one lock: deregisters it and, only if it was still registered and
-/// the file still holds the token of this process, removes the file.
+/// Gives up the lock at `path` of the guard that holds the token `owner`. It
+/// acts only if the registry entry of `path` still holds that token. It then
+/// deregisters the lock, and removes the file if the file also holds the token.
 ///
-/// The two checks cover two successors. [`release_all_held_locks`] may already
+/// The two checks cover three successors. [`release_all_held_locks`] may already
 /// have dropped this lock on the way out of the process, after which another
 /// `swt` is free to create its own file at the same path. A waiter can also reap
 /// this lock after [`LockTimings::stale_after`], and then create its own file.
-/// Removing either file would let two runs into one locked region.
-fn release(path: &Path) {
+/// This process can do the same, and then the registry holds the token of the
+/// newer lock. Removing any of these files would let two runs into one locked
+/// region.
+fn release(path: &Path, owner: &[u8]) {
     // Borrowed until the file is gone. A signal teardown that finds the registry
     // empty ends the process, and the file then stays behind.
     let mut registry = held_locks();
-    if let Some(owner) = registry.remove(path) {
+    if registry.get(path).is_some_and(|held| held == owner) {
+        registry.remove(path);
         // Best effort: a lock that stays is reaped after the staleness window.
-        remove_if_owned_by(path, &owner);
+        remove_if_owned_by(path, owner);
     }
 }
 
@@ -208,10 +215,13 @@ pub(crate) fn holds_any_lock() -> bool {
 }
 
 /// Ownership of one lock file, released on every path out of the locked region
-/// that unwinds — a normal return and a panic alike.
+/// that unwinds — a normal return and a panic alike. It releases only the lock
+/// that it created, and not a newer lock at the same path.
 struct LockGuard {
     /// The lock file this guard is responsible for.
     path: PathBuf,
+    /// The token that the file held when this guard created it.
+    owner: Vec<u8>,
 }
 
 impl LockGuard {
@@ -256,16 +266,17 @@ impl LockGuard {
         // made. After a failed or short write, the two differ, and the run must
         // still release its own lock.
         let owner = lock_owner(path).unwrap_or_default();
-        registry.insert(path.to_path_buf(), owner);
+        registry.insert(path.to_path_buf(), owner.clone());
         Ok(Self {
             path: path.to_path_buf(),
+            owner,
         })
     }
 }
 
 impl Drop for LockGuard {
     fn drop(&mut self) {
-        release(&self.path);
+        release(&self.path, &self.owner);
     }
 }
 
