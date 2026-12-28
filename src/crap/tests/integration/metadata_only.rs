@@ -116,3 +116,34 @@ fn a_file_with_the_name_of_the_id_is_not_a_metadata_directory() {
     assert!(stderr.contains("no Claude session found"), "{stderr}");
     assert!(!stderr.contains("metadata directory"), "{stderr}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_metadata_directory_and_a_sealed_folder_give_a_hedged_headline() {
+    let tmp = unique_root("sealed");
+    let root = tmp.path();
+    let metadata = plant_metadata(&projects_of(root, "home"));
+    let locked = projects_of(root, "other").join("-locked");
+    fs::create_dir_all(&locked).unwrap();
+    let Some(seal) = common::Sealed::new(std::slice::from_ref(&locked)) else {
+        return;
+    };
+
+    let stderr = miss_stderr(root, &[ID]);
+    drop(seal);
+
+    // The sealed folder can hold the transcript, thus "no transcript" is not
+    // certain.
+    assert!(
+        stderr.starts_with(&format!(
+            "Error: session '{ID}' has no readable transcript to resume\n"
+        )),
+        "{stderr}"
+    );
+    assert!(stderr.contains(&metadata.display().to_string()), "{stderr}");
+    assert!(
+        stderr.contains("1 project dir under user 'other' is owner-only and was skipped."),
+        "{stderr}"
+    );
+    assert!(stderr.contains("sudo -u other find"), "{stderr}");
+}
