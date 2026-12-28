@@ -496,11 +496,15 @@ fn a_dry_run_of_a_remap_prints_the_plan_and_changes_nothing() {
 fn a_bad_root_stops_the_run_before_the_walk() {
     let base = moved_tree();
     fs::write(base.path().join(PLAIN_FILE), b"contents").expect("the file is written");
+    // The operating system refuses to go through a file, also for root. That
+    // refusal does not say that the tree is gone.
+    let below_a_file = format!("{PLAIN_FILE}/{TARGET}");
 
     for (from, to, reason) in [
         (OLD_ROOT, NO_SUCH_DIRECTORY, "Cannot read --to: "),
         (OLD_ROOT, PLAIN_FILE, "--to is not a directory: "),
         (PLAIN_FILE, NEW_ROOT, "--from is not a directory: "),
+        (below_a_file.as_str(), NEW_ROOT, "Cannot read --from: "),
     ] {
         let output = run_in(base.path(), &[FROM, from, TO, to]);
 
