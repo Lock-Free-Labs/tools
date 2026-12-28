@@ -234,6 +234,13 @@ impl Fixture {
         .expect("an item");
     }
 
+    /// The arguments of each call that the fake `op` got, in order.
+    pub fn op_calls(&self) -> Vec<String> {
+        let log = self.root.path().join("op-calls.log");
+        let text = std::fs::read_to_string(log).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    }
+
     /// The command that starts `program` with `args` in `cwd`, in an empty
     /// environment that names only the fakes and the home directory.
     pub fn command(&self, program: impl AsRef<Path>, cwd: &Path, args: &[&str]) -> Command {

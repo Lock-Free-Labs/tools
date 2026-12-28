@@ -1,6 +1,6 @@
 //! The op-cache file of `vpn-tunnel`: one file for each user.
 
-use crate::support::{files_that_hold, Fixture, KEY_1};
+use crate::support::{files_that_hold, Fixture, ITEM, KEY_1};
 
 #[test]
 fn the_cache_file_is_in_the_home_of_the_user_and_not_in_the_working_directory() {
@@ -31,5 +31,43 @@ fn the_cache_file_is_in_the_home_of_the_user_and_not_in_the_working_directory() 
         std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
         0o600,
         "only the user can read the cache"
+    );
+}
+
+#[test]
+fn invalidate_makes_the_next_run_read_1password_again() {
+    let fixture = Fixture::new();
+    let other = "op://Work/Other WireGuard key";
+    fixture.item(other, &[("credential", "key-of-the-other-item")]);
+    let generate = |path: &str| {
+        fixture
+            .run(&["generate", "--output-dir", "a", "--op-path", path])
+            .success();
+    };
+    generate(ITEM);
+    generate(other);
+    generate(ITEM);
+    generate(other);
+    assert_eq!(fixture.op_calls().len(), 2, "{:?}", fixture.op_calls());
+
+    let run = fixture.run(&["invalidate", "--op-path", other]).success();
+    assert!(run.stdout.contains(other), "{run:?}");
+    generate(ITEM);
+    assert_eq!(
+        fixture.op_calls().len(),
+        2,
+        "invalidate forgets only the item that it names: {:?}",
+        fixture.op_calls()
+    );
+    generate(other);
+    assert_eq!(fixture.op_calls().len(), 3, "{:?}", fixture.op_calls());
+
+    fixture.run(&["invalidate"]).success();
+    generate(ITEM);
+    assert_eq!(
+        fixture.op_calls().len(),
+        4,
+        "with no --op-path, invalidate forgets the default item: {:?}",
+        fixture.op_calls()
     );
 }
