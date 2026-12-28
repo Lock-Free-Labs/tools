@@ -181,18 +181,37 @@ fn write_script(output_dir: &Path, name: &str, content: &str) -> Result<()> {
     Ok(())
 }
 
+/// The first lines of a generated script. They set `dir` to the directory of the
+/// script. `command` is the `vpn-tunnel` subcommand that does the same work.
+///
+/// The check of `realpath` is explicit, because `set -e` does not see a failure
+/// in the argument of `dirname`.
+fn script_start(command: &str) -> String {
+    format!(
+        r#"#!/usr/bin/env bash
+# Finds the directory of this script, also through a symlink.
+script="$(realpath "${{BASH_SOURCE[0]}}")" || {{
+    echo "ERROR: realpath cannot find the directory of this script." >&2
+    echo "Go to the tunnel directory, and run: vpn-tunnel {command} --dir ." >&2
+    exit 1
+}}
+dir="$(dirname "$script")"
+"#
+    )
+}
+
 /// A script that runs `vpn-tunnel <command>` for the directory of the script.
 ///
 /// `vpn-tunnel` selects the key, so a script that calls `docker compose up`
 /// itself starts a tunnel with no key.
 fn vpn_tunnel_script(command: &str) -> String {
+    let start = script_start(command);
     format!(
-        r#"#!/usr/bin/env bash
+        r#"{start}
 # Runs "vpn-tunnel {command}" for the directory of this script. vpn-tunnel selects
 # the WireGuard key when the tunnel starts, so this script needs vpn-tunnel on the
 # PATH, and Docker.
 set -euo pipefail
-dir="$(dirname "$(realpath "${{BASH_SOURCE[0]}}")")"
 
 if ! command -v vpn-tunnel >/dev/null; then
     echo "ERROR: vpn-tunnel is not on the PATH. Install it with:" >&2
