@@ -26,6 +26,9 @@ const WORKTREE_FAILED: i32 = 7;
 /// The exit code `nwt` returns when the directory of the worktree is taken.
 const NAME_COLLISION: i32 = 5;
 
+/// The exit code `nwt` returns when a git command cannot start.
+const GIT_COMMAND_ERROR: i32 = 6;
+
 /// The name `nwt` gives the hook in its error line.
 const HOOK_NAME: &str = "post-checkout";
 
@@ -283,4 +286,43 @@ fn an_upstream_that_git_cannot_write_leaves_a_branch_that_the_run_made() {
         "the branch was not there before the run:\n{stderr}"
     );
     assert_the_branch_is_there(&fixture.clone, REMOTE_BRANCH);
+}
+
+/// A fake git that runs each call with the real git, and removes itself after
+/// `git branch`. With [`FakeGit::alone_on_path`], the next git command of `nwt`
+/// cannot start.
+fn git_that_vanishes_after_the_branch() -> FakeGit {
+    FakeGit::scripted(|real, dir| {
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = branch ]; then\n\
+             \x20 '{real}' \"$@\"; status=$?; /bin/rm -f '{dir}/git'; exit $status\n\
+             fi\n\
+             exec '{real}' \"$@\"\n"
+        )
+    })
+}
+
+/// Git can fail to start after `git branch` made the branch. The run then says
+/// that it made the branch.
+#[test]
+fn a_worktree_add_that_cannot_start_names_the_branch_that_the_run_made() {
+    let (_temp, repo) = init_repo();
+    let branch = unique_branch("add-cannot-start");
+    let fake = git_that_vanishes_after_the_branch();
+
+    let output = nwt_command(&repo)
+        .args(["-b", &branch, "--no-copy-env", "--no-bootstrap-hooks"])
+        .env("PATH", fake.alone_on_path())
+        .output()
+        .expect("run the nwt binary");
+
+    assert_failed_without_the_hook(&output, GIT_COMMAND_ERROR);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = made_branch_stays_line(&branch);
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+    assert_the_branch_is_there(&repo, &branch);
 }
