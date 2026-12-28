@@ -282,8 +282,8 @@ wn asked for a plan written as JSON, with the prompt {PROMPT}.\n\n{AFTER_AN_UNRE
     ///
     /// A text from an argument or a pipe is a text the reader already has. A
     /// text from the clipboard can hold a password, and
-    /// [`blame`](Chain::blame) states why no message writes it out. So neither
-    /// of them is an answer.
+    /// [`blame`](Chain::blame) states why no message writes it out. So none of
+    /// the three is an answer.
     ///
     /// The skill reads the text of each issue, and anybody can write an issue
     /// in a public repository. So a control character of the answer comes back
