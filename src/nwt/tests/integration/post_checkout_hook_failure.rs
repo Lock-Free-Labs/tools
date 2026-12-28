@@ -50,6 +50,10 @@ const WORKTREE_FAILED: i32 = 7;
 /// distinguishable from a run that reports a generic failure.
 const HOOK_EXIT_STATUS: i32 = 3;
 
+/// The exit code of a git command that dies. A hook with `set -e` exits with
+/// it when such a command fails.
+const GIT_DIE_EXIT_CODE: i32 = 128;
+
 /// The words that git writes about a path or a branch that is already there.
 ///
 /// A failed hook is no such collision, so `nwt` must not say them about one.
@@ -152,6 +156,17 @@ fn run_nwt(repo: &Path, arguments: &[&str]) -> Output {
 /// git, so `git worktree remove` can remove it. The one error line of `nwt`
 /// names the hook, its exit status, and `worktree`.
 fn assert_the_failed_hook_kept(repo: &Path, worktree: &Path, output: &Output) {
+    assert_the_hook_kept_with_status(repo, worktree, output, HOOK_EXIT_STATUS);
+}
+
+/// The contract of [`assert_the_failed_hook_kept`] for a hook that exits with
+/// `hook_status`.
+fn assert_the_hook_kept_with_status(
+    repo: &Path,
+    worktree: &Path,
+    output: &Output,
+    hook_status: i32,
+) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -178,7 +193,7 @@ fn assert_the_failed_hook_kept(repo: &Path, worktree: &Path, output: &Output) {
     );
 
     let expected = format!(
-        "Error: the {HOOK_NAME} hook failed (exit status: {HOOK_EXIT_STATUS}). The new worktree \
+        "Error: the {HOOK_NAME} hook failed (exit status: {hook_status}). The new worktree \
          stays at '{}'.",
         worktree.display()
     );
@@ -198,22 +213,22 @@ fn assert_the_failed_hook_kept(repo: &Path, worktree: &Path, output: &Output) {
 const SWITCH_IN_HOOK: &str = "git -c core.hooksPath=/dev/null switch --quiet";
 
 /// Demand that a `-b <branch>` run whose hook moves `HEAD` of the new worktree
-/// with `move_head`, and then fails, is a failed hook.
+/// with `move_head`, and then exits with `hook_status`, is a failed hook.
 ///
 /// No line says that the branch of the run stays, or that it must be deleted.
-fn assert_a_hook_that_moves_head_is_a_failed_hook(branch: &str, move_head: &str) {
+fn assert_a_hook_that_moves_head_is_a_failed_hook(branch: &str, move_head: &str, hook_status: i32) {
     let (temp, repo) = init_repo();
     let hooks = tempfile::TempDir::new().expect("create the hooks directory");
     install_post_checkout_hook(
         &repo,
         hooks.path(),
-        &format!("{move_head}\nexit {HOOK_EXIT_STATUS}\n"),
+        &format!("{move_head}\nexit {hook_status}\n"),
     );
 
     let output = run_nwt(&repo, &["-b", branch]);
 
     let worktree = worktrees_dir(temp.path()).join(branch);
-    assert_the_failed_hook_kept(&repo, &worktree, &output);
+    assert_the_hook_kept_with_status(&repo, &worktree, &output, hook_status);
     assert_names_no_collision(&output);
     assert_no_made_branch_line(&output);
 }
@@ -708,30 +723,66 @@ fn a_failed_post_checkout_hook_below_a_symbolic_link_names_the_hook() {
     assert_names_no_collision(&output);
 }
 
+/// Run [`assert_a_hook_that_moves_head_is_a_failed_hook`] with a hook that
+/// renames the branch of the run.
+fn assert_a_rename_is_a_failed_hook(hook_status: i32) {
+    let branch = unique_branch("renames");
+    let renamed = shellquote::shell_quote(&unique_branch("renamed"));
+    let move_head = format!("git branch -m {renamed}");
+    assert_a_hook_that_moves_head_is_a_failed_hook(&branch, &move_head, hook_status);
+}
+
+/// Run [`assert_a_hook_that_moves_head_is_a_failed_hook`] with a hook that
+/// switches to a new branch.
+fn assert_a_switch_is_a_failed_hook(hook_status: i32) {
+    let branch = unique_branch("switches");
+    let other = shellquote::shell_quote(&unique_branch("other"));
+    let move_head = format!("{SWITCH_IN_HOOK} -c {other}");
+    assert_a_hook_that_moves_head_is_a_failed_hook(&branch, &move_head, hook_status);
+}
+
+/// Run [`assert_a_hook_that_moves_head_is_a_failed_hook`] with a hook that
+/// detaches `HEAD`.
+fn assert_a_detach_is_a_failed_hook(hook_status: i32) {
+    let branch = unique_branch("detaches");
+    let move_head = format!("{SWITCH_IN_HOOK} --detach");
+    assert_a_hook_that_moves_head_is_a_failed_hook(&branch, &move_head, hook_status);
+}
+
 /// A hook that renames the branch of the run and then fails is a failed hook.
 #[test]
 fn a_hook_that_renames_the_branch_and_fails_is_a_failed_hook() {
-    let branch = unique_branch("renames");
-    let renamed = shellquote::shell_quote(&unique_branch("renamed"));
-    assert_a_hook_that_moves_head_is_a_failed_hook(&branch, &format!("git branch -m {renamed}"));
+    assert_a_rename_is_a_failed_hook(HOOK_EXIT_STATUS);
 }
 
 /// A hook that switches to a new branch and then fails is a failed hook.
 #[test]
 fn a_hook_that_switches_to_a_new_branch_and_fails_is_a_failed_hook() {
-    let branch = unique_branch("switches");
-    let other = shellquote::shell_quote(&unique_branch("other"));
-    assert_a_hook_that_moves_head_is_a_failed_hook(
-        &branch,
-        &format!("{SWITCH_IN_HOOK} -c {other}"),
-    );
+    assert_a_switch_is_a_failed_hook(HOOK_EXIT_STATUS);
 }
 
 /// A hook that detaches `HEAD` and then fails is a failed hook.
 #[test]
 fn a_hook_that_detaches_head_and_fails_is_a_failed_hook() {
-    let branch = unique_branch("detaches");
-    assert_a_hook_that_moves_head_is_a_failed_hook(&branch, &format!("{SWITCH_IN_HOOK} --detach"));
+    assert_a_detach_is_a_failed_hook(HOOK_EXIT_STATUS);
+}
+
+/// A rename, then the exit code of a git that refuses.
+#[test]
+fn a_hook_that_renames_the_branch_and_exits_128_is_a_failed_hook() {
+    assert_a_rename_is_a_failed_hook(GIT_DIE_EXIT_CODE);
+}
+
+/// A switch to a new branch, then the exit code of a git that refuses.
+#[test]
+fn a_hook_that_switches_to_a_new_branch_and_exits_128_is_a_failed_hook() {
+    assert_a_switch_is_a_failed_hook(GIT_DIE_EXIT_CODE);
+}
+
+/// A detach, then the exit code of a git that refuses.
+#[test]
+fn a_hook_that_detaches_head_and_exits_128_is_a_failed_hook() {
+    assert_a_detach_is_a_failed_hook(GIT_DIE_EXIT_CODE);
 }
 
 /// A sparse run whose `post-checkout` hook fails keeps the same contract as a
