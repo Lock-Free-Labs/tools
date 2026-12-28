@@ -62,7 +62,14 @@ fn compose_reads_the_file_with_no_key_and_prints_no_warning() {
 
     let run = run(&tunnel, &["config", "--quiet"]).success();
 
-    assert_eq!(run.stderr, "", "compose puts variables in for each command");
+    // The real docker also reads the config of the person, and it can print a
+    // warning about that. Only a line about a variable is a defect of the file.
+    let about_a_variable: Vec<&str> = run
+        .stderr
+        .lines()
+        .filter(|line| line.contains("WIREGUARD_PRIVATE_KEY") || line.contains("is not set"))
+        .collect();
+    assert_eq!(about_a_variable, Vec::<&str>::new(), "{run:?}");
 }
 
 #[test]
