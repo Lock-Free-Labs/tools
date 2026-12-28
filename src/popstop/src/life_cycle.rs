@@ -18,21 +18,31 @@
 //! its parent through a pipe and a foreground copy writes to its terminal. A
 //! step that runs once the copy holds the lock is a parameter too, because a
 //! background copy owns its log only from that moment on.
+//!
+//! The main thread of a copy makes no call of Core Audio, because such a call
+//! can last for minutes on a Mac with a heavy load. It starts the time limit
+//! first, and then it waits for one [`Event`] after the other. The device
+//! thread and the signal thread send them. Thus the time limit and each stop
+//! signal end a copy also while its device opens.
 
 use std::fmt;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use signal_hook::iterator::Handle;
+use signal_hook::low_level::signal_name;
 
 use crate::background::HandshakeBound;
+use crate::device::Device;
+use crate::device_double::DeviceDouble;
+use crate::device_thread::DeviceThread;
 use crate::exit_status;
-use crate::keepalive::Keepalive;
 use crate::lock::{self, AcquireError, HolderRecord, LockGuard, Mode, StateDir};
 use crate::message;
+use crate::output::AudioError;
 use crate::process;
 
 /// The priority inside the quality of service class. Zero is the priority of
@@ -52,12 +62,16 @@ pub struct Settings {
     /// Only [`Settings::new`] puts a path here, thus it is never a relative
     /// path.
     state_dir: Option<PathBuf>,
-    /// The time after which the copy stops by itself, from `--exit-after`.
+    /// The time after which the copy stops by itself, from `--exit-after`. It
+    /// starts at the start of the copy, and not when the device is open.
     pub exit_after: Option<Duration>,
     /// The longest time that a background start waits for the report of its
     /// copy, from `--handshake-bound`. The bound of a user
     /// ([`crate::background::HANDSHAKE_BOUND`]), when it is `None`.
     pub handshake_bound: Option<HandshakeBound>,
+    /// The device that the copy keeps awake: the default output device, or the
+    /// double from `--device-double`.
+    pub(crate) device: Device,
 }
 
 impl Settings {
@@ -124,7 +138,18 @@ impl Settings {
             state_dir,
             exit_after,
             handshake_bound,
+            device: Device::DefaultOutput,
         })
+    }
+
+    /// Gives these settings with `double` in place of the audio device. When
+    /// `double` is `None`, the device stays the default output device.
+    #[must_use]
+    pub fn with_device_double(self, double: Option<DeviceDouble>) -> Self {
+        Self {
+            device: double.map_or(self.device, Device::Double),
+            ..self
+        }
     }
 
     /// Gives the state directory that these settings name.
@@ -187,6 +212,20 @@ impl Failure {
     pub fn message(&self) -> &str {
         &self.message
     }
+
+    /// Ends a copy of popstop because of this failure. The caller wrote the
+    /// message already. This function ends the process and does not return.
+    ///
+    /// A call of Core Audio can still run when a copy failed. A return from
+    /// `main` runs the exit handlers of each library. A handler that waits for
+    /// a lock of that call keeps the copy alive.
+    pub fn end_the_copy(&self) -> ! {
+        // A write that fails has no other place to report.
+        let _ = io::stdout().flush();
+        // SAFETY: `_exit` takes a number by value and does not return. The
+        // kernel closes each file and releases the lock.
+        unsafe { libc::_exit(self.status.into()) }
+    }
 }
 
 /// A copy that plays, for the report to the user.
@@ -205,6 +244,18 @@ pub enum StopReason {
     Signal(libc::c_int),
     /// The time of `--exit-after` passed.
     TimeLimit,
+}
+
+impl fmt::Display for StopReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::Signal(signal) => match signal_name(signal) {
+                Some(name) => write!(f, "{name} arrived"),
+                None => write!(f, "the signal {signal} arrived"),
+            },
+            Self::TimeLimit => f.write_str("the time limit passed"),
+        }
+    }
 }
 
 /// Runs a copy of popstop in the foreground, until a signal stops it.
@@ -246,8 +297,11 @@ pub fn run_foreground(settings: &Settings) -> Result<(), Failure> {
     .map(|_stopped| ())
 }
 
-/// Runs a copy of popstop in `mode`, until a signal stops it. Gives the
-/// reason of the stop.
+/// Runs a copy of popstop in `mode`, until a signal or the time limit stops it.
+/// Gives the reason of the stop.
+///
+/// The time limit starts here, before the first call of Core Audio. Thus a copy
+/// whose device does not open does not outlive it.
 ///
 /// `lock_held` runs once, directly after the copy takes the lock and before
 /// it opens the device. `report_ready` tells the user, or the parent process,
@@ -262,19 +316,28 @@ pub fn run_foreground(settings: &Settings) -> Result<(), Failure> {
 ///
 /// Returns a [`Failure`] with the status [`exit_status::ANOTHER_COPY_RUNS`]
 /// when another copy holds the lock, and a failure with the status
-/// [`exit_status::ERROR`] for every other problem.
+/// [`exit_status::ERROR`] for every other problem. A stop that finds the device
+/// still not open is such a problem, because that copy kept no device awake. If
+/// the device opened by then, the copy stops in the normal way.
 pub fn run(
     mode: Mode,
     settings: &Settings,
     lock_held: impl FnOnce(),
     report_ready: impl FnOnce(&Ready<'_>) -> io::Result<()>,
 ) -> Result<StopReason, Failure> {
+    let deadline = deadline_after(settings.exit_after);
     let qos = set_background_qos();
+    let (sender, arrivals) = mpsc::channel();
+    let mut events = Events {
+        arrivals,
+        deadline,
+        early_stop: None,
+    };
 
     // The signals come first. From here on, a signal stops this copy in the
     // way that this module says, and never in the way of the system, which
     // ends the process where it stands.
-    let signals = SignalWatch::start()?;
+    let _signals = SignalWatch::start(sender.clone())?;
 
     let dir = settings.state_dir()?;
     let record = own_record(mode)?;
@@ -288,23 +351,36 @@ pub fn run(
         let _ = writeln!(io::stderr(), "{}", message::warning_line(&problem));
     }
 
-    let keepalive = Keepalive::start().map_err(|problem| Failure::error(&problem))?;
+    let device = settings.device;
+    let device = DeviceThread::start(move || device.open(), sender).map_err(|problem| {
+        Failure::error(&format!(
+            "the thread that opens the audio device cannot start: {problem}"
+        ))
+    })?;
+    let device_name = events.wait_for_the_device()?;
     let ready = Ready {
-        device_name: keepalive.device_name(),
+        device_name: &device_name,
         pid: record.pid,
     };
     let ran = report_ready(&ready)
         .map_err(|problem| {
             Failure::error(&format!("the status lines cannot be written: {problem}"))
         })
-        .and_then(|()| signals.wait_for_stop(settings.exit_after));
+        .and_then(|()| events.wait_for_stop());
 
-    // The keepalive stops on every path, and the lock goes only after it.
-    let stopped = keepalive.stop().map_err(|problem| Failure::error(&problem));
+    // The device stops on every path, and the lock goes only after it.
+    let stopped = device.close();
     drop(guard);
     // A run that failed already reports its own problem. A stop that failed
     // after a good run is the problem that the user reads.
     ran.and_then(|reason| stopped.map(|()| reason))
+}
+
+/// Gives the moment at which a copy that starts now stops by itself, or `None`
+/// for a copy with no time limit. A limit that the clock cannot hold is no
+/// limit.
+fn deadline_after(limit: Option<Duration>) -> Option<Instant> {
+    limit.and_then(|limit| Instant::now().checked_add(limit))
 }
 
 /// Gives the record of this process, for the lock file.
@@ -332,13 +408,13 @@ fn acquire(
     settings: &Settings,
 ) -> Result<LockGuard, Failure> {
     lock::acquire(dir, record).map_err(|error| match error {
-        AcquireError::Held(holder) => Failure {
-            status: exit_status::ANOTHER_COPY_RUNS,
-            message: message::refusal(
+        AcquireError::Held(holder) => Failure::new(
+            exit_status::ANOTHER_COPY_RUNS,
+            message::refusal(
                 &holder,
                 &message::stop_command(settings.state_dir_argument()),
             ),
-        },
+        ),
         // The whole error and not the problem inside it: the text must say
         // that the lock file is what popstop could not use.
         problem @ AcquireError::Io(_) => Failure::error(&problem),
@@ -368,14 +444,149 @@ fn sigterm_refusal() -> Failure {
     Failure::new(exit_status::ERROR, message::sigterm_ignored())
 }
 
+/// What the main thread of a copy waits for.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Event {
+    /// A stop signal arrived. This is its number.
+    Signal(libc::c_int),
+    /// The open of the device returned, with the name of the device or with the
+    /// call that failed.
+    Opened(Result<String, AudioError>),
+    /// The thread with this name ended, thus it sends no more events.
+    ThreadEnded(&'static str),
+}
+
+/// The end of the channel of events that one thread holds.
+///
+/// A drop tells the main thread that the thread ended. Thus a thread that
+/// panics never leaves the main thread in a wait for an event that cannot
+/// arrive.
+pub(crate) struct EventSender {
+    /// The name of the thread.
+    thread: &'static str,
+    /// The channel to the main thread.
+    events: Sender<Event>,
+}
+
+impl EventSender {
+    /// Makes the sender of the thread with the name `thread`.
+    pub(crate) fn new(thread: &'static str, events: Sender<Event>) -> Self {
+        Self { thread, events }
+    }
+
+    /// Sends `event` to the main thread.
+    pub(crate) fn send(&self, event: Event) {
+        // A main thread that ends the copy receives no more events.
+        let _ = self.events.send(event);
+    }
+}
+
+impl Drop for EventSender {
+    fn drop(&mut self) {
+        self.send(Event::ThreadEnded(self.thread));
+    }
+}
+
+/// The events of one copy, and the moment at which its time limit passes.
+///
+/// Each wait blocks on the channel. The main thread never polls. An event that
+/// arrived before the wait comes before the time limit, thus a device that
+/// opened in time counts as open on a machine of any speed. A device whose open
+/// is in the channel behind a stop counts as open too.
+struct Events {
+    /// The events that arrived.
+    arrivals: Receiver<Event>,
+    /// The moment at which the copy stops by itself, if it has a time limit.
+    deadline: Option<Instant>,
+    /// The stop that arrived before the event of a device that opened.
+    early_stop: Option<StopReason>,
+}
+
+impl Events {
+    /// Waits for the next event. Gives [`RecvTimeoutError::Timeout`] when the
+    /// time limit passes first.
+    fn next(&self) -> Result<Event, RecvTimeoutError> {
+        match self.deadline {
+            Some(deadline) => self
+                .arrivals
+                .recv_timeout(deadline.saturating_duration_since(Instant::now())),
+            None => self.arrivals.recv().map_err(RecvTimeoutError::from),
+        }
+    }
+
+    /// Waits until the device is open, and gives its name. If the event of an
+    /// open device is in the channel behind a stop, [`Events::wait_for_stop`]
+    /// gives that stop.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Failure`] when the device cannot open, and when a stop signal
+    /// or the time limit came first and no event of an open device is in the
+    /// channel. The open can still run then.
+    fn wait_for_the_device(&mut self) -> Result<String, Failure> {
+        let reason = match self.next() {
+            Ok(Event::Opened(opened)) => return opened.map_err(|problem| Failure::error(&problem)),
+            Ok(Event::Signal(signal)) => StopReason::Signal(signal),
+            Err(RecvTimeoutError::Timeout) => StopReason::TimeLimit,
+            Ok(Event::ThreadEnded(thread)) => return Err(ended_thread(thread)),
+            Err(RecvTimeoutError::Disconnected) => return Err(ended_thread(SIGNAL_THREAD_NAME)),
+        };
+        // Core Audio can play already. A device in the channel takes the normal
+        // path, thus it stops with its ramp down and not with a click.
+        let opened = self.arrivals.try_iter().find_map(|event| match event {
+            Event::Opened(Ok(name)) => Some(name),
+            _ => None,
+        });
+        if let Some(name) = opened {
+            self.early_stop = Some(reason);
+            return Ok(name);
+        }
+        Err(Failure::new(
+            exit_status::ERROR,
+            message::stopped_before_the_device_opened(&reason),
+        ))
+    }
+
+    /// Waits until a signal arrives, or until the time limit passes. A stop that
+    /// [`Events::wait_for_the_device`] kept ends the wait at once.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`Failure`] when a thread of the copy ended. A copy that waits
+    /// for a signal which can no longer arrive waits for ever, thus the wait
+    /// ends here instead.
+    fn wait_for_stop(&self) -> Result<StopReason, Failure> {
+        if let Some(reason) = self.early_stop {
+            return Ok(reason);
+        }
+        loop {
+            match self.next() {
+                Ok(Event::Signal(signal)) => return Ok(StopReason::Signal(signal)),
+                Err(RecvTimeoutError::Timeout) => return Ok(StopReason::TimeLimit),
+                Ok(Event::ThreadEnded(thread)) => return Err(ended_thread(thread)),
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(ended_thread(SIGNAL_THREAD_NAME))
+                }
+                // The device thread sends this event one time, and
+                // `wait_for_the_device` read it.
+                Ok(Event::Opened(_)) => {}
+            }
+        }
+    }
+}
+
+/// Gives the failure of a copy whose thread with the name `thread` ended before
+/// the copy did.
+pub(crate) fn ended_thread(thread: &str) -> Failure {
+    Failure::new(exit_status::ERROR, message::thread_ended(thread))
+}
+
 /// The registration of the signals that stop popstop.
 ///
-/// A thread of signal-hook sends each signal into a channel, and the main
-/// thread waits on that channel. Thus the main thread does not poll, and the
-/// work after a signal happens on the main thread and not in a handler.
+/// A thread of signal-hook sends each signal into the channel of the events.
+/// Thus the work after a signal happens on the main thread and not in a
+/// handler.
 struct SignalWatch {
-    /// The signals that arrived.
-    signals: Receiver<libc::c_int>,
     /// The handle that ends the iterator of the thread.
     handle: Handle,
     /// The thread that reads the signals.
@@ -384,7 +595,7 @@ struct SignalWatch {
 
 impl SignalWatch {
     /// Registers the signals that stop popstop, and starts the thread that
-    /// reads them.
+    /// sends them into `events`.
     ///
     /// # Errors
     ///
@@ -392,7 +603,7 @@ impl SignalWatch {
     /// ignore. `popstop --stop` sends that signal, thus it cannot stop such a
     /// copy. Returns a failure too when the system refuses a handler or the
     /// thread.
-    fn start() -> Result<Self, Failure> {
+    fn start(events: Sender<Event>) -> Result<Self, Failure> {
         refuse_when_sigterm_is_ignored()?;
         // No iterator means that the parent set each stop signal to ignore,
         // SIGTERM included. That is the same refusal.
@@ -409,14 +620,12 @@ impl SignalWatch {
             })?
             .ok_or_else(sigterm_refusal)?;
         let handle = signals.handle();
-        let (sender, receiver) = mpsc::channel();
+        let events = EventSender::new(SIGNAL_THREAD_NAME, events);
         let thread = thread::Builder::new()
             .name(SIGNAL_THREAD_NAME.to_owned())
             .spawn(move || {
                 for signal in &mut signals {
-                    if sender.send(signal).is_err() {
-                        break;
-                    }
+                    events.send(Event::Signal(signal));
                 }
             })
             .map_err(|problem| {
@@ -425,33 +634,9 @@ impl SignalWatch {
                 ))
             })?;
         Ok(Self {
-            signals: receiver,
             handle,
             thread: Some(thread),
         })
-    }
-
-    /// Waits until a signal arrives, or until `exit_after` passes.
-    ///
-    /// The wait blocks on the channel. The main thread never polls.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`Failure`] when the thread that reads the signals ended. A
-    /// copy that waits for a signal which can no longer arrive waits for
-    /// ever, thus the wait ends here instead.
-    fn wait_for_stop(&self, exit_after: Option<Duration>) -> Result<StopReason, Failure> {
-        let arrived = match exit_after {
-            Some(limit) => self.signals.recv_timeout(limit),
-            None => self.signals.recv().map_err(RecvTimeoutError::from),
-        };
-        match arrived {
-            Ok(signal) => Ok(StopReason::Signal(signal)),
-            Err(RecvTimeoutError::Timeout) => Ok(StopReason::TimeLimit),
-            Err(RecvTimeoutError::Disconnected) => Err(Failure::error(
-                &"the thread that waits for a signal ended, and no signal arrived",
-            )),
-        }
     }
 }
 
@@ -474,7 +659,7 @@ impl Drop for SignalWatch {
 /// # Errors
 ///
 /// Returns the error of the system when the class cannot be set.
-fn set_background_qos() -> io::Result<()> {
+pub(crate) fn set_background_qos() -> io::Result<()> {
     // SAFETY: the call takes its class and its relative priority by value,
     // and it changes only the thread that calls it.
     let status = unsafe {
@@ -489,10 +674,167 @@ fn set_background_qos() -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{set_background_qos, Settings};
+    use super::{deadline_after, set_background_qos, Event, Events, Failure, Settings, StopReason};
+    use crate::device::Device;
+    use crate::device_double::DeviceDouble;
+    use crate::device_thread::DeviceThread;
+    use crate::message;
+    use crate::output::AudioError;
     use std::path::Path;
     use std::ptr;
+    use std::sync::mpsc::{self, Sender};
     use std::thread;
+    use std::time::{Duration, Instant};
+
+    /// The name of the device in the events of these tests.
+    const DEVICE_NAME: &str = "Klipsch R-51PM";
+
+    /// The longest time that a test waits for an event.
+    const EVENT_BOUND: Duration = testwait::EVENT_BOUND;
+
+    /// Gives the events of a copy to which `sent` arrived, and whose time limit
+    /// passes at `deadline`. The sender keeps the channel open.
+    fn events(
+        deadline: Option<Instant>,
+        sent: impl IntoIterator<Item = Event>,
+    ) -> (Sender<Event>, Events) {
+        let (sender, arrivals) = mpsc::channel();
+        for event in sent {
+            sender.send(event).expect("send an event");
+        }
+        let events = Events {
+            arrivals,
+            deadline,
+            early_stop: None,
+        };
+        (sender, events)
+    }
+
+    #[test]
+    fn a_device_that_opened_counts_as_open_when_the_limit_passed_before_the_look() {
+        let passed = Some(Instant::now());
+        let (_sender, mut events) = events(passed, [Event::Opened(Ok(DEVICE_NAME.to_owned()))]);
+
+        assert_eq!(events.wait_for_the_device(), Ok(DEVICE_NAME.to_owned()));
+        assert_eq!(events.wait_for_stop(), Ok(StopReason::TimeLimit));
+    }
+
+    #[test]
+    fn a_stop_before_the_device_opened_names_its_cause() {
+        for (deadline, sent, cause) in [
+            (None, vec![Event::Signal(libc::SIGTERM)], "SIGTERM arrived"),
+            (Some(Instant::now()), Vec::new(), "the time limit passed"),
+        ] {
+            let (_sender, mut events) = events(deadline, sent);
+
+            let failure = events
+                .wait_for_the_device()
+                .expect_err("a stop came before the device opened");
+
+            assert_eq!(
+                failure.message(),
+                message::stopped_before_the_device_opened(&cause)
+            );
+        }
+    }
+
+    #[test]
+    fn a_device_that_cannot_open_gives_the_call_that_failed() {
+        let problem = AudioError::from_status("AudioOutputUnitStart", -1);
+        let (_sender, mut events) = events(None, [Event::Opened(Err(problem.clone()))]);
+
+        assert_eq!(events.wait_for_the_device(), Err(Failure::error(&problem)));
+    }
+
+    #[test]
+    fn a_signal_that_arrives_while_the_copy_plays_stops_it() {
+        let (_sender, mut events) = events(
+            None,
+            [
+                Event::Opened(Ok(DEVICE_NAME.to_owned())),
+                Event::Signal(libc::SIGHUP),
+            ],
+        );
+
+        assert_eq!(events.wait_for_the_device(), Ok(DEVICE_NAME.to_owned()));
+        assert_eq!(events.wait_for_stop(), Ok(StopReason::Signal(libc::SIGHUP)));
+    }
+
+    #[test]
+    fn a_device_that_opened_directly_after_a_stop_counts_as_open() {
+        let (_sender, mut events) = events(
+            None,
+            [
+                Event::Signal(libc::SIGINT),
+                Event::Signal(libc::SIGHUP),
+                Event::Opened(Ok(DEVICE_NAME.to_owned())),
+            ],
+        );
+
+        assert_eq!(events.wait_for_the_device(), Ok(DEVICE_NAME.to_owned()));
+        // The first stop is the reason.
+        assert_eq!(events.wait_for_stop(), Ok(StopReason::Signal(libc::SIGINT)));
+    }
+
+    #[test]
+    fn a_limit_that_the_clock_cannot_hold_is_no_limit() {
+        assert_eq!(deadline_after(Some(Duration::MAX)), None);
+        assert_eq!(deadline_after(None), None);
+        assert!(deadline_after(Some(Duration::from_secs(600))).is_some());
+    }
+
+    #[test]
+    fn the_device_opens_in_the_background_class() {
+        let (class_sender, class) = mpsc::channel();
+        let (sender, _arrivals) = mpsc::channel();
+
+        let device = DeviceThread::start(
+            move || {
+                class_sender
+                    .send(qos_class_of_this_thread())
+                    .expect("send the class");
+                Device::Double(DeviceDouble::Plays).open()
+            },
+            sender,
+        )
+        .expect("the thread of the device starts");
+
+        assert_eq!(
+            class.recv_timeout(EVENT_BOUND),
+            Ok(QOS_CLASS_BACKGROUND),
+            "the calls of Core Audio take the processor before another program"
+        );
+        assert_eq!(device.close(), Ok(()));
+    }
+
+    #[test]
+    fn a_device_thread_that_panics_ends_the_wait_for_the_device() {
+        let (sender, arrivals) = mpsc::channel();
+        // The signal thread of a copy keeps the channel open.
+        let _signals = sender.clone();
+        let _device = DeviceThread::start(|| panic!("the open panics on purpose"), sender)
+            .expect("the thread of the device starts");
+        let mut events = Events {
+            arrivals,
+            deadline: deadline_after(Some(EVENT_BOUND)),
+            early_stop: None,
+        };
+
+        assert_eq!(
+            events.wait_for_the_device(),
+            Err(super::ended_thread("popstop-device"))
+        );
+    }
+
+    #[test]
+    fn a_channel_that_no_thread_holds_names_the_signal_thread() {
+        let (sender, mut events) = events(None, []);
+        drop(sender);
+
+        let ended = super::ended_thread(super::SIGNAL_THREAD_NAME);
+        assert_eq!(events.wait_for_the_device(), Err(ended.clone()));
+        assert_eq!(events.wait_for_stop(), Err(ended));
+    }
 
     #[test]
     fn a_relative_state_directory_becomes_a_full_path_and_a_full_path_stays() {

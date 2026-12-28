@@ -7,11 +7,11 @@
 use std::io;
 use std::time::Duration;
 
+use crate::device_thread::CLOSE_BOUND;
 use crate::exit_status;
 use crate::life_cycle::{Failure, Settings};
 use crate::lock::{self, HolderRecord, Release, StateDir};
 use crate::message;
-use crate::output;
 use crate::process::{self, Identity};
 
 /// The longest time that a stop waits for the copy to release the lock.
@@ -20,6 +20,10 @@ use crate::process::{self, Identity};
 /// A copy that does not release the lock in this time needs the user, thus
 /// the wait ends here.
 const RELEASE_BOUND: Duration = Duration::from_secs(5);
+
+// A copy whose device does not close ends after its own bound. A stop must
+// still wait then, or it reports that the copy did not stop.
+const _: () = assert!(CLOSE_BOUND.as_millis() < RELEASE_BOUND.as_millis());
 
 /// What a command that acts on the copy that runs found.
 ///
@@ -74,7 +78,7 @@ pub fn status(settings: &Settings) -> Result<Report, Failure> {
     };
     // The default output unit follows the default output device, thus the
     // device that popstop reads here is the device that the copy keeps awake.
-    let text = match output::default_output_device_name() {
+    let text = match settings.device.name() {
         Ok(name) => message::status_lines(&record, &name),
         Err(problem) => message::status_lines_without_device_name(&record, &problem),
     };

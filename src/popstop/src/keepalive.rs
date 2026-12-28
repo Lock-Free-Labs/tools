@@ -80,7 +80,7 @@ impl Keepalive {
 ///
 /// This wait runs once, at the end of a run, so it looks at the state of the
 /// ramp again and again. The audio thread sets that state, and it must not
-/// take a lock, thus it cannot tell the main thread through a channel.
+/// take a lock, thus it cannot tell the device thread through a channel.
 fn wait_for_silence(stop: &StopHandle) {
     let deadline = Instant::now() + RAMP_DOWN_BOUND;
     while !stop.is_ramp_down_complete() && Instant::now() < deadline {
@@ -94,6 +94,7 @@ mod tests {
     use crate::device_turn::DeviceTurn;
 
     #[test]
+    #[ignore = "opens the real audio device"]
     fn a_stop_reaches_silence_before_it_stops_the_unit() {
         let _turn = DeviceTurn::take();
         let keepalive = Keepalive::start().unwrap_or_else(|error| {
