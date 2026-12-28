@@ -103,7 +103,7 @@ pub async fn list_collection<T>(
     filter: Option<&str>,
     items: &str,
     selection: Selection,
-    _sort: &SortPlan<T>,
+    sort: &SortPlan<T>,
     format: OutputFormat,
 ) -> Result<Report>
 where
@@ -120,14 +120,15 @@ where
                 params.push(("filter", expression));
             }
 
-            let page: Page<T> = client.get_with_params(path, &params).await?;
+            let mut page: Page<T> = client.get_with_params(path, &params).await?;
+            page.data = sort.apply(page.data);
             (
                 render_page_listing::<T, T::Row>(&page, format)?,
                 page.collection_is_empty(),
             )
         }
         Selection::All => {
-            let found: Vec<T> = fetch_all_matching(client, path, filter).await?;
+            let found: Vec<T> = sort.apply(fetch_all_matching(client, path, filter).await?);
             (
                 render_whole_listing::<T, T::Row>(&found, format)?,
                 found.is_empty(),

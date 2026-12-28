@@ -211,10 +211,10 @@ pub async fn handle_cloud_command(
 /// Returns an error if a request fails, or if the hosts cannot be serialized.
 async fn list_hosts(
     client: &SiteManagerClient,
-    _sort: &SortPlan<Host>,
+    sort: &SortPlan<Host>,
     format: OutputFormat,
 ) -> Result<Report> {
-    let hosts = client.get_hosts().await?;
+    let hosts = sort.apply(client.get_hosts().await?);
     hosts_report(&hosts, format)
 }
 

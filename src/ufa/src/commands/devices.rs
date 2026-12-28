@@ -542,7 +542,7 @@ async fn get_single_device_stats(
 async fn get_all_device_stats(
     client: &UnifiClient,
     site_id: Uuid,
-    _sort: &SortPlan<DeviceStatsOutcome>,
+    sort: &SortPlan<DeviceStatsOutcome>,
     output_format: OutputFormat,
 ) -> Result<Report> {
     let devices_path = format!("sites/{}/devices", site_id);
@@ -560,7 +560,7 @@ async fn get_all_device_stats(
         .map(|(device, statistics)| DeviceStatsOutcome { device, statistics })
         .collect();
 
-    all_device_stats_report(&fetched, output_format)
+    all_device_stats_report(&sort.apply(fetched), output_format)
 }
 
 /// Upper bound on statistics requests in flight at once.
@@ -608,13 +608,13 @@ where
 ///
 /// # Arguments
 ///
-/// * `fetched` - One outcome per device, in device order.
+/// * `fetched` - One outcome per device, in the order to show them.
 /// * `format` - The output format the user asked for.
 ///
 /// # Returns
 ///
 /// The rendered statistics, together with their notes: one note for each
-/// device whose statistics request failed, in device order, or the note for a
+/// device whose statistics request failed, in the same order, or the note for a
 /// site that holds no devices.
 ///
 /// # Errors
