@@ -696,19 +696,42 @@ mod tests {
         state
     }
 
-    /// Draws `state` on a screen of 80 columns, and returns the status bar and
-    /// the help footer, which are the last two lines.
-    fn bottom_lines(state: &mut AppState) -> [String; 2] {
-        const COLUMNS: u16 = 80;
-        const ROWS: u16 = 10;
+    /// The size of the screen that [`draw`] uses.
+    const COLUMNS: u16 = 80;
+    const ROWS: u16 = 10;
+
+    /// The last two lines of the screen.
+    const STATUS_BAR: u16 = ROWS - 2;
+    const HELP_FOOTER: u16 = ROWS - 1;
+
+    /// Draws `state` on a screen of 80 columns.
+    fn draw(state: &mut AppState) -> ratatui::buffer::Buffer {
         let backend = ratatui::backend::TestBackend::new(COLUMNS, ROWS);
         let mut terminal = ratatui::Terminal::new(backend).unwrap();
         terminal.draw(|frame| render(frame, state)).unwrap();
-        let buffer = terminal.backend().buffer();
-        [ROWS - 2, ROWS - 1].map(|y| {
+        terminal.backend().buffer().clone()
+    }
+
+    /// The text of the status bar and of the help footer.
+    fn bottom_lines(state: &mut AppState) -> [String; 2] {
+        let buffer = draw(state);
+        [STATUS_BAR, HELP_FOOTER].map(|y| {
             let line: String = (0..COLUMNS).map(|x| buffer[(x, y)].symbol()).collect();
             line.trim_end().to_string()
         })
+    }
+
+    /// The colors of the text of the status bar, from left to right, with one
+    /// entry for each change of the color.
+    fn status_bar_colors(state: &mut AppState) -> Vec<Color> {
+        let buffer = draw(state);
+        let mut colors: Vec<Color> = (0..COLUMNS)
+            .map(|x| &buffer[(x, STATUS_BAR)])
+            .filter(|cell| cell.symbol() != " ")
+            .map(|cell| cell.fg)
+            .collect();
+        colors.dedup();
+        colors
     }
 
     #[test]
@@ -721,6 +744,21 @@ mod tests {
             kill,
             " Force kill (SIGKILL) proc-100 (PID 100, port 8080)? [y/n]"
         );
+    }
+
+    #[test]
+    fn test_only_the_dialog_of_a_force_kill_is_red() {
+        // The name of the process is white between the question and `[y/n]`.
+        for (signal, color) in [
+            (KillSignal::Term, Color::Yellow),
+            (KillSignal::Kill, Color::Red),
+        ] {
+            assert_eq!(
+                status_bar_colors(&mut pending(signal)),
+                [color, Color::White, color],
+                "{signal}"
+            );
+        }
     }
 
     #[test]
