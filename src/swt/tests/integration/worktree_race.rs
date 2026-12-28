@@ -14,11 +14,12 @@
 //! Unix only: the shim and the checks are `sh` scripts.
 #![cfg(unix)]
 
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::support::running::{scratch, HeldGit, RunningSwt, POLL};
+use crate::support::running::{release_wait, scratch, HeldGit, RunningSwt, POLL};
 use crate::support::{exiting_check, unique, write_swt_check, TestRepo};
 use gitscratch::testing::git_shim::GitShim;
 use shellquote::shell_quote;
@@ -26,6 +27,9 @@ use shellquote::shell_quote;
 /// The git command that opens the window, and that must not start in the window
 /// of a different run.
 const ADD: [&str; 2] = ["worktree", "add"];
+
+/// The git command that starts the removal of a worktree.
+const REMOVE: [&str; 2] = ["worktree", "remove"];
 
 /// The git query that `swt` runs immediately before it takes a lock. A lock file
 /// is in the directory that this query names.
@@ -146,4 +150,79 @@ fn a_create_waits_for_the_worktree_add_of_a_concurrent_create() {
             "each create must leave its branch"
         );
     }
+}
+
+// The other half of the same race. The teardown of a red check is
+// `git worktree remove` and `git branch -D`, and both of them read all entries.
+// In the window of a concurrent add, both stop. The worktree and the branch that
+// the check refused then stay behind.
+#[test]
+fn the_teardown_of_a_red_check_waits_for_the_worktree_add_of_a_concurrent_create() {
+    let repo = TestRepo::new();
+    // A parent of its own for the first run, because each parent has one check.
+    let first_parent = repo.add_worktree("first-parent");
+    write_swt_check(&first_parent.path, &exiting_check(0));
+    let scratch = scratch();
+    let started = scratch.path().join("check-started");
+    let verdict = scratch.path().join("check-verdict");
+    write_swt_check(
+        repo.path(),
+        &format!(
+            "#!/bin/sh\n: > {}\n{}exit 1\n",
+            shell_quote(&started.to_string_lossy()),
+            release_wait(&verdict)
+        ),
+    );
+    let held = add_held_in_its_window(&repo, scratch.path());
+    let first_name = unique("first");
+    let red_name = unique("red");
+
+    // The red run makes its worktree before the window opens. Its check then
+    // waits, so that its teardown starts in the window.
+    let mut red = SecondRun::start(repo.path(), &["create", &red_name]);
+    red.run.wait_for(&started, "the red check to start");
+    let mut first = RunningSwt::spawn(
+        &first_parent.path,
+        &["create", &first_name],
+        Some(&held.dir),
+    );
+    first.wait_for(&held.sentinel, "the worktree add to start");
+    fs::write(&verdict, "").expect("the file that ends the red check");
+    // The first query was for the add of this run, and the second is for its
+    // teardown.
+    let overlapped = red.starts_in_the_window(&REMOVE, 2);
+    held.release();
+
+    let first_status = first.wait();
+    let red_status = red.run.wait();
+    let stderr = red.run.stderr_text();
+    assert_eq!(
+        red_status.code(),
+        Some(1),
+        "a red check must fail the command:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("Cleaned up worktree"),
+        "the teardown failed because of the add of a different run:\n{stderr}"
+    );
+    assert!(
+        !overlapped,
+        "the teardown started inside the add of a different run:\n{stderr}"
+    );
+    assert_eq!(
+        repo.created_worktrees(&red_name),
+        Vec::<PathBuf>::new(),
+        "the teardown left the worktree behind:\n{stderr}"
+    );
+    assert_eq!(
+        repo.created_branches(&red_name),
+        Vec::<String>::new(),
+        "the teardown left the branch behind:\n{stderr}"
+    );
+    assert_eq!(
+        first_status.code(),
+        Some(0),
+        "the first create failed:\n{}",
+        first.stderr_text()
+    );
 }
