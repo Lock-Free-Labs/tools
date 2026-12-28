@@ -10,6 +10,10 @@
 //! finds a name in a comment, in the name of a job, and in an expression.
 
 use thiserror::Error;
+use yaml_rust2::{Yaml, YamlLoader};
+
+/// The key of a workflow that holds its triggers.
+const ON: &str = "on";
 
 /// The events that must start the CI workflow: a merge group of the merge
 /// queue, a pull request, and a push to `main`.
@@ -50,8 +54,41 @@ pub enum TriggerError {
 ///
 /// Returns a [`TriggerError`] when `workflow` is not one YAML document with an
 /// `on` key that the guard can read.
-pub fn missing_triggers(_workflow: &str) -> Result<Vec<&'static str>, TriggerError> {
-    Ok(Vec::new())
+pub fn missing_triggers(workflow: &str) -> Result<Vec<&'static str>, TriggerError> {
+    let documents =
+        YamlLoader::load_from_str(workflow).map_err(|e| TriggerError::NotYaml(e.to_string()))?;
+    let [document] = documents.as_slice() else {
+        return Err(TriggerError::DocumentCount(documents.len()));
+    };
+    let on = document
+        .as_hash()
+        .and_then(|keys| keys.get(&Yaml::String(ON.to_string())))
+        .ok_or(TriggerError::NoTriggers)?;
+    let events = events(on)?;
+    Ok(REQUIRED_TRIGGERS
+        .into_iter()
+        .filter(|required| !events.contains(required))
+        .collect())
+}
+
+/// The names of the events in `on`, the value of the `on` key: one name, a list
+/// of names, or a mapping with one key for each event.
+fn events(on: &Yaml) -> Result<Vec<&str>, TriggerError> {
+    match on {
+        Yaml::String(event) => Ok(vec![event.as_str()]),
+        Yaml::Array(list) => list.iter().map(|event| name(event, "an item")).collect(),
+        Yaml::Hash(keys) => keys.keys().map(|event| name(event, "a key")).collect(),
+        other => Err(TriggerError::UnknownForm(format!(
+            "its value is not a name, a list, or a mapping: {other:?}"
+        ))),
+    }
+}
+
+/// The name of `event`, which is `place` of the `on:` block.
+fn name<'a>(event: &'a Yaml, place: &str) -> Result<&'a str, TriggerError> {
+    event
+        .as_str()
+        .ok_or_else(|| TriggerError::UnknownForm(format!("{place} is not a name: {event:?}")))
 }
 
 /// The message that names each event in `missing` and tells the reader how to
