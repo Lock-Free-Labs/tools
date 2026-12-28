@@ -21,7 +21,8 @@
 //! - On macOS, it shows a notification through `osascript`. The subtitle
 //!   names the Claude Code session and the zellij session. A retry adds
 //!   `(attempt 2 of 3)` to the title. `OP_CACHE_NOTIFY=0` turns the
-//!   notification off.
+//!   notification off. With a service account token, 1Password shows no
+//!   prompt, thus op-cache shows no notification.
 //! - It appends an `op_start` record to `$XDG_STATE_HOME/op-cache/audit.jsonl`,
 //!   and an `op_end` record after `op` returns. When `XDG_STATE_HOME` is
 //!   unset, empty, or relative, the file is
@@ -32,6 +33,32 @@
 //! A cache hit and an environment-variable override run no `op`, thus they
 //! do neither step. A failure of either step prints one warning on standard
 //! error and never stops the read.
+//!
+//! # Service account token
+//!
+//! An automated job has no person who approves the prompt of the desktop app.
+//! Thus op-cache can read the token of a 1Password service account from
+//! `$XDG_CONFIG_HOME/op-cache/service-account-token`. When `XDG_CONFIG_HOME`
+//! is unset, empty, or relative, the file is
+//! `~/.config/op-cache/service-account-token`. Only `op` gets the token.
+//!
+//! op-cache finds the credentials one time for each request that needs `op`,
+//! in this order:
+//!
+//! 1. If `OP_SERVICE_ACCOUNT_TOKEN`, `OP_CONNECT_HOST`, or `OP_CONNECT_TOKEN`
+//!    is set and not empty, op-cache does not read the file, and `op` gets the
+//!    environment as it is.
+//! 2. Else, if the file exists, `op` gets its token in
+//!    `OP_SERVICE_ACCOUNT_TOKEN`, and `OP_BIOMETRIC_UNLOCK_ENABLED=false`.
+//! 3. Else, `op` uses the desktop app.
+//!
+//! op-cache refuses a file that exists but is not correct, and `op` does not
+//! start. The error is a [`TokenFileError`]: the group or other users have a
+//! permission on the file, the file is empty, is not UTF-8, or does not start
+//! with `ops_`, or op-cache cannot read it as a regular file. There is no
+//! fallback to the desktop app, because nobody sees its prompt. If `op` gives
+//! no value for the token of the file, the error is
+//! [`Error::OpReadFailedWithTokenFile`].
 //!
 //! # Usage
 //!

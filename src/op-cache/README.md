@@ -11,6 +11,8 @@
   caller itself. A cache hit and an `--env-var` override run no `op`, thus they do neither step.
   A failure of either step prints one warning on stderr and never stops the read. The stdout of
   op-cache does not change.
+- An automated job can read with no approval. See
+  [Read with no approval](#read-with-no-approval-a-service-account-token).
 - On macOS, op-cache shows a notification at the same time as the 1Password prompt:
 
   ```text
@@ -23,7 +25,8 @@
   name of the repo directory. A retry adds `(attempt 2 of 3)` to the title. Set
   `OP_CACHE_NOTIFY=0` to turn the notification off. macOS shows the notification under Script
   Editor, because `osascript` posts it as `com.apple.ScriptEditor2`. If no notification appears,
-  allow notifications for Script Editor in System Settings → Notifications.
+  allow notifications for Script Editor in System Settings → Notifications. With a service account
+  token, 1Password shows no prompt, thus op-cache shows no notification.
 - op-cache writes an audit trail to `$XDG_STATE_HOME/op-cache/audit.jsonl`. When
   `XDG_STATE_HOME` is unset, empty, or relative, the file is `~/.local/state/op-cache/audit.jsonl`.
   The audit trail has no switch. Each line is one JSON record, of one of two kinds:
@@ -52,3 +55,74 @@
   ```
 
 - To install: `cargo install --git https://github.com/timmattison/tools op-cache`
+
+## Read with no approval: a service account token
+
+The 1Password desktop app asks a person to approve each new session. An automated job has no such
+person, and a headless host has no desktop app. A
+[1Password service account](https://www.1password.dev/service-accounts/get-started/) is an identity
+for a machine. op-cache reads its token from a file and gives it to `op` only, thus no other process
+gets it from the environment.
+
+### Set it up
+
+1. Make a service account that can only read, and only the vaults that the job needs:
+
+   ```sh
+   op service-account create <name> --vault <vault>:read_items
+   ```
+
+   `op` shows the token one time only. Keep it in 1Password.
+2. On the host of the job, write the token file. Run this command, paste the token, press Enter, and
+   then press Ctrl-D:
+
+   ```sh
+   mkdir -p ~/.config/op-cache && (umask 077; cat > ~/.config/op-cache/service-account-token)
+   ```
+
+   The command makes the file with mode 0600. The token goes to `cat`, thus it is not in the shell
+   history and not on a command line, which each user of the host can read.
+
+The file is `$XDG_CONFIG_HOME/op-cache/service-account-token`. When `XDG_CONFIG_HOME` is unset,
+empty, or relative, the file is `~/.config/op-cache/service-account-token`. To use the desktop app
+again, remove the file.
+
+### What op uses
+
+Before the first attempt of each read that needs `op`, op-cache finds the credentials in this order:
+
+1. If `OP_SERVICE_ACCOUNT_TOKEN`, `OP_CONNECT_HOST`, or `OP_CONNECT_TOKEN` is set and not empty,
+   op-cache does not read the file, and `op` gets the environment as it is.
+2. Else, if the file exists, `op` gets its token in `OP_SERVICE_ACCOUNT_TOKEN`, and
+   `OP_BIOMETRIC_UNLOCK_ENABLED=false`. op-cache removes an empty `OP_CONNECT_HOST` and an empty
+   `OP_CONNECT_TOKEN`, because `op` ignores the token when they are set.
+3. Else, `op` uses the desktop app.
+
+A cache hit and an `--env-var` override do not read the file.
+
+op-cache never goes from the token to the desktop app. That prompt has no person who sees it, and
+the job then waits. When the file exists but is not correct, op-cache stops before it starts `op`,
+and the error gives the path and the next step:
+
+| Condition | Next step |
+| --- | --- |
+| The group or other users have a permission on the file (Unix) | `chmod 600 <path>` |
+| The file is empty, is not UTF-8, or does not start with `ops_` | Write the token to the file again |
+| op-cache cannot read the file, or it is not a regular file | Correct the file or remove it |
+
+When the file is correct but `op` gives no value after three attempts, the error names the file.
+Then make sure that the service account can read the vault.
+
+### The limits and the risk
+
+- A service account can never read the built-in `Private`, `Personal`, or `Employee` vault, or the
+  default `Shared` vault. `ufa`, `vpn-tunnel`, and `r2-bucket-cleaner` read the `Private` vault, thus
+  their reads fail on a host that has the token file.
+- You cannot change the vaults or the permissions of a service account after you make it. Make a new
+  one, and write its token to the file.
+- 1Password [limits the requests](https://www.1password.dev/service-accounts/rate-limits/). All
+  service accounts of an individual or a Families account together have 1,000 requests in 24 hours.
+  One `op read` uses 3 requests, and op-cache tries a read that fails 3 times. A cache hit uses none.
+- A person who gets the token can read each vault of that service account. The file holds the token
+  as plain text, thus give each host its own service account with only the vaults that it needs. If a
+  token leaks, delete the service account.
