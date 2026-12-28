@@ -1466,7 +1466,9 @@ fn tracking_notice(branch: &RemoteTrackingBranch) -> String {
 ///
 /// - After the path of a run that works.
 /// - After the error line of a run whose `post-checkout` hook fails
-///   ([`WorktreeResult::PostCheckoutHookFailed`]), or of a sparse run whose
+///   ([`WorktreeResult::PostCheckoutHookFailed`]), of a plain run whose
+///   `git worktree add` a signal stops
+///   ([`WorktreeResult::AddStoppedBySignal`]), or of a sparse run whose
 ///   `git hook run` cannot start
 ///   ([`WorktreeResult::PostCheckoutHookNotStarted`]). The worktree, the
 ///   branch, and its upstream stay, and the user must hear which start point
@@ -1488,6 +1490,23 @@ fn post_checkout_hook_failed_message(status: ExitStatus, worktree: &Path) -> Str
     format!(
         "Error: the post-checkout hook failed ({status}). The new worktree stays at '{}'.",
         worktree.display()
+    )
+}
+
+/// The one stderr line after a run whose `git worktree add` a signal stops,
+/// with `status`. It names the worktree at `worktree`, which stays, and gives
+/// the command that removes it.
+///
+/// Git can keep its lock on such a worktree, so the command has two `--force`
+/// options. `--help` and the README of this crate show this line as a sample.
+/// `main` prints it for [`WorktreeResult::AddStoppedBySignal`].
+fn add_stopped_by_signal_message(status: ExitStatus, worktree: &Path) -> String {
+    let path = worktree.display().to_string();
+    format!(
+        "Error: a signal stopped 'git worktree add' ({status}). The new worktree stays at \
+         '{path}', and it can be incomplete. Remove it with: git worktree remove --force \
+         --force {}",
+        shellquote::shell_quote(&path)
     )
 }
 
@@ -1786,6 +1805,14 @@ POST-CHECKOUT HOOK:
 
         git worktree remove --force /Users/me/code/repo-worktrees/issue-42
         git branch -D issue-42
+
+    A signal can stop 'git worktree add' before it completes, for example when the system
+    has no more memory. nwt then names the signal, and not the hook. It exits 7 and prints
+    no path to stdout:
+
+        Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). The new worktree stays at '/Users/me/code/repo-worktrees/issue-42', and it can be incomplete. Remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
+
+    Git can keep a lock on such a worktree, so the command has two --force options.
 
     A run with --sparse-exclude obeys the same rules.
 
@@ -2199,6 +2226,9 @@ enum WorktreeResult {
     /// itself and exits with the status of the hook, and
     /// [`run_post_checkout_hook`] runs it for a sparse worktree.
     PostCheckoutHookFailed(ExitStatus),
+    /// A signal stopped the `git worktree add` of a plain add, with this
+    /// status, and the worktree stays. It can be incomplete or locked.
+    AddStoppedBySignal(ExitStatus),
     /// Git made the sparse worktree, but the `git hook run` of
     /// [`run_post_checkout_hook`] could not start, with this error. The
     /// worktree holds its sparse files, so the worktree and the branch stay,
@@ -2567,8 +2597,8 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
 /// Git runs the `post-checkout` hook as the last step of a plain add. When an
 /// earlier step fails, git removes the directory of the worktree and its entry
 /// in the listing, or it makes neither. When the hook fails, git keeps both, and
-/// it exits with the status of the hook. So a kept worktree means that the hook
-/// failed.
+/// it exits with the status of the hook. A signal that stops git can keep both
+/// too. So the exit status tells the two apart.
 ///
 /// The answer comes from the disk and from `git worktree list`, and not from the
 /// stderr of git. That stderr also holds all that the hook wrote.
@@ -2613,8 +2643,10 @@ fn failed_add_kept_worktree(repo_root: &Path, worktree_path: &Path) -> bool {
 ///   a local branch with the name of the short form cannot shadow it.
 ///
 /// A plain add runs the `post-checkout` hook itself. When
-/// [`failed_add_kept_worktree`] finds the worktree after a failed add, the hook
-/// failed, and the result is [`WorktreeResult::PostCheckoutHookFailed`].
+/// [`failed_add_kept_worktree`] finds the worktree after a failed add, an exit
+/// code means that the hook failed, and the result is
+/// [`WorktreeResult::PostCheckoutHookFailed`]. No exit code means that a signal
+/// stopped git, and the result is [`WorktreeResult::AddStoppedBySignal`].
 ///
 /// When `sparse_excludes` is not empty, the add runs with `--no-checkout`, and
 /// [`apply_sparse_checkout`] then writes the files without those directories.
@@ -2788,12 +2820,17 @@ fn try_create_worktree(
             Err(e) => WorktreeResult::PostCheckoutHookNotStarted(e),
         }
     } else {
-        // A kept worktree means that the add worked and the hook failed. This
-        // question comes first. The add made the branch, so `branch_exists`
-        // says yes about it, and the stderr of git holds what the hook wrote,
-        // so a hook can write the words that the checks below look for.
+        // A kept worktree means that the hook failed or that a signal stopped
+        // git. This question comes first. The add made the branch, so
+        // `branch_exists` says yes about it, and the stderr of git holds what
+        // the hook wrote, so a hook can write the words that the checks below
+        // look for.
         if failed_add_kept_worktree(repo_root, Path::new(worktree_path)) {
-            return WorktreeResult::PostCheckoutHookFailed(status);
+            return if status.code().is_none() {
+                WorktreeResult::AddStoppedBySignal(status)
+            } else {
+                WorktreeResult::PostCheckoutHookFailed(status)
+            };
         }
 
         // Ask git whether the branch is there. Do not read the reason it gave.
@@ -3738,6 +3775,16 @@ fn main() {
                     config.quiet,
                     "{}",
                     post_checkout_hook_failed_message(status, &worktree_path)
+                );
+                print_tracking_notice(source, config.quiet);
+                exit(exit_codes::WORKTREE_FAILED);
+            }
+            WorktreeResult::AddStoppedBySignal(status) => {
+                // The worktree and the branch stay, as after a failed hook.
+                error!(
+                    config.quiet,
+                    "{}",
+                    add_stopped_by_signal_message(status, &worktree_path)
                 );
                 print_tracking_notice(source, config.quiet);
                 exit(exit_codes::WORKTREE_FAILED);
@@ -5773,37 +5820,41 @@ mod tests {
         (help_section, readme_section)
     }
 
-    /// The error line of a failed `post-checkout` hook shows as a sample in two
-    /// documents. The POST-CHECKOUT HOOK section of `--help` holds it, and so
+    /// The error line of a failed `post-checkout` hook and the error line of an
+    /// add that a signal stops show as samples in two documents. The POST-CHECKOUT HOOK section of `--help` holds it, and so
     /// does the `## Post-Checkout Hook` section of the README.
     ///
-    /// The samples are copies, and only the function runs. So this test builds
-    /// the line with [`post_checkout_hook_failed_message`], and each document
-    /// must hold that line as a line of its own. Change the wording in the code
+    /// The samples are copies, and only the functions run. So this test builds
+    /// the lines with [`post_checkout_hook_failed_message`] and
+    /// [`add_stopped_by_signal_message`], and each document must hold each line
+    /// as a line of its own. Change the wording in the code
     /// alone, and this test fails and names the document that did not change.
     ///
     /// The sample shows a Unix exit status, so the test runs on Unix only.
     #[cfg(unix)]
     #[test]
-    fn test_help_and_readme_samples_match_the_post_checkout_hook_line() {
+    fn test_help_and_readme_samples_match_the_post_checkout_hook_lines() {
         use std::os::unix::process::ExitStatusExt;
 
-        let line = post_checkout_hook_failed_message(
-            ExitStatus::from_raw(3 << 8),
-            Path::new("/Users/me/code/repo-worktrees/issue-42"),
-        );
+        let worktree = Path::new("/Users/me/code/repo-worktrees/issue-42");
+        let lines = [
+            post_checkout_hook_failed_message(ExitStatus::from_raw(3 << 8), worktree),
+            add_stopped_by_signal_message(ExitStatus::from_raw(9), worktree),
+        ];
 
         let (help_section, readme_section) = post_checkout_doc_sections();
 
-        assert!(
-            has_sample_line(&help_section, &line),
-            "the POST-CHECKOUT HOOK section of --help must hold the runtime line: {line}"
-        );
-        assert!(
-            has_sample_line(readme_section, &line),
-            "the ## Post-Checkout Hook section of src/nwt/README.md must hold the runtime line: \
-             {line}"
-        );
+        for line in lines {
+            assert!(
+                has_sample_line(&help_section, &line),
+                "the POST-CHECKOUT HOOK section of --help must hold the runtime line: {line}"
+            );
+            assert!(
+                has_sample_line(readme_section, &line),
+                "the ## Post-Checkout Hook section of src/nwt/README.md must hold the runtime \
+                 line: {line}"
+            );
+        }
     }
 
     // One mutation fixture for each rule of `escape_sparse_pattern`. Remove one

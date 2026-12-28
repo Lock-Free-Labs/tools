@@ -1,5 +1,5 @@
 //! What `nwt` leaves behind, and what it says, when the `post-checkout` hook of
-//! a repository fails.
+//! a repository fails, or when a signal stops `git worktree add`.
 //!
 //! `git worktree add` runs the `post-checkout` hook after it writes the files.
 //! When the hook exits non-zero, git exits with the status of the hook, but it
@@ -12,6 +12,9 @@
 //! add. The plain path (issue #494) finds the kept worktree after the failed
 //! add. One helper holds the assertions for both, so the two paths cannot drift
 //! apart.
+//!
+//! A signal that stops git can keep the worktree too, and then `nwt` names the
+//! signal and not the hook.
 //!
 //! The last tests hold the other side: a failed add that kept no worktree is
 //! not a failed hook, also when the repository has a hook that fails.

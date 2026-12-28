@@ -252,6 +252,14 @@ git worktree remove --force /Users/me/code/repo-worktrees/issue-42
 git branch -D issue-42
 ```
 
+A signal can stop `git worktree add` before it completes, for example when the system has no more memory. nwt then names the signal, and not the hook. It exits 7 and prints no path to stdout:
+
+```text
+Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). The new worktree stays at '/Users/me/code/repo-worktrees/issue-42', and it can be incomplete. Remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
+```
+
+Git can keep a lock on such a worktree, so the command has two `--force` options.
+
 A run with `--sparse-exclude` obeys the same rules (see [Sparse worktrees](#sparse-worktrees)).
 
 ## Hook Bootstrap
