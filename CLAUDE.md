@@ -556,8 +556,8 @@ starts each cargo command through `without_git_environment` in
 - `scripts/plugin-checks.sh` runs the checks of the claude CLI on the plugins
   under `plugins/`. The pre-commit hook and CI both start it, and it starts
   each `claude` command through the same function.
-- `.husky/pre-commit` itself starts only the cargo commands of the tool-index
-  guard and of the `ic-inline` block.
+- `.husky/pre-commit` itself starts only the cargo command of each block that
+  runs one test target. The header of the hook names these blocks.
 - `test.sh` runs the workspace tests.
 
 The hook is started by `sh`, so `without_git_environment` does not use
