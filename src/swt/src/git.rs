@@ -585,11 +585,12 @@ mod tests {
     use crate::green_check::Outcome;
     #[cfg(unix)]
     use {
-        super::{stoppable_output, with_git_stopped},
+        super::{stoppable_child, stoppable_output, with_git_stopped},
         crate::teardown::serialize_at_risk,
+        std::sync::atomic::{AtomicBool, Ordering},
         std::sync::mpsc,
         std::thread,
-        std::time::Duration,
+        std::time::{Duration, Instant},
         tempfile::TempDir,
     };
 
@@ -598,6 +599,10 @@ mod tests {
     /// and it cannot fail a correct one.
     #[cfg(unix)]
     const QUIET_DURING_A_STOP: Duration = Duration::from_millis(500);
+
+    /// How long a test waits between two looks at the registry.
+    #[cfg(unix)]
+    const REGISTRY_POLL: Duration = Duration::from_millis(10);
 
     /// The answer that the tests expect for a checked-out branch `raw`.
     fn branch(raw: &str) -> HeadBranch {
@@ -806,5 +811,45 @@ mod tests {
 
         assert!(!started_during_the_stop, "a git started during a stop");
         assert!(marker.exists(), "the git must start after the stop");
+    }
+
+    // The thread that waits for a stopped git must not report it before the
+    // stop is over. Else it prints the error of that git and exits 1, before the
+    // signal thread exits with 128 + the signal.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_git_gives_no_answer_until_the_stop_is_over() {
+        let _serial = serialize_at_risk();
+        let mut command = childenv::fixture_command("sh");
+        command.args([
+            "-c",
+            &format!("exec sleep {}", testwait::PARTNER_LIFE.as_secs()),
+        ]);
+        let answered = AtomicBool::new(false);
+
+        let (answered_during_the_stop, outcome) = thread::scope(|scope| {
+            let answered = &answered;
+            let git = scope.spawn(move || {
+                let outcome = stoppable_output(command).expect("sh runs");
+                answered.store(true, Ordering::SeqCst);
+                outcome
+            });
+            let deadline = Instant::now() + testwait::EVENT_BOUND;
+            while stoppable_child().is_none() {
+                assert!(Instant::now() < deadline, "no child was registered");
+                thread::sleep(REGISTRY_POLL);
+            }
+            let during = with_git_stopped(|| {
+                thread::sleep(QUIET_DURING_A_STOP);
+                answered.load(Ordering::SeqCst)
+            });
+            (during, git.join().expect("the thread of the git ends"))
+        });
+
+        assert!(
+            !answered_during_the_stop,
+            "the stopped git gave its answer during the stop"
+        );
+        assert!(!outcome.ok, "a stopped git is a failure");
     }
 }
