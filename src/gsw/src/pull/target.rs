@@ -92,7 +92,7 @@ mod tests {
     use crate::testrepo::{git, init_repo, init_repo_with_worktree};
 
     fn target(dir: &std::path::Path, extra: Option<&str>) -> Option<PullTarget> {
-        let repo = gix::open(dir).expect("open fixture");
+        let repo = crate::repo::open_work_tree(dir).expect("open fixture");
         target_of(&repo, extra)
     }
 

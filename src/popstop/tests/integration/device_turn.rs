@@ -2,7 +2,11 @@
 //!
 //! The turn is shared code of the test modules of popstop (see
 //! `shared/device_turn.rs`). These tests prove it here, once, and not in each
-//! module that uses it.
+//! module that uses it. They open no device, and their turn is a file of their
+//! own.
+
+// Only macOS has the device whose turn the tests take.
+#![cfg(target_os = "macos")]
 
 use std::sync::mpsc;
 use std::thread;
@@ -18,10 +22,12 @@ const QUIET_WITHOUT_A_SECOND_TURN: Duration = Duration::from_millis(500);
 
 #[test]
 fn a_second_turn_waits_until_the_first_turn_ends() {
-    let first = DeviceTurn::take();
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let path = temp.path().join("turn.lock");
+    let first = DeviceTurn::take_at(&path);
     let (sender, receiver) = mpsc::channel();
     let waiter = thread::spawn(move || {
-        let second = DeviceTurn::take();
+        let second = DeviceTurn::take_at(&path);
         // The test can end before the send, and then nobody receives.
         let _ = sender.send(());
         drop(second);
