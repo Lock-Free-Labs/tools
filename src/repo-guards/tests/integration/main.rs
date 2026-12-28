@@ -18,6 +18,7 @@ mod dev_profile;
 mod doc_links;
 mod doc_placement;
 mod git_env_sweep;
+mod gix_open_ban;
 mod op_wall;
 mod pre_commit_hook;
 mod stop_signal_ban;
