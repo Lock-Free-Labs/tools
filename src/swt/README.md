@@ -16,8 +16,8 @@
   different tool starts does not take the lock.
 - If a SIGKILL stops a run under `swt-worktrees.lock`, the file stays. The next `swt create` waits
   until the file is 10 minutes old, and then it removes the file and continues. To continue at once,
-  remove the file by hand when no `swt` runs. A run that waits for a lock says so on stderr, and
-  the message gives the command that removes the file.
+  remove the file by hand when no `swt` runs. A run that waits 2 s for a lock says so on stderr,
+  and the message gives the command that removes the file.
 - A SIGHUP, SIGINT, or SIGTERM removes what the run holds: the unverified worktree and its branch of
   `swt create`, or a lock file. The run then exits 128 + the signal (129, 130, or
   143). A closed terminal window, a dropped SSH session, or a killed tmux pane sends SIGHUP. A

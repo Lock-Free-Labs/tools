@@ -194,12 +194,15 @@ impl Drop for LockGuard {
     }
 }
 
-/// The three durations that govern the acquisition loop.
+/// The wait after which a run says that it waits for a lock. The usual holder of
+/// a lock is done sooner, so parallel runs stay quiet.
+const NOTICE_AFTER: Duration = Duration::from_secs(2);
+
+/// The durations that govern the acquisition loop.
 ///
 /// Separated from the loop so a test can drive it in milliseconds. At the values
-/// `swt` actually ships with, none of the three is reachable by a test: a
-/// ten-minute timeout, an hour-long staleness window and a one-second backoff
-/// cannot be waited out.
+/// `swt` actually ships with, a test cannot wait out the timeout or the staleness
+/// window.
 #[derive(Debug, Clone, Copy)]
 struct LockTimings {
     /// Age past which an existing lock is presumed abandoned and reaped. Long
@@ -209,6 +212,8 @@ struct LockTimings {
     wait_at_most: Duration,
     /// Pause between acquisition attempts.
     retry_every: Duration,
+    /// How long to wait before the run says that it waits.
+    notice_after: Duration,
 }
 
 impl LockTimings {
@@ -217,6 +222,7 @@ impl LockTimings {
         stale_after: Duration::from_secs(60 * 60),
         wait_at_most: Duration::from_secs(10 * 60),
         retry_every: Duration::from_secs(1),
+        notice_after: NOTICE_AFTER,
     };
 
     /// The values the worktree lock runs with.
@@ -230,6 +236,7 @@ impl LockTimings {
         stale_after: Duration::from_secs(10 * 60),
         wait_at_most: Duration::from_secs(15 * 60),
         retry_every: Duration::from_millis(50),
+        notice_after: NOTICE_AFTER,
     };
 
     /// The values of a removal, which goes on without the worktree lock when the
@@ -454,10 +461,10 @@ fn lock_path_or_exit(repo_root: &Path, lock: &RepoLock) -> PathBuf {
 /// the loop in milliseconds instead of waiting out the shipped values.
 ///
 /// `lock_path` is the file whose existence *is* the lock, and `timings` the
-/// durations to run the loop at. `on_wait` runs at most one time, when the loop
-/// first has to wait for the lock. This function prints nothing, so the caller
-/// gives the notice there. Returns the guard that holds the lock until it is
-/// dropped, or the reason the lock could not be taken.
+/// durations to run the loop at. `on_wait` runs at most one time, when the wait
+/// reaches [`LockTimings::notice_after`]. This function prints nothing, so the
+/// caller gives the notice there. Returns the guard that holds the lock until it
+/// is dropped, or the reason the lock could not be taken.
 fn acquire(
     lock_path: &Path,
     timings: LockTimings,
@@ -531,8 +538,10 @@ fn acquire(
         if start.elapsed() > timings.wait_at_most {
             return Err(LockFailure::TimedOut);
         }
-        if let Some(notify) = on_wait.take() {
-            notify();
+        if start.elapsed() >= timings.notice_after {
+            if let Some(notify) = on_wait.take() {
+                notify();
+            }
         }
         thread::sleep(timings.retry_every);
     }
@@ -545,7 +554,7 @@ fn acquire(
 /// [`release_all_held_locks`] — when the process exits from inside the region.
 /// Contention is waited out with a one-second backoff for up to ten minutes; a
 /// lock older than an hour is presumed abandoned and reaped, but only while it
-/// is still demonstrably the same lock that was judged. A run that has to wait
+/// is still demonstrably the same lock that was judged. A run that waits for 2 s
 /// says so one time on stderr. Giving up writes
 /// [`TIMEOUT_MESSAGE`] to stderr and exits, which is safe because it happens
 /// while holding nothing.
@@ -617,7 +626,7 @@ pub(crate) fn with_worktree_lock_if_free_in_time<T>(repo_root: &Path, f: impl Fn
 
 /// Runs `f` in every case: under the lock file at `lock_path` when it can be
 /// taken at `timings`, and without it when it cannot, or when there is no path.
-/// A run that has to wait for the lock says so on stderr.
+/// A run that waits for the lock for 2 s says so on stderr.
 ///
 /// The half of [`with_worktree_lock_if_free_in_time`] that a test can drive
 /// without a repository and without the shipped wait.
@@ -638,7 +647,7 @@ fn locked_if_free_in_time<T>(
 
 /// The one body behind [`with_parent_lock`] and [`with_worktree_lock`].
 ///
-/// A run that has to wait for the lock says so on stderr. Exits the process when
+/// A run that waits for the lock for 2 s says so on stderr. Exits the process when
 /// the lock cannot be taken, after it wrote the reason to stderr.
 fn with_repo_lock<T>(lock: &RepoLock, repo_root: &Path, f: impl FnOnce() -> T) -> T {
     let lock_path = lock_path_or_exit(repo_root, lock);
@@ -661,7 +670,7 @@ fn with_repo_lock<T>(lock: &RepoLock, repo_root: &Path, f: impl FnOnce() -> T) -
 mod tests {
     use super::{
         acquire, locked_if_free_in_time, LockFailure, LockTimings, RepoLock, LOCK_FILE,
-        REAP_INTERPOSER,
+        NOTICE_AFTER, REAP_INTERPOSER,
     };
     use crate::teardown::serialize_at_risk;
     #[cfg(unix)]
@@ -705,6 +714,7 @@ mod tests {
         // machine; giving up early would fail the test for the wrong reason.
         wait_at_most: testwait::EVENT_BOUND,
         retry_every: TEST_BACKOFF,
+        notice_after: NOTICE_AFTER,
     };
 
     /// How long the first holder stays inside its region. Long enough that a
@@ -721,6 +731,7 @@ mod tests {
         stale_after: Duration::from_secs(1),
         wait_at_most: TEST_TIMEOUT,
         retry_every: TEST_BACKOFF,
+        notice_after: NOTICE_AFTER,
     };
 
     /// Timings for a reap test that has to resolve on its first pass.
@@ -734,6 +745,7 @@ mod tests {
         stale_after: REAPING.stale_after,
         wait_at_most: Duration::ZERO,
         retry_every: TEST_BACKOFF,
+        notice_after: NOTICE_AFTER,
     };
 
     /// How far back a fixture corpse's mtime is set — far past [`REAPING`]'s
@@ -856,6 +868,7 @@ mod tests {
             stale_after: NEVER_STALE,
             wait_at_most: TEST_TIMEOUT,
             retry_every: TEST_BACKOFF,
+            notice_after: NOTICE_AFTER,
         };
         let ran = AtomicBool::new(false);
         let started = Instant::now();
@@ -1225,6 +1238,7 @@ mod tests {
             stale_after: NEVER_STALE,
             wait_at_most: testwait::PARTNER_LIFE,
             retry_every: TEST_BACKOFF,
+            notice_after: NOTICE_AFTER,
         };
         let started = Instant::now();
         let result = locked(&lock, timings, || unreachable!("the region must not run"));
@@ -1239,13 +1253,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_short_wait_gives_no_notice() {
+    /// Calls [`acquire`] on a lock that a different run holds until the call
+    /// times out. The notice is due after `notice_after`. Returns how many
+    /// times `on_wait` ran.
+    fn notices_of_a_wait(notice_after: Duration) -> usize {
         let dir = TempDir::new().expect("temp dir");
         let lock = dir.path().join(LOCK_FILE);
         fs::write(&lock, "a different run").expect("lock file");
         let timings = LockTimings {
             wait_at_most: TEST_TIMEOUT,
+            notice_after,
             ..FAST
         };
 
@@ -1253,6 +1270,18 @@ mod tests {
         let result = acquire(&lock, timings, || notices += 1);
 
         assert!(matches!(result, Err(LockFailure::TimedOut)));
-        assert_eq!(notices, 0);
+        notices
+    }
+
+    #[test]
+    fn a_short_wait_gives_no_notice() {
+        assert_eq!(notices_of_a_wait(testwait::PARTNER_LIFE), 0);
+    }
+
+    // The loop makes many passes after the notice is due, and only the first one
+    // gives it.
+    #[test]
+    fn a_long_wait_gives_one_notice() {
+        assert_eq!(notices_of_a_wait(Duration::ZERO), 1);
     }
 }
