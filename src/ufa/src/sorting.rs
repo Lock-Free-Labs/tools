@@ -12,9 +12,17 @@
 //! `10.0.0.9`.
 
 use std::cmp::Ordering;
+use std::net::IpAddr;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
+use chrono::{DateTime, Utc};
 use tabled::Tabled;
+
+/// What divides two keys in the value of `--sort`.
+const KEY_SEPARATOR: char = ',';
+
+/// What comes before the name of a column to reverse that one key.
+const DESCENDING_MARK: char = '-';
 
 /// The flags that order a listing.
 ///
@@ -58,8 +66,31 @@ impl SortArgs {
     ///
     /// Returns an error if a name is not the name of a column of `T`, if a
     /// name is empty, or if the user gave `--reverse` with no `--sort`.
+    ///
+    /// # Panics
+    ///
+    /// A debug build panics if the columns of `T` are not the headers of its
+    /// table. Each order starts here, so the tests of a new listing find the
+    /// difference with no test of their own for it.
     pub fn plan<T: Sortable>(&self) -> Result<SortPlan<T>> {
-        Ok(SortPlan::default())
+        debug_assert_eq!(column_drift::<T>(), None);
+
+        let Some(sort) = &self.sort else {
+            if self.reverse {
+                bail!(
+                    "`--reverse` reverses the order that `--sort` gives, and there is no \
+                     `--sort`. Name a column too, for example `--sort name --reverse`."
+                );
+            }
+            return Ok(SortPlan::default());
+        };
+
+        let keys = sort
+            .split(KEY_SEPARATOR)
+            .map(|key| planned_key(key.trim(), self.reverse))
+            .collect::<Result<_>>()?;
+
+        Ok(SortPlan { keys })
     }
 }
 
@@ -99,6 +130,86 @@ impl<T> Column<T> {
     }
 }
 
+/// Read one key of the value of `--sort`.
+///
+/// # Arguments
+///
+/// * `text` - The key as the user wrote it, with no blank at either end.
+/// * `reverse` - Whether the user gave `--reverse`.
+///
+/// # Returns
+///
+/// The column that the key names, and its direction.
+///
+/// # Errors
+///
+/// Returns an error if the key names no column, or not a column of `T`. The
+/// error gives each column of `T`.
+fn planned_key<T: Sortable>(text: &str, reverse: bool) -> Result<PlannedKey<T>> {
+    let (name, marked) = match text.strip_prefix(DESCENDING_MARK) {
+        Some(name) => (name, true),
+        None => (text, false),
+    };
+    if name.is_empty() {
+        bail!(
+            "`--sort` holds an empty column name. {}",
+            column_advice::<T>()
+        );
+    }
+
+    // A second mark is not part of a name. `--sort --reverse` gives clap the
+    // text `--reverse` as the value of `--sort`, and no flag is a column.
+    let column = (!name.starts_with(DESCENDING_MARK))
+        .then(|| comparable_name(name))
+        .and_then(|wanted| {
+            T::COLUMNS
+                .iter()
+                .find(|column| comparable_name(column.name) == wanted)
+        });
+    let Some(column) = column else {
+        // The mark is not part of a wrong name, but it is part of a flag.
+        let shown = if name.starts_with(DESCENDING_MARK) {
+            text
+        } else {
+            name
+        };
+        bail!(
+            "`--sort` names a column that this list does not have: `{shown}`. {}",
+            column_advice::<T>()
+        );
+    };
+
+    Ok(PlannedKey {
+        read: column.key,
+        direction: if marked == reverse {
+            Direction::Ascending
+        } else {
+            Direction::Descending
+        },
+    })
+}
+
+/// The sentence that gives each column of a listing.
+fn column_advice<T: Sortable>() -> String {
+    let names: Vec<&str> = T::COLUMNS.iter().map(|column| column.name).collect();
+    format!(
+        "Use one or more of these columns, with a comma between them: {}.",
+        names.join(", ")
+    )
+}
+
+/// The part of a column name that `ufa` compares: its letters and its digits,
+/// in lower case.
+///
+/// So `load-avg-1m` names the column `Load Avg (1m)`, and a user does not have
+/// to write a space, a parenthesis or a percent sign in a shell.
+fn comparable_name(name: &str) -> String {
+    name.chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// Find a difference between the columns of `T` and the headers of its table.
 ///
 /// A user gives `--sort` the name that the table shows, so the two lists must
@@ -108,7 +219,14 @@ impl<T> Column<T> {
 ///
 /// A sentence that gives both lists, or `None` when they agree.
 fn column_drift<T: Sortable>() -> Option<String> {
-    None
+    let columns: Vec<&str> = T::COLUMNS.iter().map(|column| column.name).collect();
+    let headers = T::Row::headers();
+
+    (columns != headers).then(|| {
+        format!(
+            "the columns to sort by are {columns:?}, and the headers of the table are {headers:?}"
+        )
+    })
 }
 
 /// Which end of a column comes first.
@@ -116,6 +234,16 @@ fn column_drift<T: Sortable>() -> Option<String> {
 enum Direction {
     Ascending,
     Descending,
+}
+
+impl Direction {
+    /// Turn an ascending order into an order in this direction.
+    fn of(self, ascending: Ordering) -> Ordering {
+        match self {
+            Self::Ascending => ascending,
+            Self::Descending => ascending.reverse(),
+        }
+    }
 }
 
 /// An order for items of type `T`.
@@ -153,7 +281,35 @@ impl<T> SortPlan<T> {
     ///
     /// The same items, in this order.
     pub fn apply(&self, items: Vec<T>) -> Vec<T> {
-        items
+        if self.keys.is_empty() {
+            return items;
+        }
+
+        // Each value is read once, not once for each comparison.
+        let mut keyed: Vec<(Vec<SortKey>, T)> = items
+            .into_iter()
+            .map(|item| {
+                let values = self.keys.iter().map(|key| (key.read)(&item)).collect();
+                (values, item)
+            })
+            .collect();
+        keyed.sort_by(|(a, _), (b, _)| self.compare(a, b));
+
+        keyed.into_iter().map(|(_, item)| item).collect()
+    }
+
+    /// Compare two items by their values, one value for each key.
+    ///
+    /// # Returns
+    ///
+    /// The order in the first key that tells the two items apart.
+    fn compare(&self, a: &[SortKey], b: &[SortKey]) -> Ordering {
+        self.keys
+            .iter()
+            .zip(a.iter().zip(b))
+            .map(|(key, (a, b))| a.compare(b, key.direction))
+            .find(|order| order.is_ne())
+            .unwrap_or(Ordering::Equal)
     }
 }
 
@@ -161,44 +317,173 @@ impl<T> SortPlan<T> {
 ///
 /// Each constructor reads one type of value. A value that is absent or blank
 /// is missing, and a missing value sorts last in both directions, so nobody
-/// reads it as the smallest one.
+/// reads it as the smallest one. Text that is not of the type of its column
+/// sorts between the values and the missing ones, also in both directions.
 #[derive(Debug, Clone)]
-pub struct SortKey;
+pub struct SortKey(Read);
+
+/// What a [`SortKey`] found in its column.
+#[derive(Debug, Clone)]
+enum Read {
+    /// A value of the type of the column.
+    Value(Value),
+    /// Text that is not a value of the type of the column.
+    Unreadable(String),
+    /// Nothing.
+    Missing,
+}
+
+/// A value, in the type that gives its order.
+///
+/// All values of one column are of one variant, because one constructor of
+/// [`SortKey`] makes them.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Value {
+    Text(String),
+    Count(u64),
+    Figure(Figure),
+    Flag(bool),
+    Address(IpAddr),
+    Time(DateTime<Utc>),
+    Version(Vec<VersionPart>),
+}
+
+/// A number that can have a fraction, with a total order.
+#[derive(Debug, Clone, Copy)]
+struct Figure(f64);
+
+impl Ord for Figure {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+impl PartialOrd for Figure {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Figure {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Figure {}
+
+/// One part of a version: a run of digits, or the text between two runs.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum VersionPart {
+    /// The text between two numbers, in lower case.
+    Text(String),
+    /// A number, with no zeros at its start. A number with more digits is
+    /// larger, and two numbers with the same count of digits have the order of
+    /// their text. So no number is too long for its type.
+    Number {
+        /// How many digits the number has.
+        length: usize,
+        /// The digits.
+        digits: String,
+    },
+}
+
+impl VersionPart {
+    /// Divide a version into its parts.
+    ///
+    /// # Arguments
+    ///
+    /// * `version` - The version, for example `4.0.6`.
+    ///
+    /// # Returns
+    ///
+    /// The parts, in the order of the text.
+    fn all_of(version: &str) -> Vec<Self> {
+        let mut parts = Vec::new();
+        let mut rest = version;
+        while let Some(first) = rest.chars().next() {
+            let in_number = first.is_ascii_digit();
+            let end = rest
+                .find(|character: char| character.is_ascii_digit() != in_number)
+                .unwrap_or(rest.len());
+            let (run, after) = rest.split_at(end);
+            parts.push(if in_number {
+                let digits = run.trim_start_matches('0').to_string();
+                Self::Number {
+                    length: digits.len(),
+                    digits,
+                }
+            } else {
+                Self::Text(run.to_lowercase())
+            });
+            rest = after;
+        }
+        parts
+    }
+}
 
 impl SortKey {
     /// Text, with no regard to case.
-    pub fn text<'a>(_text: impl Into<Option<&'a str>>) -> Self {
-        Self
+    pub fn text<'a>(text: impl Into<Option<&'a str>>) -> Self {
+        Self::parsed(text.into(), |text| Some(Value::Text(text.to_lowercase())))
     }
 
     /// A whole number, such as a count, a number of seconds or a data rate.
-    pub fn count(_count: impl Into<Option<u64>>) -> Self {
-        Self
+    pub fn count(count: impl Into<Option<u64>>) -> Self {
+        Self::value_or_missing(count.into().map(Value::Count))
     }
 
     /// A number that can have a fraction, such as a percentage.
-    pub fn figure(_figure: impl Into<Option<f64>>) -> Self {
-        Self
+    pub fn figure(figure: impl Into<Option<f64>>) -> Self {
+        Self::value_or_missing(figure.into().map(|figure| Value::Figure(Figure(figure))))
     }
 
     /// A yes or a no. A no comes before a yes.
-    pub fn flag(_flag: bool) -> Self {
-        Self
+    pub fn flag(flag: bool) -> Self {
+        Self(Read::Value(Value::Flag(flag)))
     }
 
     /// A network address. Each IPv4 address comes before each IPv6 address.
-    pub fn address<'a>(_address: impl Into<Option<&'a str>>) -> Self {
-        Self
+    pub fn address<'a>(address: impl Into<Option<&'a str>>) -> Self {
+        Self::parsed(address.into(), |text| text.parse().ok().map(Value::Address))
     }
 
     /// An RFC 3339 time.
-    pub fn time<'a>(_time: impl Into<Option<&'a str>>) -> Self {
-        Self
+    pub fn time<'a>(time: impl Into<Option<&'a str>>) -> Self {
+        Self::parsed(time.into(), |text| {
+            DateTime::parse_from_rfc3339(text)
+                .ok()
+                .map(|time| Value::Time(time.with_timezone(&Utc)))
+        })
     }
 
     /// A version, such as `4.0.6`. Each number in it sorts as a number.
-    pub fn version<'a>(_version: impl Into<Option<&'a str>>) -> Self {
-        Self
+    pub fn version<'a>(version: impl Into<Option<&'a str>>) -> Self {
+        Self::parsed(version.into(), |text| {
+            Some(Value::Version(VersionPart::all_of(text)))
+        })
+    }
+
+    /// The key of a value that can be absent.
+    fn value_or_missing(value: Option<Value>) -> Self {
+        Self(value.map_or(Read::Missing, Read::Value))
+    }
+
+    /// The key of text that the controller sent.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The text, if the controller sent any.
+    /// * `parse` - Reads the text as a value of the type of the column.
+    ///
+    /// # Returns
+    ///
+    /// The key. Text that holds only blanks is missing.
+    fn parsed(text: Option<&str>, parse: impl FnOnce(&str) -> Option<Value>) -> Self {
+        let Some(text) = text.map(str::trim).filter(|text| !text.is_empty()) else {
+            return Self(Read::Missing);
+        };
+        Self(parse(text).map_or_else(|| Read::Unreadable(text.to_lowercase()), Read::Value))
     }
 
     /// Compare two values of one column.
@@ -211,8 +496,25 @@ impl SortKey {
     /// # Returns
     ///
     /// The order of the two items in this column.
-    fn compare(&self, _other: &Self, _direction: Direction) -> Ordering {
-        Ordering::Equal
+    fn compare(&self, other: &Self, direction: Direction) -> Ordering {
+        match (&self.0, &other.0) {
+            (Read::Value(a), Read::Value(b)) => direction.of(a.cmp(b)),
+            (Read::Unreadable(a), Read::Unreadable(b)) => direction.of(a.cmp(b)),
+            // The direction does not touch this order, so a missing value is
+            // last in both directions.
+            (a, b) => a.group().cmp(&b.group()),
+        }
+    }
+}
+
+impl Read {
+    /// The place of this kind of result among the others.
+    fn group(&self) -> u8 {
+        match self {
+            Self::Value(_) => 0,
+            Self::Unreadable(_) => 1,
+            Self::Missing => 2,
+        }
     }
 }
 
