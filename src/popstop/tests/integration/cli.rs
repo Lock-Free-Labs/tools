@@ -272,9 +272,8 @@ struct Copy {
     child: Child,
     /// The lines that the copy wrote to stdout.
     stdout: Receiver<String>,
-    /// The thread that reads the stderr of the copy, until [`Copy::finish`]
-    /// takes its text.
-    stderr: Option<thread::JoinHandle<String>>,
+    /// The lines that the copy wrote to stderr.
+    stderr: Receiver<String>,
 }
 
 impl Drop for Copy {
@@ -304,28 +303,12 @@ impl Copy {
             .spawn()
             .expect("start popstop");
 
-        let stdout = child.stdout.take().expect("the stdout of the copy");
-        let (sender, receiver) = mpsc::channel();
-        thread::spawn(move || {
-            for line in BufReader::new(stdout).lines() {
-                let Ok(line) = line else { break };
-                if sender.send(line).is_err() {
-                    break;
-                }
-            }
-        });
-
-        let mut pipe = child.stderr.take().expect("the stderr of the copy");
-        let stderr = thread::spawn(move || {
-            let mut text = String::new();
-            let _ = pipe.read_to_string(&mut text);
-            text
-        });
-
+        let stdout = lines_of(child.stdout.take().expect("the stdout of the copy"));
+        let stderr = lines_of(child.stderr.take().expect("the stderr of the copy"));
         Self {
             child,
-            stdout: receiver,
-            stderr: Some(stderr),
+            stdout,
+            stderr,
         }
     }
 
@@ -364,6 +347,15 @@ impl Copy {
         }
     }
 
+    /// Waits until the copy is in a call of its double that does not return.
+    fn wait_for_the_call_that_does_not_return(&self) {
+        assert_eq!(
+            self.stderr.recv_timeout(LINE_TIMEOUT).as_deref(),
+            Ok(device_double::CALL_RUNS),
+            "the copy did not get into the call of its double"
+        );
+    }
+
     /// Sends the signal `signal` to the copy.
     fn send(&self, signal: libc::c_int) {
         let pid = libc::pid_t::try_from(self.pid()).expect("the PID fits in a pid_t");
@@ -385,7 +377,7 @@ impl Copy {
     }
 
     /// Waits for the copy to end, for [`EXIT_TIMEOUT`] at most. Gives its
-    /// exit status and its stderr.
+    /// exit status and the stderr that no wait read.
     fn finish(&mut self) -> (ExitStatus, String) {
         let deadline = Instant::now() + EXIT_TIMEOUT;
         let status = loop {
@@ -398,14 +390,25 @@ impl Copy {
             );
             thread::sleep(POLL_INTERVAL);
         };
-        let stderr = self
-            .stderr
-            .take()
-            .expect("the copy is finished only once")
-            .join()
-            .expect("read the stderr of the copy");
+        // The channel ends when the copy closed its stderr.
+        let stderr = self.stderr.iter().map(|line| line + "\n").collect();
         (status, stderr)
     }
+}
+
+/// Reads `pipe` on a thread of its own, and gives each line of it. The channel
+/// ends at the end of the pipe.
+fn lines_of(pipe: impl Read + Send + 'static) -> Receiver<String> {
+    let (sender, lines) = mpsc::channel();
+    thread::spawn(move || {
+        for line in BufReader::new(pipe).lines() {
+            let Ok(line) = line else { break };
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    lines
 }
 
 /// A run of `popstop --background` that ended.
@@ -1963,8 +1966,9 @@ fn the_copy_ends_before_its_device_opens(mut copy: Copy, dir: &Path, cause: &str
         Some(1),
         "a copy that kept no device awake is an error: {status}. Its stderr:\n{stderr}"
     );
+    let call_runs = format!("{}\n", device_double::CALL_RUNS);
     assert_eq!(
-        stderr,
+        stderr.strip_prefix(&call_runs).unwrap_or(&stderr),
         stopped_before_the_device_opened(cause),
         "the copy says what stopped it, and what to do next"
     );
@@ -1987,14 +1991,13 @@ fn a_copy_whose_device_never_opens_does_not_outlive_its_time_limit() {
         &["--exit-after", "1"],
     );
 
+    // On a machine with a heavy load, the limit can pass before the call starts.
+    // Thus this test does not wait for the call.
     the_copy_ends_before_its_device_opens(copy, &dir, "the time limit passed");
 }
 
-/// Starts a foreground copy whose device never opens, waits until it holds the
-/// lock, and sends `signal` to it. The copy must end.
-///
-/// A copy registers its signals before it takes the lock, and it opens the
-/// device after it.
+/// Starts a foreground copy whose device never opens, waits until the open
+/// runs, and sends `signal` to the copy. The copy must end.
 fn a_signal_ends_a_copy_whose_device_never_opens(signal: libc::c_int, name: &str) {
     let temp = TestDir::new();
     let dir = temp.path().join("state");
@@ -2003,10 +2006,7 @@ fn a_signal_ends_a_copy_whose_device_never_opens(signal: libc::c_int, name: &str
         &dir,
         &["--exit-after", EXIT_AFTER_SECONDS],
     );
-    assert!(
-        wait_until(|| holder(&dir).is_some()),
-        "the copy did not take the lock"
-    );
+    copy.wait_for_the_call_that_does_not_return();
 
     copy.send(signal);
 
@@ -2032,9 +2032,11 @@ fn a_stop_ends_a_background_copy_whose_device_never_opens() {
         &dir,
         HANDSHAKE_BOUND_OF_THE_TESTS,
     );
+    let log = StateDir::new(dir.clone()).log_path();
+    let call_runs = format!("{}\n", device_double::CALL_RUNS);
     assert!(
-        wait_until(|| holder(&dir).is_some()),
-        "the background copy did not take the lock"
+        wait_until(|| fs::read_to_string(&log).is_ok_and(|text| text == call_runs)),
+        "the background copy did not get into the call of its double"
     );
     let record = holder(&dir).expect("the background copy holds the lock");
 
@@ -2056,8 +2058,11 @@ fn a_stop_ends_a_background_copy_whose_device_never_opens() {
         (Some(1), reason.as_str()),
         "the background start says why its copy does not play"
     );
-    let log = fs::read_to_string(StateDir::new(dir).log_path()).expect("read the log");
-    assert_eq!(log, reason, "the log of the copy holds the reason too");
+    assert_eq!(
+        fs::read_to_string(&log).expect("read the log"),
+        call_runs + &reason,
+        "the log of the copy holds the reason too"
+    );
 }
 
 #[test]
@@ -2072,6 +2077,7 @@ fn a_copy_whose_device_never_closes_ends_and_releases_the_lock() {
     read_the_ready_lines(&mut copy);
 
     copy.send(SIGINT);
+    copy.wait_for_the_call_that_does_not_return();
     let (status, stderr) = copy.finish();
 
     assert_eq!(

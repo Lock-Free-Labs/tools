@@ -4,7 +4,7 @@
 //! `popstop --status`. It is the default output device of the Mac, or a double
 //! of it that calls no function of Core Audio.
 
-use std::thread;
+use std::io::{self, Write};
 
 use crate::device_double::{self, DeviceDouble};
 use crate::keepalive::Keepalive;
@@ -84,17 +84,25 @@ impl OpenDevice {
 /// Such a call can hold a lock of a library, and an exit handler of that
 /// library then waits for the lock. The handler of this function models that,
 /// thus a process that runs its exit handlers during this call does not end.
+/// The function writes [`device_double::CALL_RUNS`] when it is in that state.
 fn a_call_that_never_returns() -> ! {
     // SAFETY: `atexit` keeps the address of a function that lives as long as
     // the process does.
     let _ = unsafe { libc::atexit(wait_for_ever) };
+    // A write that fails has no other place to report.
+    let _ = writeln!(io::stderr(), "{}", device_double::CALL_RUNS);
     wait_for_ever();
     unreachable!("a wait for ever does not end")
 }
 
 /// Waits for ever.
+///
+/// It uses no function of the standard library, because an exit handler runs
+/// after Rust dropped the state of the thread.
 extern "C" fn wait_for_ever() {
     loop {
-        thread::park();
+        // SAFETY: `pause` takes nothing. It returns after a signal handler ran,
+        // and the loop calls it again.
+        unsafe { libc::pause() };
     }
 }

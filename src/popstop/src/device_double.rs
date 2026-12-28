@@ -19,6 +19,10 @@ pub const FLAG: &str = "--device-double";
 /// The name that each double gives as the name of its device.
 pub const NAME: &str = "a double of the audio device";
 
+/// The line that a double writes to stderr when its call that does not return
+/// runs. A test waits for this line, and then it stops the copy.
+pub const CALL_RUNS: &str = "popstop: a call of the double runs, and it does not return";
+
 /// A double of the audio device.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceDouble {
