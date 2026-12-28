@@ -646,7 +646,7 @@ fn wb_itself_is_skipped() {
         vec![(wb.pid(), REASON_WB.to_owned())],
         "{report:?}"
     );
-    assert_eq!(report.processes, 0);
+    assert_eq!(report.processes, 0, "{report:?}");
 }
 
 /// A helper with the name runs `wb` as its child, thus it is the parent of
