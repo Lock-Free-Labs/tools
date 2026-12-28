@@ -494,9 +494,10 @@ const SORTING_COMMANDS: [&str; 6] = [
 impl Commands {
     /// Refuse `--sort` and `--reverse` when this command cannot obey them.
     ///
-    /// `main` calls this function before it does anything else, so a wrong
-    /// name costs no request and no prompt of 1Password. The command makes its
-    /// order from the same flags later, through the same [`SortArgs::plan`].
+    /// `main` calls this function directly after the parse of the arguments, so
+    /// a wrong name costs no request and no prompt of 1Password. The command
+    /// makes its order from the same flags later, through the same
+    /// [`SortArgs::plan`].
     ///
     /// A new command that is not in the match refuses the flags, so nobody gets
     /// an unsorted answer to a command line with `--sort`.
