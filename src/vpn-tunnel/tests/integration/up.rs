@@ -1,6 +1,6 @@
 //! `vpn-tunnel up` selects the key when the tunnel starts.
 
-use crate::support::{Fixture, KEY_1, KEY_2};
+use crate::support::{Fixture, ITEM, KEY_1, KEY_2};
 
 #[test]
 fn up_gives_the_first_key_of_the_recorded_item_to_compose() {
@@ -112,5 +112,74 @@ fn a_start_keeps_the_other_lines_of_the_env_file() {
     assert_eq!(
         std::fs::read_to_string(&env_file).expect("the record"),
         format!("TZ=Europe/Berlin\n{text}# a note\nCREDENTIAL_FIELD=credential\n")
+    );
+}
+
+#[test]
+fn a_second_up_keeps_the_key_of_the_running_tunnel() {
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    fixture.runs("other-gluetun", KEY_1);
+    fixture.run(&["up", "--dir", "a"]).success();
+    fixture.stops("other-gluetun");
+
+    // The first credential is free now, and the tunnel does not move to it.
+    // Compose thus finds no change and does not create the container again.
+    let run = fixture.run(&["up", "--dir", "a"]).success();
+
+    assert_eq!(
+        fixture.started_keys(),
+        [Some(KEY_2.to_owned()), Some(KEY_2.to_owned())]
+    );
+    assert!(
+        run.stdout.contains(
+            "Kept credential-2, because the running tunnel a-gluetun already holds its key."
+        ),
+        "{run:?}"
+    );
+}
+
+#[test]
+fn a_running_key_stays_when_a_different_credential_holds_it_now() {
+    // Somebody exchanges the values of the two fields in 1Password. The label
+    // of the last start then names the key of a different field.
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    fixture.run(&["up", "--dir", "a"]).success();
+    fixture.item(ITEM, &[("credential", KEY_2), ("credential-2", KEY_1)]);
+    fixture.run(&["invalidate"]).success();
+
+    fixture.run(&["up", "--dir", "a"]).success();
+
+    assert_eq!(
+        fixture.started_keys(),
+        [Some(KEY_1.to_owned()), Some(KEY_1.to_owned())]
+    );
+    let run = fixture.run(&["status", "--dir", "a"]).success();
+    assert!(run.stdout.contains("Credential: credential-2\n"), "{run:?}");
+}
+
+#[test]
+fn a_running_key_that_no_credential_holds_any_more_gives_way_to_the_new_one() {
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    fixture.run(&["up", "--dir", "a"]).success();
+    fixture.item(
+        ITEM,
+        &[("credential", "new-key-1="), ("credential-2", KEY_2)],
+    );
+
+    // The cache still holds the old key until `invalidate`.
+    fixture.run(&["up", "--dir", "a"]).success();
+    fixture.run(&["invalidate"]).success();
+    fixture.run(&["up", "--dir", "a"]).success();
+
+    assert_eq!(
+        fixture.started_keys(),
+        [
+            Some(KEY_1.to_owned()),
+            Some(KEY_1.to_owned()),
+            Some("new-key-1=".to_owned())
+        ]
     );
 }
