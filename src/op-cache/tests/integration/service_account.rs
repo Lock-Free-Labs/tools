@@ -1,5 +1,4 @@
-//! End-to-end tests of the 1Password service account token. Each test runs the
-//! real `op-cache` binary with a fake `op` that records its environment.
+//! The integration tests of the 1Password service account token.
 
 use crate::support::{audit_text, records, unique_token, Fixture, OP_MUST_NOT_RUN, REFERENCE};
 use gitscratch::testing::{child_ran, run_child_half};
