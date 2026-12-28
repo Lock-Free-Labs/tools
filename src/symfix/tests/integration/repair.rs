@@ -1220,6 +1220,11 @@ fn a_replacement_that_fails_is_counted_as_unfixable() {
             "the failure is named on the error stream: {:?}",
             run.err
         );
+        assert!(
+            !run.out.contains("Fixed"),
+            "the report claims no repair: {:?}",
+            run.out
+        );
         assert_eq!(fs::read_link(&link).unwrap(), Path::new("target.txt"));
     }
 }
