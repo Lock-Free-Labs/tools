@@ -15,6 +15,7 @@ portplz-core.workspace = true
 
 [dev-dependencies]
 childenv.workspace = true
+gitscratch = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
