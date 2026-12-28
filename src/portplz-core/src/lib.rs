@@ -209,12 +209,16 @@ impl PortSource {
 }
 
 /// Open the repository that contains `path`.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "a port comes from the name of the root and from the branch, and GIT_INDEX_FILE and GIT_WORK_TREE change neither one"
-)]
+///
+/// The path alone picks the repository. No variable of a hook changes the
+/// answer, because `clone_without_trust` turns those variables off.
 fn discover(path: &Path) -> gix::Result<gix::Repository> {
-    gix::discover(path)
+    gix::ThreadSafeRepository::discover_opts(
+        path,
+        gix::discover::upwards::Options::default(),
+        |options, _trust| options.clone_without_trust(),
+    )
+    .map(Into::into)
 }
 
 /// Returns the repo root directory basename, consistent across worktrees.

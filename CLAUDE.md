@@ -532,14 +532,16 @@ protect that read. `gix::open` and `gix::discover` obey `GIT_INDEX_FILE` and
 showed the index of the hook (issue #739).
 
 `gsw` opens each repository through `open_work_tree` or `discover_repository`
-in `src/gsw/src/repo.rs`. The two take their options from
+in `src/gsw/src/repo.rs`, and `portplz-core` through `discover` in
+`src/portplz-core/src/lib.rs`. The three take their options from
 `clone_without_trust`, which turns these variables off, and which keeps the
 ones that a person states, such as `GIT_CONFIG_GLOBAL`.
 
-`clippy.toml` bans `gix::open` and `gix::discover` in each crate.
-`portplz-core` states an exemption, because its port comes from the name of the
-root and from the branch. The ban does not name `gix::open_opts`,
-`gix::discover_opts`, or the functions of `gix::ThreadSafeRepository`.
+`clippy.toml` bans `gix::open` and `gix::discover` in each crate, and no crate
+states an exemption. Before `portplz-core` took these options, an empty
+`GIT_WORK_TREE` or a `GIT_NAMESPACE` changed its port. The ban does not name
+`gix::open_opts`, `gix::discover_opts`, or the functions of
+`gix::ThreadSafeRepository`.
 
 ### The Runners
 
