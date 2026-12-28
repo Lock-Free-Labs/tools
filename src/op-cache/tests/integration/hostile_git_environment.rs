@@ -15,11 +15,10 @@ use std::path::Path;
 use gitscratch::testing::executable::write_executable;
 use gitscratch::testing::{DecoyRepository, TestRepo};
 
+use crate::CACHE_FILENAME;
+
 /// The fake secret that the fake `op` prints. It is not a real credential.
 const FAKE_SECRET: &str = "fake-secret-for-tests-only";
-
-/// The name of the cache file at the root of a repository.
-const CACHE_FILENAME: &str = ".op-cache.json";
 
 /// Writes a fake `op` into `dir`. It prints the fake secret for `op read <path>`.
 fn write_fake_op(dir: &Path) {
