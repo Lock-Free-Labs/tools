@@ -237,6 +237,17 @@ impl Fixture {
         std::fs::write(self.root.path().join(name), text).expect("a fixture file");
     }
 
+    /// Makes a container `name` run with the WireGuard key `key`.
+    pub fn runs(&self, name: &str, key: &str) {
+        self.write(&format!("running/{name}"), key);
+    }
+
+    /// Stops the container `name`.
+    pub fn stops(&self, name: &str) {
+        std::fs::remove_file(self.root.path().join("running").join(name))
+            .expect("a running container");
+    }
+
     /// Makes `docker ps` fail with `message` on stderr.
     pub fn docker_is_down(&self, message: &str) {
         self.write("docker-down", message);

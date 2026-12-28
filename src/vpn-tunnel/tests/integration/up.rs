@@ -71,3 +71,46 @@ fn two_directories_that_were_generated_before_a_start_get_different_keys() {
         "{run:?}"
     );
 }
+
+#[test]
+fn status_shows_the_credential_that_the_last_up_selected() {
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    let run = fixture.run(&["status", "--dir", "a"]).success();
+    assert!(
+        !run.stdout.contains("Credential:"),
+        "no start selected a credential: {run:?}"
+    );
+
+    fixture.runs("other-gluetun", KEY_1);
+    fixture.run(&["up", "--dir", "a"]).success();
+    let run = fixture.run(&["status", "--dir", "a"]).success();
+    assert!(run.stdout.contains("Credential: credential-2\n"), "{run:?}");
+
+    // The tunnel moves to a different credential, and so does the label.
+    fixture.run(&["down", "--dir", "a"]).success();
+    fixture.stops("other-gluetun");
+    fixture.runs("third-gluetun", KEY_2);
+    fixture.run(&["up", "--dir", "a"]).success();
+    let run = fixture.run(&["status", "--dir", "a"]).success();
+    assert!(run.stdout.contains("Credential: credential\n"), "{run:?}");
+}
+
+#[test]
+fn a_start_keeps_the_other_lines_of_the_env_file() {
+    // Compose reads the file too. The compose file takes the time zone from
+    // it, for example.
+    let fixture = Fixture::new();
+    let env_file = fixture.generate("a").join(".env");
+    let text = std::fs::read_to_string(&env_file).expect("the record");
+    std::fs::write(&env_file, format!("TZ=Europe/Berlin\n{text}# a note\n")).expect("an edit");
+
+    for _ in 0..2 {
+        fixture.run(&["up", "--dir", "a"]).success();
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(&env_file).expect("the record"),
+        format!("TZ=Europe/Berlin\n{text}# a note\nCREDENTIAL_FIELD=credential\n")
+    );
+}
