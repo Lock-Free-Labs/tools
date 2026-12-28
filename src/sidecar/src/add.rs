@@ -89,16 +89,17 @@ fn read_origin(origin: &str, gh_host: Option<&str>) -> anyhow::Result<GithubRepo
 /// exists and whether it has the branch `main`.
 fn read_repository(
     host: &Host,
-    owner: &str,
+    origin: &GithubRepo,
     repo: &str,
     url: &str,
 ) -> anyhow::Result<(bool, bool)> {
-    match gh::repository_visibility(owner, repo)? {
+    match gh::repository_visibility(origin, repo)? {
         None => return Ok((false, false)),
         Some(gh::Visibility::Private) => {}
         Some(gh::Visibility::Other(word)) => anyhow::bail!(
-            "The repository {owner}/{repo} is {word}. A sidecar must be private. \
-             sidecar add changes nothing."
+            "The repository {}/{repo} is {word}. A sidecar must be private. \
+             sidecar add changes nothing.",
+            origin.owner()
         ),
     }
     let heads = host.git().run(
@@ -122,7 +123,7 @@ fn read_facts(host: &Host, name: &SidecarName) -> anyhow::Result<Facts> {
     let origin = read_origin(host.origin(), gh_host.as_deref())?;
     let repo = host.sidecar_repository(name);
     let url = host.sidecar_url(name)?;
-    let (repository_exists, has_main) = read_repository(host, origin.owner(), &repo, &url)?;
+    let (repository_exists, has_main) = read_repository(host, &origin, &repo, &url)?;
     let main_clone = host.main_clone(name);
     let clone_ready = inspect_clone(host.git(), &url, &main_clone) == CloneState::Ready;
     let link_ready = matches!(
@@ -284,9 +285,9 @@ fn append_line(path: &Path, line: &str) -> anyhow::Result<()> {
 /// Does the steps of the plan in order. Returns true when the new link is correct.
 fn do_steps(host: &Host, name: &SidecarName, facts: &Facts) -> anyhow::Result<bool> {
     if facts.steps.contains(&Step::MakeRepository) {
-        let login = gh::authenticated_user()?;
+        let login = gh::authenticated_user(&facts.origin)?;
         let owner_is_user = facts.origin.owner().eq_ignore_ascii_case(&login);
-        gh::create_private_repository(facts.origin.owner(), &facts.repo, owner_is_user)?;
+        gh::create_private_repository(&facts.origin, &facts.repo, owner_is_user)?;
     }
     if facts.steps.contains(&Step::FirstCommit) {
         push_first_commit(host, name, &facts.url)?;
