@@ -4,7 +4,8 @@
 //! writes the content. Between the two steps the file is empty. Each git command
 //! that reads all entries in that window stops with `fatal: failed to read …
 //! commondir`. `git worktree add`, `git worktree list`, `git worktree remove` and
-//! `git branch -D` are such commands. Git has no lock against this, so `swt` has one (issue #666).
+//! `git branch -D` are such commands. Git has no lock against this, so `swt` has
+//! one (issue #666).
 //!
 //! The window is some microseconds long, so no test can wait for it to occur. A
 //! shim makes it a fact instead. It writes such an entry when the

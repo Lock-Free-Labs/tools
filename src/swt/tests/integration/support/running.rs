@@ -5,7 +5,8 @@
 //! inside its check, or inside one git command. [`HeldGit`] and [`release_wait`]
 //! make that fact. The script announces itself with a file, then it waits for a
 //! file that the test writes. [`RunningSwt`] waits for the first file with a time
-//! limit, and it stops each child of the run when the test ends.
+//! limit. When the test ends, it stops the process group of the run, and
+//! [`HeldGit`] releases a git command that it still holds.
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -162,8 +163,8 @@ impl Drop for HeldGit {
 
 /// A `swt` run that can be signalled and then inspected.
 ///
-/// It runs in a process group of its own so the cleanup below can sweep up every
-/// child it left — the stalled check outlives the run by design, since these
+/// It runs in a process group of its own so the cleanup below can stop the check
+/// that it left — the stalled check outlives the run by design, since these
 /// tests deliberately do not signal it.
 pub struct RunningSwt {
     /// The `swt` process, and the leader of its process group.
@@ -367,9 +368,10 @@ impl RunningSwt {
 }
 
 impl Drop for RunningSwt {
-    /// Never leaves a stalled check — or a stalled shim — behind, whatever went
-    /// wrong above. The whole group goes, because the check `swt` was blocked on
-    /// is deliberately not signalled by the tests themselves.
+    /// Never leaves a stalled check behind, whatever went wrong above. The whole
+    /// group goes, because the check `swt` was blocked on is deliberately not
+    /// signalled by the tests themselves. The teardown git of `swt` is not in this
+    /// group, and the drop of [`HeldGit`] releases a shim that holds it.
     fn drop(&mut self) {
         // SAFETY: `kill` is a plain syscall with no memory safety implications.
         // A negative pid names the process group this run leads; the group id
