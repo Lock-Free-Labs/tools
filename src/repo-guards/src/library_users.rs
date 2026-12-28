@@ -42,8 +42,9 @@ use thiserror::Error;
 use crate::cargo::{array_field, optional_str, str_field, workspace_members, MetadataError};
 use crate::tool_index::{line_at, README};
 
-/// The words of a heading of `CLAUDE.md` before the name of the library.
-const CURRENTLY_USING: &str = "Currently Using";
+/// The words of a heading of `CLAUDE.md` before the name of the library, in lower
+/// case.
+const CURRENTLY_USING: &str = "currently using";
 
 /// The level-2 heading of `README.md` that opens the entries of the libraries.
 const SHARED_LIBRARIES: &str = "Shared Libraries";
@@ -142,7 +143,7 @@ pub enum LibraryUsersError {
     },
     /// The heading of a list does not name a member of the workspace.
     #[error(
-        "{document}:{line}: the heading `{heading}` names the library `{library}`, and the workspace has no member of that name. Write {}, or remove the heading",
+        "{document}:{line}: the heading is for the library `{library}`, and the workspace has no member of that name. Write {}, or remove the heading",
         document.heading_form()
     )]
     UnknownLibrary {
@@ -150,8 +151,6 @@ pub enum LibraryUsersError {
         document: Document,
         /// The line of the heading.
         line: usize,
-        /// The text of the heading.
-        heading: String,
         /// What the guard read as the name of the library.
         library: String,
     },
@@ -247,38 +246,64 @@ impl Report {
 /// # Errors
 ///
 /// Returns [`LibraryUsersError`], and never a clean [`Report`], when the audit
-/// cannot read the workspace members or a document.
+/// cannot read the workspace members or a document. It returns one too when a
+/// document has no list, when the heading of a list names no workspace member,
+/// and when the audit cannot read the names of a list.
 pub fn audit(repo_root: &Path) -> Result<Report, LibraryUsersError> {
-    let users = Users::read(repo_root)?;
+    let workspace = Workspace::read(repo_root)?;
     let mut report = Report {
         lists: Vec::new(),
         violations: Vec::new(),
     };
-    let mut lists = claude_lists(&Document::Claude.read(repo_root)?);
-    lists.extend(readme_lists(&Document::Readme.read(repo_root)?));
-    for list in lists {
-        list.compare(&users, &mut report.violations);
-        report.lists.push((list.document, list.library));
+    for document in [Document::Claude, Document::Readme] {
+        let entries = document.entries(&document.read(repo_root)?);
+        if entries.is_empty() {
+            return Err(LibraryUsersError::NoLists { document });
+        }
+        for (library, section) in entries {
+            if !workspace.members.contains(&library) {
+                return Err(LibraryUsersError::UnknownLibrary {
+                    document,
+                    line: section.line,
+                    library,
+                });
+            }
+            let list = UserList {
+                document,
+                line: section.line,
+                names: document.names(&library, section)?,
+                library,
+            };
+            list.compare(&workspace, &mut report.violations);
+            report.lists.push((document, list.library));
+        }
     }
     Ok(report)
 }
 
-/// The users of each workspace member, for the lists of each document.
+/// The members of the workspace, and the users of each one.
 #[derive(Default)]
-struct Users(BTreeMap<(Document, String), BTreeSet<String>>);
+struct Workspace {
+    /// The name of each member.
+    members: BTreeSet<String>,
+    /// The users of a member, for the lists of a document. A member with no user
+    /// has no entry.
+    users: BTreeMap<(Document, String), BTreeSet<String>>,
+}
 
-impl Users {
-    /// Read the direct dependencies between the members of the workspace at
-    /// `repo_root`.
+impl Workspace {
+    /// Read the members of the workspace at `repo_root`, and the direct
+    /// dependencies between them.
     ///
     /// Cargo reports the package of a renamed dependency as its `name`, and it
     /// reports each target table. A dependency with no `path` is a package of a
     /// registry, which can have the name of a member.
     fn read(repo_root: &Path) -> Result<Self, MetadataError> {
         const DEPENDENCY: &str = "packages[].dependencies[]";
-        let mut users = Self::default();
+        let mut workspace = Self::default();
         for package in workspace_members(repo_root)? {
             let user = str_field(&package, "name", "packages[]")?;
+            workspace.members.insert(user.to_owned());
             for dependency in array_field(&package, "dependencies", "packages[]")? {
                 let library = str_field(dependency, "name", DEPENDENCY)?;
                 let kind = optional_str(dependency, "kind", DEPENDENCY)?;
@@ -287,8 +312,8 @@ impl Users {
                 }
                 for document in [Document::Claude, Document::Readme] {
                     if document.counts(kind.as_deref()) {
-                        users
-                            .0
+                        workspace
+                            .users
                             .entry((document, library.to_owned()))
                             .or_default()
                             .insert(user.to_owned());
@@ -296,7 +321,7 @@ impl Users {
                 }
             }
         }
-        Ok(users)
+        Ok(workspace)
     }
 }
 
@@ -321,15 +346,15 @@ struct Name {
 }
 
 impl UserList {
-    /// Push each disagreement between this list and `users` onto `found`.
-    fn compare(&self, users: &Users, found: &mut Vec<Violation>) {
+    /// Push each disagreement between this list and `workspace` onto `found`.
+    fn compare(&self, workspace: &Workspace, found: &mut Vec<Violation>) {
         let none = BTreeSet::new();
-        let actual = users
-            .0
+        let users = workspace
+            .users
             .get(&(self.document, self.library.clone()))
             .unwrap_or(&none);
         let listed: BTreeSet<&str> = self.names.iter().map(|name| name.text.as_str()).collect();
-        for user in actual {
+        for user in users {
             if !listed.contains(user.as_str()) {
                 found.push(Violation::Missing {
                     document: self.document,
@@ -340,7 +365,7 @@ impl UserList {
             }
         }
         for name in &self.names {
-            if !actual.contains(&name.text) {
+            if !users.contains(&name.text) {
                 found.push(Violation::Stale {
                     document: self.document,
                     line: name.line,
@@ -352,42 +377,54 @@ impl UserList {
     }
 }
 
-/// Each list of `markdown`, the text of `CLAUDE.md`.
-fn claude_lists(markdown: &str) -> Vec<UserList> {
-    let mut lists = Vec::new();
-    for section in sections(markdown) {
-        let Some((_, library)) = section.heading.split_once(CURRENTLY_USING) else {
-            continue;
-        };
-        lists.push(UserList {
-            document: Document::Claude,
-            line: section.line,
-            library: library.trim().to_owned(),
-            names: section.items.into_iter().flatten().collect(),
-        });
+impl Document {
+    /// The section of each library that `markdown`, the text of this document,
+    /// gives a list for, with the name of the library.
+    fn entries(self, markdown: &str) -> Vec<(String, Section)> {
+        let sections = sections(markdown).into_iter();
+        match self {
+            Self::Claude => sections
+                .filter_map(|section| Some((section.library_of_users()?, section)))
+                .collect(),
+            Self::Readme => sections
+                .skip_while(|section| !section.opens_shared_libraries())
+                .skip(1)
+                .take_while(|section| section.level > HeadingLevel::H2)
+                .map(|section| (section.heading.trim().to_owned(), section))
+                .collect(),
+        }
     }
-    lists
-}
 
-/// Each list of `markdown`, the text of `README.md`.
-fn readme_lists(markdown: &str) -> Vec<UserList> {
-    sections(markdown)
-        .into_iter()
-        .skip_while(|section| !section.opens_shared_libraries())
-        .skip(1)
-        .take_while(|section| section.level > HeadingLevel::H2)
-        .map(|section| UserList {
-            document: Document::Readme,
-            line: section.line,
-            library: section.heading.trim().to_owned(),
-            names: section
+    /// The names in the list of the users of `library`, which `section` holds.
+    fn names(self, library: &str, section: Section) -> Result<Vec<Name>, LibraryUsersError> {
+        let names: Vec<Name> = match self {
+            Self::Claude => section
+                .items
+                .into_iter()
+                .map(|item| {
+                    item.name.ok_or_else(|| LibraryUsersError::NamelessItem {
+                        document: self,
+                        line: item.line,
+                        library: library.to_owned(),
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+            Self::Readme => section
                 .sentences
                 .into_iter()
                 .filter(|sentence| sentence.text.starts_with(USED_BY))
                 .flat_map(|sentence| sentence.names)
                 .collect(),
-        })
-        .collect()
+        };
+        if names.is_empty() {
+            return Err(LibraryUsersError::NoNames {
+                document: self,
+                line: section.line,
+                library: library.to_owned(),
+            });
+        }
+        Ok(names)
+    }
 }
 
 /// A heading, with what the guard reads up to the next heading of any level.
@@ -398,14 +435,25 @@ struct Section {
     line: usize,
     /// The text of the heading, without its markup.
     heading: String,
-    /// Each item of a top-level list. The name is the code span that the item
-    /// starts with, and `None` means that the item does not start with one.
-    items: Vec<Option<Name>>,
+    /// Each item of each top-level list.
+    items: Vec<Item>,
     /// Each sentence of each top-level paragraph.
     sentences: Vec<Sentence>,
 }
 
 impl Section {
+    /// The library, when this is the heading of a list of `CLAUDE.md`. The case
+    /// of the letters does not count, so that a heading in a different case is
+    /// not a list that the guard does not see.
+    fn library_of_users(&self) -> Option<String> {
+        let start = self
+            .heading
+            .to_ascii_lowercase()
+            .find(CURRENTLY_USING)?
+            .checked_add(CURRENTLY_USING.len())?;
+        Some(self.heading.get(start..)?.trim().to_owned())
+    }
+
     /// True for the heading that opens the entries of the libraries.
     fn opens_shared_libraries(&self) -> bool {
         self.level == HeadingLevel::H2 && self.heading.trim() == SHARED_LIBRARIES
@@ -435,6 +483,14 @@ impl Section {
             sentence.names.push(name);
         }
     }
+}
+
+/// One item of a top-level list.
+struct Item {
+    /// The line of the item.
+    line: usize,
+    /// The code span that the item starts with, when it starts with one.
+    name: Option<Name>,
 }
 
 /// The character that stands for a code span in the text of a [`Sentence`], so
@@ -499,7 +555,10 @@ fn sections(markdown: &str) -> Vec<Section> {
                 reading = Reading::Paragraph;
             }
             Event::Start(Tag::Item) if around == 1 => {
-                section.items.push(None);
+                section.items.push(Item {
+                    line: line(),
+                    name: None,
+                });
                 reading = Reading::ItemStart;
             }
             // A nested item, or the end of what the guard reads.
@@ -524,7 +583,7 @@ fn sections(markdown: &str) -> Vec<Section> {
                     Reading::ItemStart => {
                         reading = Reading::Nothing;
                         if let Some(item) = section.items.last_mut() {
-                            *item = Some(name);
+                            item.name = Some(name);
                         }
                     }
                     Reading::Paragraph => section.push_name(name),
