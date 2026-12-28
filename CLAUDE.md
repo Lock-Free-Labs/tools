@@ -2317,10 +2317,11 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      `cargo test -p repo-guards`. The guards read each Rust file that cargo
      compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, the `README.md` of
      each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
-     `.cargo/audit.toml`, `docs/build-cache.md`, `.husky/pre-commit`,
-     `.husky/pre-push`, the scripts that the hooks start, `test.sh`, each file
-     in `zellij-install/`, and each file in a `specs` or `plans` directory. Thus
-     a change to Rust code also needs the tests of `repo-guards`.
+     `.cargo/audit.toml`, `.github/workflows/ci.yml`, `docs/build-cache.md`,
+     `.husky/pre-commit`, `.husky/pre-push`, the scripts that the hooks start,
+     `test.sh`, each file in `zellij-install/`, and each file in a `specs` or
+     `plans` directory. Thus a change to Rust code also needs the tests of
+     `repo-guards`.
    - When the change touches `Cargo.lock` or `.cargo/audit.toml`, run
      `./scripts/rust-checks.sh --only-audit`.
    - When the change touches a crate of `KANI_CRATES` in `scripts/rust-checks.sh`,
