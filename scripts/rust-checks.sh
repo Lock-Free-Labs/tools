@@ -84,6 +84,13 @@ readonly LOG_PREFIX="rust-checks:"
 # The run stops when PATH still gives a different version after the install.
 readonly KANI_VERSION="0.68.0"
 
+# The release of Verus that each machine runs. The crate `vstd` of Cargo.toml
+# comes from the same release, and the release runs the toolchain that
+# rust-toolchain.toml names. Change the three together, and also the pins of Z3
+# and the digests in install_verus. Before you change it, make sure that the
+# release is 7 days old.
+readonly VERUS_VERSION="0.2026.09.06.8dea4a2"
+
 # Each crate that has a Kani harness. The test
 # the_full_list_proves_each_crate_with_a_harness of repo-guards fails when a
 # crate with a harness is not here, and when a crate here has no harness.
