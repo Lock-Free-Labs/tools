@@ -72,6 +72,10 @@ EXAMPLES:
 that comes after the old root goes below the new root. A target that is not under
 the old root is reported and left alone. The old root can be gone.
 
+--match-basename also searches --to for a file with the name of the target, when
+there is nothing at the same path. It repairs the link only when exactly one file
+has the name. If more files have it, symfix lists them and changes nothing.
+
 --prepend-to-fix and --remove-to-fix edit the text of a target. The prepend is
 tried first, and the remove is tried only when the prepend did not repair the
 link.
@@ -148,7 +152,8 @@ struct Cli {
     #[arg(short = 'n', long)]
     dry_run: bool,
 
-    /// Do not enter a directory with this name. Repeatable
+    /// Do not enter a directory with this name, also not to search --to.
+    /// Repeatable
     //
     // A directory name is bytes as well, so this is a `Vec<OsString>`, and
     // `ArgAction::Append` is what makes a second `--skip` add a name rather

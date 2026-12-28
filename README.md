@@ -170,7 +170,7 @@ See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guid
 - [spv](src/spv/README.md) — Smart Process Viewer — find and view processes by PID/name/regex, with optional cwd, open files, environment, and network connections.
 - [subito](src/subito/README.md) — Subscribes to AWS IoT Core topics over a signed WebSocket and prints received messages, as text, indented JSON, or a hex dump.
 - [swt](src/swt/README.md) — Subagent Worktree — isolated-worktree helper for parallel TDD (create/merge with green checks, list the children of a branch).
-- [symfix](src/symfix/README.md) — Recursively finds broken symlinks and optionally repairs them, by prepending to or removing a prefix from the target, with a dry run.
+- [symfix](src/symfix/README.md) — Finds broken symlinks, and repairs them: from an old root to a new one (`--from`, `--to`), or by a prefix edit, with a dry run.
 - [tc](src/tc/README.md) — Token Count — counts estimated LLM tokens in files (multiple OpenAI tokenizers, stdin support).
 - [thermal-watch](src/thermal-watch/README.md) — Shows whether an Apple Silicon Mac decreases its clock under sustained load, measuring the P-cluster frequency against the DVFS table of the chip.
 - [tubeboard](src/tubeboard/README.md) — Extracts the video ID from a YouTube URL on the clipboard.

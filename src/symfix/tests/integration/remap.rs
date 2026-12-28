@@ -617,23 +617,24 @@ fn a_name_that_no_file_has_is_reported_as_such() {
 
 #[test]
 fn a_link_and_a_directory_with_the_name_are_no_candidates() {
-    // A link often has the name of its own target. Both links here have it, and
-    // the first repair makes one of them work. If links were candidates, the
-    // second link then gets a tie that a dry run does not show.
+    // A link often has the name of its own target. One link here has it and
+    // works, so a search that counted links finds a tie.
     let tree = Moved::with_files(&["real/foo.txt"]);
     dir_at(&tree.new, "dir/foo.txt");
-    let target = tree.old.join("sub/foo.txt");
-    let links = [
-        link_at(&dir_at(&tree.new, "x"), "foo.txt", &target),
-        link_at(&dir_at(&tree.new, "y"), "foo.txt", &target),
-    ];
+    link_at(&dir_at(&tree.new, "x"), "foo.txt", "../real/foo.txt");
+    let broken = link_at(
+        &dir_at(&tree.new, "y"),
+        "foo.txt",
+        tree.old.join("sub/foo.txt"),
+    );
 
     let run = run_with(&tree.options_with_basename());
 
-    assert_eq!(run.summary.fixed, 2, "{}", run.out);
-    for link in links {
-        assert_eq!(fs::read_link(&link).unwrap(), tree.new.join("real/foo.txt"));
-    }
+    assert_eq!(run.summary.fixed, 1, "{}", run.out);
+    assert_eq!(
+        fs::read_link(&broken).unwrap(),
+        tree.new.join("real/foo.txt")
+    );
 }
 
 #[test]

@@ -40,7 +40,7 @@ pub fn classify(path: &Path) -> LinkState {
     }
 }
 
-/// Walks the tree under `root`, and leaves out what [`Options::skip`] names.
+/// Walks the tree under `root`.
 ///
 /// `WalkDir` does not follow links, which is what this tool needs: a link is
 /// the thing to examine, and a walk that followed one would examine the tree

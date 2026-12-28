@@ -55,7 +55,8 @@ pub struct Options {
     pub dry_run: bool,
     /// Write the debug lines to the error stream.
     pub verbose: bool,
-    /// The names of the directories the walk does not enter.
+    /// The names of the directories that no walk of the run enters: not the walk
+    /// for the links, and not the search for the name of a target.
     pub skip: Vec<OsString>,
 }
 
@@ -159,7 +160,7 @@ pub fn run(options: &Options, out: &mut dyn Write, err: &mut dyn Write) -> Summa
         }
 
         // When the run could fix none of the links it found, the lines above
-        // already give this count. In each other run it is news.
+        // already give this count, so the run does not repeat it.
         if summary.unfixable > 0 && summary.unfixable < summary.broken {
             line(
                 out,

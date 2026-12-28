@@ -10,9 +10,9 @@ use crate::{scan, Options};
 /// Where each regular file below one directory is, by its name.
 ///
 /// A directory and a symbolic link are not in here. A link often has the name
-/// of its own target, so an index that held links answers a question about a
-/// file with the link that asked it. An index of files alone also stays correct
-/// for the whole run, because this tool changes links and nothing else.
+/// of its own target, so an index that held links finds two candidates where
+/// there is one file. An index of files alone also stays correct for the whole
+/// run, because this tool changes links and nothing else.
 #[derive(Debug)]
 pub(crate) struct Files {
     /// The path of each file relative to the directory, sorted for each name.
