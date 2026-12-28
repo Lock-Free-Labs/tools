@@ -29,6 +29,9 @@ pub enum DeviceDouble {
     /// the exit handlers does not return either, because a handler of a library
     /// can wait for a lock that the open holds.
     NeverOpens,
+    /// It opens at once and plays nothing. Its close does not return, and an
+    /// exit handler waits as it does for [`DeviceDouble::NeverOpens`].
+    NeverCloses,
 }
 
 impl DeviceDouble {
@@ -38,13 +41,14 @@ impl DeviceDouble {
         match self {
             Self::Plays => "plays",
             Self::NeverOpens => "never-opens",
+            Self::NeverCloses => "never-closes",
         }
     }
 }
 
 impl ValueEnum for DeviceDouble {
     fn value_variants<'a>() -> &'a [Self] {
-        &[Self::Plays, Self::NeverOpens]
+        &[Self::Plays, Self::NeverOpens, Self::NeverCloses]
     }
 
     fn to_possible_value(&self) -> Option<PossibleValue> {

@@ -2061,6 +2061,34 @@ fn a_stop_ends_a_background_copy_whose_device_never_opens() {
 }
 
 #[test]
+fn a_copy_whose_device_never_closes_ends_and_releases_the_lock() {
+    let temp = TestDir::new();
+    let dir = temp.path().join("state");
+    let mut copy = Copy::start_from(
+        with_a_double(start_of(PROGRAM, &[]), DeviceDouble::NeverCloses),
+        &dir,
+        &["--exit-after", EXIT_AFTER_SECONDS],
+    );
+    read_the_ready_lines(&mut copy);
+
+    copy.send(SIGINT);
+    let (status, stderr) = copy.finish();
+
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a device that does not close is an error: {status}. Its stderr:\n{stderr}"
+    );
+    assert_eq!(
+        stderr,
+        "popstop: the audio device did not close within 3 seconds, so this copy ended without \
+         the close\n\
+         popstop: there is nothing to do, because macOS closes the device of a process that ended\n"
+    );
+    assert_eq!(holder(&dir), None, "the copy released the lock");
+}
+
+#[test]
 fn a_second_start_refuses_and_names_the_copy_that_runs() {
     let temp = TestDir::new();
     let dir = temp.path().join("state");

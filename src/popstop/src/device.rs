@@ -30,7 +30,7 @@ impl Device {
         match self {
             Self::DefaultOutput => Keepalive::start().map(OpenDevice::Playing),
             Self::Double(DeviceDouble::NeverOpens) => a_call_that_never_returns(),
-            Self::Double(DeviceDouble::Plays) => Ok(OpenDevice::Double),
+            Self::Double(double) => Ok(OpenDevice::Double(double)),
         }
     }
 
@@ -52,7 +52,7 @@ pub enum OpenDevice {
     /// The keepalive signal plays on the default output device.
     Playing(Keepalive),
     /// A double, which plays nothing.
-    Double,
+    Double(DeviceDouble),
 }
 
 impl OpenDevice {
@@ -61,7 +61,7 @@ impl OpenDevice {
     pub fn name(&self) -> &str {
         match self {
             Self::Playing(keepalive) => keepalive.device_name(),
-            Self::Double => device_double::NAME,
+            Self::Double(_) => device_double::NAME,
         }
     }
 
@@ -73,7 +73,8 @@ impl OpenDevice {
     pub fn stop(self) -> Result<(), AudioError> {
         match self {
             Self::Playing(keepalive) => keepalive.stop(),
-            Self::Double => Ok(()),
+            Self::Double(DeviceDouble::NeverCloses) => a_call_that_never_returns(),
+            Self::Double(_) => Ok(()),
         }
     }
 }
