@@ -409,12 +409,12 @@ word it in two ways:
 - The refusal of a repository with no commit at HEAD. `prepare` takes the first
   operation of the caller for these words.
 
-A tool cannot write a second copy of the sequence. `Repo::branch_or_default` and
-`Repo::uncommitted_files` answer the two questions that belong to it and to nothing
-else, and both are crate-private. Two `compile_fail` doc-tests hold that — see
-**Testing** below. They do not cover a tool that takes the name of the branch from
-its user and counts nothing, as `grist` does. Such a tool replays something other
-than HEAD, and it uses `Repo` and `Scratch`.
+A tool cannot call `Repo::branch_or_default` or `Repo::uncommitted_files`. They
+answer the two questions that belong to the sequence and to nothing else, and both
+are crate-private. Two `compile_fail` doc-tests hold that — see **Testing** below.
+The other parts of the sequence are public, because `grist` uses them. It replays
+something other than HEAD, takes the name of the branch from its user, and counts
+nothing.
 
 ## The pre-flight
 
@@ -1359,12 +1359,11 @@ renamed method or a missing import reports exactly the same green forever.
   hands back an `UnwordedReport` that cannot render. Watched to fail with a
   `render` put back on the unworded type, and the refusal read as
   `error[E0599]: no method named render found for struct UnwordedReport<'a>`.
-- **The one sequence**, on `Measurement`. Two blocks ask a `Repo` for the default
+- **The two questions**, on `Measurement`. Two blocks ask a `Repo` for the default
   branch and for the count of uncommitted files. Each passes only while that
-  method is crate-private, so a tool cannot build a copy of the sequence. Watched
-  to fail with both methods public, and the refusals read as `error[E0624]: method
-  branch_or_default is private` and `error[E0624]: method uncommitted_files is
-  private`.
+  method is crate-private. Watched to fail with both methods public, and the
+  refusals read as `error[E0624]: method branch_or_default is private` and
+  `error[E0624]: method uncommitted_files is private`.
 
 A block asserting that something does *not* compile passes just as readily when
 it never compiled for an unrelated reason, so each guard carries a control: a

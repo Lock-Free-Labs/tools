@@ -104,13 +104,11 @@ impl Operation<'_> {
 /// The value holds the answer to each question that comes before a replay. The
 /// module documentation says why the sequence has two steps.
 ///
-/// # A tool cannot write a second copy
+/// # A tool cannot ask a `Repo` these two questions
 ///
 /// Two questions belong to this sequence and to nothing else: which branch the
 /// user meant, and how many files are uncommitted. The two methods of
-/// [`Repo`] that answer them are crate-private. So a tool that builds the
-/// sequence from the parts again does not compile, and this type is its one
-/// way to the answers.
+/// [`Repo`] that answer them are crate-private, so a tool asks this type.
 ///
 /// This block compiles:
 ///
