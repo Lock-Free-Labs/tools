@@ -13,7 +13,8 @@
 //!   reads all entries between the two steps stops with `fatal: failed to read
 //!   … commondir` (issue #666). No green check runs under this lock, so the
 //!   checks of parallel runs stay parallel. `swt create` takes it for the add,
-//!   and each removal of a worktree takes it too.
+//!   and each removal of a worktree takes it too. `swt list` takes it only for a
+//!   second read, after git failed to read the entries.
 //!
 //! A merge holds both for its removal. It takes the merge lock first, and nothing
 //! takes the two in the other order, so they cannot deadlock.
@@ -239,13 +240,14 @@ impl LockTimings {
         notice_after: NOTICE_AFTER,
     };
 
-    /// The values of a removal, which goes on without the worktree lock when the
-    /// wait is up. See [`with_worktree_lock_if_free_in_time`].
+    /// The values of work that goes on without the worktree lock when the wait
+    /// is up: a removal, or a read of the worktrees. See
+    /// [`with_worktree_lock_if_free_in_time`].
     ///
-    /// The wait is short, because it can be the answer to a Ctrl-C. It is still
-    /// much longer than the moment in which an entry is incomplete, and that
-    /// moment is at the start of an add.
-    const WORKTREE_REMOVAL: Self = Self {
+    /// The wait is short, because the wait of a removal can be the answer to a
+    /// Ctrl-C. It is still much longer than the moment in which an entry is
+    /// incomplete, and that moment is at the start of an add.
+    const WORKTREES_BEST_EFFORT: Self = Self {
         wait_at_most: Duration::from_secs(60),
         ..Self::WORKTREES
     };
@@ -606,23 +608,25 @@ pub fn with_worktree_lock<T>(repo_root: &Path, f: impl FnOnce() -> T) -> T {
     with_repo_lock(&RepoLock::WORKTREES, repo_root, f)
 }
 
-/// Runs `f`, a removal of a worktree, while holding the worktree lock if that lock
-/// comes free in time, and without the lock if it does not.
+/// Runs `f` while holding the worktree lock if that lock comes free in time, and
+/// without the lock if it does not. `f` is work that must go on in both cases: a
+/// removal of a worktree, or a read of the worktrees.
 ///
 /// A removal must not run while a different run adds a worktree: `git worktree
 /// remove` and `git branch -D` read the incomplete entry too, and then they stop
 /// and leave the worktree and the branch behind. But a removal is also the last
-/// chance to remove them, so nothing about the lock may refuse it. After
-/// [`LockTimings::WORKTREE_REMOVAL`], or when git cannot name the shared git
-/// directory, `f` runs without the lock. It then has the small risk that it had
-/// before this lock existed.
+/// chance to remove them, so nothing about the lock may refuse it. A read of the
+/// worktrees gives the answer of git, so the lock does not refuse it either.
+/// After [`LockTimings::WORKTREES_BEST_EFFORT`], or when git cannot name the
+/// shared git directory, `f` runs without the lock. It then has the small risk
+/// that it had before this lock existed.
 ///
 /// Unlike [`with_worktree_lock`], it never exits the process. The signal teardown
 /// and the locked region of `swt merge` can thus call it. Its git query runs out
 /// of reach of a Ctrl-C, as each git command of a teardown does.
 ///
-/// `repo_root` is the root of any worktree of the repository except the one that
-/// `f` removes. Returns whatever `f` returns.
+/// `repo_root` is a directory in any worktree of the repository, but not in one
+/// that `f` removes. Returns whatever `f` returns.
 pub(crate) fn with_worktree_lock_if_free_in_time<T>(repo_root: &Path, f: impl FnOnce() -> T) -> T {
     let common_dir = run_git(GIT_COMMON_DIR_ARGS, Some(repo_root), true);
     let lock_path = common_dir.ok.then(|| {
@@ -630,7 +634,7 @@ pub(crate) fn with_worktree_lock_if_free_in_time<T>(repo_root: &Path, f: impl Fn
             .join(common_dir.out.trim())
             .join(RepoLock::WORKTREES.file)
     });
-    locked_if_free_in_time(lock_path.as_deref(), LockTimings::WORKTREE_REMOVAL, f)
+    locked_if_free_in_time(lock_path.as_deref(), LockTimings::WORKTREES_BEST_EFFORT, f)
 }
 
 /// Runs `f` in every case: under the lock file at `lock_path` when it can be
