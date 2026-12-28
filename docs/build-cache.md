@@ -8,7 +8,12 @@ Cargo compiles a crate again when one of its inputs changes. `mbx`, the build ca
 
 The output of a build script is such an input. Thus a package has no build script, unless [Recorded exceptions](#recorded-exceptions) holds an entry for it.
 
-A compile-time read of a path of the checkout, for example `env!("CARGO_MANIFEST_DIR")`, is such an input too. One entry permits [two variables in integration tests](#integration-tests-a-compile-time-read-of-a-path-that-cargo-sets).
+A compile-time read of a path of the checkout, for example `env!("CARGO_MANIFEST_DIR")`, is such an input too. No source file of this workspace has such a read, and [a guard](#the-guards) refuses a new one. Use one of these forms:
+
+- **A test that opens a file** reads the variable at run time, with `std::env::var_os("CARGO_MANIFEST_DIR")`. Cargo sets it for the process of a test.
+- **An `include_str!` or an `include_bytes!`** gets a path relative to the source file.
+
+One entry permits [two other variables in integration tests](#integration-tests-a-compile-time-read-of-a-path-that-cargo-sets).
 
 A C object must hold no path of the checkout. The debug info and `__FILE__` can put such a path into it. No crate of this workspace has such an object now, and [the proof](#c-objects-of-the-bundled-crates) gives the counts. Do the proof again when you add a crate that compiles C code, or change the version of one. If its objects miss, do these steps in sequence:
 
@@ -22,11 +27,12 @@ When a build misses the cache, read the exceptions and [the other misses](#misse
 
 - `repo_guards::build_scripts` (`src/repo-guards/src/build_scripts.rs`) reads the targets of `cargo metadata`. It refuses a build script in a package that `ALLOWED_BUILD_SCRIPTS` does not name. It also refuses an entry of that list whose package has no build script, and an entry with no record in this file.
 - `src/repo-guards/tests/integration/build_scripts.rs` builds `buildinfo` in a fixture repository. The output of its build script must be the same at two commits and in two checkouts in a dev build. A release build must name the commit.
+- `repo_guards::manifest_dir_read` (`src/repo-guards/src/manifest_dir_read.rs`) reads the tokens of each Rust file that cargo compiles. It refuses an `env!` and an `option_env!` of `CARGO_MANIFEST_DIR` or `CARGO_MANIFEST_PATH`. The allow list `ALLOWED_READS` is empty. Each entry of it names a file, a variable, and the heading of its record in this file. The guard refuses an entry that matches no read, and an entry with no record. It also refuses a file that does not parse, and an empty set of files.
 - `repo_guards::bundled_c` (`src/repo-guards/src/bundled_c.rs`) reads the root `Cargo.toml` and `Cargo.lock`. It refuses a crate of `BUNDLED_C_CRATES` that has no `debug = false` of its own, and an entry that `Cargo.lock` does not hold. The list is empty. The guard cannot find a crate that belongs in the list. Only the proof with two worktrees finds it.
 
 ## Recorded exceptions
 
-Tim approves each exception. Remove an entry in the commit that removes its pattern. The entry of a build script has its heading in the form ``### `<package>`: <pattern>``, and the guard compares that heading with the entry of `ALLOWED_BUILD_SCRIPTS`.
+Tim approves each exception. Remove an entry in the commit that removes its pattern. The entry of a build script has its heading in the form ``### `<package>`: <pattern>``, and the guard compares that heading with the entry of `ALLOWED_BUILD_SCRIPTS`. An entry of `ALLOWED_READS` holds the heading of its record, without the Markdown marks.
 
 ### `buildinfo`: a build script stamps the commit of a release build
 
@@ -51,13 +57,13 @@ Tim approves each exception. Remove an entry in the commit that removes its patt
 - **Pattern:** an integration test reads `env!("CARGO_BIN_EXE_<name>")` or `env!("CARGO_TARGET_TMPDIR")`. Each value is a path below the target directory, and each checkout has its own target directory.
 - **Reason:** cargo sets `CARGO_TARGET_TMPDIR` only for the compilation, thus a test cannot read it at run time. With cargo 1.98.0, a test can read `CARGO_BIN_EXE_<name>` at run time. The decision keeps the compile-time form, which the black-box tests use. That form stops the compilation when the program does not exist.
 - **Cost:** 151 targets compile and link again in each new worktree. 118 of them read only `CARGO_BIN_EXE_<name>`, 17 also read `CARGO_TARGET_TMPDIR`, and 16 also read `CARGO_MANIFEST_DIR` ([the table](#misses-with-a-different-cause)).
-- **Limit:** cargo sets the two variables only for integration tests and benchmarks, and no crate depends on such a target. Thus no other target misses. The exception does not include `CARGO_MANIFEST_DIR`, which issue #972 removes.
+- **Limit:** cargo sets the two variables only for integration tests and benchmarks, and no crate depends on such a target. Thus no other target misses. The exception does not include `CARGO_MANIFEST_DIR`. Issue #972 removed [those reads](#the-reads-of-cargo_manifest_dir).
 - **Decision:** issue #968, 2026-12-23, Tim.
 - **Guard entry:** none. No guard reads these two variables.
 
 ## Measurements
 
-The measurements are from 2026-12-23 on the host 99-ts, with a new `MBX_CACHE_DIR`.
+The measurements are from the host 99-ts, with a new `MBX_CACHE_DIR`. A section with no date of its own is from 2026-12-23.
 
 ### The stamp of `buildinfo`
 
@@ -85,6 +91,8 @@ The 177 misses of the last row have these causes:
 | 7 | the artifact of `wasmtime` | `nle-plugins` and six targets of `nle`, which are above `wasmtime`. Two of the tests also read `CARGO_MANIFEST_DIR` |
 | 2 | `mbx` gives no cause | the build scripts of `tauri` and `cranelift-assembler-x64` |
 
+The table is from before issue #972. No target of the workspace reads `CARGO_MANIFEST_DIR` at compile time now, and [the next section](#the-reads-of-cargo_manifest_dir) gives the counts.
+
 Seven more compilations show `unconsulted`, which means that `mbx` did not look for them. The stamp causes none of them:
 
 - Two are the targets of `msgs`, which is a recorded exception.
@@ -93,6 +101,29 @@ Seven more compilations show `unconsulted`, which means that `mbx` did not look 
 The first three rows are the 151 targets of [a recorded exception](#integration-tests-a-compile-time-read-of-a-path-that-cargo-sets). From 2026-12-21 to 2026-12-23, the cargo config of 99-ts set `MBX_CACHE_LINKS=0`, which keeps programs and test programs out of the cache. These targets then compiled again with or without that input. The config does not have that setting now, thus the inputs of the table are the cause of these misses.
 
 The proof of [the C objects](#c-objects-of-the-bundled-crates) checked the whole workspace, and the table above does not. That proof found 7 more misses, which have one cause. The build script of `wit-bindgen-rust-macro` puts its `OUT_DIR` into `DEBUG_OUTPUT_DIR`, and the macro reads that variable with `env!`. The 7 targets are `wit_bindgen_rust_macro`, `wit_bindgen`, `nle_plugin_guest`, `nle_conformance_guest`, and the three `nle_example_*` filters.
+
+### The reads of `CARGO_MANIFEST_DIR`
+
+Issue #972 moved 46 compile-time reads in 13 packages to run time. These builds are from 2026-12-27, with `mbx` 2.5.1-lfl.4 and cargo 1.98.0. Each build was `cargo test --no-run --locked` for the 13 packages: `cdva`, `crap`, `cwt`, `dirc`, `drun`, `ic`, `krt`, `msgs`, `nle`, `nwt`, `portplz-core`, `repo-guards` and `swt`. The two worktrees of a pair were at the same commit. The four builds ran in the sequence of the table, in one cache directory that was new for the first one. Commit `a207807fa` is from the branch `issue-972`.
+
+| Commit | Worktree | Hits | Misses | Not looked up | Misses with the key input `environment CARGO_MANIFEST_DIR` |
+| --- | --- | --- | --- | --- | --- |
+| `a207807fa`, after the change | first | 1 | 0 | 1,715 | 0 |
+| `a207807fa`, after the change | second | 1,246 | 27 | 2 | **0** |
+| `ef6053fd9`, before the change | first | 1,237 | 30 | 1 | not applicable |
+| `ef6053fd9`, before the change | second | 1,242 | 31 | 1 | **14** |
+
+The third build is the first one of the old source, thus its misses also come from the difference of the source.
+
+The 14 misses were these targets:
+
+- **Four had no other input that differs:** the unit tests of `portplz-core`, `crap` and `krt`, and the integration tests of `repo-guards`. They are hits now.
+- **Nine also read `CARGO_BIN_EXE_<name>`:** the integration tests of `cdva`, `cwt`, `dirc`, `drun`, `ic`, `krt`, `msgs`, `nwt` and `swt`. They still miss, because of [the exception](#integration-tests-a-compile-time-read-of-a-path-that-cargo-sets).
+- **One is above `wasmtime`:** the integration tests of `nle`. They still miss, because the artifact of `nle-plugins` differs.
+
+The 27 misses that stay have causes that this file names. 10 read `CARGO_BIN_EXE_<name>`. 15 are crates of `cranelift` and `wasmtime` and the targets above them. 2 are the build scripts of `tauri` and `cranelift-assembler-x64`.
+
+Of the 1,128 dep-info files of the second worktree, one holds `env-dep:CARGO_MANIFEST_DIR`. It is from the build script of `libsqlite3-sys`. Its value is a path of the cargo registry, which is the same in each worktree.
 
 ### C objects of the bundled crates
 

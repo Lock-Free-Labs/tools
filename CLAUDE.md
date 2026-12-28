@@ -1554,7 +1554,8 @@ copy of this helper, `src/childenv/tests/integration/child.rs`.
 
 An input of a compilation **must not** name the commit, the branch, or the checkout.
 A package thus has no build script, unless `docs/build-cache.md` holds a
-recorded exception for it.
+recorded exception for it. No source file reads `CARGO_MANIFEST_DIR` with
+`env!`.
 
 ### Why
 
@@ -1564,6 +1565,10 @@ output, and 91 packages depend on `buildinfo`. Each commit thus made cargo
 compile and link those packages again, and a build cache could not share them
 between worktrees (issue #968).
 
+`env!("CARGO_MANIFEST_DIR")` puts the path of the checkout into the compiled
+target, with the same result. 13 packages had 46 such reads, all of them in test
+code (issue #972).
+
 ### Usage
 
 - **Write no build script**, if the package can work without one.
@@ -1571,6 +1576,21 @@ between worktrees (issue #968).
   package to `ALLOWED_BUILD_SCRIPTS`, and add its record to
   [docs/build-cache.md](docs/build-cache.md), below `## Recorded exceptions`:
   the reason, the measured cost, the limit, and the decision.
+- **Read `CARGO_MANIFEST_DIR` at run time.** Cargo sets the variable for the
+  process of a test:
+
+  ```rust
+  fn crate_dir() -> PathBuf {
+      std::env::var_os("CARGO_MANIFEST_DIR")
+          .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`")
+          .into()
+  }
+  ```
+
+  A path in a `const` becomes a function. If more than one test module needs the
+  function, put it in the module `support` of the test target.
+- **Give `include_str!` and `include_bytes!` a path relative to the source file**,
+  for example `include_bytes!("../../test_image.png")`.
 - **When a build misses the cache, read that file first.** It names each known
   miss and its cause, and it gives the steps of the measurement.
 - **When you add a crate that compiles C code, or change the version of one, do
@@ -1590,6 +1610,13 @@ It does not include `CARGO_MANIFEST_DIR`.
 
 ### Guards Enforcing This
 
+- `repo_guards::manifest_dir_read` (`src/repo-guards/src/manifest_dir_read.rs`) —
+  no file that cargo compiles reads `CARGO_MANIFEST_DIR` or `CARGO_MANIFEST_PATH`
+  with `env!` or `option_env!`. The guard reads tokens, so it also finds a read in
+  a `concat!`, in an attribute, and in the body of a macro. The allow list
+  `ALLOWED_READS` is empty. An entry needs a read that it excuses, and a record in
+  `docs/build-cache.md`. The guard does not follow a macro with a different name,
+  and it does not see the code that a macro of a dependency writes.
 - `repo_guards::build_scripts` (`src/repo-guards/src/build_scripts.rs`) — each
   build script of a workspace member has an entry in `ALLOWED_BUILD_SCRIPTS`,
   each entry has a build script, and each entry has its record in
