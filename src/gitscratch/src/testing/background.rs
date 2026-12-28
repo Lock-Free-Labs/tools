@@ -12,7 +12,8 @@
 //! 2. **The leader** leads a session whose controlling terminal is that
 //!    pseudo-terminal, and its process group has the foreground. It stands for
 //!    the shell of the person. It starts the body, and it waits for an end or a
-//!    stop with `waitpid` and `WUNTRACED`.
+//!    stop with `waitid`. Then it kills each process that is left in the group of
+//!    the body.
 //! 3. **The body** leads a process group of its own in the same session. That
 //!    group is a background group, and it stands for the command of the person.
 //!
@@ -28,9 +29,10 @@
 
 use std::fs::File;
 use std::io;
+use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::process::{Command, ExitStatus};
+use std::os::unix::process::CommandExt;
+use std::process::Command;
 use std::time::Duration;
 
 use super::pty::Pty;
@@ -51,6 +53,9 @@ const REPORT: &str = "GITSCRATCH_BACKGROUND_RUN ";
 /// The width of the pseudo-terminal. No part reads it.
 const COLUMNS: u16 = 80;
 
+/// A variant of [`Ended`], which takes its number.
+type Variant = fn(i32) -> Ended;
+
 /// How the process that ran the body ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ended {
@@ -64,15 +69,27 @@ pub enum Ended {
 }
 
 impl Ended {
-    /// Reads a wait status, which holds a stop, a signal, or an exit status.
-    fn of(status: ExitStatus) -> Self {
-        if let Some(signal) = status.stopped_signal() {
-            Self::Stopped(signal)
-        } else if let Some(signal) = status.signal() {
-            Self::Killed(signal)
-        } else {
-            Self::Exited(libc::WEXITSTATUS(status.into_raw()))
-        }
+    /// Each variant with its word in the report of the leader.
+    const WORDS: [(&'static str, Variant); 3] = [
+        ("exited", Self::Exited),
+        ("killed", Self::Killed),
+        ("stopped", Self::Stopped),
+    ];
+
+    /// The word and the number of this end, as the report holds them.
+    fn words(self) -> String {
+        let (Self::Exited(number) | Self::Killed(number) | Self::Stopped(number)) = self;
+        let (word, _) = Self::WORDS
+            .iter()
+            .find(|(_, variant)| variant(number) == self)
+            .expect("each variant has a word");
+        format!("{word} {number}")
+    }
+
+    /// The end that `word` and `number` of a report name.
+    fn from_words(word: &str, number: i32) -> Option<Self> {
+        let (_, variant) = Self::WORDS.iter().find(|(name, _)| *name == word)?;
+        Some(variant(number))
     }
 }
 
@@ -109,14 +126,18 @@ pub struct BackgroundRun {
 /// * `filter` - The full path of the test, with its module.
 /// * `limit` - The time limit of the body, which only catches a hang. SIGALRM
 ///   ends a body that runs longer, and [`BackgroundRun::ended`] then is
-///   [`Ended::Killed`]. Make it longer than each limit in the body.
+///   [`Ended::Killed`]. The leader then kills the rest of the process group of
+///   the body. The run does not wait for a child in a session of its own, and
+///   such a child can continue. Make `limit` longer than each limit in the
+///   body.
 /// * `body` - The code to run. An assertion that fails in it gives
 ///   [`Ended::Exited`] with 101, and its message is in
 ///   [`BackgroundRun::output`].
 ///
 /// # Panics
-/// Panics when a process does not start, and when the leader gives no report,
-/// for example because `filter` names no test.
+/// Panics when a process does not start, when the leader does not end in two
+/// times `limit`, and when the leader gives no report, for example because
+/// `filter` names no test.
 pub fn run_in_background(
     filter: &str,
     limit: Duration,
@@ -157,7 +178,7 @@ fn part_of(filter: &str, part: &str) -> Command {
 }
 
 /// Starts the body in a background process group, waits for its end or its
-/// stop, and writes the report.
+/// stop, writes the report, and kills what is left of that group.
 fn lead(filter: &str) {
     let terminal = File::open("/dev/tty").expect("the leader has a controlling terminal");
     let before = foreground_group(&terminal);
@@ -166,36 +187,44 @@ fn lead(filter: &str) {
         .spawn()
         .expect("start the body");
     let group = libc::pid_t::try_from(body.id()).expect("a process id is a pid_t");
-    let status = end_or_stop_of(group);
+    let ended = end_or_stop_of(group);
     let after = foreground_group(&terminal);
-    println!("{REPORT}{} {}", status.into_raw(), before == after);
+    println!("{REPORT}{} {}", ended.words(), before == after);
 
-    if status.stopped_signal().is_some() {
-        // SAFETY: `killpg` takes two integers. The body leads the group, and
-        // this process did not reap it, thus no other group has that id.
-        unsafe { libc::killpg(group, libc::SIGKILL) };
-    }
-    // This wait reaps a body that stopped. It gives an error for a body that
-    // ended, because the wait above reaped that one.
-    let _ = body.wait();
+    // A body that stopped is still there, and a body that ended can leave
+    // children in its group. No process of the group must outlive the run.
+    // SAFETY: `killpg` takes two integers. The body leads the group, and this
+    // process did not reap it yet, thus no other group has that id.
+    unsafe { libc::killpg(group, libc::SIGKILL) };
+    body.wait().expect("reap the body");
 }
 
 /// Reads the report of the leader out of all of the output of a run.
 fn read_report(output: &str) -> Option<(Ended, bool)> {
     let (_, report) = output.split_once(REPORT)?;
-    let (status, kept) = report.lines().next()?.split_once(' ')?;
-    let status = ExitStatus::from_raw(status.parse().ok()?);
-    Some((Ended::of(status), kept.parse().ok()?))
+    let mut words = report.lines().next()?.split(' ');
+    let ended = Ended::from_words(words.next()?, words.next()?.parse().ok()?)?;
+    Some((ended, words.next()?.parse().ok()?))
 }
 
-/// Waits until the child `pid` ends or stops, and gives its wait status.
-fn end_or_stop_of(pid: libc::pid_t) -> ExitStatus {
-    let mut status = 0;
+/// Waits until the child `pid` ends or stops, and tells how. The wait does not
+/// reap the child, thus its id stays its own.
+fn end_or_stop_of(pid: libc::pid_t) -> Ended {
+    let id = libc::id_t::try_from(pid).expect("a process id is an id_t");
+    let mut info = MaybeUninit::<libc::siginfo_t>::zeroed();
     loop {
-        // SAFETY: `waitpid` writes one integer through the pointer, which points
-        // at a live local variable.
-        if unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED) } == pid {
-            return ExitStatus::from_raw(status);
+        // SAFETY: `waitid` writes one `siginfo_t` through the pointer, which
+        // points at storage of that type that outlives the call.
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                id,
+                info.as_mut_ptr(),
+                libc::WEXITED | libc::WSTOPPED | libc::WNOWAIT,
+            )
+        };
+        if waited == 0 {
+            break;
         }
         let error = io::Error::last_os_error();
         assert_eq!(
@@ -203,6 +232,18 @@ fn end_or_stop_of(pid: libc::pid_t) -> ExitStatus {
             io::ErrorKind::Interrupted,
             "wait for the body: {error}"
         );
+    }
+    // SAFETY: each byte of the storage was zero, and `waitid` succeeded, thus
+    // the `siginfo_t` holds a value.
+    let info = unsafe { info.assume_init() };
+    // SAFETY: `waitid` filled `info` for a child, and such a `siginfo_t` holds
+    // a status.
+    let status = unsafe { info.si_status() };
+    match info.si_code {
+        libc::CLD_EXITED => Ended::Exited(status),
+        libc::CLD_STOPPED => Ended::Stopped(status),
+        libc::CLD_KILLED | libc::CLD_DUMPED => Ended::Killed(status),
+        code => panic!("wait for the body: unknown code {code}"),
     }
 }
 

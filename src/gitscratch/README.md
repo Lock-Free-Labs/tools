@@ -1836,12 +1836,14 @@ It also holds `gitscratch::testing::background::run_in_background`, which runs
 the body of a test in a background process group of a pseudo-terminal. The
 command of a person is in such a group while a different group has the
 foreground. A child that asks for the terminal then suspends that whole group
-with SIGTTIN or SIGTTOU. The function starts the test binary again two times: the
-leader of a session, and the body in a group of its own. The leader waits with
-`waitpid` and `WUNTRACED`, thus the test sees a stop, a signal, or an exit
-status. It also sees if the foreground group of the terminal changed.
-`tests/integration/background.rs` holds the helper to those claims. The tests of
-`ttydetach`, `chf`, and `wdid` use it.
+with SIGTTIN or SIGTTOU. The function starts the test binary again two times:
+the leader of a session, and the body in a group of its own. The leader waits
+with `waitid`, thus the test sees a stop, a signal, or an exit status. It also
+sees if the foreground group of the terminal changed. Then the leader kills
+each process that is left in the group of the body. The run does not wait for a
+child in a session of its own. The output of the run is the text of the
+terminal. `tests/integration/background.rs` holds the helper to those claims.
+The tests of `ttydetach`, `chf`, and `wdid` use it.
 
 It also holds `gitscratch::testing::git_shim`, a `git` that goes first on
 `PATH`. The shim logs each call, one record for each call and one field for each
