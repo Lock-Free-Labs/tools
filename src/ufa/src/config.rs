@@ -1075,16 +1075,74 @@ fn decide_after_connection_test(
     }
 }
 
-/// The question that reads the Site Manager (cloud) credential.
-const SITE_MANAGER_KEY_QUESTION: &str = "Site Manager API key or 1Password reference [skip]: ";
+/// The ways to give the Site Manager (cloud) credential.
+#[derive(Debug, Clone, Copy)]
+enum SiteManagerSource {
+    /// The user types the 1Password reference of the key.
+    Reference,
+    /// The user pastes the key itself.
+    Key,
+    /// The user gives nothing.
+    Skip,
+}
+
+/// The question that the menu of [`SITE_MANAGER_SOURCES`] answers.
+const SITE_MANAGER_SOURCE_QUESTION: &str = "How do you want to give the Site Manager API key?";
+
+/// The menu that setup shows before it asks for the Site Manager credential.
+const SITE_MANAGER_SOURCES: [(&str, SiteManagerSource); 3] = [
+    (
+        "A 1Password reference (recommended: the key stays out of the config file)",
+        SiteManagerSource::Reference,
+    ),
+    ("The key itself", SiteManagerSource::Key),
+    ("Skip", SiteManagerSource::Skip),
+];
+
+/// An example of a 1Password reference that holds the Site Manager key.
+const SITE_MANAGER_REFERENCE_EXAMPLE: &str = "op://Private/ufa/site manager key";
+
+/// The question that reads the 1Password reference of the Site Manager key.
+const SITE_MANAGER_REFERENCE_QUESTION: &str = "1Password reference [skip]: ";
+
+/// The question that reads the Site Manager key itself.
+const SITE_MANAGER_KEY_QUESTION: &str = "Site Manager API key [skip]: ";
 
 /// The question that reads the controller key the user pastes.
 const API_KEY_QUESTION: &str = "\nPaste your API key here: ";
 
 /// Prompt for the Site Manager (cloud) credential.
 ///
-/// The answer is either an `op://` reference, the key itself, or empty to skip.
-/// The answer does not show on the screen, because it can be the key.
+/// The user first chooses how to give the credential, because the two kinds
+/// need two different questions: a reference shows on the screen while the
+/// user types it, and the key does not.
+///
+/// # Arguments
+///
+/// * `console` - Where the questions are put.
+///
+/// # Returns
+///
+/// What the user gave. An empty answer to any of the questions is a skip.
+///
+/// # Errors
+///
+/// Returns an error when the answers do not come from a terminal, and if an
+/// answer cannot be read.
+fn prompt_for_site_manager_key(console: &mut impl Console) -> Result<SiteManagerAnswer> {
+    let source =
+        prompt::select_or_skip(console, SITE_MANAGER_SOURCE_QUESTION, &SITE_MANAGER_SOURCES)?;
+
+    match source.unwrap_or(SiteManagerSource::Skip) {
+        SiteManagerSource::Reference => read_site_manager_reference(console),
+        SiteManagerSource::Key => read_site_manager_key(console),
+        SiteManagerSource::Skip => Ok(SiteManagerAnswer::Skip),
+    }
+}
+
+/// Read the 1Password reference of the Site Manager key, and show it on the
+/// screen while the user types it. A reference is not a secret, and a user who
+/// sees it can find a typing error in it.
 ///
 /// # Arguments
 ///
@@ -1094,15 +1152,32 @@ const API_KEY_QUESTION: &str = "\nPaste your API key here: ";
 ///
 /// Returns an error when the answers do not come from a terminal, and if the
 /// answer cannot be read.
-#[expect(
-    clippy::print_stdout,
-    reason = "the setup wizard is a conversation at a terminal, and it has no --output format"
-)]
-fn prompt_for_site_manager_key(console: &mut impl Console) -> Result<SiteManagerAnswer> {
-    println!(
-        "Paste the key from the unifi.ui.com API section, or a 1Password reference \
-         ({OP_REFERENCE_PREFIX}Private/ufa/site manager key) to keep it out of the config file."
-    );
+fn read_site_manager_reference(console: &mut impl Console) -> Result<SiteManagerAnswer> {
+    console.tell(&format!(
+        "Type the 1Password reference of the key, for example {SITE_MANAGER_REFERENCE_EXAMPLE}"
+    ));
+    let answer = prompt::ask_line(console, SITE_MANAGER_REFERENCE_QUESTION)?;
+
+    Ok(if answer.is_empty() {
+        SiteManagerAnswer::Skip
+    } else {
+        SiteManagerAnswer::Reference(answer)
+    })
+}
+
+/// Read the Site Manager key the user pastes, and do not show it on the
+/// screen.
+///
+/// # Arguments
+///
+/// * `console` - Where the question is put.
+///
+/// # Errors
+///
+/// Returns an error when the answers do not come from a terminal, and if the
+/// answer cannot be read.
+fn read_site_manager_key(console: &mut impl Console) -> Result<SiteManagerAnswer> {
+    console.tell("Paste the key from the API section of unifi.ui.com.");
     let answer = prompt::ask_hidden_line(console, SITE_MANAGER_KEY_QUESTION)?;
 
     Ok(if answer.is_empty() {

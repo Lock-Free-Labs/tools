@@ -199,6 +199,16 @@ pub fn confirm_destructive(
     }
 }
 
+/// Said when an answer names none of the numbered options.
+const INVALID_CHOICE: &str = "Invalid choice. Please try again.";
+
+/// The zero-based index of the option that `answer` names, or `None` when it
+/// names none of the options 1 to `count`.
+fn named_option(answer: &str, count: usize) -> Option<usize> {
+    let index = answer.trim().parse::<usize>().ok()?.checked_sub(1)?;
+    (index < count).then_some(index)
+}
+
 /// Ask which of `count` numbered options to use.
 ///
 /// The options themselves have already been shown to the user; this asks for
@@ -233,9 +243,56 @@ pub fn select_one(
     loop {
         let answer = console.ask(&format!("{question} [1-{count}]: "))?;
 
-        match answer.trim().parse::<usize>() {
-            Ok(choice) if (1..=count).contains(&choice) => return Ok(Some(choice - 1)),
-            _ => console.tell("Invalid choice. Please try again."),
+        match named_option(&answer, count) {
+            Some(index) => return Ok(Some(index)),
+            None => console.tell(INVALID_CHOICE),
+        }
+    }
+}
+
+/// Show a menu, and ask which of its options to use. An empty answer skips.
+///
+/// This is [`select_one`] for a choice that the user can leave open. It shows
+/// the options itself, so a run with nobody to ask sees no menu.
+///
+/// # Arguments
+///
+/// * `console` - Where the menu and the question are put.
+/// * `question` - The question that the options answer.
+/// * `options` - The text of each option, and what the option stands for.
+///
+/// # Returns
+///
+/// What the chosen option stands for, or `None` after an empty answer.
+///
+/// # Errors
+///
+/// Returns an error when the answers do not come from a terminal, and if the
+/// answer stream ends before a choice is made.
+pub fn select_or_skip<T: Copy>(
+    console: &mut impl Console,
+    question: &str,
+    options: &[(&str, T)],
+) -> Result<Option<T>> {
+    refuse_without_a_terminal(console, question)?;
+
+    console.tell(question);
+    for (number, (text, _)) in (1..).zip(options) {
+        console.tell(&format!("  {number}. {text}"));
+    }
+
+    let count = options.len();
+    loop {
+        let answer = console.ask(&format!(
+            "Select an option [1-{count}, or press Enter to skip]: "
+        ))?;
+        if answer.trim().is_empty() {
+            return Ok(None);
+        }
+
+        match named_option(&answer, count).and_then(|index| options.get(index)) {
+            Some((_, option)) => return Ok(Some(*option)),
+            None => console.tell(INVALID_CHOICE),
         }
     }
 }
@@ -302,7 +359,7 @@ pub fn ask_hidden_line(console: &mut impl Console, question: &str) -> Result<Str
     Ok(console.ask_hidden(question)?.trim().to_string())
 }
 
-/// Refuse a free-text question when the answers do not come from a terminal.
+/// Refuse a question when the answers do not come from a terminal.
 ///
 /// # Errors
 ///
@@ -654,9 +711,9 @@ mod tests {
                 "Paste your API key here",
             ),
             (
-                "Site Manager API key or 1Password reference [skip]: ",
+                "Site Manager API key [skip]: ",
                 "",
-                "Site Manager API key or 1Password reference [skip]",
+                "Site Manager API key [skip]",
             ),
             ("\n\n🔑 Schlüssel 日本語: ", "\n\n", "🔑 Schlüssel 日本語"),
         ] {
