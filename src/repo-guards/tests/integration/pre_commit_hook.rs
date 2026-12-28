@@ -901,7 +901,8 @@ fn plugin_block_without_a_plugin_directory_validates_only_the_marketplace() {
 const NO_CLAUDE_REFUSAL: &str = "plugin-checks: the claude CLI is not on PATH";
 
 /// Make a directory that holds a link to each of `programs` and nothing else.
-/// Each link points at the first match on the inherited `PATH`.
+/// Each link points at the first executable match on the inherited `PATH`, as a
+/// shell finds it. A directory of `PATH` can hold a text file named `env`.
 fn directory_of_links(dir: &Path, programs: &[&str]) -> PathBuf {
     let bin_dir = dir.join("links-bin");
     fs::create_dir_all(&bin_dir).expect("create links bin dir");
@@ -909,12 +910,19 @@ fn directory_of_links(dir: &Path, programs: &[&str]) -> PathBuf {
     for program in programs {
         let target = std::env::split_paths(&inherited)
             .map(|path| path.join(program))
-            .find(|candidate| candidate.is_file())
+            .find(|candidate| is_executable(candidate))
             .unwrap_or_else(|| panic!("{program} is not on PATH"));
         std::os::unix::fs::symlink(&target, bin_dir.join(program))
             .unwrap_or_else(|e| panic!("link {program} to {}: {e}", target.display()));
     }
     bin_dir
+}
+
+/// True when `path` is a file that a shell can run.
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 /// With no claude CLI on `PATH`, a staged file of a plugin must fail the commit
