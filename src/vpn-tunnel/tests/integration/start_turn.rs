@@ -30,6 +30,34 @@ fn two_ups_at_the_same_time_get_different_keys() {
 }
 
 #[test]
+fn a_restart_waits_for_an_up() {
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    fixture.generate("b");
+    fixture.hold_the_first_up();
+    let first = fixture.start("first", &["up", "--dir", "a"]);
+    fixture.wait_for_the_held_up();
+
+    let mut second = fixture.start("second", &["restart", "--dir", "b"]);
+    let waits = second.writes_to_stderr(WAITS);
+    let before_the_gate = fixture.starts_and_stops();
+    fixture.open_the_gate();
+    first.finish().success();
+    second.finish().success();
+
+    assert_eq!(
+        fixture.started_keys(),
+        [Some(KEY_1.to_owned()), Some(KEY_2.to_owned())]
+    );
+    assert!(waits, "the restart tells the user that it waits");
+    assert_eq!(
+        before_the_gate,
+        ["up"],
+        "a restart that waits stops no tunnel"
+    );
+}
+
+#[test]
 fn a_start_that_does_not_wait_prints_no_line_about_it() {
     let fixture = Fixture::new();
     fixture.generate("a");

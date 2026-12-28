@@ -7,6 +7,8 @@
 
 mod cache;
 mod generate;
+mod restart;
+mod scripts;
 mod start_turn;
 mod support;
 mod up;

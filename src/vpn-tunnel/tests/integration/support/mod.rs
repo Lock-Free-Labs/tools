@@ -345,6 +345,24 @@ impl Fixture {
         self.write("docker-down", message);
     }
 
+    /// Puts the `vpn-tunnel` of this build on `PATH`, as an install does.
+    pub fn install_vpn_tunnel(&self) {
+        std::os::unix::fs::symlink(
+            env!("CARGO_BIN_EXE_vpn-tunnel"),
+            self.root.path().join("bin").join("vpn-tunnel"),
+        )
+        .expect("a link to vpn-tunnel");
+    }
+
+    /// Runs the generated script at `path` from the home directory.
+    pub fn run_script(&self, path: &Path) -> Run {
+        let output = self
+            .command(path, &self.home(), &[])
+            .output()
+            .expect("the script starts");
+        Run::new(&output)
+    }
+
     /// The working directory of each run, unless the run names another one.
     pub fn work(&self) -> PathBuf {
         self.root.path().join("work")
@@ -447,6 +465,17 @@ impl Fixture {
                 call.args.first().is_some_and(|first| first == "compose")
                     && call.args.get(1).is_some_and(|second| second == command)
             })
+            .collect()
+    }
+
+    /// The commands of the `docker compose` calls that start or stop a tunnel,
+    /// in order: `up` and `down`.
+    pub fn starts_and_stops(&self) -> Vec<String> {
+        self.docker_calls()
+            .into_iter()
+            .filter(|call| call.args.first().is_some_and(|first| first == "compose"))
+            .filter_map(|call| call.args.into_iter().nth(1))
+            .filter(|command| command == "up" || command == "down")
             .collect()
     }
 
