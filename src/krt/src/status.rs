@@ -472,6 +472,19 @@ impl<W: Write, C: Clock> Status for Indicator<W, C> {
     }
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::share;
+
+    /// No share panics, and no share is more than the cells: each count, each
+    /// bound with zero included, and each number of cells.
+    #[kani::proof]
+    fn share_is_at_most_the_cells() {
+        let cells: usize = kani::any();
+        assert!(share(kani::any(), kani::any(), cells) <= cells);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Event, Indicator, Status, Style, BAR_EMPTY, BAR_FULL, CARRIAGE_RETURN, MINE};

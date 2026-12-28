@@ -126,7 +126,27 @@ crossbeam = "0.8"
 parking_lot = "0.12"
 
 # Image processing
-image = "0.25"
+#
+# The features are the defaults of `image` without `avif`, which only encodes.
+# No tool writes an AVIF file. The encoder, `rav1e`, does not compile under Kani:
+# its `use std::*` makes `assert!` ambiguous with the `assert!` of Kani.
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "dds",
+    "exr",
+    "ff",
+    "gif",
+    "hdr",
+    "ico",
+    "jpeg",
+    "png",
+    "pnm",
+    "qoi",
+    "rayon",
+    "tga",
+    "tiff",
+    "webp",
+] }
 png = "0.18"
 qrcode = "0.14"
 base64 = "0.22"
@@ -356,6 +376,10 @@ debug = "line-tables-only"
 [workspace.lints.rust]
 # Require explicit handling of must-use values
 unused_must_use = "warn"
+# `cargo kani` sets `cfg(kani)`, and each Kani harness is in a
+# `#[cfg(kani)] mod proofs`. Without this entry, the compiler does not know the
+# name, and `-D warnings` refuses the module.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [workspace.lints.clippy]
 # Catch potential issues with number literals that could be constants

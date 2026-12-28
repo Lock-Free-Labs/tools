@@ -12,7 +12,8 @@
 #
 # The Rust gates live in scripts/rust-checks.sh, and the checks of the Claude
 # Code plugins live in scripts/plugin-checks.sh. CI runs both scripts. This hook
-# skips one Rust gate, cargo audit, which .husky/pre-push and CI run.
+# skips two Rust gates, cargo audit and the Kani proofs, which .husky/pre-push
+# and CI run.
 # Each script is the one list of its checks: add a new check there, not here.
 # The header of each script gives its checks and the reason for each one.
 # CLAUDE.md, "Checks in an issue-fleet Step", says why a step skips this hook.

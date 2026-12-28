@@ -340,6 +340,7 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `op-cache` - the token file in the `chmod` and `cat` commands that a refusal
   prints
 - `popstop` - the state directory in the stop command that a refusal prints
+- `repo-guards` - the version line that the tests put into the fake `cargo-kani`
 - `sidecar` - the fixture root that the tests put into the fake `gh` and the
   fake `ssh`, and the path of that `ssh` in `GIT_SSH_COMMAND`
 - `swt` - the path of a `.swt-check` override, and the command lines it prints
@@ -1796,6 +1797,10 @@ code (issue #972).
 stamps the commit of a release build only, as
 [Version Information](#version-information) says.
 
+The proofs of [Kani](#kani-proofs) compile each dependency with a second
+compiler, and `mbx` does not keep the result. That cost has
+[its own record](docs/build-cache.md#kani-a-second-compiler-with-a-second-set-of-flags).
+
 One more exception permits an integration test to read `CARGO_BIN_EXE_<name>` and
 `CARGO_TARGET_TMPDIR` with `env!`:
 [the record](docs/build-cache.md#integration-tests-a-compile-time-read-of-a-path-that-cargo-sets).
@@ -2255,6 +2260,123 @@ shellcheck scripts/update-deps.sh
 6. **Provide help text**: Include `-h`/`--help` options
 7. **Avoid emojis**: Use text indicators like `[PASS]`/`[FAIL]` instead of `✓`/`✗`
 
+## Kani Proofs
+
+[Kani](https://model-checking.github.io/kani/) proves that a function does not
+panic for each value of its arguments. A crate with a Kani harness **must** be in
+`KANI_CRATES` of `scripts/rust-checks.sh`, which runs the proofs.
+
+### Why
+
+A test tries some values, and a panic of arithmetic occurs at one value of 2^64.
+The harnesses of issue #733 found four such panics in code that had tests:
+`image_rows_in_cells` of `termgfx`, `scroll` of `ha`, `plan_section_caps` of
+`gsw`, and `percent_u128` of `whyslow`.
+
+### Install It
+
+`scripts/rust-checks.sh --full` installs the version that `KANI_VERSION` in that
+script names. The run stops when `PATH` still gives a different version after
+the install. To install it by hand, give that version:
+
+```bash
+cargo install --locked --version <KANI_VERSION> kani-verifier
+cargo kani setup
+```
+
+`cargo kani setup` downloads the solver and a nightly toolchain into `~/.kani`
+and `~/.rustup`. `rust-toolchain.toml` does not change. To move to a new
+version, change only `KANI_VERSION`, and obey the 7-day cooldown.
+
+### Run It
+
+```bash
+cargo kani -p hexfind
+cargo kani -p tvfind --harness the_base_is_between_the_bounds
+cargo kani -p tvfind -Z concrete-playback --concrete-playback=print
+```
+
+The last command also prints the values that make a proof fail.
+
+`.husky/pre-push` and CI run all of the proofs, through `--full`. The pre-commit
+hook does not run them. A step of issue-fleet runs only the proofs of the crates
+that it touches
+([Checks in an issue-fleet Step](#checks-in-an-issue-fleet-step)).
+
+### Add a Harness
+
+A good candidate is a small function that calculates with a value from outside
+the program: a header, an argument, a size, or a time.
+
+1. **Put the harness in the file of the function**, in a `#[cfg(kani)] mod proofs`
+   above `mod tests`. Kani reaches a private function, also in a binary crate.
+   Never move code into a library only for Kani.
+
+   ```rust
+   #[cfg(kani)]
+   mod proofs {
+       use super::*;
+
+       /// No share is more than the cells: each `u64` and each `usize`.
+       #[kani::proof]
+       fn share_is_at_most_the_cells() {
+           let cells: usize = kani::any();
+           assert!(share(kani::any(), kani::any(), cells) <= cells);
+       }
+   }
+   ```
+
+2. **Give each argument `kani::any()`.** If the function has a loop, limit the
+   length of its input with `kani::any_where`, and add `#[kani::unwind(N)]`. `N`
+   is one more than the largest count of turns.
+3. **Never write a precondition as `kani::assume`.** Give the function a type
+   that cannot hold the bad state, and change its callers. Examples are
+   `NonZeroUsize`, `PrefixLength` in `src/tvfind/src/cidr.rs`, and `Focus` in
+   `src/ha/src/board.rs`.
+4. **Assert the bound of the result too**, if the function has one.
+5. **Add the crate to `KANI_CRATES`.**
+6. **Prove that the harness can fail.** Put a defect into the function, run the
+   harness, and then remove the defect.
+
+If Kani finds a panic, write a unit test with its values first, and then fix the
+function.
+
+### If a Proof Does Not End
+
+The division or the multiplication of two unknown numbers of 64 bits is slow,
+and so is code of the standard library. These changes helped:
+
+- Take the arithmetic out of the code that reads text. `RateLimitWait::until` in
+  `src/ghrest/src/reply.rs` takes a number and not a header.
+- Give the result to `std::mem::forget`, if the drop of a `Vec` is slow.
+- Clamp the result in the function, if the proof of its bound needs the division.
+
+### The Trap: Each Dependency Compiles Under Kani
+
+Kani compiles each dependency of the crate with its own compiler. A dependency
+that does not compile there stops the proofs of each crate above it. `rav1e`,
+the AVIF encoder of `image`, is such a crate. Thus the root `Cargo.toml` names
+the features of `image`, and `avif` is not one of them.
+
+### What the Proofs Do Not Show
+
+- A proof covers only the function that the harness calls, and only the sizes
+  that the harness gives to it.
+- The proofs use the target of the machine, thus a `usize` has 64 bits.
+- The guard does not find a function that needs a harness and has none.
+
+### Guards Enforcing This
+
+- `repo_guards::kani_harnesses` (`src/repo-guards/src/kani_harnesses.rs`) — finds
+  each crate that has a harness. The test
+  `the_full_list_proves_each_crate_with_a_harness` in
+  `src/repo-guards/tests/integration/pre_commit_hook.rs` runs the script with a
+  fake `cargo`, and it compares that set with the crates of the `cargo kani`
+  command. A crate that is only in one of the two sets fails.
+  A harness outside `src/<crate>/src` fails too, because Kani does not run it.
+- The other tests of that file hold the stage: `--full` runs the proofs after the
+  other checks, and the pre-commit hook runs none.
+
 ## Continuous Integration
 
 Every check that CI runs **must** live in `scripts/rust-checks.sh` or in
@@ -2270,11 +2392,12 @@ checks of the Claude Code plugins under `plugins/`. `.husky/pre-commit` and
 `.github/workflows/ci.yml` each start both scripts. The pre-commit hook starts a
 script only when a staged path is one that the script reads.
 
-`.husky/pre-push` runs `scripts/rust-checks.sh` for each push but one that only
-deletes refs, thus the push ends a TDD run. It does not run
+`.husky/pre-push` runs `scripts/rust-checks.sh --full` for each push but one that
+only deletes refs, thus the push ends a TDD run. `--full` adds the
+[Kani proofs](#kani-proofs) to the other checks. The hook does not run
 `scripts/plugin-checks.sh`. If a commit with `--no-verify` changed a plugin, run
 that script by hand. To run the full list by hand, run
-`./scripts/rust-checks.sh`, then `./scripts/plugin-checks.sh`, from the
+`./scripts/rust-checks.sh --full`, then `./scripts/plugin-checks.sh`, from the
 repository root. A `git commit --allow-empty` stages no file, thus the
 pre-commit hook runs no check for it. A step of issue-fleet does not run the
 full list. It obeys
@@ -2337,7 +2460,8 @@ Each job of the Rust checks does these steps:
 5. Install `cargo-machete` and `cargo-audit`.
 6. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
    request reads that cache.
-7. Run `scripts/rust-checks.sh`.
+7. Run `scripts/rust-checks.sh --full`. The script installs Kani, because the
+   script holds the version.
 
 The job of the plugin checks does these steps:
 
@@ -2428,12 +2552,16 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      `cargo test -p repo-guards`. The guards read each Rust file that cargo
      compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, `CLAUDE.md`, the
      `README.md` of each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
-     `.cargo/audit.toml`, `docs/build-cache.md`, `.husky/pre-commit`,
-     `.husky/pre-push`, the scripts that the hooks start, `test.sh`, each file
-     in `zellij-install/`, and each file in a `specs` or `plans` directory. Thus
-     a change to Rust code also needs the tests of `repo-guards`.
+     `.cargo/audit.toml`, `.github/workflows/ci.yml`, `docs/build-cache.md`,
+     `.husky/pre-commit`, `.husky/pre-push`, the scripts that the hooks start,
+     `test.sh`, each file in `zellij-install/`, and each file in a `specs` or
+     `plans` directory. Thus a change to Rust code also needs the tests of
+     `repo-guards`.
    - When the change touches `Cargo.lock` or `.cargo/audit.toml`, run
      `./scripts/rust-checks.sh --only-audit`.
+   - When the change touches a crate of `KANI_CRATES` in `scripts/rust-checks.sh`,
+     run `cargo kani -p <crate>`. If Kani is not installed, or has a different
+     version, [install it](#install-it) first.
    - When the change touches a file under `src/msgs/frontend/` or
      `src/msgs/scripts/`, run the checks of the msgs frontend: `tsc --noEmit`
      on both directories, and `vitest run`. Only the msgs block of
@@ -2444,9 +2572,9 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      pnpm --dir src/msgs/frontend run check
      ```
 3. Commit with `--no-verify`. The pre-commit hook runs each Rust check but the
-   audit, over the whole workspace, for each commit that stages a Rust file, a
-   `Cargo.toml`, a `Cargo.lock`, `scripts/rust-checks.sh`, or the `rustfmt.toml`
-   or the `rust-toolchain.toml` at the root.
+   audit and the Kani proofs, over the whole workspace, for each commit that
+   stages a Rust file, a `Cargo.toml`, a `Cargo.lock`, `scripts/rust-checks.sh`,
+   or the `rustfmt.toml` or the `rust-toolchain.toml` at the root.
 4. Do not end a TDD run with the full list. Make no closing
    `git commit --allow-empty`, and do not run the list by hand in its place.
    The CI run of the pull request ends the TDD run.
