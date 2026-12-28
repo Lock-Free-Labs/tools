@@ -87,6 +87,9 @@ pub fn test_directory() -> tempfile::TempDir {
 /// print its help and exit 0.
 const HELP: &str = "--help";
 
+/// What [`Watched::report`] gives for a stream that the test did not keep.
+const NOT_KEPT: &str = "the test did not keep it";
+
 /// Puts a copy of the program `source` with the file name `name` into
 /// `directory`, and runs the copy one time to its end.
 ///
@@ -104,19 +107,24 @@ const HELP: &str = "--help";
 /// Call this function before the start of a `wb` that limits `name`, because
 /// that `wb` also limits the first run. On APFS, the copy shares the blocks of
 /// `source`, thus it writes almost nothing to the disk.
+///
+/// # Panics
+///
+/// Panics when the first run does not exit with 0 within [`EVENT_TIMEOUT`]. The
+/// message holds [`Watched::report`].
 pub fn copy_program(directory: &Path, name: &str, source: &Path) -> PathBuf {
     let target = directory.join(name);
     fs::copy(source, &target).expect("copy the program");
     let mut first_run = childenv::fixture_command(&target);
-    first_run
-        .arg(HELP)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    assert_eq!(
-        Watched::start(first_run).wait_for_end(),
-        Some(0),
-        "the first run of {}",
-        target.display()
+    first_run.arg(HELP).stdout(Stdio::null());
+    let errors = directory.join(format!("{name}.first-run.stderr"));
+    let first_run = Watched::start_keeping_errors(first_run, errors);
+    let events = first_run.events_to_the_end();
+    assert!(
+        matches!(events.last(), Some(Event::Ended(Some(status))) if status.success()),
+        "the first run of {} failed\n{}",
+        target.display(),
+        first_run.report(&events, &[])
     );
     target
 }
@@ -357,8 +365,7 @@ impl Watched {
     }
 
     /// Starts `command` as [`Watched::start`] does, and keeps its standard
-    /// error in the new file `errors`. A failed [`Watched::line_with`] shows
-    /// that text.
+    /// error in the new file `errors`. [`Watched::report`] shows that text.
     ///
     /// The standard error goes to a file and not to a pipe. A file is complete
     /// when the child ends. On macOS, a child that a different thread starts at
@@ -579,21 +586,25 @@ impl Watched {
 
     /// Describes the child for the message of a failed test: how it ended, its
     /// events `events`, the lines `output` of its standard output, and its
-    /// standard error.
+    /// standard error. It says so when the test did not keep one of the two.
     fn report(&self, events: &[Event], output: &[String]) -> String {
         let end = match events.last() {
             Some(Event::Ended(Some(status))) => format!("it ended with {status}"),
             Some(Event::Ended(None)) => "it ended, and the wait for it failed".to_owned(),
             _ => "it did not end".to_owned(),
         };
+        let output = match &self.lines {
+            Some(_) => format!("{output:?}"),
+            None => NOT_KEPT.to_owned(),
+        };
         let errors = match &self.errors {
             Some(file) => fs::read(file).map_or_else(
                 |error| format!("cannot read {}: {error}", file.display()),
                 |bytes| String::from_utf8_lossy(&bytes).into_owned(),
             ),
-            None => "the test did not keep it".to_owned(),
+            None => NOT_KEPT.to_owned(),
         };
-        format!("{end}\nevents: {events:?}\nstandard output: {output:?}\nstandard error: {errors}")
+        format!("{end}\nevents: {events:?}\nstandard output: {output}\nstandard error: {errors}")
     }
 }
 
