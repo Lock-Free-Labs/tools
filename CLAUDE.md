@@ -2337,8 +2337,8 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      ```
 3. Commit with `--no-verify`. The pre-commit hook runs each Rust check but the
    audit and the Kani proofs, over the whole workspace, for each commit that
-   stages a Rust file, a `Cargo.toml`, a `Cargo.lock`, `scripts/rust-checks.sh`, or the `rustfmt.toml`
-   or the `rust-toolchain.toml` at the root.
+   stages a Rust file, a `Cargo.toml`, a `Cargo.lock`, `scripts/rust-checks.sh`,
+   or the `rustfmt.toml` or the `rust-toolchain.toml` at the root.
 4. Do not end a TDD run with the full list. Make no closing
    `git commit --allow-empty`, and do not run the list by hand in its place.
    The CI run of the pull request ends the TDD run.
