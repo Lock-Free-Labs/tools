@@ -1759,6 +1759,24 @@ ENV FILE COPYING:
     Use --no-copy-env to disable this for a single invocation, or set copy_env = false
     in ~/.nwt.toml to disable it by default.
 
+POST-CHECKOUT HOOK:
+    'git worktree add' runs the post-checkout hook of the repository after it writes
+    the files. When that hook fails, git keeps the worktree and the branch, and nwt
+    keeps them too. nwt prints no path to stdout, so the shell function does not change
+    the directory, and it exits 7. The error names the exit status of the hook and the
+    path of the worktree:
+
+        Error: the post-checkout hook failed (exit status: 3). The new worktree stays at '/Users/me/code/repo-worktrees/issue-42'.
+
+    After this failure, nwt does not link the child repositories, copy the .env files,
+    install the git hooks, or run the --run command. To start again, repair the hook,
+    and then remove the worktree and the branch that the run made:
+
+        git worktree remove --force /Users/me/code/repo-worktrees/issue-42
+        git branch -D issue-42
+
+    A run with --sparse-exclude obeys the same rules.
+
 HOOK BOOTSTRAP:
     After creating the worktree, if package.json at the worktree root declares a
     'prepare' script, nwt runs the project's package manager install (pnpm, npm,

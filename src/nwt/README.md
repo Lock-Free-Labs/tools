@@ -237,6 +237,23 @@ The copy does not go into a nested repository: a directory below the root of the
 
 Disable copying for a single invocation with `--no-copy-env`, or set `copy_env = false` in `~/.nwt.toml` to disable it by default.
 
+## Post-Checkout Hook
+
+`git worktree add` runs the `post-checkout` hook of the repository after it writes the files. When that hook fails, git keeps the worktree and the branch, and nwt keeps them too. nwt prints no path to stdout, so the shell function does not change the directory, and it exits 7. The error names the exit status of the hook and the path of the worktree:
+
+```text
+Error: the post-checkout hook failed (exit status: 3). The new worktree stays at '/Users/me/code/repo-worktrees/issue-42'.
+```
+
+After this failure, nwt does not link the child repositories, copy the `.env` files, install the git hooks, or run the `--run` command. To start again, repair the hook, and then remove the worktree and the branch that the run made:
+
+```bash
+git worktree remove --force /Users/me/code/repo-worktrees/issue-42
+git branch -D issue-42
+```
+
+A run with `--sparse-exclude` obeys the same rules (see [Sparse worktrees](#sparse-worktrees)).
+
 ## Hook Bootstrap
 
 After creating the worktree, if `package.json` at the worktree root declares a `prepare` script (the husky convention), nwt runs the project's package manager install so git-hook managers regenerate their hooks directory. This matters because `core.hooksPath` often points at a gitignored, generated directory (e.g. `.husky/_`) that a freshly created worktree doesn't have — without the install, git finds no hooks directory and silently runs nothing, so every commit bypasses lint/typecheck/test gates. The package manager is chosen by the `packageManager` field, then a lockfile, then pnpm. Repos without a `prepare` script are unaffected — no install is run.

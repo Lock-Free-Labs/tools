@@ -449,7 +449,7 @@ fn a_directory_that_git_does_not_list_is_not_a_failed_hook() {
     install_failing_post_checkout_hook(&repo, hooks.path());
     let intruder = shellquote::shell_quote(worktree.to_str().expect("a UTF-8 path"));
     write_executable(
-        &hooks.path().join("reference-transaction"),
+        hooks.path().join("reference-transaction"),
         format!("#!/bin/sh\nmkdir -p {intruder}\necho intruder > {intruder}/file\n"),
     )
     .expect("write the reference-transaction hook");
