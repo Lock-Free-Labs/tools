@@ -1,0 +1,149 @@
+//! Two `swt` runs that change the worktrees of one repository at the same time.
+//!
+//! `git worktree add` creates the file `commondir` of its new entry, and then it
+//! writes the content. Between the two steps the file is empty. Each git command
+//! that reads all entries in that window stops with `fatal: failed to read …
+//! commondir`. `git worktree add`, `git worktree remove` and `git branch -D` are
+//! such commands. Git has no lock against this, so `swt` has one (issue #666).
+//!
+//! The window is some microseconds long, so no test can wait for it to occur. A
+//! shim makes it a fact instead. It writes such an entry when the
+//! `git worktree add` of the first run starts, and it holds that command until
+//! the test releases it. The second run then continues inside the window.
+//!
+//! Unix only: the shim and the checks are `sh` scripts.
+#![cfg(unix)]
+
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use crate::support::running::{scratch, HeldGit, RunningSwt, POLL};
+use crate::support::{exiting_check, unique, write_swt_check, TestRepo};
+use gitscratch::testing::git_shim::GitShim;
+use shellquote::shell_quote;
+
+/// The git command that opens the window, and that must not start in the window
+/// of a different run.
+const ADD: [&str; 2] = ["worktree", "add"];
+
+/// The git query that `swt` runs immediately before it takes a lock. A lock file
+/// is in the directory that this query names.
+const LOCK_QUERY: [&str; 2] = ["rev-parse", "--git-common-dir"];
+
+/// How long a run that waits for a lock must stay quiet before the test releases
+/// the lock. A run that ignores the lock starts its git command in this time. A
+/// slow machine can only hide such a run, and it cannot fail a correct one.
+const QUIET_WHILE_LOCKED: Duration = Duration::from_secs(1);
+
+/// A shim that holds a `git worktree add` in the window: its entry exists, and
+/// the `commondir` of the entry is empty. The release removes the entry again,
+/// and the real git then makes its own.
+fn add_held_in_its_window(repo: &TestRepo, scratch: &Path) -> HeldGit {
+    let entry = repo.path().join(".git/worktrees").join(unique("half-made"));
+    let entry = shell_quote(&entry.to_string_lossy());
+    let worktree = shell_quote(&repo.sibling("half-made").join(".git").to_string_lossy());
+    HeldGit::around(
+        scratch,
+        ADD,
+        &format!(
+            "mkdir -p {entry}\n\
+             printf '%s\\n' {worktree} > {entry}/gitdir\n\
+             : > {entry}/commondir\n"
+        ),
+        &format!("rm -rf {entry}\n"),
+    )
+}
+
+/// How many calls that `git` logged so far hold `arguments`.
+fn calls_of(git: &GitShim, arguments: &[&str]) -> usize {
+    git.calls()
+        .iter()
+        .filter(|call| call.has_arguments(arguments))
+        .count()
+}
+
+/// The second run of a test: a `swt` whose git calls are logged.
+struct SecondRun {
+    /// The run itself.
+    run: RunningSwt,
+    /// The `git` that logs each call and then runs the real one.
+    git: GitShim,
+}
+
+impl SecondRun {
+    /// Starts `swt` in `cwd` with a `git` that logs.
+    fn start(cwd: &Path, args: &[&str]) -> Self {
+        let git = GitShim::new(&[]);
+        let run = RunningSwt::spawn_with_path(cwd, args, &git.path_variable());
+        Self { run, git }
+    }
+
+    /// Lets the run continue while the first run is in the window, until it can
+    /// go no further. Returns whether it started `command` in that time.
+    ///
+    /// A run that takes no lock goes to its end. A run that waits for a lock made
+    /// its [`LOCK_QUERY`] number `query`, and it then stays quiet.
+    fn starts_in_the_window(&mut self, command: &[&str], query: usize) -> bool {
+        let git = &self.git;
+        self.run
+            .wait_until_ended_or("the run to ask for its lock", || {
+                calls_of(git, &LOCK_QUERY) >= query
+            });
+        let quiet_since = Instant::now();
+        while quiet_since.elapsed() < QUIET_WHILE_LOCKED && !self.run.has_ended() {
+            thread::sleep(POLL);
+        }
+        calls_of(&self.git, command) > 0
+    }
+}
+
+// The race of issue #666. The first run is inside its `git worktree add`, and the
+// second run must not start its own until the first one is done. Without the lock,
+// the git of the second run reads the empty `commondir` and stops, and the user
+// sees `swt create` fail for a reason that has nothing to do with the check.
+#[test]
+fn a_create_waits_for_the_worktree_add_of_a_concurrent_create() {
+    let repo = TestRepo::new();
+    write_swt_check(repo.path(), &exiting_check(0));
+    let scratch = scratch();
+    let held = add_held_in_its_window(&repo, scratch.path());
+    let first_name = unique("first");
+    let second_name = unique("second");
+
+    let mut first = RunningSwt::spawn(repo.path(), &["create", &first_name], Some(&held.dir));
+    first.wait_for(&held.sentinel, "the first worktree add to start");
+    let mut second = SecondRun::start(repo.path(), &["create", &second_name]);
+    let overlapped = second.starts_in_the_window(&ADD, 1);
+    held.release();
+
+    let first_status = first.wait();
+    let second_status = second.run.wait();
+    assert_eq!(
+        second_status.code(),
+        Some(0),
+        "the second create failed because of the add of the first one:\n{}",
+        second.run.stderr_text()
+    );
+    assert_eq!(
+        first_status.code(),
+        Some(0),
+        "the first create failed:\n{}",
+        first.stderr_text()
+    );
+    assert!(
+        !overlapped,
+        "the second create started its git worktree add inside the add of the first one"
+    );
+    for name in [&first_name, &second_name] {
+        assert!(
+            repo.sole_created_worktree(name).is_dir(),
+            "each create must leave its worktree"
+        );
+        assert_eq!(
+            repo.created_branches(name).len(),
+            1,
+            "each create must leave its branch"
+        );
+    }
+}

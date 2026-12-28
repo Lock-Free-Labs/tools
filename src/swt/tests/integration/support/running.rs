@@ -59,7 +59,7 @@ pub fn release_wait(release: &Path) -> String {
 /// behind would land, and these tests assert on exactly what is sitting there.
 pub fn scratch() -> TempDir {
     tempfile::Builder::new()
-        .prefix("swt-interrupt-")
+        .prefix("swt-run-")
         .tempdir()
         .expect("scratch temp dir")
 }
@@ -187,6 +187,11 @@ impl RunningSwt {
         Self::start(cwd, args, path.as_deref(), &[], &[])
     }
 
+    /// Spawns `swt` in `cwd` with `path` as its whole PATH.
+    pub fn spawn_with_path(cwd: &Path, args: &[&str], path: &OsStr) -> Self {
+        Self::start(cwd, args, Some(path), &[], &[])
+    }
+
     /// Spawns `swt` in `cwd` with each signal in `ignored` set to SIG_IGN, as
     /// `nohup` does for SIGHUP.
     pub fn spawn_ignoring(cwd: &Path, args: &[&str], ignored: &[c_int]) -> Self {
@@ -271,6 +276,27 @@ impl RunningSwt {
             );
             thread::sleep(POLL);
         }
+    }
+
+    /// Polls until `condition` is true or the run ends, whichever comes first.
+    ///
+    /// Unlike [`Self::wait_for`], an end of the run is an answer here and not a
+    /// failure. `what` names the condition for the message of a timeout.
+    pub fn wait_until_ended_or(&mut self, what: &str, mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + DEADLINE;
+        while !self.has_ended() && !condition() {
+            assert!(
+                Instant::now() < deadline,
+                "timed out after {DEADLINE:?} waiting for {what}:\n{}",
+                self.stderr_text()
+            );
+            thread::sleep(POLL);
+        }
+    }
+
+    /// Whether the run has ended.
+    pub fn has_ended(&mut self) -> bool {
+        self.child.try_wait().expect("poll swt").is_some()
     }
 
     /// Waits for the run to end, failing the test rather than parking the suite.

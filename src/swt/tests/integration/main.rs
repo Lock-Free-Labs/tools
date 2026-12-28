@@ -21,3 +21,4 @@ mod parent_lock_release_all;
 mod spawn_isolation;
 mod support;
 mod teardown_hold;
+mod worktree_race;
