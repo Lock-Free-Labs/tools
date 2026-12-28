@@ -293,6 +293,10 @@ const CLEAN: &[(&str, &str)] = &[
         r#"childenv::command("gh").args(["api", "-i", path]);"#,
     ),
     (
+        "an interactive option that is off",
+        r#"childenv::command("zsh").args(["+i", "-c", script]);"#,
+    ),
+    (
         "an argument of the script",
         r#"childenv::command("sh").args(["-c", script, "-i"]);"#,
     ),

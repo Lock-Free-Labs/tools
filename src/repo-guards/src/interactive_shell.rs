@@ -58,7 +58,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use proc_macro2::TokenStream;
+use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use thiserror::Error;
 
 use crate::git_env_sweep::{self, GitEnvSweepError};
@@ -66,6 +66,27 @@ use crate::git_env_sweep::{self, GitEnvSweepError};
 /// The crate that starts such a shell for each other crate, relative to the
 /// repository root.
 const TTYDETACH: &str = "src/ttydetach";
+
+/// The methods of a command that take arguments.
+const ARGUMENT_METHODS: [&str; 2] = ["arg", "args"];
+
+/// The functions that make a new command: the two constructors of `childenv`.
+const CONSTRUCTORS: [&str; 2] = ["command", "fixture_command"];
+
+/// The letter of the interactive flag in a cluster, and its long form.
+const INTERACTIVE: (char, &str) = ('i', "--interactive");
+
+/// The letter of the flag of a script in a cluster, and its long form.
+const SCRIPT: (char, &str) = ('c', "--command");
+
+/// The letters of a cluster that take the next argument as a value.
+const VALUE_LETTERS: [char; 2] = ['o', 'O'];
+
+/// The long flags that take the next argument as a value.
+const VALUE_FLAGS: [&str; 2] = ["--rcfile", "--init-file"];
+
+/// The name that a finding outside each function gets.
+const NO_FUNCTION: &str = "(no function)";
 
 /// One deliberate start of an interactive shell with a script.
 ///
@@ -288,6 +309,153 @@ pub fn audit(repo_root: &Path) -> Result<Report, InteractiveShellError> {
 }
 
 /// The spawns in `tokens` that give a program the two flags.
-fn spawns_in(_tokens: TokenStream) -> BTreeSet<Spawn> {
-    BTreeSet::new()
+fn spawns_in(tokens: TokenStream) -> BTreeSet<Spawn> {
+    let mut found = BTreeSet::new();
+    collect(tokens, NO_FUNCTION, &mut FlagRun::default(), &mut found);
+    found
+}
+
+/// Walk `tokens` in the order of the source, and add each spawn to `found`.
+///
+/// A block, a closure and the body of a macro continue the `run` of the code
+/// around them, because one command can get its arguments in more than one block.
+/// The body of a function starts a new run. The function does not walk into the
+/// parentheses of `arg` and `args`, because [`arguments`] reads each literal there
+/// at any depth.
+fn collect(tokens: TokenStream, function: &str, run: &mut FlagRun, found: &mut BTreeSet<Spawn>) {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut next_function: Option<String> = None;
+
+    for (index, tree) in trees.iter().enumerate() {
+        let before = |distance: usize| index.checked_sub(distance).and_then(|at| trees.get(at));
+        match tree {
+            TokenTree::Ident(keyword) if keyword == "fn" => {
+                if let Some(TokenTree::Ident(name)) = trees.get(index.saturating_add(1)) {
+                    next_function = Some(name.to_string());
+                }
+            }
+            TokenTree::Group(group) => {
+                let is_call = group.delimiter() == Delimiter::Parenthesis;
+                let is_body = group.delimiter() == Delimiter::Brace;
+                let callee = match before(1) {
+                    Some(TokenTree::Ident(name)) if is_call => name.to_string(),
+                    _ => String::new(),
+                };
+                let is_method = matches!(
+                    before(2),
+                    Some(TokenTree::Punct(mark)) if mark.as_char() == '.'
+                );
+
+                if CONSTRUCTORS.contains(&callee.as_str()) {
+                    *run = FlagRun::default();
+                }
+                if is_method && ARGUMENT_METHODS.contains(&callee.as_str()) {
+                    for argument in arguments(group.stream()) {
+                        if let Some(flags) = run.take(&argument) {
+                            found.insert(Spawn {
+                                function: function.to_owned(),
+                                flags,
+                            });
+                        }
+                    }
+                } else if let Some(name) = next_function.take_if(|_| is_body) {
+                    collect(group.stream(), &name, &mut FlagRun::default(), found);
+                } else {
+                    collect(group.stream(), function, run, found);
+                }
+            }
+            TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+        }
+    }
+}
+
+/// One argument of a command, as the call site writes it.
+enum Argument {
+    /// The value of a string literal.
+    Text(String),
+    /// An expression with no string literal.
+    Unknown,
+}
+
+/// The arguments in the parentheses of `arg` or `args`.
+///
+/// An array, a `vec!`, a reference and a conversion such as `OsStr::new("-i")`
+/// each hold their literals in a group, thus the function reads each group in the
+/// same way.
+fn arguments(tokens: TokenStream) -> Vec<Argument> {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut found = Vec::new();
+    for item in trees.split(|tree| matches!(tree, TokenTree::Punct(p) if p.as_char() == ',')) {
+        let before = found.len();
+        for tree in item {
+            match tree {
+                TokenTree::Literal(literal) => {
+                    if let syn::Lit::Str(text) = syn::Lit::new(literal.clone()) {
+                        found.push(Argument::Text(text.value()));
+                    }
+                }
+                TokenTree::Group(group) => found.extend(arguments(group.stream())),
+                TokenTree::Ident(_) | TokenTree::Punct(_) => {}
+            }
+        }
+        // A comma at the end makes an empty item, which is no argument.
+        if found.len() == before && !item.is_empty() {
+            found.push(Argument::Unknown);
+        }
+    }
+    found
+}
+
+/// The flags of one command since its last operand.
+#[derive(Default)]
+struct FlagRun {
+    /// The flags, in the order of the source.
+    flags: Vec<String>,
+    /// A flag of the run is the interactive flag.
+    interactive: bool,
+    /// A flag of the run is the flag of a script.
+    script: bool,
+    /// The last flag takes the next argument as its value.
+    value_is_next: bool,
+}
+
+impl FlagRun {
+    /// Take the next argument. Gives the flags of the run when this argument
+    /// completes the pair, and starts a new run.
+    fn take(&mut self, argument: &Argument) -> Option<String> {
+        if std::mem::take(&mut self.value_is_next) {
+            return None;
+        }
+        let text = match argument {
+            Argument::Text(text) if text.starts_with(['-', '+']) => text,
+            Argument::Text(_) | Argument::Unknown => {
+                *self = Self::default();
+                return None;
+            }
+        };
+
+        let letters = cluster(text);
+        // `+i` turns the option off, thus only `-` gives a flag of the pair.
+        let has = |(letter, long): (char, &str)| {
+            text == long || (text.starts_with('-') && letters.contains(letter))
+        };
+        self.interactive |= has(INTERACTIVE);
+        self.script |= has(SCRIPT);
+        self.value_is_next =
+            letters.contains(VALUE_LETTERS) || VALUE_FLAGS.contains(&text.as_str());
+        self.flags.push(text.clone());
+
+        if self.interactive && self.script {
+            return Some(std::mem::take(self).flags.join(" "));
+        }
+        None
+    }
+}
+
+/// The letters of a cluster such as `-ic` or `+o`, or an empty string when `flag`
+/// is not one sign and then letters only.
+fn cluster(flag: &str) -> &str {
+    flag.strip_prefix(['-', '+'])
+        .filter(|letters| letters.chars().all(|letter| letter.is_ascii_alphabetic()))
+        .unwrap_or_default()
 }
