@@ -87,6 +87,9 @@ THE SINGLE-DASH SPELLINGS ARE GONE. The Go version of this tool accepted -dir
 and --dir for the same flag, and this version does not. Every flag needs two
 dashes, except the short forms above.";
 
+/// The arguments of the text edits. No flag of the anchored mode goes with them.
+const TEXT_EDITS: [&str; 2] = ["prepend_to_fix", "remove_to_fix"];
+
 /// The command line of `symfix`.
 //
 // The documentation comments below belong to the flags, where `clap` turns each
@@ -115,7 +118,7 @@ struct Cli {
         long,
         value_name = "DIR",
         requires = "to",
-        conflicts_with_all = ["prepend_to_fix", "remove_to_fix"]
+        conflicts_with_all = TEXT_EDITS
     )]
     from: Option<PathBuf>,
 
@@ -124,13 +127,16 @@ struct Cli {
         long,
         value_name = "DIR",
         requires = "from",
-        conflicts_with_all = ["prepend_to_fix", "remove_to_fix"]
+        conflicts_with_all = TEXT_EDITS
     )]
     to: Option<PathBuf>,
 
     /// When a target is not at the same path under --to, use the one file there
     /// that has its name
-    #[arg(long, requires = "from")]
+    //
+    // `requires` alone lets a text edit through: clap does not ask for `--from`
+    // when an argument that conflicts with it is there.
+    #[arg(long, requires = "from", conflicts_with_all = TEXT_EDITS)]
     match_basename: bool,
 
     /// Put this string in front of a broken symlink target
