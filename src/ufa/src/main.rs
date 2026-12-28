@@ -2535,6 +2535,31 @@ mod help_text_tests {
         );
     }
 
+    /// What `--help` says about `--reverse`.
+    ///
+    /// Stated here rather than read from the doc comment, for the reason that
+    /// [`TOOL_DESCRIPTION`] gives.
+    const REVERSE_HELP: &str = "Reverse the whole order that --sort gives. A blank value, such as \
+                                N/A or unlimited, stays last";
+
+    /// The help of `--reverse` names the cells that stay last.
+    ///
+    /// Most of them hold text, so help that speaks of an empty cell lets a
+    /// user expect `unlimited` first in `--sort "guest limit" --reverse`.
+    #[test]
+    fn the_reverse_help_names_the_cells_that_stay_last() {
+        let command = Args::command();
+        let help = command
+            .get_arguments()
+            .find(|argument| argument.get_long() == Some("reverse"))
+            .expect("ufa must take --reverse")
+            .get_help()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+
+        assert_eq!(help, REVERSE_HELP);
+    }
+
     /// What `--help` says about `--site-id`.
     ///
     /// Stated here rather than read from the doc comment, for the reason that
