@@ -71,8 +71,8 @@ pub fn empty_collection_note(items: &str, filtered: bool) -> String {
 /// and render it.
 ///
 /// The sort orders the items that the selection reads and no others. The API
-/// has no parameter for an order, so one page holds the first items in the
-/// order of the API, whatever the sort is.
+/// has no parameter for an order, so `--limit` and `--offset` select a page in
+/// the order of the API, whatever the sort is.
 ///
 /// # Arguments
 ///
