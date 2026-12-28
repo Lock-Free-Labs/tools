@@ -305,6 +305,19 @@ fn git_that_vanishes_after_the_branch() -> FakeGit {
     })
 }
 
+/// Demand that `output` is a run in which a git command could not start, and
+/// that it names `branch`, which the run made and which stays in `repo`.
+fn assert_cannot_start_and_names_the_branch(output: &Output, repo: &Path, branch: &str) {
+    assert_failed_without_the_hook(output, GIT_COMMAND_ERROR);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = made_branch_stays_line(branch);
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+    assert_the_branch_is_there(repo, branch);
+}
+
 /// Git can fail to start after `git branch` made the branch. The run then says
 /// that it made the branch.
 #[test]
@@ -319,14 +332,19 @@ fn a_worktree_add_that_cannot_start_names_the_branch_that_the_run_made() {
         .output()
         .expect("run the nwt binary");
 
-    assert_failed_without_the_hook(&output, GIT_COMMAND_ERROR);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let expected = made_branch_stays_line(&branch);
-    assert!(
-        stderr.lines().any(|line| line == expected),
-        "stderr must hold the line {expected:?}:\n{stderr}"
-    );
-    assert_the_branch_is_there(&repo, &branch);
+    assert_cannot_start_and_names_the_branch(&output, &repo, &branch);
+}
+
+/// The same for a run that tracks a remote branch. There the command that
+/// cannot start is the `git branch` that sets the upstream.
+#[test]
+fn an_upstream_command_that_cannot_start_names_the_branch_that_the_run_made() {
+    let fixture = clone_whose_remote_holds(REMOTE_BRANCH);
+    let fake = git_that_vanishes_after_the_branch();
+
+    let output = run_nwt_with_path(&fixture, &fake.alone_on_path(), &["-b", REMOTE_BRANCH]);
+
+    assert_cannot_start_and_names_the_branch(&output, &fixture.clone, REMOTE_BRANCH);
 }
 
 /// The line that `nwt` writes when SIGKILL stops a `git branch` of the run.
