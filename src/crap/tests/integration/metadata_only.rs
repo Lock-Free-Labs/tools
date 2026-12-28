@@ -27,14 +27,24 @@ const SESSION_NOT_FOUND_EXIT: i32 = 1;
 const NEXT_STEP: &str = "       no fix is known, because there is no transcript of this id.\n\
                          \x20      'crap --status' lists the sessions of the current directory.\n";
 
+/// The last two lines of a miss that `--user` limited.
+const WITHOUT_USER_STEP: &str =
+    "       run the command again without --user. crap then searches your own tree,\n\
+     \x20      the other accounts of this machine, and your backups.\n";
+
+/// The account that the `--user` tests name.
+const OTHER: &str = "other";
+/// The words that limit the claim of a miss to the account [`OTHER`].
+const OTHER_LIMIT: &str = "in the account 'other'";
+
 /// A flat claim that no transcript of the id exists. A message must not make
-/// such a claim when the search skipped a folder. The hedged forms "no readable
-/// Claude session" and "has no readable transcript" do not match, on purpose.
-#[cfg(unix)]
+/// such a claim when the search skipped a folder. It can make such a claim after
+/// `--user` only if the same line names the account. The hedged forms "no
+/// readable Claude session" and "has no readable transcript" do not match, on
+/// purpose.
 const ABSENCE_CLAIMS: &[&str] = &["no Claude session", "has no transcript", "no fix is known"];
 
 /// The options of each command form that looks an id up.
-#[cfg(unix)]
 const MISS_FORMS: &[&[&str]] = &[
     &[],
     &["--here"],
@@ -264,9 +274,9 @@ fn a_metadata_directory_and_a_sealed_folder_give_a_hedged_headline() {
 }
 
 /// Runs `crap <options>` for [`ID`], which must fail. Asserts that no line of
-/// its stderr holds an entry of [`ABSENCE_CLAIMS`].
-#[cfg(unix)]
-fn assert_no_flat_claim(root: &Path, options: &[&str]) {
+/// its stderr holds an entry of [`ABSENCE_CLAIMS`]. Such a line is permitted
+/// only when `limit` gives a text and the line also holds that text.
+fn assert_no_flat_claim(root: &Path, options: &[&str], limit: Option<&str>) {
     let mut args = options.to_vec();
     args.push(ID);
     let out = run_crap(root, &args);
@@ -279,7 +289,8 @@ fn assert_no_flat_claim(root: &Path, options: &[&str]) {
     );
     for line in stderr.lines() {
         assert!(
-            !ABSENCE_CLAIMS.iter().any(|claim| line.contains(claim)),
+            !ABSENCE_CLAIMS.iter().any(|claim| line.contains(claim))
+                || limit.is_some_and(|limit| line.contains(limit)),
             "{options:?} makes a flat claim:\n{stderr}"
         );
     }
@@ -298,7 +309,81 @@ fn a_miss_that_skipped_a_folder_makes_no_flat_claim() {
     };
 
     for options in MISS_FORMS {
-        assert_no_flat_claim(root, options);
+        assert_no_flat_claim(root, options, None);
     }
     drop(seal);
+}
+
+#[test]
+fn a_miss_that_user_limited_claims_only_that_account() {
+    let tmp = unique_root("user-claim");
+    let root = tmp.path();
+    plant_metadata(&projects_of(root, OTHER));
+    let folder = root
+        .join("home/claude-backups/alice-work-mac-dot-claude/projects")
+        .join(FOLDER);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join(format!("{ID}.jsonl")),
+        format!("{{\"cwd\":\"{}\"}}\n", root.display()),
+    )
+    .unwrap();
+
+    // clap refuses `--forks` with `--user`.
+    for options in MISS_FORMS.iter().filter(|form| !form.contains(&"--forks")) {
+        let mut limited = options.to_vec();
+        limited.extend(["--user", OTHER]);
+        assert_no_flat_claim(root, &limited, Some(OTHER_LIMIT));
+    }
+
+    // The step that the message gives must work.
+    let out = run_crap(root, &["--status", ID]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
+#[test]
+fn user_with_a_metadata_directory_names_the_account_and_the_next_step() {
+    let tmp = unique_root("user-metadata");
+    let root = tmp.path();
+    let projects = projects_of(root, OTHER);
+    let metadata = plant_metadata(&projects);
+
+    let stderr = miss_stderr(root, &["--user", OTHER, ID]);
+
+    assert_eq!(
+        stderr,
+        format!(
+            "Error: session '{ID}' has no transcript to resume {OTHER_LIMIT}\n\
+             \x20      found a metadata directory (usually of a subagent or a non-interactive session) but no {ID}.jsonl:\n\
+             \x20        {}\n\
+             \x20      looked under {}\n\
+             {WITHOUT_USER_STEP}",
+            metadata.display(),
+            projects.display()
+        )
+    );
+}
+
+#[test]
+fn user_with_an_unknown_id_names_the_account_and_the_next_step() {
+    let tmp = unique_root("user-unknown");
+    let root = tmp.path();
+    let projects = projects_of(root, OTHER);
+    fs::create_dir_all(&projects).unwrap();
+
+    let stderr = miss_stderr(root, &["--user", OTHER, ID]);
+
+    assert_eq!(
+        stderr,
+        format!(
+            "Error: no Claude session found with id '{ID}' {OTHER_LIMIT}\n\
+             \x20      looked under {}\n\
+             {WITHOUT_USER_STEP}",
+            projects.display()
+        )
+    );
 }
