@@ -19,8 +19,9 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::support::repository_root;
 use repo_guards::doc_links;
 use tempfile::TempDir;
 
@@ -359,15 +360,6 @@ fn a_failed_build_refuses_even_when_it_found_a_broken_link() {
     );
 }
 
-/// Absolute, canonical path to this repository's root, derived from the crate
-/// being compiled rather than from the working directory, which `cargo test`
-/// does not pin.
-fn repo_root() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    fs::canonicalize(&root)
-        .unwrap_or_else(|e| panic!("cannot canonicalize {}: {e}", root.display()))
-}
-
 /// Every documentable target `cargo metadata` reports for `repo_root`, rendered
 /// the way [`doc_links::DocScan::documented`] renders the targets it read.
 ///
@@ -501,7 +493,7 @@ fn rendered_target(package: &str, kind: &str, name: &str) -> String {
 /// needing to notice.
 #[test]
 fn the_scan_documents_exactly_the_documentable_targets_cargo_reports() {
-    let repo_root = repo_root();
+    let repo_root = repository_root();
     let scan = doc_links::audit(&repo_root).expect("scan the workspace");
 
     let cargo = cargo_documentable_targets(&repo_root);
@@ -548,7 +540,7 @@ fn the_scan_documents_exactly_the_documentable_targets_cargo_reports() {
 /// all print the same thing.
 #[test]
 fn every_intra_doc_link_in_this_workspace_resolves() {
-    let repo_root = repo_root();
+    let repo_root = repository_root();
 
     let scan = doc_links::audit(&repo_root).expect("scan the workspace");
 

@@ -24,6 +24,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::support::repository_root;
 use repo_guards::workspace_lints::{self, Report, WorkspaceLintsError};
 use tempfile::TempDir;
 
@@ -38,15 +39,6 @@ const OPTED_OUT: &str = "[lints]\nworkspace = false\n";
 /// lints, so a grep for "lints" calls it clean, while cargo hands it none of
 /// the workspace set.
 const CLIPPY_ONLY: &str = "[lints.clippy]\npedantic = { level = \"warn\", priority = -1 }\n";
-
-/// Absolute, canonical path to this repository's root, derived from the crate
-/// being compiled rather than the working directory (which `cargo test` does
-/// not pin).
-fn repo_root() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    fs::canonicalize(&root)
-        .unwrap_or_else(|e| panic!("cannot canonicalize repo root {}: {e}", root.display()))
-}
 
 /// Create a throwaway workspace root whose `workspace.members` is exactly
 /// `members_array`, written verbatim as TOML (e.g. `["crates/*"]`).
@@ -115,7 +107,7 @@ fn offenders(report: &Report) -> Vec<PathBuf> {
 /// false green is the failure mode this whole file exists to prevent.
 #[test]
 fn every_workspace_member_inherits_the_workspace_lints() {
-    let report = workspace_lints::audit(&repo_root()).expect("audit the workspace");
+    let report = workspace_lints::audit(&repository_root()).expect("audit the workspace");
 
     assert!(
         report.members_examined() > 0,

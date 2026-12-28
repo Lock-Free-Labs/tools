@@ -38,8 +38,29 @@ pub const TERM_XTERM_256COLOR: &str = "xterm-256color";
 
 /// The image that the tests send to `ic` on stdin. It is 1 pixel by 1, so it
 /// is square and it holds no aspect ratio of its own to argue with.
-pub const TEST_IMAGE: &[u8] =
-    include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_image.png"));
+pub const TEST_IMAGE: &[u8] = include_bytes!("../../test_image.png");
+
+/// The directory of this crate.
+///
+/// The read is at run time, so that the compiled test does not name the checkout.
+pub fn crate_dir() -> PathBuf {
+    std::env::var_os("CARGO_MANIFEST_DIR")
+        .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`")
+        .into()
+}
+
+/// The path of the file that holds [`TEST_IMAGE`], for a test that gives a file
+/// to `ic` as an argument.
+///
+/// The file is in the repository and no test writes to it, so two concurrent
+/// runs cannot disturb each other.
+pub fn test_image_path() -> String {
+    crate_dir()
+        .join("tests/test_image.png")
+        .into_os_string()
+        .into_string()
+        .expect("the path of the checkout is UTF-8")
+}
 
 /// A directory that does not exist, unique to this process.
 ///

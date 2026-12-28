@@ -3,8 +3,8 @@
 //! comments, so an entry with no issue hides its advisory with no end.
 
 use std::fs;
-use std::path::Path;
 
+use crate::support::repository_root;
 use toml_edit::DocumentMut;
 
 /// The text that names an issue, before its number.
@@ -46,7 +46,7 @@ fn entries_without_issue(text: &str) -> Vec<String> {
 
 #[test]
 fn each_ignored_advisory_names_its_issue() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.cargo/audit.toml");
+    let path = repository_root().join(".cargo/audit.toml");
     let text =
         fs::read_to_string(&path).unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
 

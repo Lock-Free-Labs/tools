@@ -122,7 +122,9 @@ fn scanner_recurses_into_test_subdirectories() {
 
 #[test]
 fn no_integration_test_spawns_the_raw_nwt_binary() {
-    let tests_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let package = std::env::var_os("CARGO_MANIFEST_DIR")
+        .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`");
+    let tests_dir = Path::new(&package).join("tests");
 
     let offenders = scan_for_raw_spawns(&tests_dir);
 

@@ -15,5 +15,6 @@ mod modpass;
 mod pathrule;
 mod report;
 mod repository;
+mod support;
 mod treerule;
 mod walk;

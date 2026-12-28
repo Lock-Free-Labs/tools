@@ -12,6 +12,7 @@
 //! Each test runs the script with shims on `PATH` instead of the real tools.
 //! The script runs under the real `node`, which strips the types itself.
 
+use crate::support::crate_dir;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -163,11 +164,6 @@ fn write_shim(path: &Path, body: &str) {
         .unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
     #[cfg(not(unix))]
     fs::write(path, body).unwrap_or_else(|e| panic!("cannot write {}: {e}", path.display()));
-}
-
-/// The directory of the nle crate.
-fn crate_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
 /// The script under test.

@@ -2554,8 +2554,13 @@ mod tests {
     // mutation tests prove that the comparison can fail, because a guard that
     // matches anything is worse than no guard.
 
-    /// The golden fixture, as the repository holds it.
-    const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/two-runs.jsonl");
+    /// The path of the golden fixture. The read of the variable is at run time,
+    /// so that the compiled test does not name the checkout.
+    fn fixture_path() -> PathBuf {
+        let package = std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`");
+        Path::new(&package).join("fixtures/two-runs.jsonl")
+    }
 
     /// The number of lines that the golden fixture holds.
     ///
@@ -2744,12 +2749,12 @@ mod tests {
 
     /// The text of the golden fixture.
     fn fixture_text() -> String {
-        fs::read_to_string(FIXTURE).expect("the golden fixture must read")
+        fs::read_to_string(fixture_path()).expect("the golden fixture must read")
     }
 
     /// The records of the golden fixture.
     fn fixture_recording() -> Recording {
-        Recording::read(Path::new(FIXTURE)).expect("the golden fixture must read")
+        Recording::read(&fixture_path()).expect("the golden fixture must read")
     }
 
     /// Writes a copy of the golden fixture, with one text replaced.

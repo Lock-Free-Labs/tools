@@ -117,7 +117,11 @@ impl Answer {
 
 /// The text of `README.md` of this crate.
 fn readme() -> String {
-    let readme_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(README_FROM_MANIFEST);
+    let readme_path = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`"),
+    )
+    .join(README_FROM_MANIFEST);
     fs::read_to_string(&readme_path)
         .unwrap_or_else(|err| panic!("{} must be readable: {err}", readme_path.display()))
 }
