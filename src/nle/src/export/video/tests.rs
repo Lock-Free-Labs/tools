@@ -129,6 +129,16 @@ pub(crate) fn four_frames(theme: Theme) -> ExportTarget {
 
 /// The 4 frames of a video of [`recording`] that `renderers` drew on.
 pub(crate) fn frames_with(renderers: PreparedRenderers) -> Result<Vec<Vec<u8>>, NleError> {
+    let frames = video_with(recording(), renderers)?;
+    Ok(frames.chunks(FRAME_BYTES).map(<[u8]>::to_vec).collect())
+}
+
+/// The bytes of the frames of a video of `recording` that `renderers` drew on, with
+/// 4 frames for each second.
+pub(crate) fn video_with(
+    recording: Recording,
+    renderers: PreparedRenderers,
+) -> Result<Vec<u8>, NleError> {
     let machine = FakeMachine::that_keeps_frames();
     let out = tempfile::tempdir().unwrap();
     let request = ExportRequest {
@@ -136,14 +146,13 @@ pub(crate) fn frames_with(renderers: PreparedRenderers) -> Result<Vec<Vec<u8>>, 
         target: four_frames(Theme::Dracula),
     };
     let video = block_on(export_recording_with(
-        Arc::new(recording()),
+        Arc::new(recording),
         renderers,
         request,
         |_| {},
         machine.machine(),
     ))?;
-    let frames = std::fs::read(video).unwrap();
-    Ok(frames.chunks(FRAME_BYTES).map(<[u8]>::to_vec).collect())
+    Ok(std::fs::read(video).unwrap())
 }
 
 /// The color of the pixel at (`x`, `y`) of a frame of [`frames_with`].
