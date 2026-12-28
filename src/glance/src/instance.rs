@@ -404,6 +404,10 @@ pub fn stop(lock: &LockFile, pid: Pid) -> Result<(), StopError> {
 pub fn start_a_session() -> io::Result<()> {
     // SAFETY: `setsid` takes nothing and changes only the session of this
     // process.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "glance detaches its own process here, and ttydetach detaches a child"
+    )]
     if unsafe { libc::setsid() } == -1 {
         return Err(io::Error::last_os_error());
     }

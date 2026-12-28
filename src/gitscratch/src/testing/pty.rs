@@ -258,6 +258,10 @@ impl Pty {
         // happen.
         unsafe {
             command.pre_exec(move || {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the child gets a different terminal in the next call, and ttydetach gives it none"
+                )]
                 if libc::setsid() == -1 {
                     return Err(io::Error::last_os_error());
                 }

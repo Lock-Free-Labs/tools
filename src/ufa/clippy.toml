@@ -97,6 +97,7 @@ disallowed-methods = [
     { path = "tokio::signal::ctrl_c", reason = "wait for stopsignals::first_stop_signal instead; this call reads SIGINT only, and it replaces a SIGINT that the parent set to ignore" },
     { path = "tokio::signal::unix::signal", reason = "wait for stopsignals::first_stop_signal instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "stopsignals::iterator", reason = "call stopsignals::read_in_thread instead; it starts the thread before the registration, thus a thread that cannot start leaves each signal its default action. A tool that must end its thread before the process ends says so at its call site with an #[expect]" },
+    { path = "libc::setsid", reason = "call ttydetach::detach_from_terminal or ttydetach::interactive_shell instead; they start the child in a session of its own and give the error of a setsid that fails. A tool that detaches its own process, or that gives a child a different terminal, says so at its call site with an #[expect]" },
 ]
 
 # Restated from the workspace clippy.toml, which this file shadows. See the

@@ -288,6 +288,10 @@ fn send_the_failure(
 fn start_a_session() -> Result<(), Failure> {
     // SAFETY: `setsid` takes nothing by value and changes only the session,
     // the process group, and the controlling terminal of this process.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the copy detaches its own process here, and ttydetach detaches a child"
+    )]
     let session = unsafe { libc::setsid() };
     if session == -1 {
         return Err(Failure::error(&format!(

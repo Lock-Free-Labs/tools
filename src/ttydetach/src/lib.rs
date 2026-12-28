@@ -104,6 +104,10 @@ pub fn detach_from_terminal(command: &mut Command) {
     // the closure does not allocate.
     unsafe {
         command.pre_exec(|| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this is the helper that the ban points every other caller at"
+            )]
             if libc::setsid() == -1 {
                 return Err(io::Error::last_os_error());
             }
