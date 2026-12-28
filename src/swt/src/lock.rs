@@ -712,8 +712,12 @@ mod tests {
     use crate::teardown::serialize_at_risk;
     #[cfg(unix)]
     use crate::teardown::take_arming_witness;
+    #[cfg(unix)]
+    use gitscratch::testing::{child_ran, run_child_half};
     use std::fs::{self, File};
     use std::io::Write;
+    #[cfg(unix)]
+    use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
@@ -798,6 +802,21 @@ mod tests {
 
     /// What an older `swt` left in the lock file it created: nothing at all.
     const NO_OWNER: &[u8] = b"";
+
+    /// Marks the child half of
+    /// [`a_lock_whose_token_did_not_reach_the_disk_is_still_released`].
+    #[cfg(unix)]
+    const SHORT_WRITE_CHILD_MARKER: &str = "SWT_SHORT_TOKEN_WRITE_CHILD";
+
+    /// The path of that test, which its child half runs alone.
+    #[cfg(unix)]
+    const SHORT_WRITE_TEST: &str =
+        "lock::tests::a_lock_whose_token_did_not_reach_the_disk_is_still_released";
+
+    /// The largest file that the child half can write. It is less than a token,
+    /// and more than nothing, thus a part of the token reaches the disk.
+    #[cfg(unix)]
+    const SHORT_WRITE_BYTES: u64 = 4;
 
     /// A private directory for one test's lock file.
     ///
@@ -1076,6 +1095,67 @@ mod tests {
             fs::read(&lock).ok().as_deref(),
             Some(SUCCESSOR_OWNER),
             "the release removed the lock of a successor at {}",
+            lock.display()
+        );
+    }
+
+    // A write of the token can fail, for example on a full disk. The file then
+    // does not hold the token that the run made, but the lock is still the lock
+    // of that run. The limit on the size of a file is a property of the process,
+    // thus a child half holds the test.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_whose_token_did_not_reach_the_disk_is_still_released() {
+        if std::env::var_os(SHORT_WRITE_CHILD_MARKER).is_some() {
+            assert_a_lock_with_a_short_token_is_released();
+            child_ran();
+            return;
+        }
+
+        let outcome = run_child_half(SHORT_WRITE_TEST, |child| {
+            child.env(SHORT_WRITE_CHILD_MARKER, "1");
+            let limit = libc::rlimit {
+                rlim_cur: SHORT_WRITE_BYTES,
+                rlim_max: SHORT_WRITE_BYTES,
+            };
+            // SAFETY: the closure runs in the child between the fork and the
+            // exec. It calls `setrlimit` and `signal`, each a wrapper of one
+            // system call, and reads `errno` when one fails. It allocates
+            // nothing, and it takes no lock.
+            unsafe {
+                child.pre_exec(move || {
+                    if libc::setrlimit(libc::RLIMIT_FSIZE, &raw const limit) != 0
+                        || libc::signal(libc::SIGXFSZ, libc::SIG_IGN) == libc::SIG_ERR
+                    {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        });
+        if let Err(report) = outcome {
+            panic!("{report}");
+        }
+    }
+
+    /// The child half: takes and releases a lock in a process that cannot write
+    /// a whole token.
+    #[cfg(unix)]
+    fn assert_a_lock_with_a_short_token_is_released() {
+        let _serial = serialize_at_risk();
+        let dir = lock_dir();
+        let lock = dir.path().join(LOCK_FILE);
+
+        let held = locked(&lock, FAST, || fs::read(&lock).expect("read the held lock"))
+            .expect("an uncontended lock must be acquired");
+
+        assert!(
+            held.len() as u64 <= SHORT_WRITE_BYTES,
+            "fixture precondition: the write of the token must fail, got {held:?}"
+        );
+        assert!(
+            !lock.exists(),
+            "the run did not release its own lock at {}",
             lock.display()
         );
     }
