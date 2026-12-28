@@ -5,3 +5,4 @@
 //! CLAUDE.md.
 
 mod hostile_git_environment;
+mod walk_filters;
