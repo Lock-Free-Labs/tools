@@ -243,6 +243,19 @@ fn an_origin_on_github_asks_github_when_gh_host_names_a_different_host() {
     assert!(fixture.sidecar_remote(NAME).exists());
 }
 
+#[test]
+fn add_reads_the_url_that_git_uses_and_not_the_raw_url_of_origin() {
+    let fixture = Fixture::new(&[]);
+    let checkout = fixture.main_checkout();
+    let short = format!("gh:{OWNER}/{HOST}.git");
+    fixture.git(&checkout, &["remote", "set-url", "origin", &short]);
+    let rule = format!("url.git@{GITHUB}:.insteadOf");
+    fixture.git(&checkout, &["config", &rule, "gh:"]);
+    let run = fixture.run(&checkout, &["add", NAME, "--yes"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_each_gh_call_names(&fixture, GITHUB);
+}
+
 /// Asserts that `sidecar add` adds `/data/` on its own line to a `.gitignore` that
 /// starts with `before`.
 fn assert_ignore_line_added(before: &str) {
