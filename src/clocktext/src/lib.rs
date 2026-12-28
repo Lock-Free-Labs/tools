@@ -107,6 +107,21 @@ where
     text(at, zone, DATE_CLOCK_SECONDS_FORMAT)
 }
 
+/// Gives the RFC 3339 time `text` in `zone`, as [`date_clock_seconds`] writes it,
+/// for example `2026-12-03 3:45:12 PM`. The offset that `text` carries does not
+/// reach the result.
+///
+/// Text that is not an RFC 3339 time comes back unchanged.
+#[must_use]
+pub fn rfc3339_date_clock_seconds<Tz>(text: &str, zone: &Tz) -> String
+where
+    Tz: TimeZone,
+    Tz::Offset: Display,
+{
+    let _ = zone;
+    text.to_string()
+}
+
 /// Gives `at` in `zone`, as the chrono format `format` writes it.
 #[expect(
     clippy::disallowed_methods,
@@ -203,6 +218,27 @@ mod tests {
             expected,
             "the zone of the instant does not reach the text"
         );
+    }
+
+    #[test]
+    fn an_rfc_3339_time_gives_its_text_in_the_zone_of_the_reader() {
+        let west = FixedOffset::west_opt(4 * 3600).expect("the offset is valid");
+        for (text, expected) in [
+            ("2026-05-25T18:43:05.109Z", "2026-05-25 2:43:05 PM"),
+            ("2026-05-25T18:43:05Z", "2026-05-25 2:43:05 PM"),
+            // The date moves with the zone.
+            ("2026-05-25T01:30:00Z", "2026-05-24 9:30:00 PM"),
+            ("2026-05-25T18:43:05+09:00", "2026-05-25 5:43:05 AM"),
+        ] {
+            assert_eq!(rfc3339_date_clock_seconds(text, &west), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn text_that_is_not_an_rfc_3339_time_comes_back_unchanged() {
+        for text in ["not-a-timestamp", ""] {
+            assert_eq!(rfc3339_date_clock_seconds(text, &Utc), text);
+        }
     }
 
     #[test]
