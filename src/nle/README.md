@@ -924,11 +924,9 @@ cells of the terminal. The
 [README of beta](../beta/README.md#annotations-in-beta-play) gives its rules. The
 preview pane of `nle` does not draw annotations yet.
 
-Only a web page draws the highlights: the export of a web page in `nle`, and
-`beta export web`. A video and `beta play` leave them out. For an MP4 or a GIF, the
-export bar shows a notice when the project has a highlight. The
-[README of beta](../beta/README.md#highlights-in-the-html-player) gives the rules
-of the draw.
+A web page, an MP4, and a GIF draw the highlights, from `nle` and from `beta`.
+`beta play` leaves them out. The [README of beta](../beta/README.md#highlights)
+gives the rules of the draw.
 
 ## Zooms
 
