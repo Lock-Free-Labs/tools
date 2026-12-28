@@ -1,20 +1,20 @@
-//! What `nwt` leaves behind when the `post-checkout` hook of a repository fails.
+//! What `nwt` leaves behind, and what it says, when the `post-checkout` hook of
+//! a repository fails.
 //!
 //! `git worktree add` runs the `post-checkout` hook after it writes the files.
-//! When the hook exits non-zero, git exits non-zero too, but it keeps the
-//! worktree and the branch it made. `nwt` then sees a failed add and stops with
-//! exit code 7. It prints no path, so the shell wrapper does not change
-//! directory.
+//! When the hook exits non-zero, git exits with the status of the hook, but it
+//! keeps the worktree and the branch it made. `nwt` then stops with exit code 7.
+//! It prints no path, so the shell wrapper does not change directory. Its error
+//! line names the hook, the exit status, and the place of the kept worktree.
 //!
-//! This file is the contract for that failure. Issue #487 adds
-//! `--sparse-exclude`, and that path runs the hook itself with `git hook run`
-//! after a `--no-checkout` add. The sparse path copies what the plain add
-//! does: the same exit code, no path on stdout, and the worktree and the branch
-//! kept. One helper holds those assertions for both tests, so the two paths
-//! cannot drift apart.
+//! This file is the contract for that failure. The `--sparse-exclude` path
+//! (issue #487) runs the hook itself with `git hook run` after a `--no-checkout`
+//! add. The plain path (issue #494) finds the kept worktree after the failed
+//! add. One helper holds the assertions for both, so the two paths cannot drift
+//! apart.
 //!
-//! The plain test records the behavior that a real run measured with git
-//! 2.55.0. It does not state a wish.
+//! The last tests hold the other side: a failed add that kept no worktree is
+//! not a failed hook, also when the repository has a hook that fails.
 //!
 //! Unix only: the fixture hook is a POSIX `sh` script that the Unix permission
 //! bits make executable.
@@ -27,7 +27,8 @@ use crate::support::{
     git_stdout, init_repo, install_post_checkout_hook, nanos, nwt_command, run_git,
 };
 
-/// The exit code `nwt` returns when git does not make the worktree.
+/// The exit code `nwt` returns when git does not make the worktree, or when the
+/// `post-checkout` hook fails.
 const WORKTREE_FAILED: i32 = 7;
 
 /// The exit status of the fixture hook.
@@ -36,12 +37,28 @@ const WORKTREE_FAILED: i32 = 7;
 /// distinguishable from a run that reports a generic failure.
 const HOOK_EXIT_STATUS: i32 = 3;
 
+/// The words that git writes about a path or a branch that is already there.
+///
+/// A failed hook is no such collision, so `nwt` must not say them about one.
+const COLLISION_WORDS: &str = "already exists";
+
+/// The start of each error line that `nwt` writes. The lines that git writes
+/// start with `error:` or `fatal:`.
+const NWT_ERROR_PREFIX: &str = "Error:";
+
+/// The name `nwt` gives the hook in its error line.
+const HOOK_NAME: &str = "post-checkout";
+
 /// The suffix `nwt` adds to the repository name to name the directory that
 /// holds every new worktree.
 const WORKTREES_SUFFIX: &str = "-worktrees";
 
 /// The tracked directory that the sparse test excludes.
 const HEAVY_DIR: &str = "heavy";
+
+/// The arguments that keep each run of this file to the add and its hook: no
+/// `.env` copy, and no install that sets up hooks.
+const ONLY_THE_ADD: [&str; 2] = ["--no-copy-env", "--no-bootstrap-hooks"];
 
 /// A branch name that no concurrent copy of this suite can also hold.
 fn unique_branch(label: &str) -> String {
@@ -56,37 +73,54 @@ fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|e| panic!("canonicalize {}: {e}", path.display()))
 }
 
+/// The directory that holds each new worktree of the repository of
+/// [`init_repo`], with the path that `nwt` prints. No run needs to exist yet.
+fn worktrees_dir(temp: &Path) -> PathBuf {
+    canonical(temp).join(format!("repo{WORKTREES_SUFFIX}"))
+}
+
+/// The one worktree in `worktrees_dir`, for a run that picks a random name.
+///
+/// # Panics
+///
+/// Panics when the directory holds no worktree, or more than one. A second
+/// worktree means that `nwt` took the failed hook for a name collision and
+/// tried again.
+fn only_worktree(worktrees_dir: &Path) -> PathBuf {
+    let entries: Vec<PathBuf> = std::fs::read_dir(worktrees_dir)
+        .unwrap_or_else(|e| panic!("read {}: {e}", worktrees_dir.display()))
+        .map(|entry| entry.expect("read a directory entry").path())
+        .collect();
+    match entries.as_slice() {
+        [worktree] => worktree.clone(),
+        _ => panic!("the run must make one worktree, but it made {entries:?}"),
+    }
+}
+
 /// Install a `post-checkout` hook that exits with [`HOOK_EXIT_STATUS`] into
 /// `hooks_dir`, and point `core.hooksPath` of `repo` at that directory.
 fn install_failing_post_checkout_hook(repo: &Path, hooks_dir: &Path) {
     install_post_checkout_hook(repo, hooks_dir, &format!("exit {HOOK_EXIT_STATUS}\n"));
 }
 
-/// Run `nwt -b <branch>` in `repo` with `extra` arguments, without the `.env`
-/// copy and the hook bootstrap, and hand back what it wrote.
-fn run_nwt(repo: &Path, branch: &str, extra: &[&str]) -> Output {
+/// Run `nwt` in `repo` with `arguments` and [`ONLY_THE_ADD`], and hand back
+/// what it wrote.
+fn run_nwt(repo: &Path, arguments: &[&str]) -> Output {
     nwt_command(repo)
-        .args(["-b", branch, "--no-copy-env", "--no-bootstrap-hooks"])
-        .args(extra)
+        .args(arguments)
+        .args(ONLY_THE_ADD)
         .output()
         .expect("run the nwt binary")
 }
 
 /// Demand that `output` is a run whose `post-checkout` hook failed, and that
-/// the run kept what git made. Hand back the worktree path.
+/// the run kept `worktree`.
 ///
 /// The contract is the same for a plain add and for a sparse run: exit 7, no
-/// path on stdout, the worktree directory kept, the branch kept, and the
-/// worktree still listed by git, so `git worktree remove` can remove it.
-///
-/// `-b <branch>` names the directory after the branch, and the branch name
-/// holds no slash, so the directory name is the branch name.
-fn assert_the_failed_hook_kept_the_worktree(
-    temp: &Path,
-    repo: &Path,
-    branch: &str,
-    output: &Output,
-) -> PathBuf {
+/// path on stdout, the worktree directory kept, and the worktree still listed by
+/// git, so `git worktree remove` can remove it. The one error line of `nwt`
+/// names the hook, its exit status, and `worktree`.
+fn assert_the_failed_hook_kept(repo: &Path, worktree: &Path, output: &Output) {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
 
@@ -100,38 +134,88 @@ fn assert_the_failed_hook_kept_the_worktree(
         "a failed run prints no path, so the shell wrapper stays put. stdout: {stdout:?}"
     );
 
-    let worktree = temp.join(format!("repo{WORKTREES_SUFFIX}")).join(branch);
     assert!(
         worktree.is_dir(),
         "git keeps the worktree that the hook ran in: {}",
         worktree.display()
     );
-
-    let branch_ref = format!("refs/heads/{branch}");
-    assert!(
-        run_git(repo, &["show-ref", "--verify", "--quiet", &branch_ref]),
-        "git keeps the branch that the add made"
-    );
-
     let listing = git_stdout(repo, &["worktree", "list", "--porcelain"]);
-    let entry = format!("worktree {}", canonical(&worktree).display());
+    let entry = format!("worktree {}", canonical(worktree).display());
     assert!(
         listing.lines().any(|line| line == entry),
         "git still lists the worktree, so 'git worktree remove' can remove it:\n{listing}"
     );
 
-    worktree
+    let expected = format!(
+        "Error: the {HOOK_NAME} hook failed (exit status: {HOOK_EXIT_STATUS}). The new worktree \
+         stays at '{}'.",
+        worktree.display()
+    );
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with(NWT_ERROR_PREFIX))
+        .collect();
+    assert_eq!(
+        errors,
+        [expected.as_str()],
+        "the one error line must name the hook and the kept worktree. stderr:\n{stderr}"
+    );
 }
 
-/// A plain add whose `post-checkout` hook fails keeps the worktree and the
-/// branch, exits 7, and prints no path.
+/// Demand that `output` says nothing about a path or a branch that is already
+/// there.
 ///
-/// Today the error line on stderr says that the branch already exists. That
-/// line gives the wrong reason: `nwt` asks git whether the branch is there
-/// after a failed add, and the failed hook left it there. Issue #495 tracks
-/// that defect. The sparse path of issue #487 names the hook instead, so this
-/// test does not hold the words of that line. It holds the exit code, the empty stdout, and what stays on disk
-/// and in git.
+/// The test whose hook writes [`COLLISION_WORDS`] itself does not call this
+/// function, because `nwt` echoes what the hook writes.
+fn assert_names_no_collision(output: &Output) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr.contains(COLLISION_WORDS),
+        "a failed hook is not a branch or a path that already exists:\n{stderr}"
+    );
+}
+
+/// Demand that `branch` is a branch of `repo`.
+fn assert_the_branch_is_there(repo: &Path, branch: &str) {
+    let branch_ref = format!("refs/heads/{branch}");
+    assert!(
+        run_git(repo, &["show-ref", "--verify", "--quiet", &branch_ref]),
+        "git keeps the branch {branch} that the add made"
+    );
+}
+
+/// Demand that `output` does not blame the hook, and that no worktree is at
+/// `worktree`.
+///
+/// This is the contract of a failed add that kept no worktree. The hook did not
+/// run, so an error line that names it gives the wrong reason, and a line that
+/// says where the worktree stays names a path that is not there.
+fn assert_the_hook_is_not_blamed(worktree: &Path, output: &Output) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(
+        output.status.code(),
+        Some(WORKTREE_FAILED),
+        "the add must fail:\n{stderr}"
+    );
+    assert!(stdout.is_empty(), "a failed run prints no path: {stdout:?}");
+    assert!(
+        !worktree.exists(),
+        "the failed add keeps no worktree: {}",
+        worktree.display()
+    );
+    assert!(
+        !stderr.contains(HOOK_NAME),
+        "the hook did not run, so no line names it:\n{stderr}"
+    );
+}
+
+/// A plain add for `-b <branch>` whose `post-checkout` hook fails keeps the
+/// worktree and the branch, and the error line names the hook.
+///
+/// The add made the branch, so the question "is this branch there?" gives yes
+/// after the failure. Issue #494: `nwt` answered that the branch already exists.
 #[test]
 fn a_failed_post_checkout_hook_keeps_the_worktree_and_the_branch() {
     let (temp, repo) = init_repo();
@@ -139,21 +223,118 @@ fn a_failed_post_checkout_hook_keeps_the_worktree_and_the_branch() {
     install_failing_post_checkout_hook(&repo, hooks.path());
 
     let branch = unique_branch("hook-fails");
-    let output = run_nwt(&repo, &branch, &[]);
+    let output = run_nwt(&repo, &["-b", &branch]);
 
-    let worktree = assert_the_failed_hook_kept_the_worktree(temp.path(), &repo, &branch, &output);
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    assert_the_failed_hook_kept(&repo, &worktree, &output);
+    assert_names_no_collision(&output);
+    assert_the_branch_is_there(&repo, &branch);
     assert!(
         worktree.join("README.md").is_file(),
         "a plain add writes the files before the hook runs"
     );
 }
 
+/// A plain add with a random name whose `post-checkout` hook fails keeps the
+/// worktree and the branch, and the error line names the hook.
+///
+/// The branch takes the random name of the directory, so the add made it, as
+/// for `-b`.
+#[test]
+fn a_failed_post_checkout_hook_with_a_random_name_names_the_hook() {
+    let (temp, repo) = init_repo();
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_failing_post_checkout_hook(&repo, hooks.path());
+
+    let output = run_nwt(&repo, &[]);
+
+    let worktree = only_worktree(&worktrees_dir(temp.path()));
+    assert_the_failed_hook_kept(&repo, &worktree, &output);
+    assert_names_no_collision(&output);
+    let branch = worktree
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("a random name is UTF-8");
+    assert_the_branch_is_there(&repo, branch);
+}
+
+/// A plain add for `-c <ref>` whose `post-checkout` hook fails keeps the
+/// worktree, and the error line names the hook.
+///
+/// Issue #494: `nwt` answered `Failed to create worktree:` and all that git and
+/// the hook wrote.
+#[test]
+fn a_failed_post_checkout_hook_with_a_checkout_names_the_hook() {
+    let (temp, repo) = init_repo();
+    let branch = unique_branch("checkout-hook-fails");
+    assert!(run_git(&repo, &["branch", &branch]), "git branch failed");
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_failing_post_checkout_hook(&repo, hooks.path());
+
+    let output = run_nwt(&repo, &["-c", &branch]);
+
+    let worktree = only_worktree(&worktrees_dir(temp.path()));
+    assert_the_failed_hook_kept(&repo, &worktree, &output);
+    assert_names_no_collision(&output);
+}
+
+/// A hook that writes [`COLLISION_WORDS`] and then fails is a failed hook, and
+/// not a directory name that is taken.
+///
+/// The stderr of git holds all that the hook writes. `-c <ref>` picks a random
+/// directory name, and a taken name makes `nwt` try again with a new one. The
+/// ref is a tag, so each new attempt can check it out, and each one leaves one
+/// more worktree. [`only_worktree`] demands one worktree.
+#[test]
+fn a_hook_that_writes_the_words_of_a_collision_is_still_a_failed_hook() {
+    let (temp, repo) = init_repo();
+    let tag = unique_branch("tag");
+    assert!(run_git(&repo, &["tag", &tag]), "git tag failed");
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_post_checkout_hook(
+        &repo,
+        hooks.path(),
+        &format!("echo \"fatal: 'it' {COLLISION_WORDS}\" >&2\nexit {HOOK_EXIT_STATUS}\n"),
+    );
+
+    let output = run_nwt(&repo, &["-c", &tag]);
+
+    let worktree = only_worktree(&worktrees_dir(temp.path()));
+    assert_the_failed_hook_kept(&repo, &worktree, &output);
+}
+
+/// A worktrees directory that a symbolic link names does not hide the kept
+/// worktree.
+///
+/// Git lists the resolved path of a worktree, and `nwt` prints the path that
+/// `nwt.worktreesDir` states. The two name one directory.
+#[test]
+fn a_failed_post_checkout_hook_below_a_symbolic_link_names_the_hook() {
+    let (temp, repo) = init_repo();
+    let real = temp.path().join("real");
+    std::fs::create_dir(&real).expect("create the real worktrees directory");
+    let link = temp.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).expect("link the worktrees directory");
+    let stated = link.to_str().expect("a UTF-8 path");
+    assert!(
+        run_git(&repo, &["config", "nwt.worktreesDir", stated]),
+        "git config nwt.worktreesDir failed"
+    );
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_failing_post_checkout_hook(&repo, hooks.path());
+
+    let branch = unique_branch("linked-hook-fails");
+    let output = run_nwt(&repo, &["-b", &branch]);
+
+    assert_the_failed_hook_kept(&repo, &link.join(&branch), &output);
+    assert_names_no_collision(&output);
+}
+
 /// A sparse run whose `post-checkout` hook fails keeps the same contract as a
-/// plain add, and its error line names the hook and its exit status.
+/// plain add.
 ///
 /// The hook runs after the sparse files are written, so the worktree is sparse
-/// and stays sparse. The plain add says "already exists", which is the wrong
-/// reason. The sparse run must not repeat it.
+/// and stays sparse.
 #[test]
 fn a_failed_post_checkout_hook_on_the_sparse_path_keeps_the_worktree_and_the_branch() {
     let (temp, repo) = init_repo();
@@ -173,9 +354,12 @@ fn a_failed_post_checkout_hook_on_the_sparse_path_keeps_the_worktree_and_the_bra
     install_failing_post_checkout_hook(&repo, hooks.path());
 
     let branch = unique_branch("sparse-hook-fails");
-    let output = run_nwt(&repo, &branch, &["--sparse-exclude", HEAVY_DIR]);
+    let output = run_nwt(&repo, &["-b", &branch, "--sparse-exclude", HEAVY_DIR]);
 
-    let worktree = assert_the_failed_hook_kept_the_worktree(temp.path(), &repo, &branch, &output);
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    assert_the_failed_hook_kept(&repo, &worktree, &output);
+    assert_names_no_collision(&output);
+    assert_the_branch_is_there(&repo, &branch);
     assert!(
         worktree.join("README.md").is_file(),
         "the sparse files are written before the hook runs"
@@ -185,15 +369,58 @@ fn a_failed_post_checkout_hook_on_the_sparse_path_keeps_the_worktree_and_the_bra
         "the kept worktree stays sparse: {}",
         worktree.display()
     );
+}
 
+/// A branch that was there before the run is still named as such, in a
+/// repository whose `post-checkout` hook fails.
+///
+/// Git refuses such an add before it makes a worktree, so the hook does not
+/// run.
+#[test]
+fn a_branch_that_was_there_before_the_run_is_not_a_failed_hook() {
+    let (temp, repo) = init_repo();
+    let branch = unique_branch("taken");
+    assert!(run_git(&repo, &["branch", &branch]), "git branch failed");
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_failing_post_checkout_hook(&repo, hooks.path());
+
+    let output = run_nwt(&repo, &["-b", &branch]);
+
+    assert_the_hook_is_not_blamed(&worktrees_dir(temp.path()).join(&branch), &output);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let named = format!("post-checkout hook failed (exit status: {HOOK_EXIT_STATUS})");
+    let expected = format!("Error: Branch '{branch}' {COLLISION_WORDS}.");
     assert!(
-        stderr.contains(&named),
-        "stderr must name the hook and its exit status ({named:?}):\n{stderr}"
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
     );
+}
+
+/// A path that git still lists, but whose directory is gone, is not a kept
+/// worktree.
+///
+/// A person who removes a worktree with `rm -rf` leaves its entry in the
+/// listing. Git refuses a new add at that path, and it runs no hook. So the
+/// entry alone does not prove that this run made a worktree.
+#[test]
+fn a_stale_entry_in_the_worktree_listing_is_not_a_failed_hook() {
+    let (temp, repo) = init_repo();
+    let branch = unique_branch("stale");
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    let stated = worktree.to_str().expect("a UTF-8 path");
     assert!(
-        !stderr.contains("already exists"),
-        "a failed hook is not a branch that already exists:\n{stderr}"
+        run_git(&repo, &["worktree", "add", "--detach", stated]),
+        "git worktree add failed"
     );
+    std::fs::remove_dir_all(&worktree).expect("remove the worktree without git");
+    let listing = git_stdout(&repo, &["worktree", "list", "--porcelain"]);
+    assert!(
+        listing.contains(&branch),
+        "the fixture must start with a stale entry:\n{listing}"
+    );
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_failing_post_checkout_hook(&repo, hooks.path());
+
+    let output = run_nwt(&repo, &["-b", &branch]);
+
+    assert_the_hook_is_not_blamed(&worktree, &output);
 }
