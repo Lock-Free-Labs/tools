@@ -2417,14 +2417,14 @@ the folder of the leftover is still there: "/private/var/folders/.../T/.tmpxALaf
 No other test failed under 1a, 1b or 1c.
 
 **1d, a guard that nothing can redden.** Dropping `.skip(1)` in
-`linked_worktrees` makes the sweep read the main worktree as a leftover. Each
-test of the crate stayed green, 95 unit tests and each integration test. Two
-facts explain this. No fixture holds an `owner` file beside the main worktree,
-so `read_marker` gives `None` and the loop continues. And git refuses
-`git worktree remove` of a main worktree, so a marker there could not cause a
-removal. The skip stays all the same. It costs one call, and it keeps the main
-worktree out of the sweep on the day a marker appears next to it, for example
-in a repository that lives inside a scratch directory. It is recorded here as a
+`linked_worktrees` puts the main worktree into the loop of the sweep. Each test
+of the crate stayed green, also after slice 8. Two facts explain this. No fixture
+has a main worktree with the name `worktree`, so the loop leaves it at the check
+of the name and reads no marker. And git refuses `git worktree remove` of a main
+worktree, so a main worktree that passes each check of the sweep stays too. The
+skip stays all the same. It costs one call. It matters only for a main worktree
+with the name `worktree` in a private folder that holds the marker of a dead
+process: the sweep then does not ask git to remove it. It is recorded here as a
 guard that no test can make fail, as the `--skip` round above is.
 
 **Slice 2, `a_leftover_whose_owner_is_alive_stays`.** Case one names this
