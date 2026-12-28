@@ -1,6 +1,6 @@
 //! A ring buffer that keeps the last items of a stream.
 //!
-//! [`last_of`] is the spec of the ring. Verus proves that a ring of capacity `n`
+//! `last_of` is the spec of the ring. Verus proves that a ring of capacity `n`
 //! holds the last `n` items that a caller pushed, oldest first, for each number of
 //! pushes: a new ring holds no item, and [`Ring::push`] keeps the rule.
 

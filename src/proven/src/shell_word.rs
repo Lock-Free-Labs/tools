@@ -1,6 +1,6 @@
 //! The quoter that makes one word of a shell command line.
 //!
-//! [`sh_word`] models how a POSIX shell reads a run of single-quoted parts and
+//! `sh_word` models how a POSIX shell reads a run of single-quoted parts and
 //! `\'` escapes. Verus proves that the shell reads each result of [`quote`] back
 //! as the value that went in, for each value. The tests of `shellquote` compare
 //! the model with a real `/bin/sh`.

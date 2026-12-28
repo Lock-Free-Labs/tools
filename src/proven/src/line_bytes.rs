@@ -1,9 +1,9 @@
 //! The byte state of a splitter that cuts a stream into raw lines.
 //!
-//! [`split`] is the spec of the splitter: it reads a stream one byte at a time.
+//! `split` is the spec of the splitter: it reads a stream one byte at a time.
 //! Verus proves that [`LineBytes::feed`] agrees with it for each state and each
 //! chunk. The lemmas then prove the rules that a caller needs, for each stream:
-//! [`two_chunks_split_as_one`], and [`a_bare_cr_drops_the_partial_line`].
+//! `two_chunks_split_as_one`, and `a_bare_cr_drops_the_partial_line`.
 
 use vstd::prelude::*;
 

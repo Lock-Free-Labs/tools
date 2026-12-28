@@ -70,6 +70,15 @@ Tim approves each exception. Remove an entry in the commit that removes its patt
 - **Decision:** issue #733 (decision D-733-3), 2026-12-28, Tim.
 - **Guard entry:** none. `KANI_CRATES` in `scripts/rust-checks.sh` holds the crates.
 
+### Verus: a second compiler, for one crate
+
+- **Pattern:** `cargo verus` compiles `proven` and its dependencies again, with the compiler of Verus and in `target/verus`. `mbx` does not see these compilations, thus it keeps no result.
+- **Reason:** a proof reads the code of each dependency, thus Verus compiles them all. `cargo verus` sets `RUSTC_WRAPPER` to its own program, and it has no option that gives the work to `mbx`.
+- **Cost:** 16 compilations run again in each new worktree. The first run in a worktree takes 43 s to 51 s and writes 151 MB. The next one takes 3 s ([the measurement](#the-verus-proofs)).
+- **Limit:** only `--full` and `--only-verus` of `scripts/rust-checks.sh` run the proofs. Only `proven` builds in this way, thus the cost does not grow with the workspace. `target/verus` is separate, thus no other build compiles again because of Verus.
+- **Decision:** issue #734, Tim: `--full` runs the proofs with the toolchain that Verus pins, and only `proven` builds under Verus.
+- **Guard entry:** none. The wall `VERUS` of `src/repo-guards/src/dependency_wall.rs` refuses `vstd` in a different crate.
+
 ## Measurements
 
 The measurements are from the host 99-ts, with a new `MBX_CACHE_DIR`. A section with no date of its own is from 2026-12-23.
@@ -202,6 +211,20 @@ The second worktree gave these causes for its 644 bypassed calls:
 The 5 other calls ask the compiler for its version and its settings. `target/kani` had 2.1 GB in each of the two worktrees.
 
 The 28 s are the time of the proofs. `find_pattern` of `hexfind` takes 22 s, `rgb_frame_bytes` of `ic` takes 6 s, and each other proof takes less than 3 s. The largest process used 1.4 GB of memory. The time on a Mac is in the log of the CI job `macos-latest`, on the line `cargo kani took N s`.
+
+### The Verus proofs
+
+These runs are from 2026-12-28, with Verus 0.2026.09.06.8dea4a2 and `mbx` 2.5.1-lfl.4 on the Linux host 9950x3d2, which has 32 processors, at commit `e31ee13f9`. The two copies of the repository shared a cache directory that was new for the first one. The proofs are `scripts/rust-checks.sh --only-verus`.
+
+| Run | Time | Compilations | Hits |
+| --- | --- | --- | --- |
+| `cargo check -p proven`, first copy | 27 s | 24 | 0 |
+| `cargo check -p proven`, second copy | 1 s | 24 | 24 |
+| the proofs, first copy | 51 s | 16 | 0 |
+| the proofs, second copy | 43 s | 16 | 0 |
+| the proofs again, with a `target/verus` that is up to date | 3 s | 1 | 0 |
+
+A plain build of `proven` and of `vstd` is thus a hit in each new worktree. For the proofs, `mbx explain --last` shows only the calls that ask the compiler for its version. Verus proves 2,047 items of `vstd` in the first run of a worktree, and the 23 items of `proven` in each run. On a Mac with an M4 Pro, the first run takes 20 s.
 
 ### Repeat the measurement
 

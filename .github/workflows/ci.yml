@@ -126,8 +126,8 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run the Rust checks
-        # --full also runs the Kani proofs. The script installs the version of
-        # Kani that it pins, and it prints the time of the proofs.
+        # --full also runs the proofs of Verus and of Kani. The script installs
+        # the version of each that it pins, and it prints the time of the proofs.
         run: ./scripts/rust-checks.sh --full
 
   plugin-checks:

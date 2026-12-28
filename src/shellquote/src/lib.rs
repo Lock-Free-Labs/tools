@@ -31,6 +31,13 @@
 //! one of them. This crate has one result, so a caller reads the same way for
 //! every value.
 //!
+//! # What the proof shows
+//!
+//! [`proven::shell_word`] builds the quoted text, and Verus proves for each
+//! value that a model of the shell reads the text back as that value. The tests
+//! here give each result to `/bin/sh`, because a proof about a model does not
+//! show that the model is correct.
+//!
 //! # Why this is a crate
 //!
 //! Four tools in this workspace built the same string, and only one of them
