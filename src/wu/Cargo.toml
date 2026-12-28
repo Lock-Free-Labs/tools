@@ -14,6 +14,7 @@ anyhow.workspace = true
 buildinfo.workspace = true
 childenv.workspace = true
 clap.workspace = true
+comfy-table.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
