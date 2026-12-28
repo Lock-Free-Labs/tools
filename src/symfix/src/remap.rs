@@ -238,8 +238,9 @@ impl Stale<'_> {
 /// The part of the path that exists has each of its links resolved, as the
 /// operating system resolves them. The rest follows as it is, with each `..`
 /// taken away together with the name before it. That name leads nowhere, so
-/// there is no other place for the `..` to climb from.
-fn place_of(path: &Path) -> PathBuf {
+/// there is no other place for the `..` to climb from. A broken link thus gives
+/// the place of the link.
+pub(crate) fn place_of(path: &Path) -> PathBuf {
     if let Ok(real) = fs::canonicalize(path) {
         return real;
     }

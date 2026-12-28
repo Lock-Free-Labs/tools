@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::files::{Files, Named};
-use crate::remap::Roots;
+use crate::remap::{place_of, Roots};
 use crate::{line, Fix, Options};
 
 /// How many names the replacement tries before it gives the collision back.
@@ -204,9 +204,9 @@ impl<'a> Planner<'a> {
 
         // `symlink_metadata` does not follow a link, so it finds a link that is
         // at the right path and does not work yet. A search for a name then
-        // finds a different file.
-        let link_dir = link.parent().unwrap_or(link);
-        if fs::symlink_metadata(resolved(link_dir, &missing)).is_ok() {
+        // finds a different file. The link of this repair is not such a target.
+        let new_path = resolved(link.parent().unwrap_or(link), &missing);
+        if fs::symlink_metadata(&new_path).is_ok() && place_of(&new_path) != place_of(link) {
             return Err(Refusal::AlsoBroken(missing));
         }
         if !match_basename {
