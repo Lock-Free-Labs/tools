@@ -1540,7 +1540,8 @@ fn add_stopped_without_worktree_message(status: ExitStatus, made_branch: Option<
 /// it is the new worktree.
 ///
 /// The line cannot say that a worktree stays, or that none stays. It gives the
-/// command that removes a worktree there, for the case that git lists one.
+/// command that removes a worktree there, for the case that git lists one that
+/// holds no work of the user. A different run can have made that worktree.
 /// `--help` and the README of this crate show this line as a sample. `main`
 /// prints it for [`WorktreeResult::AddStoppedBySignal`].
 fn add_stopped_unconfirmed_message(status: ExitStatus, worktree: &Path) -> String {
@@ -1548,7 +1549,7 @@ fn add_stopped_unconfirmed_message(status: ExitStatus, worktree: &Path) -> Strin
     format!(
         "Error: a signal stopped 'git worktree add' ({status}). Something is at '{path}', and \
          git did not confirm that it is the new worktree. If 'git worktree list' shows it, \
-         remove it with: git worktree remove --force --force {}",
+         and it holds no work of yours, remove it with: git worktree remove --force --force {}",
         shellquote::shell_quote(&path)
     )
 }
@@ -1918,7 +1919,7 @@ POST-CHECKOUT HOOK:
     worktrees. The same is true when a different run made a worktree at the same path at the
     same time. nwt then does not know what stays, and it prints this line:
 
-        Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
+        Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, and it holds no work of yours, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
 
     When the run made the branch, and the branch is still there, nwt also prints this
     line. It prints the same line each time such a run makes no worktree:
