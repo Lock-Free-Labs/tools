@@ -112,7 +112,7 @@ and the error gives the path and the next step:
 | Condition | Next step |
 | --- | --- |
 | The group or other users have a permission on the file (Unix) | `chmod 600 <path>` |
-| The file is empty, is not UTF-8, or does not start with `ops_` | Write the token to the file again |
+| The file is empty, is not UTF-8, does not start with `ops_`, or holds white space or a control character inside the token | Write the token to the file again |
 | op-cache cannot read the file, or it is not a regular file | Correct the file or remove it |
 
 When the file is correct but `op` gives no value after three attempts, the error names the file.

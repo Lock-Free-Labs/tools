@@ -425,7 +425,7 @@ fn a_token_file_that_holds_no_token_is_refused() {
     let secret = unique_token("content");
     let not_utf_8 = [b"ops_", secret.as_bytes(), b"\xff"].concat();
     let not_one_token = "holds white space or a control character";
-    let cases: [(&str, Vec<u8>, &str); 8] = [
+    let cases: [(&str, Vec<u8>, &str); 9] = [
         ("an empty file", Vec::new(), "is empty"),
         ("only blank space", b" \n\t\n".to_vec(), "is empty"),
         ("not UTF-8", not_utf_8, "is not UTF-8"),
@@ -442,6 +442,11 @@ fn a_token_file_that_holds_no_token_is_refused() {
         (
             "a token on two lines",
             format!("ops_{secret}\nmore").into_bytes(),
+            not_one_token,
+        ),
+        (
+            "a space in the token",
+            format!("ops_{secret} more").into_bytes(),
             not_one_token,
         ),
         (

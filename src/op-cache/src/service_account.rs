@@ -77,6 +77,18 @@ pub enum TokenFileError {
         /// The token file.
         path: PathBuf,
     },
+
+    /// The token holds white space or a control character, thus it is not one
+    /// token. A paste on two lines and a file with two tokens give this state.
+    #[error(
+        "the service account token file {} holds white space or a control character inside the token — {}",
+        .path.display(),
+        write_again(.path)
+    )]
+    NotOneToken {
+        /// The token file.
+        path: PathBuf,
+    },
 }
 
 /// The step that repairs a token file with an incorrect content. The command
@@ -144,10 +156,12 @@ impl ServiceAccountToken {
         let token = content.trim();
         if token.is_empty() {
             Err(TokenFileError::Empty { path: path() })
-        } else if token.starts_with(TOKEN_PREFIX) {
-            Ok(Self(token.to_owned()))
-        } else {
+        } else if !token.starts_with(TOKEN_PREFIX) {
             Err(TokenFileError::NoTokenPrefix { path: path() })
+        } else if token.contains(|c: char| c.is_whitespace() || c.is_control()) {
+            Err(TokenFileError::NotOneToken { path: path() })
+        } else {
+            Ok(Self(token.to_owned()))
         }
     }
 }

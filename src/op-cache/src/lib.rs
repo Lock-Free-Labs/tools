@@ -54,9 +54,10 @@
 //!
 //! op-cache refuses a file that exists but is not correct, and `op` does not
 //! start. The error is a [`TokenFileError`]: the group or other users have a
-//! permission on the file, the file is empty, is not UTF-8, or does not start
-//! with `ops_`, or op-cache cannot read it as a regular file. There is no
-//! fallback to the desktop app, because nobody sees its prompt. If `op` gives
+//! permission on the file, the file is empty, is not UTF-8, does not start
+//! with `ops_`, or holds white space or a control character inside the token,
+//! or op-cache cannot read it as a regular file. There is no fallback to the
+//! desktop app, because nobody sees its prompt. If `op` gives
 //! no value for the token of the file, the error is
 //! [`Error::OpReadFailedWithTokenFile`].
 //!
