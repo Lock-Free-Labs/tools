@@ -19,8 +19,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::files::{Files, Named};
+use crate::planned::Planned;
 use crate::remap::{place_of, Roots};
-use crate::scan::{classify, LinkState};
+use crate::scan::LinkState;
 use crate::{line, Fix, Options};
 
 /// How many names the replacement tries before it gives the collision back.
@@ -85,8 +86,8 @@ pub struct Proposal {
 /// that link.
 ///
 /// A value of this type is the proof that the check passed. Its fields are
-/// private and it holds the link beside the target, so [`Repair::apply`] writes
-/// the target that was checked, into the link that it was checked for:
+/// private and it holds the link beside the target, so [`Planner::carry_out`]
+/// writes the target that was checked, into the link that it was checked for:
 ///
 /// ```compile_fail,E0451
 /// use symfix::repair::{Repair, Strategy};
@@ -166,6 +167,8 @@ pub struct Planner<'a> {
     /// The files below the new root. The first link that needs them pays for the
     /// walk, thus a run that needs no name pays nothing.
     files: OnceCell<Files>,
+    /// The repairs that a dry run planned. A real run has none.
+    planned: Planned,
 }
 
 impl<'a> Planner<'a> {
@@ -175,7 +178,32 @@ impl<'a> Planner<'a> {
         Self {
             options,
             files: OnceCell::new(),
+            planned: Planned::default(),
         }
+    }
+
+    /// What the operating system says about `path`, after the repairs that
+    /// this planner planned in a dry run.
+    pub(crate) fn classify(&self, path: &Path) -> LinkState {
+        self.planned.classify(path)
+    }
+
+    /// Carries out `repair`. A dry run records it, so that each later question
+    /// counts with it. A real run writes it. This is the one place where the
+    /// two kinds of run differ.
+    ///
+    /// # Errors
+    ///
+    /// Gives back the error the operating system raised while it made the new
+    /// link or while that link took the place of the old one. A failed repair
+    /// leaves the old link in its place and leaves nothing beside it. A dry
+    /// run gives no error.
+    pub fn carry_out(&mut self, repair: &Repair) -> io::Result<()> {
+        if self.options.dry_run {
+            self.planned.add(repair);
+            return Ok(());
+        }
+        repair.apply()
     }
 
     /// Finds the repair of the broken link at `link`, which holds `target`
@@ -197,9 +225,7 @@ impl<'a> Planner<'a> {
             Fix::ReportOnly => None,
             Fix::Edit(edit) => Some(
                 edit.proposals(target)
-                    .find_map(|proposal| {
-                        Repair::check(self.options, link, target, proposal, err).ok()
-                    })
+                    .find_map(|proposal| Repair::check(self, link, target, proposal, err).ok())
                     .ok_or(Refusal::NoEdit),
             ),
             Fix::Remap {
@@ -225,7 +251,7 @@ impl<'a> Planner<'a> {
     ) -> Result<Repair, Refusal> {
         let stale = roots.stale(link, target).ok_or(Refusal::Outside)?;
 
-        let missing = match Repair::check(self.options, link, target, stale.moved(), err) {
+        let missing = match Repair::check(self, link, target, stale.moved(), err) {
             Ok(repair) => return Ok(repair),
             Err(Rejected::Absent(missing)) => missing,
             Err(unreadable) => return Err(unreadable.into()),
@@ -234,7 +260,9 @@ impl<'a> Planner<'a> {
         // `symlink_metadata` does not follow a link, so it finds a link that is
         // at the right path and does not work yet. A search for a name then
         // finds a different file. The link of this repair is not such a target.
-        let new_path = resolved(link.parent().unwrap_or(link), &missing);
+        let new_path = self
+            .planned
+            .entry(&resolved(link.parent().unwrap_or(link), &missing));
         if fs::symlink_metadata(&new_path).is_ok() && place_of(&new_path) != place_of(link) {
             return Err(Refusal::AlsoBroken(missing));
         }
@@ -251,8 +279,9 @@ impl<'a> Planner<'a> {
         match files.named(name) {
             Named::Nothing => Err(Refusal::NoSuchName(missing)),
             Named::Unread => Err(Refusal::Unsearched(missing)),
-            Named::One(file) => Repair::check(self.options, link, target, stale.matched(file), err)
-                .map_err(Refusal::from),
+            Named::One(file) => {
+                Repair::check(self, link, target, stale.matched(file), err).map_err(Refusal::from)
+            }
             Named::Unproven(file) => Err(Refusal::Unproven(new_root.join(file))),
             Named::Many(files) => Err(Refusal::Tie(
                 files.iter().map(|file| new_root.join(file)).collect(),
@@ -265,9 +294,9 @@ impl Repair {
     /// Checks `proposal` for the link at `link`, which holds `old` today, and
     /// gives the target back, with the reason, when the check fails.
     ///
-    /// The check asks the operating system about the path that the new link
-    /// will resolve to, as [`resolved`] names it. [`classify`] reads the answer,
-    /// so the walk and the repair have one rule for a target that is absent.
+    /// The check asks about the path that the new link will resolve to, as
+    /// [`resolved`] names it. [`Planner::classify`] gives the answer, so the walk
+    /// and the repair have one rule for a target that is absent.
     ///
     /// A target with no bytes in it is refused before that question, because the
     /// question cannot answer for it. The directory that holds the link, joined
@@ -280,13 +309,14 @@ impl Repair {
     /// A link with no parent directory gets no repair. A walk finds each link in
     /// a directory, so such a link cannot come out of one.
     fn check(
-        options: &Options,
+        planner: &Planner<'_>,
         link: &Path,
         old: &OsStr,
         proposal: Proposal,
         err: &mut dyn Write,
     ) -> Result<Self, Rejected> {
         let Proposal { target, strategy } = proposal;
+        let options = planner.options;
         let Some(link_dir) = link.parent() else {
             return Err(Rejected::Absent(target));
         };
@@ -313,7 +343,7 @@ impl Repair {
             return Err(Rejected::Absent(target));
         }
 
-        match classify(&resolved(link_dir, &target)) {
+        match planner.classify(&resolved(link_dir, &target)) {
             LinkState::Intact => Ok(Self {
                 link: link.to_path_buf(),
                 target,
@@ -346,7 +376,7 @@ impl Repair {
         &self.link
     }
 
-    /// The target that was checked, and that [`Repair::apply`] writes.
+    /// The target that was checked, and that [`Planner::carry_out`] writes.
     #[must_use]
     pub fn target(&self) -> &OsStr {
         &self.target
@@ -360,12 +390,9 @@ impl Repair {
 
     /// Replaces the link so that it holds the checked target, in one step.
     ///
-    /// # Errors
-    ///
-    /// Gives back the error the operating system raised while it made the new
-    /// link or while that link took the place of the old one. A failed repair
-    /// leaves the old link in its place and leaves nothing beside it.
-    pub fn apply(&self) -> io::Result<()> {
+    /// It is private, because a repair of a dry run can depend on a repair
+    /// that is only planned. [`Planner::carry_out`] decides if it is written.
+    fn apply(&self) -> io::Result<()> {
         replace(&self.link, &self.target)
     }
 }

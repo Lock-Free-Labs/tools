@@ -32,6 +32,7 @@
 pub mod edit;
 mod files;
 pub mod pathbytes;
+mod planned;
 pub mod remap;
 pub mod repair;
 pub mod scan;
@@ -93,9 +94,9 @@ pub struct Summary {
     /// The flag changes what this number counts, and the name of the field
     /// cannot say so on its own, thus a reader of the count reads it beside the
     /// options the run was given. A dry run plans exactly the repairs a real
-    /// run over the same tree would make — the deciding is the same work, and
-    /// only the one call that writes to the tree is left out — so the two
-    /// numbers agree.
+    /// run over the same tree would make, because it also counts with the
+    /// repairs that it planned before, so the two numbers agree. The one
+    /// exception is a replacement that fails in the real run.
     pub fixed: usize,
     /// The number of broken links that the run had to repair and did not.
     ///

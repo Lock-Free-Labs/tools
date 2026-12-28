@@ -977,7 +977,7 @@ fn a_dry_run_sees_the_link_that_an_earlier_repair_makes_work() {
     link_at(&tree.new, "hop.txt", &links.first);
 
     let run = run_that_was_planned(&Options {
-        root: links.dir.clone(),
+        root: links.dir,
         ..tree.options()
     });
 
@@ -1000,7 +1000,7 @@ fn a_dry_run_goes_through_a_planned_link_that_is_a_directory_on_the_way() {
     link_at(&tree.new, "hop", &links.first);
 
     let run = run_that_was_planned(&Options {
-        root: links.dir.clone(),
+        root: links.dir,
         ..tree.options()
     });
 
@@ -1024,7 +1024,7 @@ fn a_dry_run_does_not_report_a_link_that_an_earlier_repair_makes_work() {
     link_at(tree.base.path(), "hop", &links.first);
 
     let run = run_that_was_planned(&Options {
-        root: links.dir.clone(),
+        root: links.dir,
         ..tree.options()
     });
 
@@ -1049,7 +1049,7 @@ fn a_dry_run_finds_the_broken_link_that_is_behind_a_planned_one() {
     link_at(&dir_at(&tree.new, "dir"), "foo.txt", "nowhere");
 
     let run = run_that_was_planned(&Options {
-        root: links.dir.clone(),
+        root: links.dir,
         ..tree.options_with_basename()
     });
 
@@ -1074,7 +1074,7 @@ fn a_dry_run_keeps_the_separator_at_the_end_of_a_target_behind_a_planned_link() 
     link_at(&tree.new, "hop.txt", &links.first);
 
     let run = run_that_was_planned(&Options {
-        root: links.dir.clone(),
+        root: links.dir,
         ..tree.options()
     });
 
@@ -1099,7 +1099,7 @@ fn a_dry_run_ends_on_a_loop_that_a_planned_repair_closes() {
     link_at(&new_dir, "back", links.first.join("back"));
 
     let (planned, made) = dry_then_real(&Options {
-        root: links.dir.clone(),
+        root: links.dir,
         ..tree.options()
     });
 

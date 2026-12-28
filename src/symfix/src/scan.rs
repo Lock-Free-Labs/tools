@@ -86,7 +86,7 @@ pub(crate) fn scan(
     err: &mut dyn Write,
     summary: &mut Summary,
 ) {
-    let planner = Planner::new(options);
+    let mut planner = Planner::new(options);
 
     for entry in walk(&options.root, options) {
         let entry = match entry {
@@ -114,10 +114,13 @@ pub(crate) fn scan(
         // resolve reaches no repair at all — not by a check inside the repair,
         // which a later change could forget, but because the two states never
         // meet the same code.
-        match classify(path) {
+        //
+        // The planner answers, because a dry run must also find a link that
+        // an earlier repair makes work.
+        match planner.classify(path) {
             LinkState::Intact => {}
             LinkState::Unresolvable(error) => report_unresolvable(path, &error, err, summary),
-            LinkState::Broken => report_broken(options, &planner, path, out, err, summary),
+            LinkState::Broken => report_broken(options, &mut planner, path, out, err, summary),
         }
     }
 }
@@ -164,11 +167,11 @@ fn read_target(path: &Path, err: &mut dyn Write) -> Option<PathBuf> {
 /// included the ones that did not happen would be a number a reader cannot act
 /// on.
 ///
-/// A run under [`Options::dry_run`] plans the repair, reports the plan, counts
-/// it in [`Summary::fixed`], and leaves the link alone.
+/// A run under [`Options::dry_run`] reports the repair as a plan and counts it
+/// in [`Summary::fixed`]. [`Planner::carry_out`] then leaves the link alone.
 fn report_broken(
     options: &Options,
-    planner: &Planner<'_>,
+    planner: &mut Planner<'_>,
     path: &Path,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -198,21 +201,16 @@ fn report_broken(
         }
     };
 
-    // A dry run stops here, and this is the whole of the flag. Everything above
-    // this point only read the tree: `Planner::plan` builds candidates and asks
-    // the operating system whether each one resolves, and it writes nothing at
-    // all. `Repair::apply` is the one call that changes the tree, thus it is the
-    // one call a dry run leaves out, and the plan a dry run reports is the plan
-    // a real run over the same tree would carry out.
-    if options.dry_run {
-        report_repair(out, "Would fix", &plan);
-        summary.fixed += 1;
-        return;
-    }
-
-    match plan.apply() {
+    // Everything above this point only read the tree. `Planner::carry_out` is
+    // the one call that can change it, and it writes nothing in a dry run.
+    match planner.carry_out(&plan) {
         Ok(()) => {
-            report_repair(out, "Fixed", &plan);
+            let opening = if options.dry_run {
+                "Would fix"
+            } else {
+                "Fixed"
+            };
+            report_repair(out, opening, &plan);
             summary.fixed += 1;
         }
         Err(error) => {

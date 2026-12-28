@@ -176,6 +176,9 @@ When nothing could be fixed, the second line is `No symlinks could be fixed with
 The replacement is atomic. `symfix` makes the new link under a name of its own in the same directory and renames it
 over the old one, so a run that is killed part way leaves either the old link or the new one, and never no link at all.
 
+A dry run writes nothing, but it takes the repairs that it planned into account. A link that needs the repair of an
+earlier link thus gets the same line as in the real run.
+
 ## What `symfix` will not repair
 
 A link whose target cannot be resolved **for a reason that is not absence** is reported as an error and left alone.

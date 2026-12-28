@@ -282,7 +282,7 @@ fn relative_path(start: &Path, end: &Path) -> PathBuf {
 }
 
 /// Whether the text of `path` ends with a separator.
-fn ends_with_separator(path: &Path) -> bool {
+pub(crate) fn ends_with_separator(path: &Path) -> bool {
     path.as_os_str()
         .as_encoded_bytes()
         .last()
