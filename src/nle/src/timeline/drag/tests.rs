@@ -2281,3 +2281,60 @@ fn the_drop_after_an_undo_puts_the_clip_at_the_mark_that_the_reorder_shows() {
         failures.into_iter().take(10).collect::<Vec<_>>().join("\n")
     );
 }
+
+#[test]
+fn a_reorder_drag_back_at_the_press_after_an_undo_gives_no_mark_and_no_edit() {
+    // The start of the clip is at 4 s, its time at the press. After the undo,
+    // the project holds the clip at 0 s, and the end of the block at 14 s is past
+    // the middle of clip 2 at 12 s.
+    assert_a_reorder_after_an_undo(9.0, None, None);
+}
+
+#[test]
+fn a_reorder_drag_back_at_the_press_removes_the_mark_where_clips_overlap() {
+    // Clip 2 lies inside clip 1. Thus the end of clip 1 is past the middle of
+    // clip 2 at the press, and the mark shows at the start of the drag. The
+    // second start goes up to the next whole millisecond, thus the block is a
+    // little to the right of the clip also at the press.
+    for start in [10.0, 10.0006] {
+        let project = arranged(vec![vec![
+            clip(1, start, 10.0),
+            clip(2, 12.0, 2.0),
+            clip(3, 25.0, 10.0),
+        ]]);
+        let press = reorder_press(&project, 1, 15.0);
+        let x = frame().x_of(15.0);
+        let drag = moved(press, &project, x + DRAG_THRESHOLD, PRESS_Y);
+        assert_eq!(mark(drag, &project), Some((25.0, 1)), "{start} s");
+
+        let back = moved(drag, &project, x, PRESS_Y);
+
+        assert_eq!(mark(back, &project), None, "{start} s");
+        assert_eq!(back.drop_edit(&project).expect("no error"), None);
+    }
+}
+
+#[test]
+fn a_reorder_drag_that_stops_at_time_zero_of_a_clip_at_zero_gives_no_mark() {
+    // Clip 2 lies inside clip 1, which starts at 0 s. A drag to the left cannot
+    // move the start of clip 1.
+    let project = a_clip_inside_another();
+    let drag = moved_to(reorder_press(&project, 1, 20.0), &project, 15.0);
+    assert_eq!(mark(drag, &project), None);
+    assert_eq!(drag.drop_edit(&project).expect("no error"), None);
+}
+
+#[test]
+fn a_reorder_at_the_start_of_the_press_on_a_different_track_marks_the_place() {
+    // The undo puts clip 1 back on the first track at 0 s. The block is on that
+    // track at 5 s, its start at the press, and its end at 15 s is past the
+    // middle of clip 2.
+    let pressed = arranged(vec![
+        vec![clip(2, 10.0, 4.0), clip(3, 14.0, 16.0)],
+        vec![clip(1, 5.0, 10.0)],
+    ]);
+    let undone = three_in_a_row();
+    let press = reorder_press(&pressed, 1, 9.0);
+    let up = moved(press, &pressed, frame().x_of(9.0), PRESS_Y - TRACK_HEIGHT);
+    assert_eq!(mark(up, &undone), Some((14.0, 1)));
+}
