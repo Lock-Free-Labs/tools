@@ -17,7 +17,7 @@ atuin search --filter-mode global --include-duplicates --print0 --timezone +0 \
 
 It does not use `atuin history list`. That command obeys `filter_mode` of your atuin config, and a config with `filter_mode = "session"` gives one row. The search above always gives every row. The times are in UTC.
 
-`wdid` reads the aliases and the functions from your interactive shell (`$SHELL`, zsh or bash). It starts `$SHELL -ic` with a script that prints them between two unique markers, so text from your startup files does no damage. That shell has no terminal, so it cannot take the keyboard from you or suspend the command that started `wdid`. The shell has 30 seconds. `--no-shell` skips this step. zsh starts with a temporary `ZDOTDIR` that records the file of each alias, and your startup files run as before (see [The origin and my definitions](#the-origin-and-my-definitions)).
+`wdid` reads the aliases and the functions from your interactive shell (`$SHELL`, zsh or bash). It starts `$SHELL -ic` with a script that prints them between two unique markers, so text from your startup files does no damage. That shell has no terminal, so it cannot take the keyboard from you or suspend the command that started `wdid`. The shell has 30 seconds. A stop signal (for example a Ctrl-C) that ends `wdid` also ends the shell and the commands of its startup files. `--no-shell` skips this step. zsh starts with a temporary `ZDOTDIR` that records the file of each alias, and your startup files run as before (see [The origin and my definitions](#the-origin-and-my-definitions)).
 
 ## What counts
 

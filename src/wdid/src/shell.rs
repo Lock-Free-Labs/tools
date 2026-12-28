@@ -26,6 +26,7 @@ use crate::rules::{runs, Run};
 use crate::starts::{
     Starts, Trigger, HOOK_ARRAY_SUFFIX, NOT_FOUND_HANDLER, SPECIAL_WIDGETS, TRAP_PREFIX, ZSH_HOOKS,
 };
+use crate::stop::RunningShell;
 use crate::tool::{ToolName, ToolNames};
 
 /// The file name of zsh.
@@ -1142,8 +1143,8 @@ fn cause_of_failure(stderr: &str) -> &str {
 ///
 /// The shell has no terminal, because an interactive shell takes the foreground
 /// of its terminal or stops its whole process group. See
-/// [`ttydetach::interactive_shell`]. Thus a Ctrl-C ends `wdid` and not the
-/// shell, which ends when it wrote its definitions.
+/// [`ttydetach::interactive_shell`]. Thus a Ctrl-C does not reach the shell, and
+/// [`crate::stop`] ends the shell when a stop signal ends `wdid`.
 ///
 /// For zsh, `read` first makes a temporary `ZDOTDIR` with a unique name, and
 /// its `.zshenv` records the origin of each alias (see [`zshenv`]). The
@@ -1167,12 +1168,13 @@ pub fn read(
     };
     let shell = command.get_program().to_string_lossy().into_owned();
     let marker = Marker::unique();
-    let mut child = ttydetach::interactive_shell(command, script(kind, &marker))
+    let mut command = ttydetach::interactive_shell(command, script(kind, &marker));
+    command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|source| ShellError::Spawn {
+        .stderr(Stdio::piped());
+    let (mut child, _running) =
+        RunningShell::spawn(&mut command).map_err(|source| ShellError::Spawn {
             shell: shell.clone(),
             source,
         })?;
