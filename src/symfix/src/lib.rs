@@ -150,6 +150,24 @@ pub fn run(options: &Options, out: &mut dyn Write, err: &mut dyn Write) -> Summa
                 format_args!("No symlinks could be fixed with the provided options."),
             );
         }
+
+        // When the run could fix none of the links it found, the lines above
+        // already give this count. In each other run it is news.
+        if summary.unfixable > 0 && summary.unfixable < summary.broken {
+            line(
+                out,
+                format_args!("Could not fix {} symlink(s).", summary.unfixable),
+            );
+        }
+        if summary.outside > 0 {
+            line(
+                out,
+                format_args!(
+                    "Left alone {} symlink(s) whose target is not under --from.",
+                    summary.outside
+                ),
+            );
+        }
     }
 
     summary

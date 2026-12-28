@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use walkdir::{DirEntry, WalkDir};
 
-use crate::{line, repair, Options, Summary};
+use crate::repair::{self, Refusal};
+use crate::{line, Options, Summary};
 
 /// What the operating system says about the target of one symbolic link.
 #[derive(Debug)]
@@ -148,10 +149,10 @@ fn read_target(path: &Path, err: &mut dyn Write) -> Option<PathBuf> {
 /// every link the tool found even when a repair fails, and a run that repairs
 /// everything still says what was wrong.
 ///
-/// A repair that fails writes its warning to the error stream and counts
-/// nothing. The link is still broken, the report already says so, and a count
-/// of repairs that included the ones that did not happen would be a number a
-/// reader cannot act on.
+/// A repair that fails writes its warning to the error stream and counts in
+/// [`Summary::unfixable`]. The link is still broken, and a count of repairs that
+/// included the ones that did not happen would be a number a reader cannot act
+/// on.
 ///
 /// A run under [`Options::dry_run`] plans the repair, reports the plan, counts
 /// it in [`Summary::fixed`], and leaves the link alone.
@@ -172,8 +173,17 @@ fn report_broken(
     );
     summary.broken += 1;
 
-    let Some(plan) = repair::plan(options, path, target.as_os_str(), err) else {
-        return;
+    let plan = match repair::plan(options, path, target.as_os_str(), err) {
+        None => return,
+        Some(Ok(plan)) => plan,
+        Some(Err(refusal)) => {
+            report_refusal(out, path, &target, &refusal);
+            match refusal {
+                Refusal::Outside => summary.outside += 1,
+                Refusal::NoEdit | Refusal::Missing(_) => summary.unfixable += 1,
+            }
+            return;
+        }
     };
 
     // A dry run stops here, and this is the whole of the flag. Everything above
@@ -193,9 +203,39 @@ fn report_broken(
             report_repair(out, "Fixed", &plan);
             summary.fixed += 1;
         }
-        Err(error) => line(
-            err,
-            format_args!("Warning: cannot replace {}: {error}", path.display()),
+        Err(error) => {
+            line(
+                err,
+                format_args!("Warning: cannot replace {}: {error}", path.display()),
+            );
+            summary.unfixable += 1;
+        }
+    }
+}
+
+/// Writes the line that says why the link at `link`, which holds `target`, gets
+/// no repair.
+///
+/// A text edit gives no such line. Its debug lines name each target that it
+/// built, and the closing lines hold the count.
+fn report_refusal(out: &mut dyn Write, link: &Path, target: &Path, refusal: &Refusal) {
+    match refusal {
+        Refusal::NoEdit => {}
+        Refusal::Outside => line(
+            out,
+            format_args!(
+                "Left alone, the target is not under --from: {} -> {}",
+                link.display(),
+                target.display()
+            ),
+        ),
+        Refusal::Missing(new_target) => line(
+            out,
+            format_args!(
+                "Cannot fix, the new target does not exist: {} -> {}",
+                link.display(),
+                Path::new(new_target).display()
+            ),
         ),
     }
 }

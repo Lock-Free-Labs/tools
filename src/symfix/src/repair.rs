@@ -98,28 +98,50 @@ pub struct Repair {
     strategy: Strategy,
 }
 
-/// Gives the repair of the broken link at `link`, or `None` when the options
-/// give no target that resolves.
+/// Why a run that had to repair a link did not repair it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Refusal {
+    /// The target of the link is not under the old root of the run.
+    Outside,
+    /// No text edit gave a target that resolves.
+    NoEdit,
+    /// The new target, which this holds, does not exist.
+    Missing(OsString),
+}
+
+/// Finds the repair of the broken link at `link`, which holds `target` today.
 ///
-/// `target` is what the link holds today. The strategies propose in an order,
-/// and the first proposal that passes the check ends the search. A proposal that
-/// fails the check is no more than a `None`, so the next one still gets its
-/// turn, and there is no flag that can disagree with the order.
-pub fn plan(options: &Options, link: &Path, target: &OsStr, err: &mut dyn Write) -> Option<Repair> {
+/// `None` says that the run repairs nothing, so there was no question to
+/// answer. A [`Refusal`] says why there is no repair.
+///
+/// The text edits propose in an order, and the first proposal that passes the
+/// check ends the search. A proposal that fails the check leaves the next one
+/// its turn, and there is no flag that can disagree with the order.
+pub fn plan(
+    options: &Options,
+    link: &Path,
+    target: &OsStr,
+    err: &mut dyn Write,
+) -> Option<Result<Repair, Refusal>> {
+    let mut check = |proposal| Repair::check(options, link, target, proposal, err);
+
     match &options.fix {
         Fix::ReportOnly => None,
-        Fix::Edit(edit) => edit
-            .proposals(target)
-            .find_map(|proposal| Repair::check(options, link, target, proposal, err)),
-        Fix::Remap(roots) => {
-            let proposal = roots.proposal(target)?;
-            Repair::check(options, link, target, proposal, err)
-        }
+        Fix::Edit(edit) => Some(
+            edit.proposals(target)
+                .find_map(|proposal| check(proposal).ok())
+                .ok_or(Refusal::NoEdit),
+        ),
+        Fix::Remap(roots) => Some(match roots.proposal(target) {
+            Some(proposal) => check(proposal).map_err(Refusal::Missing),
+            None => Err(Refusal::Outside),
+        }),
     }
 }
 
 impl Repair {
-    /// Checks `proposal` for the link at `link`, which holds `old` today.
+    /// Checks `proposal` for the link at `link`, which holds `old` today, and
+    /// gives the target back when the check fails.
     ///
     /// The check asks the operating system about the path that the new link
     /// will resolve to, as [`resolved`] names it.
@@ -140,9 +162,11 @@ impl Repair {
         old: &OsStr,
         proposal: Proposal,
         err: &mut dyn Write,
-    ) -> Option<Self> {
-        let link_dir = link.parent()?;
+    ) -> Result<Self, OsString> {
         let Proposal { target, strategy } = proposal;
+        let Some(link_dir) = link.parent() else {
+            return Err(target);
+        };
         let mut debug = |message: fmt::Arguments<'_>| {
             if options.verbose {
                 line(err, message);
@@ -163,7 +187,7 @@ impl Repair {
                 strategy.candidate(),
                 link.display()
             ));
-            return None;
+            return Err(target);
         }
 
         if fs::metadata(resolved(link_dir, &target)).is_err() {
@@ -173,10 +197,10 @@ impl Repair {
                 link.display(),
                 Path::new(&target).display()
             ));
-            return None;
+            return Err(target);
         }
 
-        Some(Self {
+        Ok(Self {
             link: link.to_path_buf(),
             target,
             strategy,
