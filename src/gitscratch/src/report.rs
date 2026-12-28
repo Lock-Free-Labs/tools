@@ -13,9 +13,10 @@
 //! spec-sanctioned acceptance of a little presentation logic in a library: the
 //! alternative is two copies of it.
 //!
-//! The only difference the two tools are allowed is [`Report::without_stops`].
-//! A merge halts exactly once, so its stop count is noise, and so is the stop
-//! heading above its halt diff. `without_stops` removes both.
+//! The only difference the two tools are allowed is
+//! [`Report::naming_stops_of`]. A merge halts exactly once, so its stop count is
+//! noise, and so is the stop heading above its halt diff. The [`Operation`] says
+//! so, and the report leaves both out.
 //!
 //! [`Report::render_diffs`] writes the halt diffs of a replay, for a tool that
 //! runs with `--diff`. They are text for the same reader, from the same two
@@ -143,7 +144,7 @@ impl<'a> UnwordedReport<'a> {
 /// A conflict verdict, worded for one particular tool.
 ///
 /// Three `Copy` fields, so the type is `Copy` too - which is what lets
-/// [`without_stops`] take `self` without the value it was called on being
+/// [`naming_stops_of`] take `self` without the value it was called on being
 /// spent. `Debug` is here for the reason the API guidelines give: a consumer
 /// holding one has to be able to derive `Debug` on the struct that holds it,
 /// and an assertion that fails while comparing two renderings has to say which
@@ -159,7 +160,7 @@ impl<'a> UnwordedReport<'a> {
 /// that forgets the second call is the one that finds out.
 ///
 /// So the first call hands back an [`UnwordedReport`], which has no [`render`],
-/// no [`render_within`] and no [`without_stops`]. Its one route to the words is
+/// no [`render_within`] and no [`naming_stops_of`]. Its one route to the words is
 /// [`describing`], and [`describing`] is what builds this type. There is no
 /// other route to it.
 ///
@@ -182,7 +183,7 @@ impl<'a> UnwordedReport<'a> {
 /// [`describing`]: UnwordedReport::describing
 /// [`render`]: Report::render
 /// [`render_within`]: Report::render_within
-/// [`without_stops`]: Report::without_stops
+/// [`naming_stops_of`]: Report::naming_stops_of
 #[derive(Debug, Clone, Copy)]
 pub struct Report<'a> {
     tool: &'a str,
@@ -214,31 +215,36 @@ impl<'a> Report<'a> {
         UnwordedReport { tool }
     }
 
-    /// Name the stops of a result only where they are a measurement.
+    /// Word the result of `operation`: name the stops only where the operation
+    /// does.
+    ///
+    /// The rule is [`Operation::names_stops`], and this is the one way for a
+    /// tool to leave the stops out. So `grime` and `gsw` read one rule, and
+    /// neither of them can give a merge a count that means nothing.
+    ///
+    /// A merge has one stop and no stopped commit, so the heading of its halt
+    /// diff, `stop 1 of 1`, tells the reader nothing either. A report that names
+    /// no stops leaves that heading out of [`Report::render_diffs`] too.
     #[must_use]
     pub fn naming_stops_of(self, operation: Operation<'_>) -> Self {
-        let _ = operation;
-        self
+        if operation.names_stops() {
+            self
+        } else {
+            self.without_stops()
+        }
     }
 
     /// Drop the stop count from the summary, and the stop headings from the
-    /// halt diffs.
+    /// halt diffs. Each other line stays.
     ///
-    /// A merge halts exactly once, so the number carries no information for
-    /// `grime` and printing it would invite a reader to compare a constant
-    /// against `grind`'s real measurement. [`Conflicts`] still records it; this
-    /// only decides whether it is worth saying out loud.
-    ///
-    /// The heading above each halt diff that [`Report::render_diffs`] writes
-    /// carries the same number. A merge has one halt and no stopped commit, so
-    /// its heading, `stop 1 of 1`, tells the reader nothing. This removes the
-    /// headings, and each other line of the halt diffs stays.
+    /// Crate-private, because the operation decides this and not the tool. A
+    /// tool calls [`Report::naming_stops_of`], which says when and why.
     ///
     /// Takes `self` and leaves the original usable, because [`Report`] is
     /// `Copy`: a caller wanting both wordings of the same verdict gets them
     /// without building the report twice.
     #[must_use]
-    pub fn without_stops(self) -> Self {
+    pub(crate) fn without_stops(self) -> Self {
         Self {
             show_stops: false,
             ..self
@@ -370,8 +376,8 @@ impl<'a> Report<'a> {
     ///
     /// A section starts with a heading that names the stop and the stopped
     /// commit: `stop 2 of 3 - 9910691 feat two`. A merge has no stopped
-    /// commit, so the heading of its halt is `stop 1 of 1`. [`without_stops`]
-    /// removes the headings and no other line. A merge halts exactly once, so
+    /// commit, so the heading of its halt is `stop 1 of 1`.
+    /// [`naming_stops_of`] a merge removes that heading and no other line, so
     /// `grime` prints its halt diff alone.
     ///
     /// Under the heading is the text `git diff` showed at the halt. The last
@@ -409,7 +415,7 @@ impl<'a> Report<'a> {
     /// color on. The escape runs before the paint, so each ESC byte in the
     /// text is a code that the painter wrote.
     ///
-    /// [`without_stops`]: Report::without_stops
+    /// [`naming_stops_of`]: Report::naming_stops_of
     #[must_use]
     pub fn render_diffs(&self, diffs: &HaltDiffs) -> Option<String> {
         let painted = self.paint_diffs(diffs)?;
