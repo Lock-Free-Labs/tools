@@ -289,6 +289,21 @@ fn worktree_timeout_message(lock_path: &Path) -> String {
     )
 }
 
+/// The notice of a run that waits for a lock that a different run holds.
+///
+/// `name` is what the messages call the lock, `lock_path` its file, and
+/// `wait_at_most` the longest wait. The notice gives the command that removes
+/// the file, because a run that a SIGKILL stopped leaves it behind.
+fn waiting_message(name: &str, lock_path: &Path, wait_at_most: Duration) -> String {
+    format!(
+        "Waiting for the {name}: a different swt run holds it. The wait ends after {} min at \
+         most.\n\
+         If no other swt run is active, remove the lock file:\n  rm -f {}\n",
+        wait_at_most.as_secs().div_ceil(60),
+        shell_quote(&lock_path.to_string_lossy())
+    )
+}
+
 /// Why a locked region never ran.
 ///
 /// Reported as a value rather than acted on, so the *caller* decides what it
@@ -433,30 +448,23 @@ fn lock_path_or_exit(repo_root: &Path, lock: &RepoLock) -> PathBuf {
     repo_root.join(common_dir).join(lock.file)
 }
 
-/// Runs `f` while holding a lock file, retrying until it can be created.
-///
-/// `lock_path` is the file whose existence *is* the lock, `timings` the
-/// durations to run the loop at, and `f` the work to perform under it. Returns
-/// `f`'s value, or the reason the region never ran.
-fn locked<T>(
-    lock_path: &Path,
-    timings: LockTimings,
-    f: impl FnOnce() -> T,
-) -> Result<T, LockFailure> {
-    let _guard = acquire(lock_path, timings)?;
-    Ok(f())
-}
-
 /// Takes a lock file, retrying until it can be created.
 ///
 /// The internal entrance every timing decision goes through, so a test can drive
 /// the loop in milliseconds instead of waiting out the shipped values.
 ///
 /// `lock_path` is the file whose existence *is* the lock, and `timings` the
-/// durations to run the loop at. Returns the guard that holds the lock until it
-/// is dropped, or the reason the lock could not be taken.
-fn acquire(lock_path: &Path, timings: LockTimings) -> Result<LockGuard, LockFailure> {
+/// durations to run the loop at. `on_wait` runs at most one time, when the loop
+/// first has to wait for the lock. This function prints nothing, so the caller
+/// gives the notice there. Returns the guard that holds the lock until it is
+/// dropped, or the reason the lock could not be taken.
+fn acquire(
+    lock_path: &Path,
+    timings: LockTimings,
+    on_wait: impl FnOnce(),
+) -> Result<LockGuard, LockFailure> {
     let start = Instant::now();
+    let mut on_wait = Some(on_wait);
     loop {
         // `create_new` is `O_CREAT | O_EXCL`: the kernel decides who wins, so
         // two processes reaching here at the same instant cannot both succeed.
@@ -523,6 +531,9 @@ fn acquire(lock_path: &Path, timings: LockTimings) -> Result<LockGuard, LockFail
         if start.elapsed() > timings.wait_at_most {
             return Err(LockFailure::TimedOut);
         }
+        if let Some(notify) = on_wait.take() {
+            notify();
+        }
         thread::sleep(timings.retry_every);
     }
 }
@@ -534,7 +545,8 @@ fn acquire(lock_path: &Path, timings: LockTimings) -> Result<LockGuard, LockFail
 /// [`release_all_held_locks`] — when the process exits from inside the region.
 /// Contention is waited out with a one-second backoff for up to ten minutes; a
 /// lock older than an hour is presumed abandoned and reaped, but only while it
-/// is still demonstrably the same lock that was judged. Giving up writes
+/// is still demonstrably the same lock that was judged. A run that has to wait
+/// says so one time on stderr. Giving up writes
 /// [`TIMEOUT_MESSAGE`] to stderr and exits, which is safe because it happens
 /// while holding nothing.
 ///
@@ -605,6 +617,7 @@ pub(crate) fn with_worktree_lock_if_free_in_time<T>(repo_root: &Path, f: impl Fn
 
 /// Runs `f` in every case: under the lock file at `lock_path` when it can be
 /// taken at `timings`, and without it when it cannot, or when there is no path.
+/// A run that has to wait for the lock says so on stderr.
 ///
 /// The half of [`with_worktree_lock_if_free_in_time`] that a test can drive
 /// without a repository and without the shipped wait.
@@ -613,19 +626,29 @@ fn locked_if_free_in_time<T>(
     timings: LockTimings,
     f: impl FnOnce() -> T,
 ) -> T {
-    let _guard = lock_path.and_then(|path| acquire(path, timings).ok());
+    let _guard = lock_path.and_then(|path| {
+        let notify = || {
+            let name = RepoLock::WORKTREES.name;
+            eprint!("{}", waiting_message(name, path, timings.wait_at_most));
+        };
+        acquire(path, timings, notify).ok()
+    });
     f()
 }
 
 /// The one body behind [`with_parent_lock`] and [`with_worktree_lock`].
 ///
-/// Exits the process when the lock cannot be taken, after it wrote the reason to
-/// stderr.
+/// A run that has to wait for the lock says so on stderr. Exits the process when
+/// the lock cannot be taken, after it wrote the reason to stderr.
 fn with_repo_lock<T>(lock: &RepoLock, repo_root: &Path, f: impl FnOnce() -> T) -> T {
     let lock_path = lock_path_or_exit(repo_root, lock);
-    match locked(&lock_path, lock.timings, f) {
-        Ok(value) => value,
-        // Reported by `locked` rather than acted on there, so this exit happens
+    let notify = || {
+        let wait_at_most = lock.timings.wait_at_most;
+        eprint!("{}", waiting_message(lock.name, &lock_path, wait_at_most));
+    };
+    match acquire(&lock_path, lock.timings, notify) {
+        Ok(_guard) => f(),
+        // Reported by `acquire` rather than acted on there, so this exit happens
         // out here — holding nothing, with no region left to cut short.
         Err(failure) => {
             eprint!("{}", failure.message(lock, &lock_path));
@@ -637,7 +660,7 @@ fn with_repo_lock<T>(lock: &RepoLock, repo_root: &Path, f: impl FnOnce() -> T) -
 #[cfg(test)]
 mod tests {
     use super::{
-        locked, locked_if_free_in_time, LockFailure, LockTimings, RepoLock, LOCK_FILE,
+        acquire, locked_if_free_in_time, LockFailure, LockTimings, RepoLock, LOCK_FILE,
         REAP_INTERPOSER,
     };
     use crate::teardown::serialize_at_risk;
@@ -651,6 +674,18 @@ mod tests {
     use std::thread;
     use std::time::{Duration, Instant, SystemTime};
     use tempfile::TempDir;
+
+    /// Runs `f` while holding the lock file at `lock_path`, which it takes at
+    /// `timings` with [`acquire`] and no notice. Returns the value of `f`, or
+    /// the reason the region never ran.
+    fn locked<T>(
+        lock_path: &Path,
+        timings: LockTimings,
+        f: impl FnOnce() -> T,
+    ) -> Result<T, LockFailure> {
+        let _guard = acquire(lock_path, timings, || ())?;
+        Ok(f())
+    }
 
     /// How long a contended acquisition is given before it is called a timeout.
     /// Generous enough to survive a loaded machine, short enough to fail fast.
