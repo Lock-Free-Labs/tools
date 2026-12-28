@@ -14142,10 +14142,12 @@ dependencies = [
  "childenv",
  "clap",
  "colored",
+ "gitscratch",
  "op-cache",
  "serde_json",
  "shellquote",
  "tempfile",
+ "testcolor",
  "which",
 ]
 

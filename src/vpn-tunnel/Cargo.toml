@@ -24,4 +24,6 @@ shellquote.workspace = true
 workspace = true
 
 [dev-dependencies]
+gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+testcolor.workspace = true
