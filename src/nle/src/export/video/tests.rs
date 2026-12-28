@@ -24,7 +24,8 @@ use crate::export::{
 };
 use crate::plugins::fixtures::workspace_root;
 use crate::renderers::PreparedRenderers;
-use crate::types::{Chapter, Event, EventType, Recording};
+use crate::types::{Chapter, Event, EventType, Recording, Seconds};
+use crate::zoom::{Zoom, ZoomContent, ZoomRegion};
 
 /// A fake `ffmpeg` that writes the raw frames to the file that its last argument
 /// names. It writes its arguments to the name of the script plus `.args`, one
@@ -490,8 +491,14 @@ fn highlight_frames(
         })
         .into_iter()
         .collect();
+    exported_frames(machine, recording, "out.mp4")
+}
+
+/// The frames that the editor makes for `recording` in a video with the file name
+/// `name`.
+fn exported_frames(machine: &FakeMachine, recording: Recording, name: &str) -> Vec<u8> {
     let out = tempfile::tempdir().unwrap();
-    let output = out.path().join("out.mp4");
+    let output = out.path().join(name);
     let target = four_frames(Theme::Dracula);
     export(recording, &output, target, machine.machine())
         .0
@@ -521,9 +528,16 @@ fn expected_highlight_frames(
                 transition: video_annotation::AnnotationTransition::Fade { seconds },
             },
         )],
+        zooms: &[],
     };
+    expected_frames(machine, &source, "out.mp4")
+}
+
+/// The frames that `termvideo` makes for `source` in a video with the file name
+/// `name`.
+fn expected_frames(machine: &FakeMachine, source: &termvideo::Source, name: &str) -> Vec<u8> {
     let out = tempfile::tempdir().unwrap();
-    let output = out.path().join("out.mp4");
+    let output = out.path().join(name);
     let settings = termvideo::Settings {
         output: &output,
         fps: 4,
@@ -533,8 +547,72 @@ fn expected_highlight_frames(
         font: Some(&font()),
         ffmpeg: &machine.home.path().join("ffmpeg"),
     };
-    termvideo::export_video(&source, &settings, &mut |_| {}, None).unwrap();
+    termvideo::export_video(source, &settings, &mut |_| {}, None).unwrap();
     std::fs::read(output).unwrap()
+}
+
+/// A zoom gets into an MP4 and into a GIF with each of its values, thus the frames
+/// are the frames of `termvideo`, which `beta` also uses.
+#[test]
+fn an_mp4_and_a_gif_show_the_zooms() {
+    let plain = Recording {
+        width: 12,
+        height: 6,
+        ..recording()
+    };
+    // The frame at 0.5 s is in the move into the region, and the frame at 0.75 s is
+    // in the move back.
+    let recording = Recording {
+        zooms: vec![Zoom {
+            start: 0.25,
+            duration: 0.75,
+            content: ZoomContent {
+                level: 2.0,
+                region: ZoomRegion {
+                    first_row: 1,
+                    last_row: 2,
+                    first_column: 3,
+                    last_column: 7,
+                },
+                transition_duration: Seconds::new(0.375).unwrap(),
+            },
+        }],
+        ..plain.clone()
+    };
+    let events: Vec<_> = recording.events.iter().map(video_event).collect();
+    let source = termvideo::Source {
+        columns: recording.width,
+        rows: recording.height,
+        duration: recording.duration,
+        events: &events,
+        chapters: &[],
+        annotations: &[],
+        zooms: &[termvideo::zoom::Zoom {
+            start: 0.25,
+            duration: 0.75,
+            level: 2.0,
+            region: termvideo::zoom::ZoomRegion {
+                first_row: 1,
+                last_row: 2,
+                first_column: 3,
+                last_column: 7,
+            },
+            transition_duration: 0.375,
+        }],
+    };
+
+    let machine = FakeMachine::that_keeps_frames();
+    for name in ["out.mp4", "out.gif"] {
+        let expected = expected_frames(&machine, &source, name);
+        assert!(
+            expected != exported_frames(&machine, plain.clone(), name),
+            "{name}: the zoom changes no frame"
+        );
+        assert!(
+            expected == exported_frames(&machine, recording.clone(), name),
+            "{name}: the frames differ"
+        );
+    }
 }
 
 #[test]
