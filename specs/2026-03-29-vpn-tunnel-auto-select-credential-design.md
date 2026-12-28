@@ -82,7 +82,7 @@ CREDENTIAL_FIELD=credential-2
 | `${WIREGUARD_PRIVATE_KEY:?text}` | 1 | the error, and the command stops |
 | `${WIREGUARD_PRIVATE_KEY:-}` | 0 | nothing |
 
-**The scripts** `start.sh` and `restart.sh` run `vpn-tunnel up` and `vpn-tunnel restart` for their own directory. The other scripts call `docker compose`, which needs no key.
+**The scripts** `start.sh` and `restart.sh` run `vpn-tunnel up` and `vpn-tunnel restart` for their own directory. The other scripts call `docker compose`, which needs no key. Each of the five scripts finds its own directory through a symlink. A script that cannot find it does nothing.
 
 **A routed service** goes into the file `docker-compose.override.yml` in the tunnel directory. `network_mode: "service:<name>"` finds only a service of the same compose project, and compose reads that file with no option. `vpn-tunnel up` then starts the tunnel and the service. The tool documents this file, and it never writes it.
 
@@ -178,5 +178,6 @@ Each test in `src/vpn-tunnel/tests/integration/` starts the real binary in an em
 - Two starts at the same time get different keys. A gate file holds the first `compose up` open, and no clock orders the two runs
 - A second `up` keeps the key of the running tunnel, and a key that left 1Password gives way to a new one
 - A restart that finds no key stops no tunnel
-- `start.sh` and `restart.sh` start the tunnel through `vpn-tunnel`, also through a symlink
+- `start.sh` and `restart.sh` start the tunnel through `vpn-tunnel`
+- Each of the five scripts finds its own directory through a symlink, and a script that cannot find it does nothing
 - The real `docker compose config` prints no warning, and it accepts the override file that `generate` prints. These two tests need the Docker CLI and no daemon. They are skipped where docker compose is not installed, but not on the Linux runner of CI

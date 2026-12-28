@@ -224,27 +224,29 @@ exec vpn-tunnel {command} --dir "$dir"
 }
 
 fn stop_script() -> String {
-    r#"#!/usr/bin/env bash
-set -euo pipefail
-cd "$(dirname "$0")"
+    let start = script_start("down");
+    format!(
+        r#"{start}set -euo pipefail
+cd "$dir"
 docker compose down
 echo "VPN tunnel stopped."
 "#
-    .to_string()
+    )
 }
 
 fn logs_script() -> String {
-    r#"#!/usr/bin/env bash
-cd "$(dirname "$0")"
+    let start = script_start("logs");
+    format!(
+        r#"{start}cd "$dir" || exit 1
 docker compose logs -f
 "#
-    .to_string()
+    )
 }
 
 fn status_script(gluetun_name: &str) -> String {
+    let start = script_start("status");
     format!(
-        r#"#!/usr/bin/env bash
-cd "$(dirname "$0")"
+        r#"{start}cd "$dir" || exit 1
 
 echo "=== Container Status ==="
 docker compose ps
