@@ -14,7 +14,9 @@
 use std::path::{Path, PathBuf};
 use std::process::Output;
 
-use crate::branch_tracks_remote::{clone_whose_remote_holds, run_nwt, REMOTE_BRANCH};
+use crate::branch_tracks_remote::{
+    clone_whose_remote_holds, run_nwt, run_nwt_with_path, REMOTE_BRANCH,
+};
 use crate::support::fake_git::FakeGit;
 use crate::support::{
     git_stdout, init_repo, made_branch_stays_line, nanos, nwt_command, run_git, MADE_BRANCH_PREFIX,
@@ -325,4 +327,73 @@ fn a_worktree_add_that_cannot_start_names_the_branch_that_the_run_made() {
         "stderr must hold the line {expected:?}:\n{stderr}"
     );
     assert_the_branch_is_there(&repo, &branch);
+}
+
+/// The line that `nwt` writes when SIGKILL stops a `git branch` of the run.
+const BRANCH_STOPPED_LINE: &str =
+    "Failed to create worktree: a signal stopped 'git branch' (signal: 9 (SIGKILL))";
+
+/// A fake git that stops itself with SIGKILL when an argument matches the
+/// `case` pattern `pattern`, and runs each other call with the real git.
+fn git_that_a_signal_stops_on(pattern: &str) -> FakeGit {
+    FakeGit::scripted(|real, _dir| {
+        format!(
+            "#!/bin/sh\n\
+             for argument in \"$@\"; do\n\
+             \x20 case \"$argument\" in\n\
+             \x20   {pattern}) kill -KILL $$ ;;\n\
+             \x20 esac\n\
+             done\n\
+             exec '{real}' \"$@\"\n"
+        )
+    })
+}
+
+/// Demand that `output` is a failed run whose `git branch` a signal stopped.
+fn assert_names_the_stopped_branch_command(output: &Output) {
+    assert_failed_without_the_hook(output, WORKTREE_FAILED);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.lines().any(|line| line == BRANCH_STOPPED_LINE),
+        "stderr must hold the line {BRANCH_STOPPED_LINE:?}:\n{stderr}"
+    );
+}
+
+/// A signal stops the `git branch` that makes the branch. Git writes nothing,
+/// so `nwt` gives the reason.
+#[test]
+fn a_signal_that_stops_git_branch_is_the_reason() {
+    let (_temp, repo) = init_repo();
+    let branch = unique_branch("branch-killed");
+    let fake = git_that_a_signal_stops_on("branch");
+
+    let output = run_nwt_with(&repo, &fake, &branch);
+
+    assert_names_the_stopped_branch_command(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line.starts_with(MADE_BRANCH_PREFIX)),
+        "this run did not make the branch:\n{stderr}"
+    );
+}
+
+/// A signal stops the `git branch` that sets the upstream. The run made the
+/// branch before that, so it says so.
+#[test]
+fn a_signal_that_stops_the_upstream_command_is_the_reason() {
+    let fixture = clone_whose_remote_holds(REMOTE_BRANCH);
+    let fake = git_that_a_signal_stops_on("--set-upstream-to=*");
+
+    let output = run_nwt_with_path(&fixture, &fake.path_env(), &["-b", REMOTE_BRANCH]);
+
+    assert_names_the_stopped_branch_command(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = made_branch_stays_line(REMOTE_BRANCH);
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+    assert_the_branch_is_there(&fixture.clone, REMOTE_BRANCH);
 }

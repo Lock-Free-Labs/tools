@@ -29,9 +29,10 @@
 //! `branch` key gives its run a home of its own, in the temporary directory of
 //! its fixture, and writes the `~/.nwt.toml` of that home.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output};
 
 use crate::support::{clone_of, git_stdout, init_repo, nwt_command, run_git, write_file};
 use tempfile::{NamedTempFile, TempDir};
@@ -184,6 +185,14 @@ pub(crate) fn run_nwt(fixture: &Fixture, args: &[&str]) -> Output {
     run_nwt_under_home(fixture, None, args)
 }
 
+/// Run `nwt` as [`run_nwt`] does, with `path` as the `PATH` of the child.
+pub(crate) fn run_nwt_with_path(fixture: &Fixture, path: &OsStr, args: &[&str]) -> Output {
+    command_under_home(fixture, None, args)
+        .env("PATH", path)
+        .output()
+        .expect("run the nwt binary")
+}
+
 /// Run `nwt` as [`run_nwt`] does, and hand back what it wrote.
 ///
 /// `home`, when it is there, becomes the home directory of the child, so the
@@ -191,6 +200,13 @@ pub(crate) fn run_nwt(fixture: &Fixture, args: &[&str]) -> Output {
 /// private home of `support::nwt_command`, because this call sets `HOME` after
 /// `nwt_command` sets it.
 fn run_nwt_under_home(fixture: &Fixture, home: Option<&Path>, args: &[&str]) -> Output {
+    command_under_home(fixture, home, args)
+        .output()
+        .expect("run the nwt binary")
+}
+
+/// The command of [`run_nwt_under_home`], before it runs.
+fn command_under_home(fixture: &Fixture, home: Option<&Path>, args: &[&str]) -> Command {
     let mut command = nwt_command(&fixture.clone);
     command
         .args(["--no-copy-env", "--no-bootstrap-hooks"])
@@ -200,7 +216,7 @@ fn run_nwt_under_home(fixture: &Fixture, home: Option<&Path>, args: &[&str]) -> 
     if let Some(home) = home {
         command.env("HOME", home);
     }
-    command.output().expect("run the nwt binary")
+    command
 }
 
 /// Demand that `output` is a run that worked, and hand back the worktree path
