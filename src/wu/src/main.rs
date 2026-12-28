@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use termbar::TerminalWidth;
+use termbar::{TerminalWidth, WIDTH_VARIABLE};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use walkdir::WalkDir;
 
@@ -91,10 +91,12 @@ fn main() -> Result<()> {
 
 /// Gives the width that limits the table, or `None` when nothing limits it.
 ///
-/// Only a terminal limits the table. In a pipe, each process stays on one line,
-/// thus `wu file | grep name` finds the whole line.
+/// A terminal limits the table, and so does a width that `COLUMNS` states, as a
+/// wrapper such as `viddy` does. A pipe with no stated width keeps each process
+/// on one line, thus `wu file | grep name` finds the whole line.
 fn table_width() -> Option<u16> {
-    if std::io::stdout().is_terminal() {
+    let is_stated = std::env::var_os(WIDTH_VARIABLE).is_some();
+    if is_stated || std::io::stdout().is_terminal() {
         TerminalWidth::get()
     } else {
         None
