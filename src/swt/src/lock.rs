@@ -603,7 +603,7 @@ pub fn with_parent_lock<T>(repo_root: &Path, f: impl FnOnce() -> T) -> T {
 ///
 /// The release and the giving up are those of [`with_parent_lock`], and so is
 /// the rule that nothing inside `f` may exit the process. The durations are
-/// shorter, because the change is.
+/// [`LockTimings::WORKTREES`].
 ///
 /// `repo_root` is the root of any worktree of the repository, and `f` the change
 /// to make under the lock. Returns whatever `f` returns.
