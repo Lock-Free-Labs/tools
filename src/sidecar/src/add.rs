@@ -155,9 +155,10 @@ fn read_facts(host: &Host, name: &SidecarName) -> anyhow::Result<Facts> {
 fn describe(step: Step, host: &Host, name: &SidecarName, facts: &Facts) -> String {
     match step {
         Step::MakeRepository => format!(
-            "make the private repository {}/{} on GitHub",
+            "make the private repository {}/{} on {}",
             facts.origin.owner(),
-            facts.repo
+            facts.repo,
+            facts.origin.host()
         ),
         Step::FirstCommit => {
             format!("push a first commit on {MAIN_BRANCH} with README.md and .gitattributes")
