@@ -15,4 +15,5 @@
 
 pub mod kitty;
 pub mod line_bytes;
+pub mod ring;
 pub mod shell_word;
