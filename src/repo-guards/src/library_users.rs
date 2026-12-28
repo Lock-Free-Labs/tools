@@ -36,7 +36,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, HeadingLevel, Parser, Tag, TagEnd};
 use thiserror::Error;
 
 use crate::cargo::{array_field, optional_str, str_field, workspace_members, MetadataError};
@@ -44,6 +44,12 @@ use crate::tool_index::{line_at, README};
 
 /// The words of a heading of `CLAUDE.md` before the name of the library.
 const CURRENTLY_USING: &str = "Currently Using";
+
+/// The level-2 heading of `README.md` that opens the entries of the libraries.
+const SHARED_LIBRARIES: &str = "Shared Libraries";
+
+/// The words that start the sentence of `README.md` that names the users.
+const USED_BY: &str = "Used by";
 
 /// The kind that cargo gives to a dev-dependency.
 const DEV_KIND: &str = "dev";
@@ -178,7 +184,9 @@ pub fn audit(repo_root: &Path) -> Result<Report, LibraryUsersError> {
         lists: Vec::new(),
         violations: Vec::new(),
     };
-    for list in claude_lists(&Document::Claude.read(repo_root)?) {
+    let mut lists = claude_lists(&Document::Claude.read(repo_root)?);
+    lists.extend(readme_lists(&Document::Readme.read(repo_root)?));
+    for list in lists {
         list.compare(&users, &mut report.violations);
         report.lists.push((list.document, list.library));
     }
@@ -291,8 +299,31 @@ fn claude_lists(markdown: &str) -> Vec<UserList> {
     lists
 }
 
+/// Each list of `markdown`, the text of `README.md`.
+fn readme_lists(markdown: &str) -> Vec<UserList> {
+    sections(markdown)
+        .into_iter()
+        .skip_while(|section| !section.opens_shared_libraries())
+        .skip(1)
+        .take_while(|section| section.level > HeadingLevel::H2)
+        .map(|section| UserList {
+            document: Document::Readme,
+            line: section.line,
+            library: section.heading.trim().to_owned(),
+            names: section
+                .sentences
+                .into_iter()
+                .filter(|sentence| sentence.text.starts_with(USED_BY))
+                .flat_map(|sentence| sentence.names)
+                .collect(),
+        })
+        .collect()
+}
+
 /// A heading, with what the guard reads up to the next heading of any level.
 struct Section {
+    /// The level of the heading.
+    level: HeadingLevel,
     /// The line of the heading.
     line: usize,
     /// The text of the heading, without its markup.
@@ -300,6 +331,53 @@ struct Section {
     /// Each item of a top-level list. The name is the code span that the item
     /// starts with, and `None` means that the item does not start with one.
     items: Vec<Option<Name>>,
+    /// Each sentence of each top-level paragraph.
+    sentences: Vec<Sentence>,
+}
+
+impl Section {
+    /// True for the heading that opens the entries of the libraries.
+    fn opens_shared_libraries(&self) -> bool {
+        self.level == HeadingLevel::H2 && self.heading.trim() == SHARED_LIBRARIES
+    }
+
+    /// Add `text` to the last sentence. White space after a full stop, a
+    /// question mark or an exclamation mark starts a new sentence.
+    fn push_prose(&mut self, text: &str) {
+        for character in text.chars() {
+            let Some(sentence) = self.sentences.last_mut() else {
+                return;
+            };
+            if !character.is_whitespace() {
+                sentence.text.push(character);
+            } else if sentence.text.ends_with(['.', '?', '!']) {
+                self.sentences.push(Sentence::default());
+            } else if !sentence.text.is_empty() {
+                sentence.text.push(' ');
+            }
+        }
+    }
+
+    /// Add the code span `name` to the last sentence.
+    fn push_name(&mut self, name: Name) {
+        if let Some(sentence) = self.sentences.last_mut() {
+            sentence.text.push(CODE_SPAN);
+            sentence.names.push(name);
+        }
+    }
+}
+
+/// The character that stands for a code span in the text of a [`Sentence`], so
+/// that the content of a code span is neither the start nor the end of one.
+const CODE_SPAN: char = '`';
+
+/// One sentence of a paragraph.
+#[derive(Default)]
+struct Sentence {
+    /// The text, with [`CODE_SPAN`] in place of each code span.
+    text: String,
+    /// Each code span.
+    names: Vec<Name>,
 }
 
 /// The part of a [`Section`] that the scan reads at this moment.
@@ -311,56 +389,80 @@ enum Reading {
     Heading,
     /// The start of an item of a top-level list, before its first text.
     ItemStart,
+    /// The text of a top-level paragraph.
+    Paragraph,
 }
 
 /// The sections of `markdown`. The text before the first heading has no section.
 fn sections(markdown: &str) -> Vec<Section> {
     let mut sections: Vec<Section> = Vec::new();
     let mut reading = Reading::Nothing;
-    // The number of tags that are open.
+    // The number of tags that are open around the event.
     let mut depth = 0_usize;
     for (event, range) in Parser::new(markdown).into_offset_iter() {
         let line = || line_at(markdown, range.start);
-        if let Event::Start(Tag::Heading { .. }) = event {
-            if depth == 0 {
-                reading = Reading::Heading;
-                sections.push(Section {
-                    line: line(),
-                    heading: String::new(),
-                    items: Vec::new(),
-                });
-            }
+        if matches!(event, Event::End(_)) {
+            depth = depth.saturating_sub(1);
         }
-        match &event {
-            Event::Start(_) => depth += 1,
-            Event::End(_) => depth = depth.saturating_sub(1),
-            _ => {}
+        let around = depth;
+        if matches!(event, Event::Start(_)) {
+            depth += 1;
+        }
+
+        if let (Event::Start(Tag::Heading { level, .. }), 0) = (&event, around) {
+            reading = Reading::Heading;
+            sections.push(Section {
+                level: *level,
+                line: line(),
+                heading: String::new(),
+                items: Vec::new(),
+                sentences: Vec::new(),
+            });
+            continue;
         }
         let Some(section) = sections.last_mut() else {
             continue;
         };
         match event {
-            // The list is open at depth 1, thus its items are open at depth 2.
-            Event::Start(Tag::Item) if depth == 2 => {
+            Event::Start(Tag::Paragraph) if around == 0 => {
+                section.sentences.push(Sentence::default());
+                reading = Reading::Paragraph;
+            }
+            Event::Start(Tag::Item) if around == 1 => {
                 section.items.push(None);
                 reading = Reading::ItemStart;
             }
-            Event::Start(Tag::Item) | Event::End(TagEnd::Heading(_) | TagEnd::Item) => {
+            // A nested item, or the end of what the guard reads.
+            Event::Start(Tag::Item)
+            | Event::End(TagEnd::Heading(_) | TagEnd::Item | TagEnd::Paragraph) => {
                 reading = Reading::Nothing;
             }
-            Event::Text(text) | Event::Code(text) if reading == Reading::Heading => {
-                section.heading.push_str(&text);
-            }
-            Event::Code(text) if reading == Reading::ItemStart => {
-                reading = Reading::Nothing;
-                if let Some(item) = section.items.last_mut() {
-                    *item = Some(Name {
-                        line: line(),
-                        text: text.into_string(),
-                    });
+            Event::Text(text) => match reading {
+                Reading::Nothing => {}
+                Reading::Heading => section.heading.push_str(&text),
+                Reading::ItemStart => reading = Reading::Nothing,
+                Reading::Paragraph => section.push_prose(&text),
+            },
+            Event::Code(text) => {
+                let name = Name {
+                    line: line(),
+                    text: text.into_string(),
+                };
+                match reading {
+                    Reading::Nothing => {}
+                    Reading::Heading => section.heading.push_str(&name.text),
+                    Reading::ItemStart => {
+                        reading = Reading::Nothing;
+                        if let Some(item) = section.items.last_mut() {
+                            *item = Some(name);
+                        }
+                    }
+                    Reading::Paragraph => section.push_name(name),
                 }
             }
-            Event::Text(_) if reading == Reading::ItemStart => reading = Reading::Nothing,
+            Event::SoftBreak | Event::HardBreak if reading == Reading::Paragraph => {
+                section.push_prose(" ");
+            }
             _ => {}
         }
     }
