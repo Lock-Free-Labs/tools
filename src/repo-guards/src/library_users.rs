@@ -234,7 +234,7 @@ impl fmt::Display for Violation {
                     "{document}:{line}: the list of `{library}` names `{name}`, and `{name}` is not a crate of this workspace that depends on `{library}`. "
                 )?;
                 if !document.counts(Some(DEV_KIND)) {
-                    write!(f, "A dev-dependency does not count in this document. ")?;
+                    write!(f, "Each code span of the `{USED_BY}` sentence is the name of a user, and a dev-dependency makes no user here. ")?;
                 }
                 write!(f, "Remove `{name}` from the list.")
             }

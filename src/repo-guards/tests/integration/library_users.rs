@@ -583,8 +583,8 @@ fn the_report_gives_the_place_the_fact_and_the_repair_of_each_violation() {
          - CLAUDE.md:8: the list of `wire` names `gone`, and `gone` is not a crate of this \
          workspace that depends on `wire`. Remove `gone` from the list.\n\
          - README.md:8: the list of `rope` names `lamp`, and `lamp` is not a crate of this \
-         workspace that depends on `rope`. A dev-dependency does not count in this document. \
-         Remove `lamp` from the list."
+         workspace that depends on `rope`. Each code span of the `Used by` sentence is the name \
+         of a user, and a dev-dependency makes no user here. Remove `lamp` from the list."
     );
 }
 
