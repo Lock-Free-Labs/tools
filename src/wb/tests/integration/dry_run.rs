@@ -798,7 +798,11 @@ fn the_dry_run_stops_by_itself_after_exit_after() {
     let mut reports = Reports::read(wb.take_stdout(), &name);
     let _ = reports.next();
     let finished = wb.finish();
-    assert!(finished.status.success(), "{finished:?}");
+    assert!(
+        finished.status.success(),
+        "wb ended with {}: {finished:?}",
+        finished.status
+    );
     assert!(
         started.elapsed() < REPORT_TIMEOUT,
         "the dry run ended after {:?}",
