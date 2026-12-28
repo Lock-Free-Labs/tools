@@ -9,10 +9,12 @@
 //!
 //! Parallel safety: each fixture is in a temporary directory of its own.
 
-use crate::support::write;
+use crate::support::{repository_root, write};
 use repo_guards::cache_records::{CacheRecordsError, RECORD_FILE};
 use repo_guards::git_env_sweep::GitEnvSweepError;
-use repo_guards::manifest_dir_read::{audit_with, AllowedRead, ManifestDirReadError, Report};
+use repo_guards::manifest_dir_read::{
+    audit, audit_with, AllowedRead, ManifestDirReadError, Report,
+};
 use tempfile::TempDir;
 
 /// The source file of the fixture package.
@@ -288,4 +290,15 @@ fn the_message_names_each_fault_and_gives_the_correction() {
     ] {
         assert!(message.contains(part), "no {part:?} in:\n{message}");
     }
+}
+
+#[test]
+fn this_workspace_reads_no_path_of_the_checkout_at_compile_time() {
+    let report = audit(&repository_root()).expect("the audit reaches a verdict");
+    assert!(report.is_compliant(), "{report}");
+    assert!(
+        report.files_examined() > 500,
+        "the audit read only {} files",
+        report.files_examined()
+    );
 }

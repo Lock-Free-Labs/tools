@@ -154,15 +154,16 @@ impl fmt::Display for Report {
         {
             writeln!(
                 f,
-                "{}:{line}: the compiled target holds the path of the checkout, because this \
-                 line reads {variable} at compile time",
+                "{}:{line}: reads {variable} at compile time",
                 file.display()
             )?;
         }
         if !self.offenders.is_empty() {
             writeln!(
                 f,
-                "  Fix: in a test, read the variable with `std::env::var_os`. For a file that the \
+                "  Each target with such a read holds the path of the checkout, thus the build \
+                 cache cannot share it between worktrees.\n  \
+                 Fix: in a test, read the variable with `std::env::var_os`. For a file that the \
                  compiler includes, write the path relative to the source file. If the read \
                  cannot move, get a decision, add an entry to ALLOWED_READS in \
                  src/repo-guards/src/manifest_dir_read.rs, and add its record to {RECORD_FILE}."
