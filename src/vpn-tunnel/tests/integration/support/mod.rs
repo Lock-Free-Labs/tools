@@ -337,6 +337,15 @@ impl Fixture {
         command
     }
 
+    /// Generates the tunnel directory `name` below the working directory. The
+    /// name is also the prefix of its container.
+    #[track_caller]
+    pub fn generate(&self, name: &str) -> PathBuf {
+        self.run(&["generate", "--output-dir", name, "--container-prefix", name])
+            .success();
+        self.work().join(name)
+    }
+
     /// Runs `vpn-tunnel` with `args` in the working directory.
     pub fn run(&self, args: &[&str]) -> Run {
         self.run_in(&self.work(), args)

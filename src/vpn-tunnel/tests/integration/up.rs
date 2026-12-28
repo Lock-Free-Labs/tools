@@ -51,3 +51,23 @@ fn up_gives_the_first_key_of_the_recorded_item_to_compose() {
         fixture.op_calls()
     );
 }
+
+#[test]
+fn two_directories_that_were_generated_before_a_start_get_different_keys() {
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    fixture.generate("b");
+
+    fixture.run(&["up", "--dir", "a"]).success();
+    let run = fixture.run(&["up", "--dir", "b"]).success();
+
+    assert_eq!(
+        fixture.started_keys(),
+        [Some(KEY_1.to_owned()), Some(KEY_2.to_owned())]
+    );
+    assert!(
+        run.stdout
+            .contains("Using credential: credential-2 (2 available, 1 held by a running tunnel)"),
+        "{run:?}"
+    );
+}
