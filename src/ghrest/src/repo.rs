@@ -233,6 +233,10 @@ mod tests {
             parsed("github.com:owner/name").as_deref(),
             Some("github.com/owner/name")
         );
+        assert_eq!(
+            parsed("git@github.com:/owner/name.git").as_deref(),
+            Some("github.com/owner/name")
+        );
     }
 
     #[test]
@@ -259,6 +263,8 @@ mod tests {
         for url in [
             "ssh://git@github.com/owner/name.git",
             "ssh://git@github.com:22/owner/name.git",
+            "git+ssh://git@github.com/owner/name.git",
+            "ssh+git://git@github.com/owner/name.git",
             "git://github.com/owner/name.git",
             "HTTPS://github.com/owner/name",
         ] {
