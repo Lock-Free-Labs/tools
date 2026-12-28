@@ -1238,4 +1238,21 @@ mod tests {
             "an uncreatable lock must not be waited out"
         );
     }
+
+    #[test]
+    fn a_short_wait_gives_no_notice() {
+        let dir = TempDir::new().expect("temp dir");
+        let lock = dir.path().join(LOCK_FILE);
+        fs::write(&lock, "a different run").expect("lock file");
+        let timings = LockTimings {
+            wait_at_most: TEST_TIMEOUT,
+            ..FAST
+        };
+
+        let mut notices = 0;
+        let result = acquire(&lock, timings, || notices += 1);
+
+        assert!(matches!(result, Err(LockFailure::TimedOut)));
+        assert_eq!(notices, 0);
+    }
 }
