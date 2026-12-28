@@ -628,17 +628,42 @@ fn without_a_token_file_op_gets_no_new_variable() {
 }
 
 #[test]
-fn a_read_that_needs_no_op_does_not_read_the_token_file() {
+fn a_cache_hit_does_not_read_the_token_file() {
+    for Request { args, answer } in REQUESTS {
+        let fixture = Fixture::new();
+        fixture.install_fake_op(answer);
+        let first = fixture.command().args(args).output().expect("run op-cache");
+        assert!(
+            first.status.success(),
+            "the first run of {args:?} failed: {}",
+            String::from_utf8_lossy(&first.stderr)
+        );
+        fixture.install_fake_op(OP_MUST_NOT_RUN);
+        fixture.write_token_file(service_account_token("ignored"), OPEN_MODE);
+
+        let cache_hit = fixture.command().args(args).output().expect("run op-cache");
+
+        assert!(
+            cache_hit.status.success(),
+            "a cache hit of {args:?} read the token file: {}",
+            String::from_utf8_lossy(&cache_hit.stderr)
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&cache_hit.stdout),
+            String::from_utf8_lossy(&first.stdout),
+            "a cache hit of {args:?} gave a different output"
+        );
+    }
+}
+
+#[test]
+fn an_override_does_not_read_the_token_file() {
     let fixture = Fixture::new();
-    install_recording_op(&fixture, "echo value");
-    let first = fixture.read(REFERENCE);
-    assert!(first.status.success(), "the first read failed");
     fixture.install_fake_op(OP_MUST_NOT_RUN);
     fixture.write_token_file(service_account_token("ignored"), OPEN_MODE);
-
-    let cache_hit = fixture.read(REFERENCE);
     let override_variable = unique_token("ENVVAR").replace('-', "_");
-    let overridden = fixture
+
+    let output = fixture
         .command()
         .args(["read", "op://Private/Item/other"])
         .args(["--env-var", &override_variable])
@@ -646,17 +671,12 @@ fn a_read_that_needs_no_op_does_not_read_the_token_file() {
         .output()
         .expect("run op-cache");
 
-    for (case, output, value) in [
-        ("a cache hit", cache_hit, "value"),
-        ("an override", overridden, "from-env"),
-    ] {
-        assert!(
-            output.status.success(),
-            "{case} read the token file: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&output.stdout), value, "{case}");
-    }
+    assert!(
+        output.status.success(),
+        "an override read the token file: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "from-env");
 }
 
 /// The fake `op` removes the file on its first run, thus a second read of the
