@@ -20,31 +20,25 @@
 //! Unix only: signals, process groups and `sh` fixtures all are.
 #![cfg(unix)]
 
-use std::fs::{self, File};
+use std::fs;
 use std::os::raw::c_int;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::{Path, PathBuf};
-use std::process::{Child, ExitStatus, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::os::unix::process::ExitStatusExt;
+use std::path::Path;
 
-use crate::support::{exiting_check, git, swt_command, unique, write_swt_check, TestRepo};
+use crate::support::running::{release_wait, scratch, HeldGit, RunningSwt};
+use crate::support::{exiting_check, git, unique, write_swt_check, TestRepo};
 use shellquote::shell_quote;
-use stopsignals::testing::start_with_dispositions;
-use tempfile::TempDir;
 
-/// Ceiling on every wait for a child `swt`, so a wedged run fails the test
-/// instead of parking the suite.
-const DEADLINE: Duration = testwait::EVENT_BOUND;
-
-/// How often a wait re-checks. Short enough to keep the interval between "the
-/// check has started" and the signal small, long enough not to spin a core.
-const POLL: Duration = Duration::from_millis(10);
+/// The git command that starts a teardown. The signals under test must land
+/// *inside* the teardown, which is two back-to-back git commands, so a shim
+/// holds the first one open.
+const TEARDOWN_COMMAND: [&str; 2] = ["worktree", "remove"];
 
 /// How long a check stalls once it has announced itself. Only a floor matters:
 /// it has to outlast everything the test does between noticing the announcement
 /// and the run ending. Thus the signal cannot land after the check is over, and
-/// a `swt` that waits for the check to end does not end before [`DEADLINE`].
+/// a `swt` that waits for the check to end does not end before the time limit of a
+/// wait.
 const CHECK_HOLD_SECONDS: u64 = testwait::PARTNER_LIFE.as_secs();
 
 /// Basename of the lock file inside a repository's shared git directory.
@@ -59,10 +53,6 @@ const SIGHUP_STATUS: i32 = 129;
 /// Status a run terminated with SIGTERM must report: 128 + 15.
 const SIGTERM_STATUS: i32 = 143;
 
-/// A stack size in bytes, 2^56, that no address space holds. A `swt` that gets
-/// it in `RUST_MIN_STACK` cannot start a thread.
-const UNMAPPABLE_STACK_BYTES: &str = "72057594037927936";
-
 /// The body of a `.swt-check` that announces itself by creating `marker` and
 /// then stalls, so a test can signal `swt` while the check is demonstrably
 /// running rather than hoping it timed a sleep correctly.
@@ -70,26 +60,6 @@ fn stalling_check(marker: &Path) -> String {
     format!(
         "#!/bin/sh\n: > {}\nsleep {CHECK_HOLD_SECONDS}\n",
         shell_quote(&marker.to_string_lossy())
-    )
-}
-
-/// How long a fixture script sleeps between two looks for its release file.
-/// The hangup check and the teardown shim both use it.
-const RELEASE_POLL: Duration = Duration::from_millis(100);
-
-/// How many polls a fixture script makes before it stops waiting for its
-/// release file. It comes from [`DEADLINE`], so the script stops waiting when
-/// the test does.
-const RELEASE_POLLS: u128 = DEADLINE.as_millis() / RELEASE_POLL.as_millis();
-
-/// The shell lines of a bounded wait: they return when `release` exists, or
-/// when [`RELEASE_POLLS`] polls have passed.
-fn release_wait(release: &Path) -> String {
-    let release = shell_quote(&release.to_string_lossy());
-    let poll = RELEASE_POLL.as_secs_f64();
-    format!(
-        "i=0\n\
-         while [ ! -f {release} ] && [ \"$i\" -lt {RELEASE_POLLS} ]; do sleep {poll}; i=$((i + 1)); done\n"
     )
 }
 
@@ -128,249 +98,6 @@ fn stalling_on_nth_check(counter: &Path, marker: &Path, nth: u32) -> String {
          if [ \"$n\" -eq {nth} ]; then : > {marker}; sleep {CHECK_HOLD_SECONDS}; fi\n\
          exit 0\n"
     )
-}
-
-/// A private directory for one test's markers, counters and logs.
-///
-/// Deliberately not [`TestRepo::siblings`]: that is where anything `swt` leaves
-/// behind would land, and these tests assert on exactly what is sitting there.
-fn scratch() -> TempDir {
-    tempfile::Builder::new()
-        .prefix("swt-interrupt-")
-        .tempdir()
-        .expect("scratch temp dir")
-}
-
-/// A PATH-shadowing `git` that announces `swt`'s teardown and then holds its
-/// first command open.
-///
-/// The signals under test have to land *inside* teardown, and teardown is two
-/// back-to-back git commands that together take tens of milliseconds — so
-/// timing a signal into that window with a sleep is a coin flip, and a flaky
-/// test for a flaky bug proves nothing. Making the first teardown command its
-/// own synchronization point removes the guesswork: it touches a sentinel the
-/// test waits on, then holds until the test releases it, and only then hands
-/// over to the real git. The test releases it after it sent its signals. Thus
-/// each signal lands inside the teardown, whatever the load on the machine.
-/// Every other git invocation is passed straight through, so nothing else
-/// about the run changes.
-struct TeardownShim {
-    /// Directory to prepend to PATH.
-    dir: PathBuf,
-    /// File the shim creates the moment teardown's first command runs.
-    sentinel: PathBuf,
-    /// File that lets the held command go on to the real git.
-    release: PathBuf,
-}
-
-impl TeardownShim {
-    /// Materializes the shim inside `scratch`.
-    fn new(scratch: &Path) -> Self {
-        // Resolved before the shim can shadow it, so the shim can hand over.
-        let resolved = childenv::fixture_command("sh")
-            .arg("-c")
-            .arg("command -v git")
-            .output()
-            .expect("could not look for git");
-        assert!(resolved.status.success(), "could not resolve the real git");
-        let real_git = String::from_utf8_lossy(&resolved.stdout).trim().to_string();
-
-        let dir = scratch.join(unique("git-shim"));
-        fs::create_dir_all(&dir).expect("shim directory");
-        let sentinel = dir.join("teardown-started");
-        let release = dir.join("teardown-release");
-        let shim = dir.join("git");
-        gitscratch::testing::executable::write_executable(
-            &shim,
-            format!(
-                "#!/bin/sh\n\
-                 if [ \"$1\" = \"worktree\" ] && [ \"$2\" = \"remove\" ]; then\n\
-                 \x20 : > {sentinel}\n\
-                 {wait}\
-                 fi\n\
-                 exec {real_git} \"$@\"\n",
-                sentinel = shell_quote(&sentinel.to_string_lossy()),
-                wait = release_wait(&release),
-                real_git = shell_quote(&real_git),
-            ),
-        )
-        .expect("shim script");
-
-        Self {
-            dir,
-            sentinel,
-            release,
-        }
-    }
-
-    /// Lets the held teardown command go on to the real git.
-    fn release(&self) {
-        fs::write(&self.release, "").expect("release file");
-    }
-}
-
-/// Releases the shim when the test ends, also when it panics.
-///
-/// `swt` runs its teardown git in a process group of its own (the `shielded`
-/// flag in `src/swt/src/git.rs`), so the group kill in `RunningSwt::drop` does
-/// not reach the shim. A test that panics before it releases the shim thus
-/// releases it here. The shim then does not wait until [`RELEASE_POLLS`] runs
-/// out.
-impl Drop for TeardownShim {
-    fn drop(&mut self) {
-        let _ = fs::write(&self.release, "");
-    }
-}
-
-/// A `swt` run that can be signalled and then inspected.
-///
-/// It runs in a process group of its own so the cleanup below can sweep up every
-/// child it left — the stalled check outlives the run by design, since these
-/// tests deliberately do not signal it.
-struct RunningSwt {
-    /// The `swt` process, and the leader of its process group.
-    child: Child,
-    /// File the run's stderr is being written to. A file rather than a pipe: the
-    /// run has to be signalled *while* it is producing output, and nobody is
-    /// draining a pipe in the meantime.
-    log: PathBuf,
-    /// Keeps the log alive for as long as the run is inspectable.
-    _logs: TempDir,
-}
-
-impl RunningSwt {
-    /// Spawns `swt` in `cwd`, optionally with `shim` prepended to its PATH.
-    fn spawn(cwd: &Path, args: &[&str], shim: Option<&Path>) -> Self {
-        Self::start(cwd, args, shim, &[], &[])
-    }
-
-    /// Spawns `swt` in `cwd` with each signal in `ignored` set to SIG_IGN, as
-    /// `nohup` does for SIGHUP.
-    fn spawn_ignoring(cwd: &Path, args: &[&str], ignored: &[c_int]) -> Self {
-        Self::start(cwd, args, None, ignored, &[])
-    }
-
-    /// Spawns `swt` in `cwd` so that each start of a thread in it fails.
-    fn spawn_without_threads(cwd: &Path, args: &[&str]) -> Self {
-        let envs = [("RUST_MIN_STACK", UNMAPPABLE_STACK_BYTES)];
-        Self::start(cwd, args, None, &[], &envs)
-    }
-
-    /// The one constructor behind [`Self::spawn`], [`Self::spawn_ignoring`] and
-    /// [`Self::spawn_without_threads`].
-    fn start(
-        cwd: &Path,
-        args: &[&str],
-        shim: Option<&Path>,
-        ignored: &[c_int],
-        envs: &[(&str, &str)],
-    ) -> Self {
-        let logs = scratch();
-        let log = logs.path().join("stderr");
-        let stderr = File::create(&log).expect("stderr log");
-
-        let mut command = swt_command(cwd);
-        command
-            .args(args)
-            .envs(envs.iter().copied())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(stderr));
-        if let Some(dir) = shim {
-            let inherited = std::env::var("PATH").unwrap_or_default();
-            command.env("PATH", format!("{}:{inherited}", dir.display()));
-        }
-        // Its own process group: a signal aimed at the run can then never reach
-        // the test runner, and the cleanup in `Drop` can name the whole group.
-        command.process_group(0);
-
-        // Every assertion here is stated against the *default* disposition, so
-        // each run has to start from it. A shell sets SIGINT and SIGQUIT to
-        // ignore for a background job, and a disposition of "ignore" survives
-        // `exec` — so a suite run in the background would otherwise hand `swt` a
-        // SIGINT it can never feel, and the test would measure the harness
-        // instead of the tool. `nohup` and some job managers start a child with
-        // SIGHUP set to ignore. That disposition also survives `exec`.
-        start_with_dispositions(&mut command, ignored);
-
-        Self {
-            child: command.spawn().expect("spawn swt"),
-            log,
-            _logs: logs,
-        }
-    }
-
-    /// The run's pid, which is also its process group id.
-    fn pid(&self) -> i32 {
-        i32::try_from(self.child.id()).expect("a pid fits in an i32")
-    }
-
-    /// Sends `signal` to the `swt` process alone — never to its group, so the
-    /// green check it is blocked on keeps running and cannot end the run for it.
-    fn signal(&self, signal: c_int) {
-        // SAFETY: `kill` is a plain syscall with no memory safety implications;
-        // the pid is this test's own child, which has not been reaped yet.
-        let sent = unsafe { libc::kill(self.pid(), signal) };
-        assert_eq!(sent, 0, "could not signal swt: {}", last_os_error());
-    }
-
-    /// Polls until `path` exists, failing fast if the run ends first.
-    fn wait_for(&mut self, path: &Path, what: &str) {
-        let deadline = Instant::now() + DEADLINE;
-        while !path.exists() {
-            if let Some(status) = self.child.try_wait().expect("poll swt") {
-                panic!(
-                    "swt exited ({status:?}) before {what}:\n{}",
-                    self.stderr_text()
-                );
-            }
-            assert!(
-                Instant::now() < deadline,
-                "timed out after {DEADLINE:?} waiting for {what}:\n{}",
-                self.stderr_text()
-            );
-            thread::sleep(POLL);
-        }
-    }
-
-    /// Waits for the run to end, failing the test rather than parking the suite.
-    fn wait(&mut self) -> ExitStatus {
-        let deadline = Instant::now() + DEADLINE;
-        loop {
-            if let Some(status) = self.child.try_wait().expect("poll swt") {
-                return status;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "swt did not exit within {DEADLINE:?}:\n{}",
-                self.stderr_text()
-            );
-            thread::sleep(POLL);
-        }
-    }
-
-    /// Everything the run has written to stderr so far, for failure messages.
-    fn stderr_text(&self) -> String {
-        fs::read_to_string(&self.log).unwrap_or_default()
-    }
-}
-
-impl Drop for RunningSwt {
-    /// Never leaves a stalled check — or a stalled shim — behind, whatever went
-    /// wrong above. The whole group goes, because the check `swt` was blocked on
-    /// is deliberately not signalled by the tests themselves.
-    fn drop(&mut self) {
-        // SAFETY: `kill` is a plain syscall with no memory safety implications.
-        // A negative pid names the process group this run leads; the group id
-        // stays reserved for as long as any member of it is alive, so this
-        // cannot reach a group that has since been recycled.
-        unsafe { libc::kill(-self.pid(), libc::SIGKILL) };
-        let _ = self.child.wait();
-    }
-}
-
-/// The reason the last libc call failed, for a message worth reading.
-fn last_os_error() -> String {
-    std::io::Error::last_os_error().to_string()
 }
 
 /// Runs a `swt create` whose check stalls, signals it, and asserts that nothing
@@ -517,7 +244,7 @@ fn a_second_interrupt_cannot_truncate_the_teardown_the_first_asked_for() {
     let scratch = scratch();
     let started = scratch.path().join("check-started");
     write_swt_check(repo.path(), &stalling_check(&started));
-    let shim = TeardownShim::new(scratch.path());
+    let shim = HeldGit::before(scratch.path(), TEARDOWN_COMMAND);
     let name = unique("reinterrupted");
 
     let mut run = RunningSwt::spawn(repo.path(), &["create", &name], Some(&shim.dir));
@@ -563,7 +290,7 @@ fn signal_during_a_red_teardown_leaves_nothing_behind(signal: c_int) {
     let repo = TestRepo::new();
     let scratch = scratch();
     write_swt_check(repo.path(), &exiting_check(1));
-    let shim = TeardownShim::new(scratch.path());
+    let shim = HeldGit::before(scratch.path(), TEARDOWN_COMMAND);
     let name = unique("red-teardown");
 
     let mut run = RunningSwt::spawn(repo.path(), &["create", &name], Some(&shim.dir));
