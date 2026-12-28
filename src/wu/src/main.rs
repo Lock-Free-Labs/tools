@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use walkdir::WalkDir;
 
+mod table;
+
+/// The text in place of a value that the system did not give.
+const UNKNOWN: &str = "unknown";
+
 #[derive(Parser)]
 #[command(
     name = "wu",
@@ -106,7 +111,7 @@ fn print_human_readable(processes: &[ProcessInfo], verbose: bool) {
                     println!(
                         "  - {} ({})",
                         path.display(),
-                        proc.access_mode.as_deref().unwrap_or("unknown")
+                        proc.access_mode.as_deref().unwrap_or(UNKNOWN)
                     );
                     if let Some(fd) = &proc.file_descriptor {
                         println!("    File Descriptor: {}", fd);
@@ -116,41 +121,7 @@ fn print_human_readable(processes: &[ProcessInfo], verbose: bool) {
             println!();
         }
     } else {
-        println!(
-            "{:<8} {:<20} {:<15} {:<10} FILE",
-            "PID", "NAME", "USER", "ACCESS"
-        );
-        println!("{}", "-".repeat(80));
-
-        for process in processes {
-            let file_str = process
-                .file_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-
-            println!(
-                "{:<8} {:<20} {:<15} {:<10} {}",
-                process.pid,
-                truncate_string(&process.name, 20),
-                process.user.as_deref().unwrap_or("unknown"),
-                process.access_mode.as_deref().unwrap_or("unknown"),
-                truncate_string(&file_str, 40)
-            );
-        }
-    }
-}
-
-fn truncate_string(s: &str, max_len: usize) -> String {
-    // Compare on character counts (not bytes) and truncate via chars().take so
-    // we never slice in the middle of a multi-byte UTF-8 codepoint.
-    let char_count = s.chars().count();
-    if char_count <= max_len {
-        s.to_string()
-    } else {
-        let keep = max_len.saturating_sub(3);
-        let prefix: String = s.chars().take(keep).collect();
-        format!("{prefix}...")
+        println!("{}", table::render(processes));
     }
 }
 
