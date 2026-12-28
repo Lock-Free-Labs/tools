@@ -12,14 +12,11 @@ use super::canvas::{blend_pixel, Color};
 use super::layout::{to_pixels, FrameLayout, PixelBox, CELL_HEIGHT, SCALE};
 use crate::annotation::{
     highlights_in_draw_order, opacity, parse_color, to_channel, Annotation, ArrowDirection,
-    Highlight, HighlightAnnotation,
+    Highlight, HighlightAnnotation, DIM_OPACITY,
 };
 
 /// The black of a dim area at full opacity, as in the web export.
 const DIM_COLOR: (u8, u8, u8) = (0, 0, 0);
-
-/// The largest opacity of a dim area, as in the web export.
-const DIM_OPACITY: f64 = 0.6;
 
 /// The width of the border of a box, in pixels: 2 CSS pixels of the web export.
 const BOX_BORDER: f64 = 2.0 * SCALE as f64;

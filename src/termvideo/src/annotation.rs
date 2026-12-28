@@ -13,6 +13,10 @@ use unicode_width::UnicodeWidthChar;
 /// The number of columns from one tab stop to the next.
 const TAB_STOP: usize = 8;
 
+/// The opacity of the black over a dim cell, as in the web export. A row range of
+/// a highlight and a zoom make cells dim.
+pub const DIM_OPACITY: f64 = 0.6;
+
 /// The key of a recording file that holds the highlight of an annotation.
 const HIGHLIGHT_KEY: &str = "highlight";
 /// The key of a recording file that holds the text of an annotation.
