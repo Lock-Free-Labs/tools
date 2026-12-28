@@ -21,6 +21,7 @@ mod prompt;
 mod secret;
 mod site_helper;
 mod site_manager;
+mod sorting;
 #[cfg(test)]
 mod spec_conformance;
 #[cfg(test)]
