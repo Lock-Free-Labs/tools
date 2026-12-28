@@ -295,6 +295,19 @@ fn a_rebase_onto_a_new_base_replays_only_the_commits_after_the_branch() {
         "the plain rebase has no false conflict, so the two forms cannot be told apart"
     );
     assert!(onto.is_clean(), "{onto:?}");
+
+    // `contested-child` collides with a line of `main` and with no line of
+    // `parent`. So this stop shows that the commits land on the new base.
+    repo.checkout("contested-child");
+    let contested =
+        Measurement::prepare(repo.path(), Operation::RebaseOnto("main"), Some("parent"))
+            .and_then(|measurement| measurement.replay(Operation::RebaseOnto("main")))
+            .expect("replay the contested rebase onto the new base");
+
+    assert_eq!(
+        totals(&contested),
+        (Hunks::new(1), Files::new(1), Stops::new(1))
+    );
 }
 
 /// `gsw` replays with no observer, and the tools with a progress display replay
