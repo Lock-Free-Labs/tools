@@ -673,9 +673,11 @@ enum FoundSession {
     /// This is deliberately not a bare unit variant: a miss on a cross-user scan
     /// is only half an answer until you also know what the scan was not allowed
     /// to look at, so the variant carries the owner-only directories it stepped
-    /// over. An empty `skipped` therefore means "the id genuinely is not here",
-    /// while a non-empty one means "not in anything I could read" — and the
-    /// caller can say so instead of asserting a certainty it does not have.
+    /// over. An empty `skipped` therefore means "no searched root holds a
+    /// transcript of the id", while a non-empty one means "not in anything I
+    /// could read" — and the caller can say so instead of asserting a certainty
+    /// it does not have. In both cases, a root can hold the metadata directory
+    /// of the id (see [`find_metadata_across`]).
     NotFound {
         /// The owner-only directories skipped during the scan, in scan order.
         skipped: Vec<SkippedDir>,
@@ -859,8 +861,8 @@ fn format_unreadable_backups(skipped: &[SkippedDir]) -> String {
 /// project directories, indented to hang under the `Error:` line.
 ///
 /// Returns an empty string when nothing was skipped, so the not-found path can
-/// print it unconditionally: a genuine "that id is not on this machine" gains
-/// nothing, and a caller never has to branch on the shape of the miss. It reads
+/// print it unconditionally: a miss that skipped nothing gains nothing from it,
+/// and a caller never has to branch on the shape of the miss. It reads
 /// only the skipped directories of an account. A skipped backup directory has no
 /// account, thus [`format_unreadable_backups`] reports it.
 ///
@@ -1861,7 +1863,8 @@ where
 /// # Errors
 ///
 /// Returns [`StatusError::InvalidSessionId`] for a malformed id, or
-/// [`StatusError::SessionNotFound`] when the id is neither live nor on disk.
+/// [`StatusError::SessionNotFound`] when the id is not live and has no readable
+/// transcript.
 fn resolve_status_report<F>(
     roots: &[UserProjects],
     sessions_dir: &Path,
