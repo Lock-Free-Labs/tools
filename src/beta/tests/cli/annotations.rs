@@ -8,22 +8,22 @@ use crate::support::{
 };
 
 /// The background color of each annotation of these tests.
-const YELLOW: Rgb<u8> = Rgb([0xff, 0xd7, 0x5f]);
+pub const YELLOW: Rgb<u8> = Rgb([0xff, 0xd7, 0x5f]);
 
 /// The text color of each annotation of these tests.
 const DARK: Rgb<u8> = Rgb([0x1e, 0x1e, 0x1e]);
 
 /// The background color of an annotation that is beside a yellow one.
-const BLUE: Rgb<u8> = Rgb([0, 0, 255]);
+pub const BLUE: Rgb<u8> = Rgb([0, 0, 255]);
 
 /// The number of columns of the terminal of each recording.
-const COLUMNS: u32 = 20;
+pub const COLUMNS: u32 = 20;
 
 /// The number of rows of the terminal of each recording.
-const ROWS: u32 = 6;
+pub const ROWS: u32 = 6;
 
 /// A recording of 4 s with `annotations` and some text on its first row.
-fn recording(annotations: &[Value]) -> Value {
+pub fn recording(annotations: &[Value]) -> Value {
     json!({
         "version": 2, "width": COLUMNS, "height": ROWS, "timestamp": 0.0, "duration": 4.0,
         "command": "sh", "title": "annotations", "env": {},
@@ -33,12 +33,12 @@ fn recording(annotations: &[Value]) -> Value {
 }
 
 /// The position of an overlay annotation.
-fn overlay(row: u32, column: u32) -> Value {
+pub fn overlay(row: u32, column: u32) -> Value {
     json!({"kind": "overlay", "row": row, "column": column})
 }
 
 /// A yellow annotation with dark text, square corners, and no fade.
-fn note(start: f64, duration: f64, text: &str, position: &Value) -> Value {
+pub fn note(start: f64, duration: f64, text: &str, position: &Value) -> Value {
     json!({
         "start": start, "duration": duration, "text": text, "position": position,
         "style": {
@@ -50,19 +50,19 @@ fn note(start: f64, duration: f64, text: &str, position: &Value) -> Value {
 }
 
 /// The frames of `recording` at 0 s, 1 s, 2 s, and 3 s.
-fn frames_of(recording: &Value) -> Vec<RgbImage> {
+pub fn frames_of(recording: &Value) -> Vec<RgbImage> {
     let frames = export_frames(recording, "out.mp4", &["--fps", "1"]);
     assert_eq!(frames.len(), 4, "4 s at 1 frame each second is 4 frames");
     frames
 }
 
 /// The top-left pixel of the cell at `row` and `column`, with no band above.
-fn cell_corner(row: u32, column: u32) -> (u32, u32) {
+pub fn cell_corner(row: u32, column: u32) -> (u32, u32) {
     (MARGIN + column * CELL_WIDTH, MARGIN + row * CELL_HEIGHT)
 }
 
 /// The color of the pixel at `(x, y)`.
-fn pixel(frame: &RgbImage, (x, y): (u32, u32)) -> Rgb<u8> {
+pub fn pixel(frame: &RgbImage, (x, y): (u32, u32)) -> Rgb<u8> {
     *frame.get_pixel(x, y)
 }
 
@@ -87,32 +87,8 @@ fn a_frame_outside_the_time_of_each_annotation_does_not_change() {
     assert_eq!(same, [true, false, false, true]);
 }
 
-/// Decision D-863-1: only the web export draws a highlight.
-#[test]
-fn a_video_does_not_draw_a_highlight_and_draws_the_text_beside_it() {
-    let highlight = |region: Value| {
-        json!({
-            "start": 0.0, "duration": 4.0, "highlight": region,
-            "transition": {"kind": "instant"},
-        })
-    };
-    let text = note(1.0, 2.0, "Hi", &overlay(2, 5));
-    let highlights = [
-        highlight(json!({"kind": "rows", "first_row": 1, "last_row": 2})),
-        highlight(json!({
-            "kind": "box", "first_row": 0, "last_row": 0, "first_column": 0, "last_column": 3,
-            "color": "#ff5555",
-        })),
-        highlight(json!({
-            "kind": "arrow", "row": 0, "column": 4, "direction": "left", "color": "#ffd75f",
-        })),
-        text.clone(),
-    ];
-    assert!(frames_of(&recording(&highlights)) == frames_of(&recording(&[text])));
-}
-
 /// `annotation` with a fade of `seconds` at each end.
-fn with_fade(mut annotation: Value, seconds: f64) -> Value {
+pub fn with_fade(mut annotation: Value, seconds: f64) -> Value {
     annotation["transition"] = json!({"kind": "fade", "seconds": seconds});
     annotation
 }
@@ -179,7 +155,7 @@ fn a_fade_that_is_not_above_0_shows_the_annotation_at_once() {
 }
 
 /// The space above and below the box of a band.
-const BAND_GAP: u32 = 20;
+pub const BAND_GAP: u32 = 20;
 
 /// The height of a box with `lines` lines of text at the terminal text size:
 /// the lines, and a padding of 0.2 of the text size of 48 px at each end.
@@ -193,7 +169,7 @@ fn above() -> Value {
 }
 
 /// The position of an annotation below the terminal.
-fn below() -> Value {
+pub fn below() -> Value {
     json!({"kind": "below"})
 }
 
@@ -361,7 +337,7 @@ fn an_overlay_annotation_keeps_the_frame_size() {
 }
 
 /// The red of the last row of the terminal in the tests of `--resolution`.
-const RED: Rgb<u8> = Rgb([255, 0, 0]);
+pub const RED: Rgb<u8> = Rgb([255, 0, 0]);
 
 /// A recording whose last terminal row is red.
 fn recording_with_a_red_last_row(annotations: &[Value]) -> Value {
@@ -374,7 +350,7 @@ fn recording_with_a_red_last_row(annotations: &[Value]) -> Value {
 }
 
 /// The frame at 1 s of `recording` with `--resolution resolution`.
-fn frame_at_resolution(recording: &Value, resolution: &str) -> RgbImage {
+pub fn frame_at_resolution(recording: &Value, resolution: &str) -> RgbImage {
     let args = ["--fps", "1", "--resolution", resolution];
     export_frames(recording, "out.mp4", &args).remove(1)
 }
