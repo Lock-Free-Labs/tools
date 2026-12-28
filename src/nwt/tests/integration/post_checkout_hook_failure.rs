@@ -570,6 +570,26 @@ fn a_signal_after_a_rename_does_not_say_that_the_branch_stays() {
     assert_no_made_branch_line(&output);
 }
 
+/// A smudge filter deletes the branch of the run and then fails, so git removes
+/// the worktree. The branch is not there, so no line says that it stays.
+#[test]
+fn a_failed_checkout_that_lost_the_branch_does_not_say_that_the_branch_stays() {
+    let branch = unique_branch("lost");
+    let branch_ref = shellquote::shell_quote(&format!("refs/heads/{branch}"));
+    let (_temp, repo) =
+        repo_with_smudge_filter("lose", &format!("git update-ref -d {branch_ref}; false"));
+
+    let output = run_nwt(&repo, &["-b", &branch]);
+
+    assert_the_hook_is_not_blamed(&output);
+    let stated = format!("refs/heads/{branch}");
+    assert!(
+        !run_git(&repo, &["show-ref", "--verify", "--quiet", &stated]),
+        "the fixture must delete the branch during the checkout"
+    );
+    assert_no_made_branch_line(&output);
+}
+
 /// A `-c <ref>` run whose add a signal stops made no branch, so it says nothing
 /// about one.
 #[test]
