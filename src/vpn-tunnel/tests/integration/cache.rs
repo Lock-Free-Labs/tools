@@ -71,3 +71,16 @@ fn invalidate_makes_the_next_run_read_1password_again() {
         fixture.op_calls()
     );
 }
+
+#[test]
+fn invalidate_refuses_the_path_of_a_field() {
+    // The cache holds the credentials under the path of the item, so a path of
+    // a field forgets nothing.
+    let fixture = Fixture::new();
+
+    let run = fixture
+        .run(&["invalidate", "--op-path", &format!("{ITEM}/credential")])
+        .failure();
+
+    assert!(run.stderr.contains("op://vault/item"), "{run:?}");
+}
