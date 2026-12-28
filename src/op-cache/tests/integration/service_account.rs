@@ -1,7 +1,7 @@
 //! End-to-end tests of the 1Password service account token. Each test runs the
 //! real `op-cache` binary with a fake `op` that records its environment.
 
-use crate::support::{unique_token, Fixture, OP_MUST_NOT_RUN, REFERENCE};
+use crate::support::{audit_text, unique_token, Fixture, OP_MUST_NOT_RUN, REFERENCE};
 use gitscratch::testing::{child_ran, run_child_half};
 use shellquote::shell_quote;
 use std::fs;
@@ -66,16 +66,25 @@ fn service_account_token(label: &str) -> String {
     format!("ops_{}", unique_token(label))
 }
 
-/// Installs a fake `op` that appends its environment to a file, and then runs
-/// `body`.
+/// Installs a fake `op` that appends its environment and its arguments to two
+/// files, and then runs `body`.
 fn install_recording_op(fixture: &Fixture, body: &str) {
     let environment = shell_quote(&fixture.path("op-environment").to_string_lossy());
-    fixture.install_fake_op(&format!("env >> {environment}\n{body}"));
+    let arguments = shell_quote(&fixture.path("op-arguments").to_string_lossy());
+    fixture.install_fake_op(&format!(
+        "env >> {environment}\nprintf '%s\\n' \"$@\" >> {arguments}\n{body}"
+    ));
+}
+
+/// The text of the file `name` of the fixture, which a child of op-cache wrote.
+fn recorded(fixture: &Fixture, name: &str) -> String {
+    fs::read_to_string(fixture.path(name))
+        .unwrap_or_else(|error| panic!("no child wrote {name}: {error}"))
 }
 
 /// The environment of each run of the recording `op`, one variable on a line.
 fn op_environment(fixture: &Fixture) -> String {
-    fs::read_to_string(fixture.path("op-environment")).expect("op recorded its environment")
+    recorded(fixture, "op-environment")
 }
 
 /// The fixture must hide the 1Password settings of the shell, or a test reads
@@ -571,4 +580,59 @@ fn an_op_that_gives_no_value_without_the_token_of_the_file_names_no_file() {
         error_line(&output),
         format!("error: failed to read \"{REFERENCE}\" from 1Password after 3 attempts")
     );
+}
+
+/// Looks for the token in each place that must not hold it, after a read that
+/// `op` answers and after a read that `op` refuses.
+#[test]
+fn only_op_gets_the_token_of_the_file() {
+    thread::scope(|scope| {
+        for Request { args, answer } in REQUESTS {
+            for body in [answer, "echo 'op failed' >&2\nexit 1"] {
+                scope.spawn(move || {
+                    let fixture = Fixture::new();
+                    let token = service_account_token("only-op");
+                    fixture.write_token_file(&token, PRIVATE_MODE);
+                    install_recording_op(&fixture, body);
+                    let git = shell_quote(&fixture.path("git-environment").to_string_lossy());
+                    fixture
+                        .install_script("git", &format!("env >> {git}\nexec /usr/bin/git \"$@\""));
+
+                    let output = fixture.command().args(args).output().expect("run op-cache");
+
+                    let answered = body == answer;
+                    assert_eq!(output.status.success(), answered, "{args:?} {body:?}");
+                    assert!(
+                        op_environment(&fixture).contains(&token),
+                        "{args:?}: op has no token, thus this test proves nothing"
+                    );
+                    let mut places = vec![
+                        ("the arguments of op", recorded(&fixture, "op-arguments")),
+                        (
+                            "the environment of git",
+                            recorded(&fixture, "git-environment"),
+                        ),
+                        ("the audit trail", audit_text(&fixture)),
+                        (
+                            "stdout",
+                            String::from_utf8_lossy(&output.stdout).into_owned(),
+                        ),
+                        (
+                            "stderr",
+                            String::from_utf8_lossy(&output.stderr).into_owned(),
+                        ),
+                    ];
+                    if answered {
+                        places.push(("the cache file", recorded(&fixture, "repo/.op-cache.json")));
+                    }
+                    for (place, text) in places {
+                        assert!(
+                            !text.contains(&token),
+                            "{args:?} {body:?}: the token is in {place}: {text}"
+                        );
+                    }
+                });
+            }
+        }
+    });
 }
