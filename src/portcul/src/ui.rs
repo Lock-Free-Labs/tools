@@ -83,7 +83,7 @@ impl AppState {
         self.typing_filter
     }
 
-    /// Starts to type the filter. The text of a filter that is there stays.
+    /// Starts the filter mode. The text of a filter that is there stays.
     pub fn start_filter(&mut self) {
         self.typing_filter = true;
     }
@@ -100,12 +100,13 @@ impl AppState {
         });
     }
 
-    /// Stops to type the filter, and keeps its text.
+    /// Ends the filter mode, and keeps the text of the filter.
     pub fn keep_filter(&mut self) {
         self.typing_filter = false;
     }
 
-    /// Stops to type the filter, and shows each process again.
+    /// Ends the filter mode, removes the text of the filter, and thus shows each
+    /// process again.
     pub fn clear_filter(&mut self) {
         self.typing_filter = false;
         self.edit_filter(String::clear);
@@ -294,25 +295,70 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
     render_help_footer(frame, chunks[2], state);
 }
 
-/// Renders the process table.
+/// Formats the title of the table for `columns` columns, with the filter when
+/// there is one.
+///
+/// The cursor of the filter mode belongs directly after the title, so the title
+/// leaves one column for it. A filter that is too long loses its start, because
+/// the user types at its end.
+fn table_title(state: &AppState, columns: u16) -> Line<'static> {
+    let mut title = Line::from(" Listening Ports");
+    if state.typing_filter || state.has_filter() {
+        title.push_span(" - filter: ");
+        let budget = usize::from(columns).saturating_sub(title.width() + 1);
+        title.push_span(Span::styled(
+            textfit::truncate_left_to_budget(&state.filter, budget),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    title
+}
+
+/// Tells why the table has no row, or gives `None` when it has one.
+fn empty_table_message(state: &AppState) -> Option<&'static [&'static str]> {
+    if state.listeners.is_empty() {
+        Some(&["No processes listening on any ports"])
+    } else if state.visible_listeners().next().is_none() {
+        Some(&[
+            "No process name or port matches the filter",
+            "Press Esc to clear the filter",
+        ])
+    } else {
+        None
+    }
+}
+
+/// Renders the process table, and puts the cursor after the filter while the
+/// user types it.
 fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    // The title is between the left corner and the right corner of the border.
+    let mut title = table_title(state, area.width.saturating_sub(2));
+    if state.typing_filter {
+        let x = u16::try_from(title.width())
+            .unwrap_or(u16::MAX)
+            .saturating_add(area.x + 1)
+            .min(area.right().saturating_sub(1));
+        frame.set_cursor_position((x, area.y));
+    }
+    title.push_span(" ");
+
     let block = Block::default()
-        .title(" Listening Ports ")
+        .title(title)
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan));
 
-    if state.listeners.is_empty() {
-        let message = Paragraph::new(vec![
-            Line::from(""),
-            Line::from(Span::styled(
-                "No processes listening on any ports",
-                Style::default()
-                    .fg(Color::DarkGray)
-                    .add_modifier(Modifier::ITALIC),
-            )),
-        ])
-        .block(block)
-        .alignment(ratatui::layout::Alignment::Center);
+    if let Some(message) = empty_table_message(state) {
+        let style = Style::default()
+            .fg(Color::DarkGray)
+            .add_modifier(Modifier::ITALIC);
+        let lines: Vec<Line> = std::iter::once(Line::from(""))
+            .chain(message.iter().map(|text| Line::styled(*text, style)))
+            .collect();
+        let message = Paragraph::new(lines)
+            .block(block)
+            .alignment(ratatui::layout::Alignment::Center);
 
         frame.render_widget(message, area);
         return;
@@ -420,11 +466,27 @@ type KeyHint = (&'static [&'static str], &'static str);
 fn render_help_footer(frame: &mut Frame, area: Rect, state: &AppState) {
     let hints: &[KeyHint] = match &state.kill_confirm {
         KillConfirm::Pending { .. } => &[(&["y"], "confirm"), (&["n", "Esc"], "cancel")],
+        _ if state.typing_filter => &[
+            (&["Enter"], "keep filter"),
+            (&["Esc"], "clear filter"),
+            (&["Up/Down"], "navigate"),
+        ],
+        // Esc clears a kept filter first. This list has no space for the key /
+        // in 80 columns.
+        _ if state.has_filter() => &[
+            (&["Up/Down"], "navigate"),
+            (&["d/Enter"], "kill"),
+            (&["D"], "force kill"),
+            (&["r"], "refresh"),
+            (&["Esc"], "clear"),
+            (&["q"], "quit"),
+        ],
         _ => &[
             (&["Up/Down"], "navigate"),
             (&["d/Enter"], "kill"),
             (&["D"], "force kill"),
             (&["r"], "refresh"),
+            (&["/"], "filter"),
             (&["q", "Esc"], "quit"),
         ],
     };
