@@ -21,9 +21,10 @@ const CHILD_MARKER: &str = "THERMAL_WATCH_PROCESSOR_TIME_CHILD";
 
 /// The processor time that proves that the workers do work.
 ///
-/// It is far more than the polls of the test can use in
-/// [`testwait::EVENT_BOUND`], thus only the workers can reach it.
-const PROOF_OF_WORK: Duration = Duration::from_millis(400);
+/// Workers that sleep in a loop also use some processor time, and so do the polls
+/// of the test. This value is more than two workers that sleep for 100 us at a
+/// time use in [`testwait::EVENT_BOUND`], thus a wait that long does not hide them.
+const PROOF_OF_WORK: Duration = Duration::from_secs(2);
 
 /// The pause between two reads of the processor time.
 ///
