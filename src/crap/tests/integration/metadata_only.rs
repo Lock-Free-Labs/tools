@@ -41,6 +41,7 @@ const MISS_FORMS: &[&[&str]] = &[
     &["--expand"],
     &["--here", "--expand"],
     &["--status"],
+    &["--forks"],
 ];
 
 /// A temp directory of its own for one test. It removes itself on drop.
@@ -239,7 +240,22 @@ fn a_metadata_directory_and_a_sealed_folder_give_a_hedged_headline() {
     assert!(stderr.contains("sudo -u other find"), "{stderr}");
     // The guidance for the skipped folder is the next step.
     assert!(!stderr.contains("no fix is known"), "{stderr}");
-    // `--forks` names the directory too, and it also gives no last two lines.
+    // `--forks` hedges its own headline and names the directory too. It gives
+    // the same guidance, thus it also gives no last two lines.
+    assert!(
+        forks_stderr.starts_with(&format!(
+            "Error: no readable Claude session and no fork log line has id '{ID}'\n"
+        )),
+        "{forks_stderr}"
+    );
+    assert!(
+        forks_stderr.contains("1 project dir under user 'other' is owner-only and was skipped."),
+        "{forks_stderr}"
+    );
+    assert!(
+        forks_stderr.contains("sudo -u other find"),
+        "{forks_stderr}"
+    );
     assert!(
         forks_stderr.contains(&metadata.display().to_string()),
         "{forks_stderr}"
