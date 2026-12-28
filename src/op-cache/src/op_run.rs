@@ -4,6 +4,7 @@
 use crate::audit::{self, AuditTrail, OpEnd, OpStart, Outcome};
 use crate::caller::{self, Caller};
 use crate::notify;
+use crate::service_account::Credentials;
 use crate::OpPath;
 use std::ffi::OsString;
 use std::path::Path;
@@ -118,6 +119,7 @@ pub(crate) struct OpRun<'a> {
     cache_path: &'a Path,
     max_attempts: u32,
     environment: Environment,
+    credentials: Credentials,
     caller: Option<Caller>,
     trail: Option<AuditTrail>,
     trail_given_up: bool,
@@ -127,23 +129,32 @@ pub(crate) struct OpRun<'a> {
 impl<'a> OpRun<'a> {
     /// `max_attempts` is the number the caller will try at most. The
     /// notification title shows it on a retry.
+    ///
+    /// This function finds the credentials, thus all attempts of the request
+    /// use the same ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::Error::TokenFile`] when op-cache refuses the service
+    /// account token file. `op` never starts then.
     pub(crate) fn new(
         operation: Operation<'a>,
         op_path: &'a OpPath,
         cache_path: &'a Path,
         max_attempts: u32,
-    ) -> Self {
-        Self {
+    ) -> crate::Result<Self> {
+        Ok(Self {
             operation,
             op_path,
             cache_path,
             max_attempts,
             environment: Environment::snapshot(),
+            credentials: Credentials::find(|name| std::env::var_os(name))?,
             caller: None,
             trail: None,
             trail_given_up: false,
             notification_warned: false,
-        }
+        })
     }
 
     /// True when `output`, from [`OpRun::attempt`], carries the secret. The
@@ -151,6 +162,20 @@ impl<'a> OpRun<'a> {
     /// always agree.
     pub(crate) fn gave_value(&self, output: &Output) -> bool {
         self.operation.gave_value(output)
+    }
+
+    /// The error of a request for `what` whose last attempt gave no value.
+    ///
+    /// If `op` got the token of the token file, the error names that file. The
+    /// usual cause is then a vault that the service account cannot read.
+    pub(crate) fn read_failed(&self, what: String) -> crate::Error {
+        match self.credentials.token_file() {
+            Some(token_file) => crate::Error::OpReadFailedWithTokenFile {
+                reference: what,
+                token_file: token_file.to_path_buf(),
+            },
+            None => crate::Error::OpReadFailed(what),
+        }
     }
 
     /// One attempt: writes `op_start`, starts the notification, runs `op`,
@@ -184,10 +209,12 @@ impl<'a> OpRun<'a> {
 
         let notification = self.start_notification(attempt);
 
+        let mut op = childenv::command("op");
+        op.args(self.operation.args(self.op_path.as_ref()));
+        self.credentials.give_to(&mut op);
+
         let started = Instant::now();
-        let result = childenv::command("op")
-            .args(self.operation.args(self.op_path.as_ref()))
-            .output();
+        let result = op.output();
         // Read the clock before the reap, so that `duration_ms` measures `op`
         // alone and not the time to stop osascript.
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -232,11 +259,14 @@ impl<'a> OpRun<'a> {
         result
     }
 
-    /// Starts the notification of one attempt, unless `OP_CACHE_NOTIFY=0`.
+    /// Starts the notification of one attempt, unless `OP_CACHE_NOTIFY=0` or
+    /// the credentials of `op` show no prompt.
     /// A failure prints at most one warning for this request and never stops
     /// the read.
     fn start_notification(&mut self, attempt: u32) -> Option<std::process::Child> {
-        if !notify::notifications_enabled(self.environment.op_cache_notify.as_deref()) {
+        if !self.credentials.can_prompt()
+            || !notify::notifications_enabled(self.environment.op_cache_notify.as_deref())
+        {
             return None;
         }
         let claude_name = self

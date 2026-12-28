@@ -21,7 +21,8 @@
 //! - On macOS, it shows a notification through `osascript`. The subtitle
 //!   names the Claude Code session and the zellij session. A retry adds
 //!   `(attempt 2 of 3)` to the title. `OP_CACHE_NOTIFY=0` turns the
-//!   notification off.
+//!   notification off. With a service account token, 1Password shows no
+//!   prompt, thus op-cache shows no notification.
 //! - It appends an `op_start` record to `$XDG_STATE_HOME/op-cache/audit.jsonl`,
 //!   and an `op_end` record after `op` returns. When `XDG_STATE_HOME` is
 //!   unset, empty, or relative, the file is
@@ -32,6 +33,33 @@
 //! A cache hit and an environment-variable override run no `op`, thus they
 //! do neither step. A failure of either step prints one warning on standard
 //! error and never stops the read.
+//!
+//! # Service account token
+//!
+//! An automated job has no person who approves the prompt of the desktop app.
+//! Thus op-cache can read the token of a 1Password service account from
+//! `$XDG_CONFIG_HOME/op-cache/service-account-token`. When `XDG_CONFIG_HOME`
+//! is unset, empty, or relative, the file is
+//! `~/.config/op-cache/service-account-token`. Only `op` gets the token.
+//!
+//! op-cache finds the credentials one time for each request that needs `op`,
+//! in this order:
+//!
+//! 1. If `OP_SERVICE_ACCOUNT_TOKEN`, `OP_CONNECT_HOST`, or `OP_CONNECT_TOKEN`
+//!    is set and not empty, op-cache does not read the file, and `op` gets the
+//!    environment as it is.
+//! 2. Else, if the file exists, `op` gets its token in
+//!    `OP_SERVICE_ACCOUNT_TOKEN`, and `OP_BIOMETRIC_UNLOCK_ENABLED=false`.
+//! 3. Else, `op` uses the desktop app.
+//!
+//! op-cache refuses a file that exists but is not correct, and `op` does not
+//! start. The error is a [`TokenFileError`]: the group or other users have a
+//! permission on the file, the file is empty, is not UTF-8, does not start
+//! with `ops_`, or holds white space or a control character inside the token,
+//! or op-cache cannot read it as a regular file. There is no fallback to the
+//! desktop app, because nobody sees its prompt. If `op` gives
+//! no value for the token of the file, the error is
+//! [`Error::OpReadFailedWithTokenFile`].
 //!
 //! # Usage
 //!
@@ -59,6 +87,10 @@ mod audit;
 mod caller;
 mod notify;
 mod op_run;
+mod service_account;
+mod xdg;
+
+pub use service_account::TokenFileError;
 
 /// Maximum number of retries for 1Password CLI operations.
 const OP_MAX_RETRIES: u32 = 3;
@@ -91,6 +123,23 @@ pub enum Error {
     /// All retries exhausted when reading from 1Password.
     #[error("failed to read \"{0}\" from 1Password after {OP_MAX_RETRIES} attempts")]
     OpReadFailed(String),
+
+    /// All retries exhausted, and `op` had the token of the service account
+    /// token file.
+    #[error(
+        "failed to read \"{reference}\" from 1Password after {OP_MAX_RETRIES} attempts, with the service account token of {} — make sure that the service account can read the vault. A service account can never read the Private vault",
+        .token_file.display()
+    )]
+    OpReadFailedWithTokenFile {
+        /// The reference or the item that `op` gave no value for.
+        reference: String,
+        /// The file that holds the token.
+        token_file: PathBuf,
+    },
+
+    /// op-cache refuses the service account token file. `op` did not run.
+    #[error(transparent)]
+    TokenFile(#[from] TokenFileError),
 
     /// No fields matching the given prefix were found in the 1Password item.
     #[error("no fields matching prefix \"{prefix}\" found in 1Password item \"{item}\"")]
@@ -319,8 +368,9 @@ impl OpCache {
     ///
     /// # Errors
     ///
-    /// Returns an error if the `op` CLI is not found, 1Password read fails
-    /// after retries, or there's a cache IO error.
+    /// Returns an error if the `op` CLI is not found, op-cache refuses the
+    /// service account token file, 1Password read fails after retries, or
+    /// there's a cache IO error.
     pub fn read(&self, op_path: &OpPath, env_var: Option<&str>) -> Result<String> {
         // 1. Environment variable override (for CI/CD)
         if let Some(var) = env_var {
@@ -358,8 +408,9 @@ impl OpCache {
     ///
     /// # Errors
     ///
-    /// Returns an error if the `op` CLI is not found, 1Password read fails
-    /// after retries, or there's an IO error.
+    /// Returns an error if the `op` CLI is not found, op-cache refuses the
+    /// service account token file, 1Password read fails after retries, or
+    /// there's an IO error.
     pub fn read_binary(&self, op_path: &OpPath, output_path: &Path) -> Result<PathBuf> {
         // Ensure parent directory exists before canonicalizing
         if let Some(parent) = output_path.parent() {
@@ -408,8 +459,9 @@ impl OpCache {
     ///
     /// # Errors
     ///
-    /// Returns an error if the `op` CLI is not found, 1Password read fails,
-    /// no fields match the prefix, or there's a cache IO error.
+    /// Returns an error if the `op` CLI is not found, op-cache refuses the
+    /// service account token file, 1Password read fails, no fields match the
+    /// prefix, or there's a cache IO error.
     pub fn read_item_fields(&self, op_path: &OpPath, field_prefix: &str) -> Result<Vec<ItemField>> {
         // Cache key: item path + sentinel + prefix
         let cache_key = item_fields_cache_key(op_path, field_prefix);
@@ -562,10 +614,11 @@ impl OpCache {
 /// # Errors
 ///
 /// Returns [`Error::OpCliNotFound`] if `op` is not in `PATH`,
-/// [`Error::OpReadFailed`] if `op` refuses the item on every attempt, and
-/// [`Error::ItemJsonParse`] if what `op` printed is not a 1Password item —
-/// which covers output that is not JSON at all, and JSON that carries no
-/// `fields` array.
+/// [`Error::TokenFile`] if op-cache refuses the service account token file,
+/// [`Error::OpReadFailed`] or [`Error::OpReadFailedWithTokenFile`] if `op`
+/// refuses the item on every attempt, and [`Error::ItemJsonParse`] if what `op`
+/// printed is not a 1Password item — which covers output that is not JSON at
+/// all, and JSON that carries no `fields` array.
 pub fn field_labels(item: &OpItem) -> Result<Vec<String>> {
     let reference = item.reference()?;
     let mut run = OpRun::new(
@@ -576,7 +629,7 @@ pub fn field_labels(item: &OpItem) -> Result<Vec<String>> {
         &reference,
         Path::new(NO_CACHE_FILE),
         OP_MAX_RETRIES,
-    );
+    )?;
 
     field_labels_from(
         |attempt| fetch_item_json(&mut run, attempt, item),
@@ -603,17 +656,19 @@ const NO_CACHE_FILE: &str = "";
 ///
 /// A missing `op` ends the run at once. It is the one failure a second attempt
 /// cannot change, and retrying it would make a user who never installed the
-/// CLI wait three seconds to be told so.
+/// CLI wait three seconds to be told so. Each other failure gets the attempts
+/// that are left, and the caller gets the last one.
 fn field_labels_from(
     mut read_item: impl FnMut(u32) -> Result<Vec<u8>>,
     item: &OpItem,
     retry_delay: Duration,
 ) -> Result<Vec<String>> {
+    let mut failure = Error::OpReadFailed(item.to_string());
     for attempt in 1..=OP_MAX_RETRIES {
         match read_item(attempt) {
             Ok(printed) => return labels_of(&printed),
             Err(Error::OpCliNotFound) => return Err(Error::OpCliNotFound),
-            Err(_) => {}
+            Err(error) => failure = error,
         }
 
         if attempt < OP_MAX_RETRIES {
@@ -624,7 +679,7 @@ fn field_labels_from(
         }
     }
 
-    Err(Error::OpReadFailed(item.to_string()))
+    Err(failure)
 }
 
 /// The label of every field of the item `printed` holds.
@@ -678,15 +733,15 @@ struct PrintedField {
 ///
 /// # Errors
 ///
-/// Returns [`Error::OpCliNotFound`] if `op` is not in `PATH`, and
-/// [`Error::OpReadFailed`] if `op` could not be started, refused the item, or
+/// Returns [`Error::OpCliNotFound`] if `op` is not in `PATH`, and the error of
+/// [`OpRun::read_failed`] if `op` could not be started, refused the item, or
 /// printed nothing.
 fn fetch_item_json(run: &mut OpRun<'_>, attempt: u32, item: &OpItem) -> Result<Vec<u8>> {
     ensure_op_available()?;
 
-    let printed = run
-        .attempt(attempt)
-        .map_err(|_| Error::OpReadFailed(item.to_string()))?;
+    let Ok(printed) = run.attempt(attempt) else {
+        return Err(run.read_failed(item.to_string()));
+    };
 
     if run.gave_value(&printed) {
         return Ok(printed.stdout);
@@ -698,7 +753,7 @@ fn fetch_item_json(run: &mut OpRun<'_>, attempt: u32, item: &OpItem) -> Result<V
         eprintln!("op could not print {item}: {complaint}");
     }
 
-    Err(Error::OpReadFailed(item.to_string()))
+    Err(run.read_failed(item.to_string()))
 }
 
 /// Describes a JSON error by its class and its position, never by its text.
@@ -737,7 +792,7 @@ fn ensure_op_available() -> Result<()> {
 
 fn fetch_from_1password(op_path: &OpPath, cache_path: &Path) -> Result<String> {
     ensure_op_available()?;
-    let mut run = OpRun::new(Operation::Read, op_path, cache_path, OP_MAX_RETRIES);
+    let mut run = OpRun::new(Operation::Read, op_path, cache_path, OP_MAX_RETRIES)?;
 
     for attempt in 1..=OP_MAX_RETRIES {
         match run.attempt(attempt) {
@@ -757,7 +812,7 @@ fn fetch_from_1password(op_path: &OpPath, cache_path: &Path) -> Result<String> {
         }
     }
 
-    Err(Error::OpReadFailed(op_path.to_string()))
+    Err(run.read_failed(op_path.to_string()))
 }
 
 fn fetch_binary_from_1password(
@@ -771,7 +826,7 @@ fn fetch_binary_from_1password(
         op_path,
         cache_path,
         OP_MAX_RETRIES,
-    );
+    )?;
 
     for attempt in 1..=OP_MAX_RETRIES {
         match run.attempt(attempt) {
@@ -789,7 +844,7 @@ fn fetch_binary_from_1password(
         }
     }
 
-    Err(Error::OpReadFailed(op_path.to_string()))
+    Err(run.read_failed(op_path.to_string()))
 }
 
 /// Runs `op item get --format json` for the item at `op_path` through
@@ -810,7 +865,7 @@ fn fetch_item_from_1password(op_path: &OpPath, cache_path: &Path) -> Result<serd
         op_path,
         cache_path,
         OP_MAX_RETRIES,
-    );
+    )?;
 
     for attempt in 1..=OP_MAX_RETRIES {
         match run.attempt(attempt) {
@@ -833,7 +888,7 @@ fn fetch_item_from_1password(op_path: &OpPath, cache_path: &Path) -> Result<serd
         }
     }
 
-    Err(Error::OpReadFailed(op_path.to_string()))
+    Err(run.read_failed(op_path.to_string()))
 }
 
 /// Parses `op item get --format json` output and returns fields matching a prefix.
@@ -1350,6 +1405,24 @@ mod tests {
             attempts,
             (1..=OP_MAX_RETRIES).collect::<Vec<u32>>(),
             "every attempt allowed must be spent, in order, before the run is given up"
+        );
+    }
+
+    /// The reader knows more about a refusal than this loop does, for example
+    /// the token file that `op` got its token from. Thus the caller gets the
+    /// last error of the reader, and not a new one.
+    #[test]
+    fn the_last_error_of_the_reader_is_the_error_of_the_listing() {
+        let error = field_labels_from(
+            |attempt| Err(Error::OpReadFailed(format!("attempt {attempt}"))),
+            &ufa_item(),
+            Duration::ZERO,
+        )
+        .expect_err("an op that refuses every attempt answers nothing");
+
+        assert!(
+            matches!(&error, Error::OpReadFailed(named) if named == "attempt 3"),
+            "the last error of the reader must reach the caller, got {error:?}"
         );
     }
 
