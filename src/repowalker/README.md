@@ -84,7 +84,7 @@ help text and the same behavior in each tool:
 - `--no-root` starts from the current directory, and not from the root of the
   git repository.
 - `--dry-run` names each path that a real run cleans, and changes nothing.
-- `--worktrees` goes into the linked git worktrees below the start directory.
+- `--worktrees` goes into the linked git worktrees and the submodules below the start directory.
 
 ```rust
 use clap::Parser;
@@ -127,9 +127,15 @@ remove, names exactly the paths that a real run removes.
 ## Configuration Options
 
 - `skip_node_modules(bool)`: Skip node_modules directories (default: true)
-- `skip_worktrees(bool)`: Skip git worktree directories except the root (default: true)
-- `respect_gitignore(bool)`: Respect gitignore files when using `walk_with_ignore()` (default: true)
+- `skip_worktrees(bool)`: Skip git worktree directories except the root (default: true). A directory
+  counts when its `.git` is a file that starts with `gitdir:`, thus this option also skips a
+  submodule.
+- `respect_gitignore(bool)`: Respect gitignore files when using `walk_with_ignore()` (default:
+  true). That walk obeys a `.ignore` file with each value of this option.
 - `include_hidden(bool)`: Include hidden files and directories (default: false)
+
+The options work together. With `skip_node_modules` and `skip_worktrees` both on, a walk goes into no
+`node_modules` directory and into no linked worktree or submodule below the root.
 
 ## Used By
 

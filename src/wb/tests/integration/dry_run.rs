@@ -17,7 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::support::{
-    helper_arguments, helper_command, helper_deadline, link, link_this_binary, start_busy,
+    copy_program, copy_this_binary, helper_arguments, helper_command, helper_deadline, start_busy,
     start_idle, test_directory, time_of, unique_name, wait_for_end_of_input, Running, BIN,
     HELPER_VARIABLE, IDLE_HELPER,
 };
@@ -155,7 +155,7 @@ struct Finished {
     exit_code: Option<i32>,
 }
 
-/// Starts [`helper_parent`] from `program`, a link of this test binary. The
+/// Starts [`helper_parent`] from `program`, a copy of this test binary. The
 /// helper starts `child` with `arguments`.
 fn start_parent(
     program: &Path,
@@ -179,7 +179,7 @@ fn start_parent(
     Running::start(command)
 }
 
-/// Starts `program`, a link of `wb` or `wb` itself, with a dry run of the
+/// Starts `program`, a copy of `wb` or `wb` itself, with a dry run of the
 /// processes of `name`, and gives its reports.
 fn start_wb(program: &Path, name: &str, limit: &[&str]) -> (Running, Reports) {
     let mut command = childenv::fixture_command(program);
@@ -401,7 +401,7 @@ const BUSY_REPORTS: usize = 3;
 fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let (_wb, mut reports) = dry_run(&name);
     let first = reports.next();
     assert_eq!(first.processes, 0, "no busy process yet: {first:?}");
@@ -494,7 +494,7 @@ fn a_long_name_matches_only_the_processes_of_that_name() {
     let names = [format!("{base}alpha"), format!("{base}bravo"), base];
     let _processes: Vec<Running> = names
         .iter()
-        .map(|name| start_idle(&link_this_binary(directory.path(), name)))
+        .map(|name| start_idle(&copy_this_binary(directory.path(), name)))
         .collect();
 
     for name in &names {
@@ -573,7 +573,7 @@ fn allow_system_lifts_the_platform_rule() {
 fn wb_itself_is_skipped() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link(directory.path(), &name, Path::new(BIN));
+    let program = copy_program(directory.path(), &name, Path::new(BIN));
     let (wb, mut reports) = start_wb(&program, &name, &["-c", "1"]);
     let report = reports.next();
     assert_eq!(
@@ -590,7 +590,7 @@ fn wb_itself_is_skipped() {
 fn an_ancestor_of_wb_is_skipped() {
     let directory = test_directory();
     let name = unique_name(false);
-    let parent_program = link_this_binary(directory.path(), &name);
+    let parent_program = copy_this_binary(directory.path(), &name);
     let mut parent = start_parent(
         &parent_program,
         Path::new(BIN),
@@ -615,9 +615,9 @@ fn an_ancestor_of_wb_is_skipped() {
 fn a_job_of_a_shell_is_skipped_and_a_child_in_the_group_of_the_shell_is_not() {
     for new_group in [true, false] {
         let directory = test_directory();
-        let shell = link_this_binary(directory.path(), "zsh");
+        let shell = copy_this_binary(directory.path(), "zsh");
         let name = unique_name(false);
-        let child = link_this_binary(directory.path(), &name);
+        let child = copy_this_binary(directory.path(), &name);
         let parent = start_parent(
             &shell,
             &child,
@@ -648,7 +648,7 @@ fn a_job_of_a_shell_is_skipped_and_a_child_in_the_group_of_the_shell_is_not() {
 fn a_process_that_is_stopped_when_wb_finds_it_is_skipped() {
     let directory = test_directory();
     let name = unique_name(false);
-    let mut stopped = start_idle(&link_this_binary(directory.path(), &name));
+    let mut stopped = start_idle(&copy_this_binary(directory.path(), &name));
     stopped.stop();
 
     let (_wb, mut reports) = dry_run(&name);
