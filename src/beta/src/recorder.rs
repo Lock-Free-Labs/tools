@@ -117,7 +117,7 @@ impl RecordingSession {
             timestamp: get_timestamp(),
             duration: 0.0,
             command,
-            title: format!("Terminal recording at {}", chrono::Local::now()),
+            title: default_title(&chrono::Local::now(), &chrono::Local),
             env: std::collections::HashMap::new(),
             chapters: Vec::new(),
             annotations: Vec::new(),
@@ -156,6 +156,16 @@ impl RecordingSession {
         let file = File::create(&self.output_path)?;
         write_recording(file, &recording, self.compress)
     }
+}
+
+/// Gives the default title of a recording that starts at `at`, in the time zone
+/// `zone`.
+fn default_title<Tz>(at: &chrono::DateTime<impl chrono::TimeZone>, zone: &Tz) -> String
+where
+    Tz: chrono::TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
+    format!("Terminal recording at {}", at.with_timezone(zone))
 }
 
 /// Writes `recording` to `file`, as gzip when `compress` is true.
@@ -878,9 +888,10 @@ pub async fn record(
 #[cfg(test)]
 mod tests {
     use super::{
-        next_stop, record_input, recorded_size, write_recording, EventType, InputEnd,
-        RecordingSession, TextDecoder, GLANCE,
+        default_title, next_stop, record_input, recorded_size, write_recording, EventType,
+        InputEnd, RecordingSession, TextDecoder, GLANCE,
     };
+    use chrono::{FixedOffset, TimeZone, Utc};
     use std::ffi::c_int;
     use std::io::{self, Read, Write};
     use std::path::PathBuf;
@@ -892,6 +903,23 @@ mod tests {
 
     /// The bytes of a gzip header with no file name.
     const GZIP_HEADER: usize = 10;
+
+    /// A person reads the title in their own time zone and in the 12-hour
+    /// format, with no fraction of a second and no offset.
+    #[test]
+    fn the_default_title_shows_a_12_hour_clock_in_the_zone_of_the_reader() {
+        let at = Utc
+            .with_ymd_and_hms(2026, 12, 3, 19, 45, 12)
+            .single()
+            .and_then(|at| at.checked_add_signed(chrono::TimeDelta::milliseconds(345)))
+            .expect("the instant is valid");
+        let zone = FixedOffset::west_opt(4 * 3600).expect("the offset is valid");
+
+        assert_eq!(
+            default_title(&at, &zone),
+            "Terminal recording at 2026-12-03 3:45:12 PM"
+        );
+    }
 
     /// A disk that takes `room` bytes and then is full.
     struct FullDisk {
