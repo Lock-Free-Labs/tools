@@ -1602,17 +1602,20 @@ the others.
 passes only while that method is crate-private.
 
 Mutation: both methods were `pub`, which is the state of the crate before issue
-#498. The run was `cargo test -p gitscratch --doc measurement`.
+#498. The run was `cargo test --no-fail-fast -p gitscratch -p grind -p grist`.
+Only the doc-tests of `gitscratch` failed, with these two tests:
 
 ```text
-test src/gitscratch/src/measurement.rs - measurement::Measurement (line 118) - compile ... ok
-test src/gitscratch/src/measurement.rs - measurement::Measurement (line 130) - compile fail ... FAILED
-test src/gitscratch/src/measurement.rs - measurement::Measurement (line 136) - compile fail ... FAILED
+test src/gitscratch/src/measurement.rs - measurement::Measurement (line 115) - compile ... ok
+test src/gitscratch/src/measurement.rs - measurement::Measurement (line 127) - compile fail ... FAILED
+test src/gitscratch/src/measurement.rs - measurement::Measurement (line 133) - compile fail ... FAILED
 
----- src/gitscratch/src/measurement.rs - measurement::Measurement (line 130) stdout ----
+---- src/gitscratch/src/measurement.rs - measurement::Measurement (line 127) stdout ----
 Test compiled successfully, but it's marked `compile_fail`.
----- src/gitscratch/src/measurement.rs - measurement::Measurement (line 136) stdout ----
+---- src/gitscratch/src/measurement.rs - measurement::Measurement (line 133) stdout ----
 Test compiled successfully, but it's marked `compile_fail`.
+
+test result: FAILED. 10 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out
 ```
 
 To read the refusals, the two blocks ran one time as plain blocks, with both
