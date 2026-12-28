@@ -14,7 +14,7 @@
 //! different fault of the fixture can remain.
 
 use crate::support::write;
-use repo_guards::library_users::{self, Document, Violation};
+use repo_guards::library_users::{self, Document, LibraryUsersError, Violation};
 use tempfile::TempDir;
 
 /// The library whose users the `CLAUDE.md` of a fixture lists.
@@ -380,4 +380,186 @@ fn a_heading_outside_the_shared_libraries_is_no_library() {
             (Document::Readme, ROPE.to_owned())
         ]
     );
+}
+
+// ---------------------------------------------------------------------------
+// The refusals.
+// ---------------------------------------------------------------------------
+
+/// The refusal of a workspace with these two documents.
+fn refusal(claude: &str, readme: &str) -> LibraryUsersError {
+    let workspace = workspace(&[], claude, readme);
+    match library_users::audit(workspace.path()) {
+        Err(error) => error,
+        Ok(report) => panic!("the audit gave a verdict on\n{claude}\n{readme}\n{report:?}"),
+    }
+}
+
+/// A correct `CLAUDE.md`.
+fn good_claude() -> String {
+    format!("{CLAUDE_PREFIX}{KITE_ITEM}\n")
+}
+
+/// A correct `README.md`.
+fn good_readme() -> String {
+    format!("{README_PREFIX}{KITE_SENTENCE}\n")
+}
+
+#[test]
+fn a_heading_with_no_list_is_a_refusal() {
+    for body in [
+        "",
+        "All tools use it.",
+        // The names in a paragraph.
+        "`kite`.",
+        // The names in a table and in a code block.
+        "| Tool |\n| --- |\n| `kite` |",
+        "```\n- `kite`\n```",
+    ] {
+        let error = refusal(&format!("{CLAUDE_PREFIX}{body}\n"), &good_readme());
+        assert!(
+            matches!(
+                &error,
+                LibraryUsersError::NoNames { document: Document::Claude, line, library }
+                    if *line == claude_heading() && library == WIRE
+            ),
+            "{body}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_entry_with_no_sentence_is_a_refusal() {
+    for body in [
+        "",
+        "A library for `kite`.",
+        // A sentence with no code span.
+        "Used by all tools.",
+        // A sentence that does not start with the two words.
+        "It is used by `kite`.",
+        // A sentence in a list item, and one in a code span.
+        "It gives:\n- Used by `kite`",
+        "`Used by` `kite`.",
+    ] {
+        let error = refusal(&good_claude(), &format!("{README_PREFIX}{body}\n"));
+        assert!(
+            matches!(
+                &error,
+                LibraryUsersError::NoNames { document: Document::Readme, line, library }
+                    if *line == readme_heading() && library == ROPE
+            ),
+            "{body}: {error}"
+        );
+    }
+}
+
+#[test]
+fn an_item_that_does_not_start_with_a_code_span_is_a_refusal() {
+    for item in [
+        "- lamp - the switch",
+        "- the crate `lamp`",
+        "-",
+        "- - `lamp`",
+    ] {
+        let claude = format!("{CLAUDE_PREFIX}{KITE_ITEM}\n{item}\n");
+        let error = refusal(&claude, &good_readme());
+        assert!(
+            matches!(
+                &error,
+                LibraryUsersError::NamelessItem { document: Document::Claude, line, library }
+                    if *line == claude_heading() + 3 && library == WIRE
+            ),
+            "{item}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_heading_that_names_no_member_is_a_refusal() {
+    for (heading, expected) in [
+        ("### Tools Currently Using wires", "wires"),
+        ("### Tools Currently Using", ""),
+        ("## Crates currently using `gone`", "gone"),
+        ("#### Tools Currently Using wire and rope", "wire and rope"),
+    ] {
+        let claude = format!("{}\n{heading}\n\n{KITE_ITEM}\n", good_claude());
+        let error = refusal(&claude, &good_readme());
+        assert!(
+            matches!(
+                &error,
+                LibraryUsersError::UnknownLibrary { document: Document::Claude, library, .. }
+                    if library == expected
+            ),
+            "{heading}: {error}"
+        );
+    }
+    for heading in ["### rope and wire", "#### More", "### gone"] {
+        let readme = format!("{}\n{heading}\n\n{KITE_SENTENCE}\n", good_readme());
+        let error = refusal(&good_claude(), &readme);
+        assert!(
+            matches!(
+                &error,
+                LibraryUsersError::UnknownLibrary {
+                    document: Document::Readme,
+                    ..
+                }
+            ),
+            "{heading}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_document_with_no_list_is_a_refusal() {
+    // `## Shared Libraries` at the wrong level, with no entry, and in a code
+    // block.
+    let sentence = format!("### rope\n\n{KITE_SENTENCE}\n");
+    for readme in [
+        "# Tools\n".to_owned(),
+        format!("# Tools\n\n### Shared Libraries\n\n{sentence}"),
+        format!("## Shared Libraries\n\n## The tools\n\n{sentence}"),
+        format!("```\n## Shared Libraries\n\n{sentence}```\n"),
+    ] {
+        let error = refusal(&good_claude(), &readme);
+        assert!(
+            matches!(
+                &error,
+                LibraryUsersError::NoLists {
+                    document: Document::Readme
+                }
+            ),
+            "{readme}: {error}"
+        );
+    }
+    let error = refusal("# Guide\n\n- `kite`\n", &good_readme());
+    assert!(
+        matches!(
+            &error,
+            LibraryUsersError::NoLists {
+                document: Document::Claude
+            }
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_document_that_the_guard_cannot_read_is_a_refusal() {
+    for document in [Document::Claude, Document::Readme] {
+        let workspace = workspace(&[], &good_claude(), &good_readme());
+        std::fs::remove_file(workspace.path().join(document.file())).expect("remove the document");
+        let error = library_users::audit(workspace.path()).expect_err("no document is a refusal");
+        assert!(
+            matches!(&error, LibraryUsersError::ReadDocument { path, .. } if path.ends_with(document.file())),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn a_manifest_that_cargo_cannot_read_is_a_refusal() {
+    let workspace = workspace(&[], &good_claude(), &good_readme());
+    write(workspace.path(), "src/lamp/Cargo.toml", "[package\nname = ");
+    let error = library_users::audit(workspace.path()).expect_err("a broken manifest is a refusal");
+    assert!(matches!(&error, LibraryUsersError::Metadata(_)), "{error}");
 }

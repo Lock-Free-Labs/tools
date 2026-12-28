@@ -73,6 +73,26 @@ impl Document {
         }
     }
 
+    /// The form of the heading of a list, for an error message.
+    fn heading_form(self) -> &'static str {
+        match self {
+            Self::Claude => "a heading `### Tools Currently Using <library>`",
+            Self::Readme => "a heading `### <library>` below `## Shared Libraries`",
+        }
+    }
+
+    /// The form of a list, for an error message.
+    fn list_form(self) -> &'static str {
+        match self {
+            Self::Claude => {
+                "one top-level list item for each user: \"- `<crate>` - <what it uses>\""
+            }
+            Self::Readme => {
+                "a paragraph with the sentence \"Used by `<crate>`, `<crate>`, and `<crate>`.\""
+            }
+        }
+    }
+
     /// True when a dependency of `kind` makes a user for a list of this
     /// document. Cargo gives no kind to a normal dependency.
     fn counts(self, kind: Option<&str>) -> bool {
@@ -110,6 +130,56 @@ pub enum LibraryUsersError {
         path: PathBuf,
         /// The underlying I/O failure.
         source: io::Error,
+    },
+    /// A document holds no list at all.
+    #[error(
+        "{document} has no {}: the guard finds no list, so it proves nothing. Restore the heading",
+        document.heading_form()
+    )]
+    NoLists {
+        /// The document with no list.
+        document: Document,
+    },
+    /// The heading of a list does not name a member of the workspace.
+    #[error(
+        "{document}:{line}: the heading `{heading}` names the library `{library}`, and the workspace has no member of that name. Write {}, or remove the heading",
+        document.heading_form()
+    )]
+    UnknownLibrary {
+        /// The document that holds the heading.
+        document: Document,
+        /// The line of the heading.
+        line: usize,
+        /// The text of the heading.
+        heading: String,
+        /// What the guard read as the name of the library.
+        library: String,
+    },
+    /// The heading of a library has no list that the guard can read.
+    #[error(
+        "{document}:{line}: the entry of `{library}` has no list of its users that the guard can read. Write {}",
+        document.list_form()
+    )]
+    NoNames {
+        /// The document that holds the heading.
+        document: Document,
+        /// The line of the heading.
+        line: usize,
+        /// The library.
+        library: String,
+    },
+    /// An item of a list does not start with a code span.
+    #[error(
+        "{document}:{line}: an item of the list of the users of `{library}` does not start with a code span. Write {}",
+        document.list_form()
+    )]
+    NamelessItem {
+        /// The document that holds the list.
+        document: Document,
+        /// The line of the item.
+        line: usize,
+        /// The library.
+        library: String,
     },
 }
 
