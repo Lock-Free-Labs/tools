@@ -54,7 +54,6 @@
 //! different program with the same letters, for example `grep -ic`. That failure
 //! is loud, and a person sees it. A missed shell is silent.
 
-use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -90,8 +89,8 @@ const NO_FUNCTION: &str = "(no function)";
 
 /// One deliberate start of an interactive shell with a script.
 ///
-/// The key has the function and the flags too, thus a new spawn in an exempt file
-/// is still a finding.
+/// The key has the function and the flags too, and an entry excuses one spawn.
+/// Thus a new spawn in an exempt file is a finding, also a copy of the exempt line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Exemption {
     /// The file, relative to the repository root, with `/` separators.
@@ -128,7 +127,7 @@ pub enum InteractiveShellError {
 }
 
 /// One spawn that gives a program the two flags.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Spawn {
     /// The function that holds the spawn.
     function: String,
@@ -162,7 +161,7 @@ impl fmt::Display for Spawn {
 pub struct Offender {
     /// The file, relative to the repository root.
     path: PathBuf,
-    /// The spawns of the file, sorted, each one time.
+    /// The spawns of the file, in the order of the source.
     spawns: Vec<Spawn>,
 }
 
@@ -173,7 +172,7 @@ impl Offender {
         &self.path
     }
 
-    /// The spawns of the file, sorted, each one time.
+    /// The spawns of the file, in the order of the source.
     #[must_use]
     pub fn spawns(&self) -> &[Spawn] {
         &self.spawns
@@ -288,6 +287,7 @@ pub fn audit(repo_root: &Path) -> Result<Report, InteractiveShellError> {
                 exemption.file == key
                     && exemption.function == spawn.function
                     && exemption.flags == spawn.flags
+                    && !applied.contains(exemption)
             }) {
                 Some(exemption) => applied.push(exemption),
                 None => spawns.push(spawn),
@@ -308,9 +308,10 @@ pub fn audit(repo_root: &Path) -> Result<Report, InteractiveShellError> {
     })
 }
 
-/// The spawns in `tokens` that give a program the two flags.
-fn spawns_in(tokens: TokenStream) -> BTreeSet<Spawn> {
-    let mut found = BTreeSet::new();
+/// The spawns in `tokens` that give a program the two flags, in the order of the
+/// source.
+fn spawns_in(tokens: TokenStream) -> Vec<Spawn> {
+    let mut found = Vec::new();
     collect(tokens, NO_FUNCTION, &mut FlagRun::default(), &mut found);
     found
 }
@@ -322,7 +323,7 @@ fn spawns_in(tokens: TokenStream) -> BTreeSet<Spawn> {
 /// The body of a function starts a new run. The function does not walk into the
 /// parentheses of `arg` and `args`, because [`arguments`] reads each literal there
 /// at any depth.
-fn collect(tokens: TokenStream, function: &str, run: &mut FlagRun, found: &mut BTreeSet<Spawn>) {
+fn collect(tokens: TokenStream, function: &str, run: &mut FlagRun, found: &mut Vec<Spawn>) {
     let trees: Vec<TokenTree> = tokens.into_iter().collect();
     let mut next_function: Option<String> = None;
 
@@ -352,7 +353,7 @@ fn collect(tokens: TokenStream, function: &str, run: &mut FlagRun, found: &mut B
                 if is_method && ARGUMENT_METHODS.contains(&callee.as_str()) {
                     for argument in arguments(group.stream()) {
                         if let Some(flags) = run.take(&argument) {
-                            found.insert(Spawn {
+                            found.push(Spawn {
                                 function: function.to_owned(),
                                 flags,
                             });
