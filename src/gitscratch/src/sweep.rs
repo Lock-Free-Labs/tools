@@ -16,6 +16,8 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use tempfile::TempDir;
+
 use crate::git::{path_from_git, Git};
 
 /// The name of the marker file in the root of a scratch directory.
@@ -33,6 +35,31 @@ const MARKER_READ_CAP: u64 = 64;
 
 /// The prefix of the field that starts a record of `git worktree list`.
 const WORKTREE_FIELD_PREFIX: &[u8] = b"worktree ";
+
+/// The mode of a scratch directory. Only its user can read it or write into
+/// it.
+#[cfg(unix)]
+const PRIVATE_DIR_MODE: u32 = 0o700;
+
+/// Make the folder of a new scratch worktree. On Unix, its mode is 0700 with
+/// each umask, thus a different user cannot put a file into it.
+///
+/// # Errors
+///
+/// Returns the error of the creation.
+pub(crate) fn private_dir() -> std::io::Result<TempDir> {
+    #[cfg_attr(
+        not(unix),
+        expect(unused_mut, reason = "only Unix sets the permissions")
+    )]
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(PRIVATE_DIR_MODE));
+    }
+    builder.tempdir()
+}
 
 /// Write the marker of this process into `root`.
 ///

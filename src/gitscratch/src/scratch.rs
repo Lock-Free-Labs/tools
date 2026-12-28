@@ -200,7 +200,7 @@ impl Scratch {
         at: &str,
         observer: Option<Box<dyn ReplayObserver>>,
     ) -> Result<Self> {
-        let dir = TempDir::new().context("could not create a scratch directory")?;
+        let dir = crate::sweep::private_dir().context("could not create a scratch directory")?;
         let worktree = dir.path().join("worktree");
         let hooks_dir = dir.path().join("hooks");
         std::fs::create_dir(&hooks_dir).context("could not create the empty hooks directory")?;

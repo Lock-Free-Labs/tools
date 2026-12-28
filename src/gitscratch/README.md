@@ -950,7 +950,8 @@ its folder stays in `$TMPDIR`.
 So the next scratch of the same repository removes it. The rule is in
 `src/sweep.rs`:
 
-1. Each scratch folder holds a file `owner`, beside `hooks` and `worktree`.
+1. Each scratch folder has mode 0700, so only its user can write into it. It
+   holds a file `owner`, beside `hooks` and `worktree`.
    `Scratch::create` writes it before `git worktree add`. It holds the line
    `gitscratch-owner 1`, and then the line `pid <pid>`.
 2. Before each new scratch, the sweep reads `git worktree list --porcelain -z`.
