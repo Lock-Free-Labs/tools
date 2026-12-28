@@ -2,15 +2,16 @@
 //!
 //! A person reads a time in their own time zone and in the 12-hour format, for
 //! example `3:45 PM`. Each tool of this workspace had its own format string,
-//! and the strings did not agree: most of them gave the 24-hour format, and one
-//! tool gave UTC. This crate holds the four formats once.
+//! and the strings did not agree: most of them gave the 24-hour format, and two
+//! tools gave UTC. This crate holds the four formats once.
 //!
 //! # The caller gives the time zone
 //!
-//! Each function takes the instant and the time zone of the reader as two
-//! arguments. A tool gives [`chrono::Local`], and a test gives a fixed zone. The
-//! zone of the instant itself does not reach the text. Thus an instant that
-//! arrives in UTC cannot print as UTC by accident.
+//! Each function takes a time and the time zone of the reader. The time is an
+//! instant, or RFC 3339 text for [`rfc3339_date_clock_seconds`]. A tool gives
+//! [`chrono::Local`], and a test gives a fixed zone. The zone of the time itself
+//! does not reach the result. Thus a time that arrives in UTC cannot print as UTC
+//! by accident.
 //!
 //! # Columns
 //!

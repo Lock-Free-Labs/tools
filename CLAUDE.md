@@ -917,13 +917,13 @@ fails clippy.
 
 Each tool had its own format string, and the strings did not agree. Most tools
 gave the 24-hour format, `gitrdun` gave the 12-hour format with two spaces before
-an hour of one digit, and `ufa` gave UTC with no label.
+an hour of one digit, and `crap` and `ufa` gave UTC with no label.
 
 ### Usage
 
-Take the crate with `clocktext.workspace = true`. Each function takes the instant
-and the time zone of the reader. A tool gives `chrono::Local`, and a test gives a
-fixed zone:
+Take the crate with `clocktext.workspace = true`. Each function of the table takes
+the instant and the time zone of the reader. A tool gives `chrono::Local`, and a
+test gives a fixed zone:
 
 ```rust
 let text = clocktext::clock_seconds(&at, &chrono::Local);
@@ -936,8 +936,9 @@ let text = clocktext::clock_seconds(&at, &chrono::Local);
 | `date_clock` | `2026-12-03 3:45 PM` | `DATE_CLOCK_WIDTH` |
 | `date_clock_seconds` | `2026-12-03 3:45:12 PM` | `DATE_CLOCK_SECONDS_WIDTH` |
 
-For a time that arrives as RFC 3339 text, use `rfc3339_date_clock_seconds`. It
-writes the time as `date_clock_seconds` does, and other text stays unchanged.
+For a time that arrives as RFC 3339 text, give that text in place of the instant
+to `rfc3339_date_clock_seconds`. It writes the time as `date_clock_seconds` does,
+and other text stays unchanged.
 
 The hour has no leading zero and no leading space, thus the width of a text
 changes with the hour. A column of times pads each text on the right to its width
