@@ -13,6 +13,7 @@ use crate::common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Output;
 
 /// The session id that tests plant as a metadata directory.
 const ID: &str = "b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75";
@@ -49,17 +50,22 @@ fn plant_metadata(projects: &Path) -> PathBuf {
     dir
 }
 
-/// Runs `crap <args>` with `HOME` set to `root/home`, from `root/work`. The run
-/// must be a miss. Returns its stderr without the ANSI codes.
-fn miss_stderr(root: &Path, args: &[&str]) -> String {
+/// Runs `crap <args>` with `HOME` set to `root/home`, from `root/work`.
+fn run_crap(root: &Path, args: &[&str]) -> Output {
     let work = root.join("work");
     fs::create_dir_all(&work).unwrap();
     fs::create_dir_all(projects_of(root, "home")).unwrap();
-    let out = common::crap_command(&root.join("home"))
+    common::crap_command(&root.join("home"))
         .current_dir(&work)
         .args(args)
         .output()
-        .expect("crap binary should run");
+        .expect("crap binary should run")
+}
+
+/// Runs `crap <args>`, which must be a miss. Returns its stderr without the ANSI
+/// codes.
+fn miss_stderr(root: &Path, args: &[&str]) -> String {
+    let out = run_crap(root, args);
     let stderr = testcolor::strip_ansi(&String::from_utf8_lossy(&out.stderr));
     assert_eq!(out.status.code(), Some(SESSION_NOT_FOUND_EXIT), "{stderr}");
     assert!(
@@ -101,6 +107,46 @@ fn a_resume_of_a_metadata_directory_says_there_is_no_transcript() {
 #[test]
 fn here_with_a_metadata_directory_says_there_is_no_transcript() {
     assert_metadata_message("here", &["--here", ID]);
+}
+
+#[test]
+fn status_with_a_metadata_directory_says_there_is_no_transcript() {
+    assert_metadata_message("status", &["--status", ID]);
+}
+
+#[test]
+fn a_metadata_directory_in_a_backup_is_found_too() {
+    let tmp = unique_root("backup");
+    let root = tmp.path();
+    let metadata =
+        plant_metadata(&root.join("home/claude-backups/alice-work-mac-dot-claude/projects"));
+
+    let stderr = miss_stderr(root, &[ID]);
+
+    assert!(stderr.contains("has no transcript to resume"), "{stderr}");
+    assert!(stderr.contains(&metadata.display().to_string()), "{stderr}");
+}
+
+#[test]
+fn a_transcript_in_another_account_wins_over_a_metadata_directory() {
+    let tmp = unique_root("wins");
+    let root = tmp.path();
+    plant_metadata(&projects_of(root, "home"));
+    let folder = projects_of(root, "other").join(FOLDER);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(
+        folder.join(format!("{ID}.jsonl")),
+        format!("{{\"cwd\":\"{}\"}}\n", root.display()),
+    )
+    .unwrap();
+
+    let out = run_crap(root, &[ID]);
+
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

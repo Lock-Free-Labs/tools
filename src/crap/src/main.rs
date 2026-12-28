@@ -167,7 +167,7 @@ mod fork_scan;
 
 /// Exit codes for the different failure conditions.
 mod exit_codes {
-    /// No session file matched the given id.
+    /// No session file matched the given id. A metadata directory can match it.
     pub const SESSION_NOT_FOUND: i32 = 1;
     /// The session file had no recorded working directory.
     pub const NO_CWD_IN_SESSION: i32 = 2;
@@ -2405,9 +2405,10 @@ fn abort_if_session_live(session_id: &str, here: bool, force: bool) {
 /// An id can also name a metadata directory with no transcript (see
 /// [`find_metadata_dir`]). "No session found" is then misleading, because the
 /// user can find the id on the disk. Thus the headline says that the session has
-/// no transcript to resume, and the next lines name the directory. The first
-/// root that holds the directory gives the path, in the order of the search. The
-/// exit code stays the same, because `crap` found nothing to resume.
+/// no transcript to resume, with the same hedge, and the next lines name the
+/// directory. The first root that holds the directory gives the path, in the
+/// order of the search. The exit code stays the same, because `crap` found
+/// nothing to resume.
 ///
 /// The working directory is resolved here rather than threaded in from the
 /// callers, because it is only ever needed for the guidance. A failure is
@@ -2422,7 +2423,7 @@ fn exit_session_not_found(session_id: &str, roots: &[UserProjects], skipped: &[S
         .iter()
         .find_map(|root| find_metadata_dir(&root.projects_dir, session_id));
     if let Some(dir) = metadata_dir {
-        eprintln!("{prefix} session '{session_id}' has no transcript to resume");
+        eprintln!("{prefix} session '{session_id}' has no {qualifier}transcript to resume");
         eprintln!(
             "       found a metadata directory (usually of a subagent or a non-interactive \
              session) but no {session_id}.jsonl:"

@@ -196,6 +196,19 @@ Error: no readable Claude session found with id '99999999-8888-7777-6666-5555555
          /Users/me/claude-backups/alice-work-mac-dot-claude/projects
 ```
 
+## When a session has no transcript
+
+Claude Code writes a directory `<id>/` beside the transcript `<id>.jsonl` of a session. The directory holds the records of the subagents, among other things. Some ids have only the directory, for example the internal runs of a tool that starts Claude. You can find such an id on the disk, but there is no transcript that Claude can resume. `crap` then names the directory, and it does not say that the id is unknown:
+
+```text
+Error: session 'b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75' has no transcript to resume
+       found a metadata directory (usually of a subagent or a non-interactive session) but no b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75.jsonl:
+         /Users/me/.claude/projects/-Users-me-code-foo/b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75
+       looked under /Users/me/.claude/projects
+```
+
+`--here`, `--expand`, and `--status` give the same message, and the exit code is `1`, as for an unknown id. A transcript in a different account or in a backup comes before the directory. If the search skipped a folder that it cannot read, the message says "no *readable* transcript", because [that folder](#when-a-project-directory-is-owner-only) can hold the transcript.
+
 ## When a project directory is owner-only
 
 Claude Code creates its project folders with whatever the owner's umask gives them, and on a shared machine that is often `0o700` — the owner may read, list, and enter; nobody else may do anything. Such a directory is *opaque*, not merely unreadable: `crap` can't list it, so it can't even tell whether the session you asked for is inside. Seeing inside would take `sudo`, and `crap` scans other homes with exactly the privileges you invoked it with.
@@ -290,7 +303,7 @@ The tokens are stable and newline-terminated, so they script cleanly:
 [ "$(crap --status "$id")" = waiting-for-user ] && echo "ready for you"
 ```
 
-`--status` exits non-zero for a malformed id or a session that is neither live nor on disk.
+`--status` exits non-zero for a malformed id, or for a session that is not live and has no transcript.
 
 ### List every session for the current directory
 
@@ -547,7 +560,7 @@ The function sends `--status`, `--forks`, `--help`, `-h`, `--version`, `-V`, and
 ## Exit Codes
 
 - `0`: Success
-- `1`: No session found with that id (for `--forks`: no transcript and no line of the fork log has that id)
+- `1`: No session found with that id, or [the id has no transcript](#when-a-session-has-no-transcript) (for `--forks`: no transcript and no line of the fork log has that id)
 - `2`: Session has no recorded working directory
 - `3`: The session's original directory no longer exists
 - `4`: Invalid session id
