@@ -12,7 +12,7 @@ use crate::{
     pagination::fetch_all_matching,
     prompt::{self, Approval, Console},
     site_helper::get_site_id_or_prompt,
-    sorting::{Column, SortKey, Sortable},
+    sorting::{Column, SortArgs, SortKey, SortPlan, Sortable},
 };
 use std::future::Future;
 
@@ -163,6 +163,7 @@ pub async fn handle_vouchers_command(
     command: VouchersCommand,
     site_id: Option<Uuid>,
     client: &UnifiClient,
+    sort: &SortArgs,
     output_format: OutputFormat,
 ) -> Result<()> {
     match command {
@@ -176,6 +177,7 @@ pub async fn handle_vouchers_command(
             site_id,
             Selection::from_flags(limit, offset, all),
             filter,
+            &sort.plan()?,
             output_format,
         )
         .await
@@ -237,6 +239,7 @@ pub async fn handle_vouchers_command(
 /// * `site_id` - The site the user named, if any.
 /// * `selection` - One page, or every voucher.
 /// * `filter` - The API's filter expression, if the user gave one.
+/// * `sort` - The order of the vouchers.
 /// * `output_format` - The output format the user asked for.
 ///
 /// # Returns
@@ -252,17 +255,19 @@ async fn list_vouchers(
     site_id: Option<Uuid>,
     selection: Selection,
     filter: Option<String>,
+    sort: &SortPlan<Voucher>,
     output_format: OutputFormat,
 ) -> Result<Report> {
     let site_id = get_site_id_or_prompt(client, site_id).await?;
     let path = format!("sites/{}/hotspot/vouchers", site_id);
 
-    list_collection::<Voucher, VoucherRow>(
+    list_collection(
         client,
         &path,
         filter.as_deref(),
         "vouchers",
         selection,
+        sort,
         output_format,
     )
     .await
@@ -1773,6 +1778,7 @@ mod listing_tests {
                 offset: 0,
             },
             None,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -1832,9 +1838,15 @@ mod creation_tests {
             .expect("a loopback URL must build a client");
         let site_id = Uuid::new_v4();
 
-        handle_vouchers_command(command, Some(site_id), &client, OutputFormat::Json)
-            .await
-            .expect("the controller accepted the creation");
+        handle_vouchers_command(
+            command,
+            Some(site_id),
+            &client,
+            &SortArgs::default(),
+            OutputFormat::Json,
+        )
+        .await
+        .expect("the controller accepted the creation");
 
         (controller, site_id)
     }
@@ -1926,6 +1938,7 @@ mod creation_tests {
                 },
                 Some(Uuid::new_v4()),
                 &client,
+                &SortArgs::default(),
                 OutputFormat::Json,
             )
             .await
@@ -1964,6 +1977,7 @@ mod empty_listing_tests {
             Some(Uuid::new_v4()),
             Selection::All,
             None,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await

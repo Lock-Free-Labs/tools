@@ -6,13 +6,13 @@
 
 use anyhow::Result;
 use serde::{de::DeserializeOwned, Serialize};
-use tabled::Tabled;
 
 use crate::{
     client::UnifiClient,
     models::Page,
     output::{render_page_listing, render_whole_listing, OutputFormat, Report},
     pagination::fetch_all_matching,
+    sorting::{SortPlan, Sortable},
 };
 
 /// Which part of a collection a list command shows.
@@ -67,8 +67,12 @@ pub fn empty_collection_note(items: &str, filtered: bool) -> String {
     }
 }
 
-/// Read the part of the collection at `path` that `selection` names, and
-/// render it.
+/// Read the part of the collection at `path` that `selection` names, sort it,
+/// and render it.
+///
+/// The sort orders the items that the selection reads and no others. The API
+/// has no parameter for an order, so one page holds the first items in the
+/// order of the API, whatever the sort is.
 ///
 /// # Arguments
 ///
@@ -79,6 +83,7 @@ pub fn empty_collection_note(items: &str, filtered: bool) -> String {
 /// * `items` - The plural name of the items of the collection, as a note
 ///   names them, for example `"sites"`.
 /// * `selection` - The part of the collection to show.
+/// * `sort` - The order of the items.
 /// * `format` - The output format the user asked for.
 ///
 /// # Returns
@@ -92,17 +97,18 @@ pub fn empty_collection_note(items: &str, filtered: bool) -> String {
 ///
 /// Returns an error if a request fails, if an answer cannot be parsed, or if
 /// the listing cannot be rendered.
-pub async fn list_collection<T, R>(
+pub async fn list_collection<T>(
     client: &UnifiClient,
     path: &str,
     filter: Option<&str>,
     items: &str,
     selection: Selection,
+    _sort: &SortPlan<T>,
     format: OutputFormat,
 ) -> Result<Report>
 where
-    T: DeserializeOwned + Serialize,
-    R: Serialize + Tabled + for<'a> From<&'a T>,
+    T: Sortable + DeserializeOwned + Serialize,
+    T::Row: Serialize + for<'a> From<&'a T>,
 {
     let (report, collection_is_empty) = match selection {
         Selection::Page { limit, offset } => {
@@ -116,14 +122,14 @@ where
 
             let page: Page<T> = client.get_with_params(path, &params).await?;
             (
-                render_page_listing::<T, R>(&page, format)?,
+                render_page_listing::<T, T::Row>(&page, format)?,
                 page.collection_is_empty(),
             )
         }
         Selection::All => {
             let found: Vec<T> = fetch_all_matching(client, path, filter).await?;
             (
-                render_whole_listing::<T, R>(&found, format)?,
+                render_whole_listing::<T, T::Row>(&found, format)?,
                 found.is_empty(),
             )
         }
@@ -139,9 +145,10 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::sites::SiteRow;
     use crate::models::Site;
+    use crate::sorting::testing::flags;
     use crate::test_server::{json_response, Answer, TestServer};
+    use uuid::Uuid;
 
     /// The API key a test hands the client. Nothing reads it back.
     const API_KEY: &str = "an-api-key";
@@ -162,9 +169,17 @@ mod tests {
     async fn list_empty_page(filter: Option<&str>, format: OutputFormat) -> Report {
         let server = TestServer::replying(&json_response(EMPTY_PAGE)).await;
         let client = UnifiClient::new(server.origin(), API_KEY, false).expect("a loopback URL");
-        list_collection::<Site, SiteRow>(&client, "sites", filter, "sites", FIRST_PAGE, format)
-            .await
-            .expect("the controller answered the page")
+        list_collection::<Site>(
+            &client,
+            "sites",
+            filter,
+            "sites",
+            FIRST_PAGE,
+            &SortPlan::default(),
+            format,
+        )
+        .await
+        .expect("the controller answered the page")
     }
 
     /// `--all` reads each page, and the report holds each item and no note.
@@ -182,12 +197,13 @@ mod tests {
         let server = TestServer::routing(&routes, &json_response("{}")).await;
         let client = UnifiClient::new(server.origin(), API_KEY, false).expect("a loopback URL");
 
-        let report = list_collection::<Site, SiteRow>(
+        let report = list_collection::<Site>(
             &client,
             "sites",
             None,
             "sites",
             Selection::All,
+            &SortPlan::default(),
             OutputFormat::Json,
         )
         .await
@@ -208,7 +224,7 @@ mod tests {
         let server = TestServer::replying(&json_response(&page)).await;
         let client = UnifiClient::new(server.origin(), API_KEY, false).expect("a loopback URL");
 
-        let report = list_collection::<Site, SiteRow>(
+        let report = list_collection::<Site>(
             &client,
             "sites",
             None,
@@ -217,6 +233,7 @@ mod tests {
                 limit: 1,
                 offset: 0,
             },
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -281,7 +298,7 @@ mod tests {
         let server = TestServer::replying(&json_response(past)).await;
         let client = UnifiClient::new(server.origin(), API_KEY, false).expect("a loopback URL");
 
-        let report = list_collection::<Site, SiteRow>(
+        let report = list_collection::<Site>(
             &client,
             "sites",
             None,
@@ -290,6 +307,7 @@ mod tests {
                 limit: 25,
                 offset: 500,
             },
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -300,5 +318,109 @@ mod tests {
         let note = &report.notes()[0];
         assert!(!note.contains("No sites found."), "got: {note}");
         assert!(note.contains("100"), "got: {note}");
+    }
+
+    /// Two pages of one collection of four sites, `d` and `b`, then `c` and
+    /// `a`. The first page is also the page that a listing with no `--all`
+    /// shows.
+    const FIRST_NAMES: [&str; 2] = ["d", "b"];
+    /// The second page. See [`FIRST_NAMES`].
+    const SECOND_NAMES: [&str; 2] = ["c", "a"];
+
+    /// List a collection of four sites, sorted by name.
+    ///
+    /// # Returns
+    ///
+    /// The document and the notes.
+    async fn list_by_name(selection: Selection, format: OutputFormat) -> (String, Vec<String>) {
+        let page = |offset: usize, names: [&str; 2]| {
+            let data = names.map(|name| {
+                serde_json::json!({
+                    "id": Uuid::from_u128(0), "internalReference": "default", "name": name
+                })
+            });
+            let page = serde_json::json!({
+                "offset": offset, "limit": 2, "count": 2, "totalCount": 4, "data": data
+            });
+            json_response(&page.to_string()).into()
+        };
+        let routes: Vec<(String, Answer)> = vec![
+            ("offset=0".to_string(), page(0, FIRST_NAMES)),
+            ("offset=2".to_string(), page(2, SECOND_NAMES)),
+        ];
+        let server = TestServer::routing(&routes, &json_response("{}")).await;
+        let client = UnifiClient::new(server.origin(), API_KEY, false).expect("a loopback URL");
+        let sort = flags("name", false).plan().expect("a site has a name");
+
+        let report =
+            list_collection::<Site>(&client, "sites", None, "sites", selection, &sort, format)
+                .await
+                .expect("the controller answered each page");
+
+        let document = report.document().expect("a listing has a document");
+        (document.to_string(), report.notes().to_vec())
+    }
+
+    /// The names in the `Name` column of a table of sites, in row order.
+    fn names_in_table(table: &str) -> Vec<String> {
+        table
+            .lines()
+            .filter(|line| line.contains("default"))
+            .filter_map(|line| line.split('│').nth(2))
+            .map(|cell| cell.trim().to_string())
+            .collect()
+    }
+
+    /// The names of a JSON array of sites, in array order.
+    fn names_in_json(sites: &serde_json::Value) -> Vec<String> {
+        sites
+            .as_array()
+            .expect("the sites are an array")
+            .iter()
+            .map(|site| {
+                site["name"]
+                    .as_str()
+                    .expect("a site has a name")
+                    .to_string()
+            })
+            .collect()
+    }
+
+    /// The table and the JSON document of a whole collection have the same
+    /// order.
+    #[tokio::test]
+    async fn a_sorted_whole_listing_has_one_order_in_both_formats() {
+        let (table, _) = list_by_name(Selection::All, OutputFormat::Table).await;
+        let (json, _) = list_by_name(Selection::All, OutputFormat::Json).await;
+
+        let json: serde_json::Value = serde_json::from_str(&json).expect("the document is JSON");
+        assert_eq!(
+            names_in_table(&table),
+            ["a", "b", "c", "d"],
+            "got:\n{table}"
+        );
+        assert_eq!(names_in_json(&json), ["a", "b", "c", "d"], "got:\n{json}");
+    }
+
+    /// A sort of one page orders the items of that page. The API gave `d` and
+    /// `b`, so `a` is not in the answer, and the note says that the page is not
+    /// the whole collection. The JSON document keeps the envelope of the page.
+    #[tokio::test]
+    async fn a_sorted_page_orders_only_the_items_of_that_page() {
+        let page = Selection::Page {
+            limit: 2,
+            offset: 0,
+        };
+
+        let (table, table_notes) = list_by_name(page, OutputFormat::Table).await;
+        let (json, json_notes) = list_by_name(page, OutputFormat::Json).await;
+
+        let json: serde_json::Value = serde_json::from_str(&json).expect("the document is JSON");
+        assert_eq!(names_in_table(&table), ["b", "d"], "got:\n{table}");
+        assert_eq!(names_in_json(&json["data"]), ["b", "d"], "got:\n{json}");
+        assert_eq!(json["totalCount"], 4, "got:\n{json}");
+        for notes in [table_notes, json_notes] {
+            assert!(notes[0].contains("1-2 of 4"), "got: {notes:?}");
+        }
     }
 }

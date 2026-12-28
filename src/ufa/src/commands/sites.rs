@@ -3,7 +3,7 @@ use crate::{
     listing::{list_collection, Selection},
     models::Site,
     output::{OutputFormat, Report},
-    sorting::{Column, SortKey, Sortable},
+    sorting::{Column, SortArgs, SortKey, SortPlan, Sortable},
 };
 use anyhow::Result;
 use clap::Args;
@@ -66,6 +66,7 @@ impl Sortable for Site {
 pub async fn handle_sites_command(
     args: SitesArgs,
     client: &UnifiClient,
+    sort: &SortArgs,
     output_format: OutputFormat,
 ) -> Result<()> {
     let SitesArgs {
@@ -79,6 +80,7 @@ pub async fn handle_sites_command(
         client,
         Selection::from_flags(limit, offset, all),
         filter,
+        &sort.plan()?,
         output_format,
     )
     .await
@@ -92,6 +94,7 @@ pub async fn handle_sites_command(
 /// * `client` - The controller client to list the sites with.
 /// * `selection` - One page, or every site.
 /// * `filter` - The API's filter expression, if the user gave one.
+/// * `sort` - The order of the sites.
 /// * `output_format` - The output format the user asked for.
 ///
 /// # Returns
@@ -105,14 +108,16 @@ async fn list_sites(
     client: &UnifiClient,
     selection: Selection,
     filter: Option<String>,
+    sort: &SortPlan<Site>,
     output_format: OutputFormat,
 ) -> Result<Report> {
-    list_collection::<Site, SiteRow>(
+    list_collection(
         client,
         "sites",
         filter.as_deref(),
         "sites",
         selection,
+        sort,
         output_format,
     )
     .await
@@ -190,6 +195,7 @@ mod listing_tests {
                 offset: 0,
             },
             None,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -219,9 +225,15 @@ mod listing_tests {
         let client = UnifiClient::new(controller.origin(), API_KEY, false)
             .expect("a loopback URL must build a client");
 
-        let listing = list_sites(&client, Selection::All, None, OutputFormat::Table)
-            .await
-            .expect("the controller answered the listing");
+        let listing = list_sites(
+            &client,
+            Selection::All,
+            None,
+            &SortPlan::default(),
+            OutputFormat::Table,
+        )
+        .await
+        .expect("the controller answered the listing");
 
         assert_eq!(listing.document(), None, "an empty table has no document");
         assert_eq!(listing.notes(), ["No sites found."]);

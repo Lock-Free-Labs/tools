@@ -9,7 +9,7 @@ use crate::{
     models::{Client, ClientAction},
     output::{print_output, OutputFormat, Report},
     site_helper::get_site_id_or_prompt,
-    sorting::{Column, SortKey, Sortable},
+    sorting::{Column, SortArgs, SortKey, SortPlan, Sortable},
 };
 
 /// Shown in place of a value the client kind does not have at all, such as
@@ -139,6 +139,7 @@ pub async fn handle_clients_command(
     command: ClientsCommand,
     site_id: Option<Uuid>,
     client: &UnifiClient,
+    sort: &SortArgs,
     output_format: OutputFormat,
 ) -> Result<()> {
     match command {
@@ -152,6 +153,7 @@ pub async fn handle_clients_command(
             site_id,
             Selection::from_flags(limit, offset, all),
             filter,
+            &sort.plan()?,
             output_format,
         )
         .await
@@ -192,6 +194,7 @@ pub async fn handle_clients_command(
 /// * `site_id` - The site the user named, if any.
 /// * `selection` - One page, or every client.
 /// * `filter` - The API's filter expression, if the user gave one.
+/// * `sort` - The order of the clients.
 /// * `output_format` - The output format the user asked for.
 ///
 /// # Returns
@@ -207,17 +210,19 @@ async fn list_clients(
     site_id: Option<Uuid>,
     selection: Selection,
     filter: Option<String>,
+    sort: &SortPlan<Client>,
     output_format: OutputFormat,
 ) -> Result<Report> {
     let site_id = get_site_id_or_prompt(client, site_id).await?;
     let path = format!("sites/{}/clients", site_id);
 
-    list_collection::<Client, ClientRow>(
+    list_collection(
         client,
         &path,
         filter.as_deref(),
         "clients",
         selection,
+        sort,
         output_format,
     )
     .await
@@ -676,6 +681,7 @@ mod listing_tests {
                 offset: 0,
             },
             None,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -710,6 +716,7 @@ mod listing_tests {
             Some(Uuid::new_v4()),
             Selection::All,
             None,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -731,6 +738,7 @@ mod listing_tests {
             Some(Uuid::new_v4()),
             Selection::All,
             Some("name.eq('x')".to_string()),
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -837,6 +845,7 @@ mod action_tests {
             command(client_id),
             Some(site_id),
             &client_for(controller),
+            &SortArgs::default(),
             OutputFormat::Table,
         )
         .await

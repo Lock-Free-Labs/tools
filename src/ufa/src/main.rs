@@ -40,6 +40,7 @@ use commands::*;
 use config::{CachedOnePassword, Config, KeyStore, ResolvedKey};
 use reqwest::StatusCode;
 use secret::Secret;
+use sorting::SortArgs;
 use std::future::Future;
 use std::io::Write;
 use uuid::Uuid;
@@ -556,7 +557,13 @@ async fn main() -> Result<()> {
                 let command = command.clone();
                 async move {
                     let sm_client = site_manager::SiteManagerClient::new(key.expose())?;
-                    site_manager::handle_cloud_command(command, &sm_client, output).await
+                    site_manager::handle_cloud_command(
+                        command,
+                        &sm_client,
+                        &SortArgs::default(),
+                        output,
+                    )
+                    .await
                 }
             },
         )
@@ -593,7 +600,7 @@ async fn main() -> Result<()> {
             let command = command.clone();
             async move {
                 let client = UnifiClient::new(url, key.expose(), insecure)?;
-                run_controller_command(command, &client, output).await
+                run_controller_command(command, &client, &SortArgs::default(), output).await
             }
         },
     )
@@ -606,6 +613,7 @@ async fn main() -> Result<()> {
 ///
 /// * `command` - The command the user gave.
 /// * `client` - The client of the controller.
+/// * `sort` - The flags that order a listing.
 /// * `output` - The output format the user asked for.
 ///
 /// # Returns
@@ -623,18 +631,19 @@ async fn main() -> Result<()> {
 async fn run_controller_command(
     command: Commands,
     client: &UnifiClient,
+    sort: &SortArgs,
     output: output::OutputFormat,
 ) -> Result<()> {
     match command {
-        Commands::Sites { args } => sites::handle_sites_command(args, client, output).await,
+        Commands::Sites { args } => sites::handle_sites_command(args, client, sort, output).await,
         Commands::Devices { site_id, command } => {
-            devices::handle_devices_command(command, site_id, client, output).await
+            devices::handle_devices_command(command, site_id, client, sort, output).await
         }
         Commands::Clients { site_id, command } => {
-            clients::handle_clients_command(command, site_id, client, output).await
+            clients::handle_clients_command(command, site_id, client, sort, output).await
         }
         Commands::Vouchers { site_id, command } => {
-            vouchers::handle_vouchers_command(command, site_id, client, output).await
+            vouchers::handle_vouchers_command(command, site_id, client, sort, output).await
         }
         Commands::Info => info::handle_info_command(client, output).await,
         Commands::Config { .. } => unreachable!("Config commands handled above"),
@@ -915,6 +924,7 @@ mod flag_position_tests {
 #[cfg(test)]
 mod all_pages_tests {
     use crate::client::UnifiClient;
+    use crate::sorting::SortArgs;
     use crate::test_server::{json_response, Answer, TestServer};
     use crate::test_support::parse_args_for_test;
 
@@ -1015,7 +1025,9 @@ mod all_pages_tests {
                 return Some(format!("`{}` must parse, got {error}", case.argv.join(" ")))
             }
         };
-        if let Err(error) = crate::run_controller_command(args.command, &client, args.output).await
+        if let Err(error) =
+            crate::run_controller_command(args.command, &client, &SortArgs::default(), args.output)
+                .await
         {
             return Some(format!("the command failed: {error:#}"));
         }

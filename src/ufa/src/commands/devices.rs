@@ -14,7 +14,7 @@ use crate::{
     },
     pagination::fetch_all,
     site_helper::get_site_id_or_prompt,
-    sorting::{Column, SortKey, Sortable},
+    sorting::{Column, SortArgs, SortKey, SortPlan, Sortable},
 };
 
 /// Shown in place of a figure the controller did not report.
@@ -386,6 +386,7 @@ pub async fn handle_devices_command(
     command: DevicesCommand,
     site_id: Option<Uuid>,
     client: &UnifiClient,
+    sort: &SortArgs,
     output_format: OutputFormat,
 ) -> Result<()> {
     match command {
@@ -393,6 +394,7 @@ pub async fn handle_devices_command(
             client,
             site_id,
             Selection::from_flags(limit, offset, all),
+            &sort.plan()?,
             output_format,
         )
         .await
@@ -401,7 +403,15 @@ pub async fn handle_devices_command(
             get_device(client, site_id, device_id, output_format).await
         }
         DevicesCommand::Stats { device_id, all } => {
-            get_device_stats(client, site_id, device_id, all, output_format).await
+            get_device_stats(
+                client,
+                site_id,
+                device_id,
+                all,
+                &sort.plan()?,
+                output_format,
+            )
+            .await
         }
         DevicesCommand::Restart { device_id } => restart_device(client, site_id, device_id)
             .await
@@ -422,6 +432,7 @@ pub async fn handle_devices_command(
 /// * `client` - The controller client to list the devices with.
 /// * `site_id` - The site the user named, if any.
 /// * `selection` - One page, or every device.
+/// * `sort` - The order of the devices.
 /// * `output_format` - The output format the user asked for.
 ///
 /// # Returns
@@ -436,13 +447,13 @@ async fn list_devices(
     client: &UnifiClient,
     site_id: Option<Uuid>,
     selection: Selection,
+    sort: &SortPlan<Device>,
     output_format: OutputFormat,
 ) -> Result<Report> {
     let site_id = get_site_id_or_prompt(client, site_id).await?;
     let path = format!("sites/{}/devices", site_id);
 
-    list_collection::<Device, DeviceRow>(client, &path, None, DEVICES, selection, output_format)
-        .await
+    list_collection(client, &path, None, DEVICES, selection, sort, output_format).await
 }
 
 async fn get_device(
@@ -464,6 +475,7 @@ async fn get_device_stats(
     site_id: Option<Uuid>,
     device_id: Option<Uuid>,
     all: bool,
+    sort: &SortPlan<DeviceStatsOutcome>,
     output_format: OutputFormat,
 ) -> Result<()> {
     // `--all` and a device id are declared as conflicting arguments, so an
@@ -473,7 +485,7 @@ async fn get_device_stats(
 
     if all {
         // Get stats for all devices
-        get_all_device_stats(client, site_id, output_format)
+        get_all_device_stats(client, site_id, sort, output_format)
             .await
             .map(Report::print)
     } else if let Some(device_id) = device_id {
@@ -514,6 +526,7 @@ async fn get_single_device_stats(
 ///
 /// * `client` - The controller client to fetch the statistics with.
 /// * `site_id` - The site whose devices to report on.
+/// * `sort` - The order of the devices.
 /// * `output_format` - The output format the user asked for.
 ///
 /// # Returns
@@ -529,6 +542,7 @@ async fn get_single_device_stats(
 async fn get_all_device_stats(
     client: &UnifiClient,
     site_id: Uuid,
+    _sort: &SortPlan<DeviceStatsOutcome>,
     output_format: OutputFormat,
 ) -> Result<Report> {
     let devices_path = format!("sites/{}/devices", site_id);
@@ -1166,6 +1180,7 @@ mod sort_tests {
 #[cfg(test)]
 mod action_tests {
     use super::*;
+    use crate::sorting::testing::flags;
     use crate::test_server::{
         empty_json, json_response, json_response_with_status, no_content, TestServer,
         INTEGRATION_API,
@@ -1193,10 +1208,14 @@ mod action_tests {
     async fn stats_for_every_device_of_an_empty_site_answer_json_with_an_empty_array() {
         let controller = TestServer::replying(&json_response(NO_DEVICES)).await;
 
-        let report =
-            get_all_device_stats(&client_for(&controller), Uuid::new_v4(), OutputFormat::Json)
-                .await
-                .expect("the controller answered the device list");
+        let report = get_all_device_stats(
+            &client_for(&controller),
+            Uuid::new_v4(),
+            &SortPlan::default(),
+            OutputFormat::Json,
+        )
+        .await
+        .expect("the controller answered the device list");
 
         let document = report
             .document()
@@ -1296,10 +1315,14 @@ mod action_tests {
     async fn stats_for_every_device_answer_json_with_the_raw_statistics_or_the_error() {
         let controller = controller_with_a_failing_device().await;
 
-        let report =
-            get_all_device_stats(&client_for(&controller), Uuid::new_v4(), OutputFormat::Json)
-                .await
-                .expect("the controller answered the device list");
+        let report = get_all_device_stats(
+            &client_for(&controller),
+            Uuid::new_v4(),
+            &SortPlan::default(),
+            OutputFormat::Json,
+        )
+        .await
+        .expect("the controller answered the device list");
 
         let document = report
             .document()
@@ -1370,7 +1393,7 @@ mod action_tests {
         let client = client_for(&controller);
         let site_id = Uuid::new_v4();
 
-        let json = get_all_device_stats(&client, site_id, OutputFormat::Json)
+        let json = get_all_device_stats(&client, site_id, &SortPlan::default(), OutputFormat::Json)
             .await
             .expect("the controller answered the device list");
 
@@ -1397,15 +1420,57 @@ mod action_tests {
             "under --output json, the report must hold one note for the failed device"
         );
 
-        let table = get_all_device_stats(&client, site_id, OutputFormat::Table)
-            .await
-            .expect("the controller answered the device list");
+        let table =
+            get_all_device_stats(&client, site_id, &SortPlan::default(), OutputFormat::Table)
+                .await
+                .expect("the controller answered the device list");
 
         assert_eq!(
             table.notes(),
             std::slice::from_ref(&expected),
             "under --output table, the report must hold one note for the failed device"
         );
+    }
+
+    /// The controller gives `ap-lr` and then `switch-8`, whose statistics
+    /// request fails. The table and the JSON document have the order of
+    /// `--sort`, and a failed device is a blank in a column of figures.
+    #[tokio::test]
+    async fn the_sorted_statistics_have_one_order_in_both_formats() {
+        let controller = controller_with_a_failing_device().await;
+        let client = client_for(&controller);
+
+        for (column, reverse, expected) in [
+            ("-name", false, ["switch-8", "ap-lr"]),
+            ("cpu %", false, ["ap-lr", "switch-8"]),
+            ("cpu %", true, ["ap-lr", "switch-8"]),
+        ] {
+            let sort = flags(column, reverse).plan().expect("the column exists");
+            let list = |format| get_all_device_stats(&client, Uuid::nil(), &sort, format);
+
+            let table = list(OutputFormat::Table)
+                .await
+                .expect("the controller answered the device list");
+            let json = list(OutputFormat::Json)
+                .await
+                .expect("the controller answered the device list");
+
+            let table = table.document().expect("a listing has a document");
+            let names_in_table: Vec<&str> = table
+                .lines()
+                .filter_map(|line| line.split('│').nth(1))
+                .map(str::trim)
+                .skip(1)
+                .collect();
+            assert_eq!(names_in_table, expected, "--sort {column}, got:\n{table}");
+
+            let json = json.document().expect("a listing has a document");
+            let entries: Vec<serde_json::Value> =
+                serde_json::from_str(json).expect("the document is a JSON array");
+            let names_in_json: Vec<&serde_json::Value> =
+                entries.iter().map(|entry| &entry["name"]).collect();
+            assert_eq!(names_in_json, expected, "--sort {column}, got:\n{json}");
+        }
     }
 
     /// A restart has no document to give. The sentence that says the
@@ -1531,6 +1596,7 @@ mod action_tests {
             DevicesCommand::Restart { device_id },
             Some(site_id),
             &client_for(&controller),
+            &SortArgs::default(),
             OutputFormat::Table,
         )
         .await
@@ -1560,6 +1626,7 @@ mod action_tests {
             },
             Some(site_id),
             &client_for(&controller),
+            &SortArgs::default(),
             OutputFormat::Table,
         )
         .await
@@ -1615,6 +1682,7 @@ mod listing_tests {
                 limit: 1,
                 offset: 0,
             },
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -1657,6 +1725,7 @@ mod empty_listing_tests {
             &client,
             Some(Uuid::new_v4()),
             Selection::All,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
