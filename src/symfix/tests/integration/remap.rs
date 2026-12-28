@@ -524,6 +524,26 @@ fn a_new_root_that_is_spelled_with_dots_and_a_separator_gives_a_clean_target() {
     }
 }
 
+#[test]
+fn a_new_root_that_is_named_through_an_alias_is_still_one_place() {
+    // The alias is at a different depth, so a path that climbs through it is
+    // not the path that stays in the tree.
+    let tree = Moved::with_files(&["sub/foo.txt", "real/bar.txt"]);
+    let alias = link_at(&dir_at(tree.base.path(), "x/y"), "alias", &tree.new);
+    let relative = link_at(&dir_at(&tree.new, "a"), "link", "../../old/sub/foo.txt");
+    let its_own_target = link_at(&tree.new, "bar.txt", tree.old.join("bar.txt"));
+
+    let run = run_with(&tree.options_to(&alias, true));
+
+    assert_eq!(run.summary.fixed, 2, "{}", run.out);
+    assert_eq!(
+        fs::read_link(&relative).unwrap(),
+        Path::new("../sub/foo.txt")
+    );
+    let by_name = alias.join("real/bar.txt");
+    assert_eq!(fs::read_link(&its_own_target).unwrap(), by_name);
+}
+
 /// The line the tool writes for one repair the search for a name made.
 fn matched_line(link: &Path, target: &Path) -> String {
     format!(
