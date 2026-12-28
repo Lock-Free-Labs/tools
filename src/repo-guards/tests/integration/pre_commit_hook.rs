@@ -2235,15 +2235,19 @@ fn only_the_full_option_runs_the_proofs() {
 
     let full = cargo_calls_of_the_check_script(&["--full"]);
     assert_eq!(full[..plain.len()], plain, "the same checks come first");
-    assert_eq!(full.len(), plain.len() + 2, "two calls more: {full:?}");
-    assert_eq!(full[plain.len()], VERUS_CARGO_CALL, "{full:?}");
+    assert_eq!(full.len(), plain.len() + 3, "three calls more: {full:?}");
+    assert_eq!(
+        full[plain.len()..plain.len() + 2],
+        [VERUS_CLEAN_CALL, VERUS_CARGO_CALL],
+        "{full:?}"
+    );
     assert!(
-        full[plain.len() + 1].starts_with(KANI_CARGO_CALL),
+        full[plain.len() + 2].starts_with(KANI_CARGO_CALL),
         "the last call must run the proofs of Kani: {full:?}"
     );
 
     let only_verus = cargo_calls_of_the_check_script(&["--only-verus"]);
-    assert_eq!(only_verus, [VERUS_CARGO_CALL]);
+    assert_eq!(only_verus, [VERUS_CLEAN_CALL, VERUS_CARGO_CALL]);
 }
 
 /// The names that `call`, the arguments of one cargo call, gives with `-p`.
@@ -2379,10 +2383,15 @@ fn a_different_kani_after_the_install_refuses_the_push() {
 
 /// The one cargo call that runs the proofs of Verus. `--no-cheating` refuses a
 /// proof that assumes what it must prove. Only the root crate gets that option,
-/// because `vstd` has axioms. Cargo does not see the options of Verus, thus the
-/// call has a target directory that no other call shares.
+/// because `vstd` has axioms.
 const VERUS_CARGO_CALL: &str = "verus verify --locked --target-dir target/verus -p proven \
      --fwd-verus-args-to roots -- --no-cheating";
+
+/// The cargo call that comes before [`VERUS_CARGO_CALL`]. Cargo does not see the
+/// options of Verus. After a run by hand with no `--no-cheating`, the crate thus
+/// counts as proved, also when a kernel holds an `assume`. The check script must
+/// remove that result, so that each run proves each kernel again.
+const VERUS_CLEAN_CALL: &str = "clean --locked --target-dir target/verus -p proven";
 
 /// The constant of the check script that holds the version of Verus.
 const VERUS_PIN: &str = "VERUS_VERSION";
@@ -2561,7 +2570,16 @@ fn the_check_script_installs_the_pinned_verus_one_time() {
         );
         assert_eq!(programs, VERUS_PROGRAMS, "{machine}");
         assert!(each_can_run, "{machine}: each program must be executable");
-        assert_eq!(calls, [VERUS_CARGO_CALL; 2], "{machine}");
+        assert_eq!(
+            calls,
+            [
+                VERUS_CLEAN_CALL,
+                VERUS_CARGO_CALL,
+                VERUS_CLEAN_CALL,
+                VERUS_CARGO_CALL
+            ],
+            "{machine}"
+        );
         let path = format!("PATH={}:", installed.display());
         assert!(
             environment.lines().any(|line| line.starts_with(&path)),
