@@ -119,6 +119,9 @@ impl AnnotationLayer {
     /// terminal in `view`. Each highlight is under each text. The highlights and the
     /// texts over the terminal scale with it, and a text in a band does not move.
     ///
+    /// When `view` is not the full screen, `frame` gets the
+    /// [size of the frame](FrameLayout::frame_size) of `layout`.
+    ///
     /// The foreground of `theme` is the color of a text whose own color is not
     /// `#rrggbb`.
     pub fn draw(

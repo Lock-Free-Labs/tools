@@ -116,6 +116,9 @@ pub struct FrameLayout {
     bands: Bands,
     width: u32,
     height: u32,
+    /// The width and the height of the frame of the video. They are `width` and
+    /// `height`, but for a layout of [`with_full_terminal`](Self::with_full_terminal).
+    frame: (u32, u32),
     /// The size of each part, as a multiple of its natural size.
     scale: f64,
 }
@@ -149,6 +152,7 @@ impl FrameLayout {
             bands,
             width,
             height,
+            frame: (width, height),
             scale,
         }
     }
@@ -156,6 +160,13 @@ impl FrameLayout {
     /// The width and the height of the frame, in pixels.
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
+    }
+
+    /// The width and the height of the frame of the video, in pixels. The picture of
+    /// [`with_full_terminal`](Self::with_full_terminal) can be larger, and the
+    /// export cuts the frame out of its top-left corner.
+    pub fn frame_size(&self) -> (u32, u32) {
+        self.frame
     }
 
     /// The height of a frame with no band, at the natural size.
@@ -182,9 +193,10 @@ impl FrameLayout {
         )
     }
 
-    /// This layout with a frame that holds the full terminal. A `resolution` can
+    /// This layout for a picture that holds the full terminal. A `resolution` can
     /// make a frame that cuts the terminal, and a zoom shows cells that such a
-    /// frame cuts. The place of each part stays the same.
+    /// frame cuts. The place of each part and [`frame_size`](Self::frame_size) stay
+    /// the same.
     pub fn with_full_terminal(&self) -> Self {
         let terminal = self.terminal();
         Self {

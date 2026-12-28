@@ -38,30 +38,41 @@ pub fn grid(layout: &FrameLayout, view: &View) -> Grid {
     }
 }
 
-/// The picture of `frame` with its terminal in `view`. The view has the area of
-/// the terminal, and it cuts each part outside that area. `background` fills the
-/// other pixels, thus a mark that goes into the margin of `frame` does not show.
+/// The frame of the video that shows `picture` with its terminal in `view`. It has
+/// the [size of the frame](FrameLayout::frame_size), which can cut the terminal.
+/// The view cuts each part outside the area of the terminal. `background` fills the
+/// other pixels, thus a mark that goes into the margin of `picture` does not show.
 ///
-/// `frame` must hold the full area of the terminal, as a frame of
+/// `picture` must hold the full area of the terminal, as a picture of
 /// [`FrameLayout::with_full_terminal`] does.
 pub fn scaled(
-    frame: &RgbImage,
+    picture: &RgbImage,
     layout: &FrameLayout,
     view: &View,
     (red, green, blue): (u8, u8, u8),
 ) -> RgbImage {
     let area = layout.terminal();
     let (from, to) = (layout.grid(), grid(layout, view));
-    let columns = samples(area.left..area.right, (from.left, to.left), view.scale);
-    let rows = samples(area.top..area.bottom, (from.top, to.top), view.scale);
+    let (width, height) = layout.frame_size();
+    let columns = samples(
+        area.left..area.right,
+        width,
+        (from.left, to.left),
+        view.scale,
+    );
+    let rows = samples(
+        area.top..area.bottom,
+        height,
+        (from.top, to.top),
+        view.scale,
+    );
 
-    let (width, height) = frame.dimensions();
     let mut shown = RgbImage::from_pixel(width, height, Rgb([red, green, blue]));
     for row in &rows {
         for column in &columns {
             let [upper, lower] = [row.first, row.second].map(|y| {
-                let Rgb(first) = *frame.get_pixel(column.first, y);
-                let Rgb(second) = *frame.get_pixel(column.second, y);
+                let Rgb(first) = *picture.get_pixel(column.first, y);
+                let Rgb(second) = *picture.get_pixel(column.second, y);
                 (first, second)
             });
             let color = [0, 1, 2].map(|channel| {
@@ -87,26 +98,29 @@ struct Sample {
     part: f64,
 }
 
-/// The sample of each place of `area` in one axis. The screen starts at `from`
-/// before the scale, and at `to` after it. A place outside `area` gives its nearest
-/// place inside, thus no color comes from the margin.
-fn samples(area: Range<u32>, (from, to): (f64, f64), scale: f64) -> Vec<Sample> {
+/// The sample of each place of `area` in one axis that is in a frame of `size`
+/// pixels. The screen starts at `from` before the scale, and at `to` after it. A
+/// place outside `area` gives its nearest place inside, thus no color comes from
+/// the margin.
+fn samples(area: Range<u32>, size: u32, (from, to): (f64, f64), scale: f64) -> Vec<Sample> {
     let start = area.start;
     let last = area.end.saturating_sub(1).max(start);
-    area.map(|place| {
-        // The color of a pixel is the color at its middle.
-        let middle = f64::from(place) + 0.5;
-        let source = (middle - to) / scale + from - 0.5;
-        let source = source.clamp(start.into(), last.into());
-        let first = to_pixels(source.floor());
-        Sample {
-            place,
-            first,
-            second: first.saturating_add(1).min(last),
-            part: source - source.floor(),
-        }
-    })
-    .collect()
+    let shown = start..area.end.min(size);
+    shown
+        .map(|place| {
+            // The color of a pixel is the color at its middle.
+            let middle = f64::from(place) + 0.5;
+            let source = (middle - to) / scale + from - 0.5;
+            let source = source.clamp(start.into(), last.into());
+            let first = to_pixels(source.floor());
+            Sample {
+                place,
+                first,
+                second: first.saturating_add(1).min(last),
+                part: source - source.floor(),
+            }
+        })
+        .collect()
 }
 
 /// The value that is at `part` of the way from `first` to `second`.

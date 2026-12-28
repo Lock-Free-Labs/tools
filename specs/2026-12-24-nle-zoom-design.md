@@ -188,9 +188,9 @@ draws them.
     first column.
   - A zoom of the level 1 or below does not move the view. It only dims.
   - A zoom can thus show cells that the frame cuts at the full screen. An export
-    with a zoom that moves the view draws the full terminal, and it cuts the
-    frame at the end. The export refuses a terminal whose picture is larger than
-    the largest frame of FFmpeg, before FFmpeg starts.
+    with a zoom that moves the view draws the full terminal, and the scale
+    computes only the pixels of the frame. The export refuses a terminal whose
+    picture is larger than the largest frame of FFmpeg, before FFmpeg starts.
 - **Renderer plugins.** The hook gets the frame after the zoom, and the grid of the
   zoomed view (D-1017-1). `left` and `top` can be below 0, and a cell can be outside
   the area that shows. A renderer that needs a fixed place takes it from the size of
