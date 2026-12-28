@@ -587,10 +587,11 @@ fn a_failed_checkout_that_lost_the_branch_does_not_say_that_the_branch_stays() {
 }
 
 /// A `-c <ref>` run whose add a signal stops made no branch, so it says nothing
-/// about one.
+/// about one. Nothing proves that the worktree at the path is of this run, so
+/// the one error line says that git did not confirm it.
 #[test]
 fn a_signal_that_stops_a_checkout_run_leaves_no_made_branch() {
-    let (_temp, repo) = init_repo();
+    let (temp, repo) = init_repo();
     let tag = unique_branch("killed-tag");
     assert!(run_git(&repo, &["tag", &tag]), "git tag failed");
     let hooks = tempfile::TempDir::new().expect("create the hooks directory");
@@ -600,9 +601,16 @@ fn a_signal_that_stops_a_checkout_run_leaves_no_made_branch() {
 
     assert_the_hook_is_not_blamed(&output);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        stderr.contains("a signal stopped 'git worktree add'"),
-        "the fixture must stop git with a signal:\n{stderr}"
+    let worktree = only_worktree(&worktrees_dir(temp.path()));
+    let expected = add_killed_unconfirmed_line(worktree.to_str().expect("a UTF-8 path"));
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with(NWT_ERROR_PREFIX))
+        .collect();
+    assert_eq!(
+        errors,
+        [expected.as_str()],
+        "the one error line must not call the worktree new. stderr:\n{stderr}"
     );
     assert!(
         !stderr
@@ -610,6 +618,23 @@ fn a_signal_that_stops_a_checkout_run_leaves_no_made_branch() {
             .any(|line| line.starts_with(MADE_BRANCH_PREFIX)),
         "the run made no branch:\n{stderr}"
     );
+}
+
+/// A `-c <ref>` run made no branch, and its hook exits with the code that git
+/// also uses for its own refusal. The listed worktree is still of this run.
+#[test]
+fn a_checkout_run_whose_hook_exits_128_is_a_failed_hook() {
+    let (temp, repo) = init_repo();
+    let tag = unique_branch("die-tag");
+    assert!(run_git(&repo, &["tag", &tag]), "git tag failed");
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_post_checkout_hook(&repo, hooks.path(), &format!("exit {GIT_DIE_EXIT_CODE}\n"));
+
+    let output = run_nwt(&repo, &["-c", &tag]);
+
+    let worktree = only_worktree(&worktrees_dir(temp.path()));
+    assert_the_hook_kept_with_status(&repo, &worktree, &output, GIT_DIE_EXIT_CODE);
+    assert_names_no_collision(&output);
 }
 
 /// A hook that a signal kills is a failed hook. Git does not stop: it exits 137.

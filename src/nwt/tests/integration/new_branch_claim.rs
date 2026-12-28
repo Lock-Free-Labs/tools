@@ -163,6 +163,22 @@ fn assert_the_worktree_is_there(repo: &Path, worktree: &Path, branch: &str) {
     );
 }
 
+/// Demand that `output` says that git did not confirm the worktree at
+/// `worktree`, and does not say that the new worktree stays there. The run that
+/// the signal stopped has no proof that the worktree is its own.
+fn assert_the_worktree_is_not_confirmed(output: &Output, worktree: &str) {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = add_killed_unconfirmed_line(worktree);
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("The new worktree stays"),
+        "the worktree at the path is of the other run:\n{stderr}"
+    );
+}
+
 /// The other run made the branch and a worktree at the same path, as a second
 /// `nwt -b <name>` does.
 #[test]
@@ -241,16 +257,8 @@ fn another_worktree_at_the_path_after_a_signal_is_not_the_new_worktree() {
     let output = run_nwt_with(&repo, &fake, &branch);
 
     assert_failed_without_the_hook(&output, WORKTREE_FAILED);
+    assert_the_worktree_is_not_confirmed(&output, stated);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    let expected = add_killed_unconfirmed_line(stated);
-    assert!(
-        stderr.lines().any(|line| line == expected),
-        "stderr must hold the line {expected:?}:\n{stderr}"
-    );
-    assert!(
-        !stderr.contains("The new worktree stays"),
-        "the worktree at the path is of the other run:\n{stderr}"
-    );
     let made = made_branch_stays_line(&branch);
     assert!(
         stderr.lines().any(|line| line == made),
@@ -291,6 +299,35 @@ fn another_worktree_in_a_repository_with_no_commit_is_a_taken_directory() {
         "stderr must hold the line {expected:?}:\n{stderr}"
     );
     assert!(worktree.is_dir(), "the worktree of the other run stays");
+}
+
+/// In a repository with no commit, the run makes no branch before the add. The
+/// other run made a worktree at the path, and then a signal stopped the add of
+/// this run. Nothing proves that the worktree there is of this run.
+#[test]
+fn another_worktree_in_a_repository_with_no_commit_after_a_signal_is_not_the_new_worktree() {
+    let (temp, repo) = repo_with_no_commit();
+    let branch = unique_branch("orphan-killed");
+    let other_branch = format!("{branch}-other");
+    let worktree = worktree_path(temp.path(), &branch);
+    let stated = worktree.to_str().expect("a UTF-8 path");
+    let fake = git_with_another_run_and_a_signal(
+        ADDS_THE_WORKTREE,
+        &["worktree", "add", stated, "-b", &other_branch],
+    );
+
+    let output = run_nwt_with(&repo, &fake, &branch);
+
+    assert_failed_without_the_hook(&output, WORKTREE_FAILED);
+    assert_the_worktree_is_not_confirmed(&output, stated);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line.starts_with(MADE_BRANCH_PREFIX)),
+        "this run made no branch:\n{stderr}"
+    );
+    assert_the_worktree_is_there(&repo, &worktree, &other_branch);
 }
 
 /// A repository with no commit has no `HEAD` commit for a new branch. Git makes
