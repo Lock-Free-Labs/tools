@@ -2688,17 +2688,22 @@ fn the_full_answer_of_a_run_that_no_reader_can_read_goes_to_standard_error() {
     // above the refusal. The clipboard keeps what it held, because an answer
     // no reader can read is an answer each later run reads again.
     //
-    // The first answer is prose, which no reader claims. The second one is a
-    // plan written as JSON with no end, which the JSON reader claims and
-    // refuses.
+    // The first answer is prose, which no reader claims. A reader claims each
+    // of the others and then refuses it: a plan written as JSON with no end, a
+    // plan of streams with a word in its order, and a picture with a cycle.
     let prose =
         "I read the backlog of 58 issues.\n\n| a | table |\nIssue #91 is the only open one.";
     let broken = "{\n  \"version\": 1,\n  \"streams\": [\n    { \"id\": \"S1\" }";
+    let typo = "Stream: S1 wn\nOrder: #91 an #94";
+    let cycle = "┌──→ #1 ──→ #2 ──┐\n│                │\n└────────────────┘";
+    let faulty = |why: &str| format!("wn: the run of claude printed a plan wn cannot read: {why}");
     for (answer, refusal) in [
-        (prose, ANSWERED_WITH_NO_PLAN),
+        (prose, ANSWERED_WITH_NO_PLAN.to_string()),
+        (broken, faulty("")),
+        (typo, faulty("stream \"S1 wn\": \"an\" is not an issue")),
         (
-            broken,
-            "wn: the run of claude printed a plan wn cannot read: ",
+            cycle,
+            faulty("the order returns to #1 and #2, so this text"),
         ),
     ] {
         let gh = FakeGh::new(JSON_ISSUES)
