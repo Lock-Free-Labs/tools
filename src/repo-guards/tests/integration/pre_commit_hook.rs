@@ -1912,10 +1912,12 @@ const AUDIT_BINARY_NAME: &str = "cargo-audit";
 const AUDIT_CARGO_CALL: &str = "audit";
 
 /// Make a fake `cargo` that exits 1 when its arguments start with `fails_on`,
-/// and a fake `cargo-audit` next to it. The check script looks for the tool on
-/// `PATH`, and the machine that runs this test can lack it.
-fn install_fake_cargo_and_audit(dir: &Path, fails_on: Option<&str>) -> FakeRecording {
+/// and next to it a fake of the tools that the check script looks for on `PATH`.
+/// The machine that runs this test can lack a tool. A real `cargo-kani`
+/// downloads its bundle into the home directory when it starts the first time.
+fn install_fake_cargo_and_tools(dir: &Path, fails_on: Option<&str>) -> FakeRecording {
     install_fake_program(dir, AUDIT_BINARY_NAME, None);
+    install_fake_kani(dir, PINNED_KANI);
     install_fake_program(dir, "cargo", fails_on)
 }
 
@@ -1925,7 +1927,7 @@ fn install_fake_cargo_and_audit(dir: &Path, fails_on: Option<&str>) -> FakeRecor
 #[test]
 fn failed_audit_refuses_the_push() {
     let dir = push_fixture();
-    let cargo = install_fake_cargo_and_audit(&dir, Some(AUDIT_CARGO_CALL));
+    let cargo = install_fake_cargo_and_tools(&dir, Some(AUDIT_CARGO_CALL));
 
     let PushRun { accepted, output } = push(&dir, |command| {
         plant_fake_and_git_variables(command, &cargo);
@@ -1948,7 +1950,7 @@ fn failed_audit_refuses_the_push() {
 fn push_of_an_issue_fleet_step_runs_only_the_audit() {
     for (fails_on, passes) in [(None, true), (Some(AUDIT_CARGO_CALL), false)] {
         let dir = push_fixture();
-        let cargo = install_fake_cargo_and_audit(&dir, fails_on);
+        let cargo = install_fake_cargo_and_tools(&dir, fails_on);
 
         let PushRun { accepted, output } = push(&dir, |command| {
             plant_fake_and_git_variables(command, &cargo);
@@ -2019,7 +2021,7 @@ fn commit_of_a_rust_file_does_not_run_the_audit() {
     let dir = unique_fixture_dir();
     write_fixture_package(&dir);
     git_init_and_stage(&dir, &["src/main.rs"]);
-    let cargo = install_fake_cargo_and_audit(&dir, Some(AUDIT_CARGO_CALL));
+    let cargo = install_fake_cargo_and_tools(&dir, Some(AUDIT_CARGO_CALL));
 
     let HookRun { passed, output } = run_hook_with_planted_git_variables(&dir, &cargo);
     let calls = read_recording(&cargo);
@@ -2048,7 +2050,7 @@ fn commit_of_a_rust_file_does_not_run_the_audit() {
 #[test]
 fn push_runs_the_full_list_without_git_variables() {
     let dir = push_fixture();
-    let cargo = install_fake_cargo_and_audit(&dir, None);
+    let cargo = install_fake_cargo_and_tools(&dir, None);
 
     let PushRun { accepted, output } = push(&dir, |command| {
         plant_fake_and_git_variables(command, &cargo);
@@ -2097,8 +2099,7 @@ fn install_fake_kani(dir: &Path, version: &str) {
 fn cargo_calls_of_the_check_script(options: &[&str]) -> Vec<String> {
     let dir = unique_fixture_dir();
     write_toolchain_and_check_script(&dir);
-    let cargo = install_fake_cargo_and_audit(&dir, None);
-    install_fake_kani(&dir, PINNED_KANI);
+    let cargo = install_fake_cargo_and_tools(&dir, None);
 
     let mut command = childenv::fixture_command(dir.join(RUST_CHECKS_SCRIPT));
     plant_fake_and_git_variables(&mut command, &cargo);
@@ -2177,8 +2178,7 @@ fn the_full_list_proves_each_crate_with_a_harness() {
 #[test]
 fn failed_proof_refuses_the_push() {
     let dir = push_fixture();
-    let cargo = install_fake_cargo_and_audit(&dir, Some(KANI_CARGO_CALL));
-    install_fake_kani(&dir, PINNED_KANI);
+    let cargo = install_fake_cargo_and_tools(&dir, Some(KANI_CARGO_CALL));
 
     let PushRun { accepted, output } = push(&dir, |command| {
         plant_fake_and_git_variables(command, &cargo);
@@ -2201,7 +2201,8 @@ fn the_full_list_installs_the_pinned_kani_one_time() {
         (Some(PINNED_KANI), false),
     ] {
         let dir = push_fixture();
-        let cargo = install_fake_cargo_and_audit(&dir, None);
+        install_fake_program(&dir, AUDIT_BINARY_NAME, None);
+        let cargo = install_fake_cargo(&dir);
         if let Some(version) = version {
             install_fake_kani(&dir, version);
         }
@@ -2264,7 +2265,7 @@ fn push_gives_the_checks_an_empty_standard_input() {
     let second_update = format!("HEAD:{OLD_REF_AFTER}");
     for in_a_step in [false, true] {
         let dir = push_fixture_with_old_refs();
-        let cargo = install_fake_cargo_and_audit(&dir, None);
+        let cargo = install_fake_cargo_and_tools(&dir, None);
 
         let (succeeded, output) = push_refspecs(&dir, &[&update, &second_update], |command| {
             plant_fake_and_git_variables(command, &cargo);
@@ -2323,7 +2324,7 @@ fn push_that_only_deletes_refs_runs_no_check() {
     for refspecs in pushes {
         for in_a_step in [false, true] {
             let dir = push_fixture_with_old_refs();
-            let cargo = install_fake_cargo_and_audit(&dir, Some(AUDIT_CARGO_CALL));
+            let cargo = install_fake_cargo_and_tools(&dir, Some(AUDIT_CARGO_CALL));
 
             let (succeeded, output) = push_refspecs(&dir, refspecs, |command| {
                 plant_fake_and_git_variables(command, &cargo);
@@ -2373,7 +2374,7 @@ fn push_that_does_not_only_delete_refs_runs_the_full_list() {
     ];
     for (name, refspecs) in pushes {
         let dir = push_fixture_with_old_refs();
-        let cargo = install_fake_cargo_and_audit(&dir, None);
+        let cargo = install_fake_cargo_and_tools(&dir, None);
 
         let (succeeded, output) = push_refspecs(&dir, refspecs, |command| {
             plant_fake_and_git_variables(command, &cargo);
