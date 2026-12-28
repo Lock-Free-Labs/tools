@@ -1889,13 +1889,20 @@ fn format_dir_statuses_json(reports: &[SessionStatusReport]) -> String {
 /// An empty listing reports that nothing was found; otherwise a heading line is
 /// followed by a table with one row per session. A session with no recorded
 /// activity shows an em-dash in its time columns.
-fn format_dir_statuses(pwd: &Path, reports: &[SessionStatusReport]) -> String {
+fn format_dir_statuses<Tz: chrono::TimeZone>(
+    pwd: &Path,
+    reports: &[SessionStatusReport],
+    zone: &Tz,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     if reports.is_empty() {
         return format!("No Claude sessions found for {}\n", pwd.display());
     }
     let count = reports.len();
     let noun = if count == 1 { "session" } else { "sessions" };
-    let table = dir_statuses_table(reports);
+    let table = dir_statuses_table(reports, zone);
     format!("{count} {noun} for {}\n\n{table}\n", pwd.display())
 }
 
@@ -1910,7 +1917,10 @@ fn format_dir_statuses(pwd: &Path, reports: &[SessionStatusReport]) -> String {
 /// uncontrolled resource, so the rendering (and any test asserting on it) would
 /// silently change with the window size. Long rows simply overflow and let the
 /// terminal soft-wrap.
-fn dir_statuses_table(reports: &[SessionStatusReport]) -> Table {
+fn dir_statuses_table<Tz: chrono::TimeZone>(reports: &[SessionStatusReport], zone: &Tz) -> Table
+where
+    Tz::Offset: std::fmt::Display,
+{
     let mut table = Table::new();
     table
         .load_preset(UTF8_FULL)
@@ -2854,7 +2864,7 @@ fn run_dir_status(projects_dir: &Path, json: bool) -> ! {
     if json {
         println!("{}", format_dir_statuses_json(&reports));
     } else {
-        print!("{}", format_dir_statuses(&pwd, &reports));
+        print!("{}", format_dir_statuses(&pwd, &reports, &chrono::Local));
     }
     exit(0);
 }
@@ -6963,9 +6973,15 @@ mod tests {
         assert_eq!(reports[0].state, "busy (live, pid 17041)");
     }
 
+    /// The zone of the reader in the tests of the status table. It is not UTC,
+    /// thus a text in UTC cannot pass.
+    fn reader_zone() -> chrono::FixedOffset {
+        chrono::FixedOffset::west_opt(4 * 3600).expect("the offset is valid")
+    }
+
     #[test]
     fn format_dir_statuses_reports_none_found_for_empty() {
-        let out = format_dir_statuses(Path::new("/Volumes/x/proj"), &[]);
+        let out = format_dir_statuses(Path::new("/Volumes/x/proj"), &[], &reader_zone());
         assert!(out.contains("No Claude sessions found"));
         assert!(out.contains("/Volumes/x/proj"));
     }
@@ -6978,7 +6994,7 @@ mod tests {
             started: Some("2026-05-25T10:00:00.000Z".to_string()),
             last: Some("2026-05-25T12:30:45.000Z".to_string()),
         }];
-        let out = format_dir_statuses(Path::new("/Volumes/x/proj"), &reports);
+        let out = format_dir_statuses(Path::new("/Volumes/x/proj"), &reports, &reader_zone());
         // A heading line, then a table with column headers.
         assert!(out.contains("1 session for /Volumes/x/proj"));
         assert!(out.contains("SESSION"));
@@ -6987,10 +7003,10 @@ mod tests {
         assert!(out.contains("LAST"));
         assert!(out.contains(ID_A));
         assert!(out.contains("waiting-for-user"));
-        // Times are prettified in the cells (no raw `T`/`Z`, no `started`/`last`
-        // labels — those are column headers now).
-        assert!(out.contains("2026-05-25 10:00:00"));
-        assert!(out.contains("2026-05-25 12:30:45"));
+        // The cells show the times in the zone of the reader, with no `started`
+        // or `last` labels. Those are column headers.
+        assert!(out.contains("2026-05-25 6:00:00 AM"), "{out}");
+        assert!(out.contains("2026-05-25 8:30:45 AM"), "{out}");
     }
 
     #[test]
@@ -7007,7 +7023,7 @@ mod tests {
             started: Some("2026-05-25T10:00:00.000Z".to_string()),
             last: Some("2026-05-25T12:30:45.000Z".to_string()),
         }];
-        let mut table = dir_statuses_table(&reports);
+        let mut table = dir_statuses_table(&reports, &reader_zone());
         table.set_width(20);
         let rendered = table.to_string();
         assert!(
@@ -7015,8 +7031,8 @@ mod tests {
             "UUID must stay intact at narrow width, got:\n{rendered}"
         );
         assert!(rendered.contains("waiting-for-user"));
-        assert!(rendered.contains("2026-05-25 10:00:00"));
-        assert!(rendered.contains("2026-05-25 12:30:45"));
+        assert!(rendered.contains("2026-05-25 6:00:00 AM"), "{rendered}");
+        assert!(rendered.contains("2026-05-25 8:30:45 AM"), "{rendered}");
     }
 
     #[test]
@@ -7035,7 +7051,7 @@ mod tests {
                 last: Some("2026-05-25T10:05:00.000Z".to_string()),
             },
         ];
-        let out = format_dir_statuses(Path::new("/x"), &reports);
+        let out = format_dir_statuses(Path::new("/x"), &reports, &reader_zone());
         assert!(out.contains("2 sessions for /x"));
         // The session with no recorded activity shows an em dash placeholder.
         assert!(out.contains("—"));
