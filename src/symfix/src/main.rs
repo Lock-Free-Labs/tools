@@ -4,7 +4,11 @@
 //! lives here: the command line, the directory the run scans, and the status a
 //! shell reads afterwards.
 //!
-//! # Only a directory it cannot scan gives a failing status
+//! # Only a directory it cannot use gives a failing status
+//!
+//! A run refuses the directory that it cannot scan, and the two roots that it
+//! cannot remap between. It refuses them before the walk starts, so a run that
+//! gives status 1 changed nothing.
 //!
 //! A run that warned, a run that could repair nothing, and a run that found
 //! links it could not resolve all give status 0. That is the behavior of the
@@ -35,6 +39,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use symfix::edit::Edit;
+use symfix::remap::{RootError, Roots};
 use symfix::{Fix, Options};
 
 /// What `symfix` does, as `-h` and `--help` both print it.
@@ -57,14 +62,22 @@ const AFTER_HELP: &str = "\
 EXAMPLES:
   symfix                                 Scan the current directory
   symfix --dir /path/to/scan             Scan a specific directory
+  symfix --from /old --to /new           Repair the links into a tree that moved
   symfix --prepend-to-fix ../            Repair by prepending \"../\" to the target
   symfix --remove-to-fix /old/path/      Repair by removing the \"/old/path/\" prefix
   symfix --prepend-to-fix ../ --dry-run  Print the plan and change nothing
   symfix --skip node_modules --skip .git Leave out the directories that hold no source
 
---prepend-to-fix is tried first, and --remove-to-fix is tried only when the
-prepend did not repair the link. A repair writes the new target as it was built,
-so a relative target stays relative.
+--from and --to repair the links into a tree that moved. The part of a target
+that comes after the old root goes below the new root. A target that is not under
+the old root is reported and left alone. The old root can be gone.
+
+--prepend-to-fix and --remove-to-fix edit the text of a target. The prepend is
+tried first, and the remove is tried only when the prepend did not repair the
+link.
+
+Each repair checks the exact target that it writes, and a relative target stays
+relative.
 
 THE SINGLE-DASH SPELLINGS ARE GONE. The Go version of this tool accepted -dir
 and --dir for the same flag, and this version does not. Every flag needs two
@@ -88,6 +101,28 @@ struct Cli {
     // name it.
     #[arg(short, long, value_name = "DIR", default_value = ".")]
     dir: PathBuf,
+
+    /// The directory that held a tree before it moved. It can be gone
+    //
+    // The two roots and the two text edits build a new target in different ways,
+    // so `clap` refuses a command line that asks for both. `Fix` holds one mode
+    // for the same reason.
+    #[arg(
+        long,
+        value_name = "DIR",
+        requires = "to",
+        conflicts_with_all = ["prepend_to_fix", "remove_to_fix"]
+    )]
+    from: Option<PathBuf>,
+
+    /// The directory that holds the tree now
+    #[arg(
+        long,
+        value_name = "DIR",
+        requires = "from",
+        conflicts_with_all = ["prepend_to_fix", "remove_to_fix"]
+    )]
+    to: Option<PathBuf>,
 
     /// Put this string in front of a broken symlink target
     //
@@ -162,12 +197,24 @@ fn resolve_root(dir: &Path, err: &mut dyn Write) -> Option<PathBuf> {
 }
 
 /// The repair mode that the flags of the command line ask for.
-fn fix_mode(prepend: Option<OsString>, remove: Option<OsString>) -> Fix {
-    if prepend.is_none() && remove.is_none() {
-        Fix::ReportOnly
-    } else {
-        Fix::Edit(Edit { prepend, remove })
+///
+/// `clap` refuses one root without the other, and a root beside a text edit, so
+/// the order of these questions decides nothing.
+///
+/// # Errors
+///
+/// Gives back the refusal of a pair of roots that no remapping can use.
+fn fix_mode(cli: &Cli) -> Result<Fix, RootError> {
+    if let (Some(from), Some(to)) = (&cli.from, &cli.to) {
+        return Roots::check(from, to).map(Fix::Remap);
     }
+    if cli.prepend_to_fix.is_none() && cli.remove_to_fix.is_none() {
+        return Ok(Fix::ReportOnly);
+    }
+    Ok(Fix::Edit(Edit {
+        prepend: cli.prepend_to_fix.clone(),
+        remove: cli.remove_to_fix.clone(),
+    }))
 }
 
 /// Runs the scan and gives the status a shell reads.
@@ -177,9 +224,9 @@ fn fix_mode(prepend: Option<OsString>, remove: Option<OsString>) -> Fix {
 /// writes many lines, and a lock taken for each of them would be a lock taken
 /// for each line of the report.
 ///
-/// Only [`resolve_root`] can make this run fail. The doc comment of this module
-/// says why a run that found broken links it could not repair still gives
-/// status 0.
+/// Only [`resolve_root`] and [`fix_mode`] can make this run fail, and both come
+/// before the walk. The doc comment of this module says why a run that found
+/// broken links it could not repair still gives status 0.
 fn main() -> ExitCode {
     let cli = Cli::parse();
 
@@ -192,9 +239,17 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
 
+    let fix = match fix_mode(&cli) {
+        Ok(fix) => fix,
+        Err(error) => {
+            let _ = writeln!(err, "{error}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     let options = Options {
         root,
-        fix: fix_mode(cli.prepend_to_fix, cli.remove_to_fix),
+        fix,
         dry_run: cli.dry_run,
         verbose: cli.verbose,
         skip: cli.skip,
