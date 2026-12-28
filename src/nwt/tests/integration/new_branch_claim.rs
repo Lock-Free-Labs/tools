@@ -197,7 +197,7 @@ fn a_branch_that_another_run_makes_during_the_run_is_a_branch_that_exists() {
 }
 
 /// The other run made a worktree at the same path with a different branch, as
-/// `nwt -b a/b` and `nwt -b a-b` can do. This run made its branch, and it says
+/// `nwt -b a/b` and `nwt -b a_b` can do. This run made its branch, and it says
 /// so.
 #[test]
 fn another_worktree_at_the_path_is_not_a_failed_hook() {

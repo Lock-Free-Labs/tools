@@ -273,7 +273,7 @@ Error: a signal stopped 'git worktree add' (signal: 15 (SIGTERM)), and no worktr
 
 A run that made no branch ends this line with `Run the same command again.`
 
-Git can give no answer about the worktree, for example when it cannot list the worktrees. nwt then does not know what stays, and it prints this line:
+Git can give no answer about the worktree, for example when it cannot list the worktrees. The same is true when a different run made a worktree at the same path at the same time. nwt then does not know what stays, and it prints this line:
 
 ```text
 Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'

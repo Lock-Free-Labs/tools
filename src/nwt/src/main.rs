@@ -1915,7 +1915,8 @@ POST-CHECKOUT HOOK:
     A run that made no branch ends this line with 'Run the same command again.'
 
     Git can give no answer about the worktree, for example when it cannot list the
-    worktrees. nwt then does not know what stays, and it prints this line:
+    worktrees. The same is true when a different run made a worktree at the same path at the
+    same time. nwt then does not know what stays, and it prints this line:
 
         Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
 
@@ -2377,9 +2378,9 @@ enum AddLeftover {
     /// Git confirms that the new worktree is at the path.
     Worktree,
     /// Something is at the path, and git did not confirm that it is the new
-    /// worktree. Git gave no listing, or it does not list the path, or git
-    /// refused the add and the path never had the branch of the run checked
-    /// out.
+    /// worktree. Git gave no listing, or it does not list the path. Or git
+    /// refused the add or a signal stopped it, and the path never had the branch
+    /// of the run checked out.
     Unconfirmed,
 }
 
@@ -2937,18 +2938,20 @@ const GIT_DIE_EXIT_CODE: i32 = 128;
 /// [`WORKTREES_DIR_KEY`] can state a path through a symbolic link.
 ///
 /// Git refuses an add with [`GIT_DIE_EXIT_CODE`], and it removes the worktree
-/// when the checkout fails. So a listed worktree after a different code, or
-/// after a signal, is a worktree of this run. A hook can have moved its `HEAD`.
+/// when the checkout fails. So only a listed worktree after a different exit
+/// code is of this run with no more questions. A hook can have moved its `HEAD`.
 ///
-/// A hook can also exit with that code. Two names such as `a/b` and `a-b` give
-/// one directory, so then a worktree at the path can belong to another run.
-/// When the run made a branch, `made_branch` names it, and `HEAD` of the kept
-/// worktree must then have had that branch ([`had_checked_out`]). A `-c <ref>`
-/// run makes no such branch, and the listing alone gives the answer.
+/// A hook can also exit with that code, and a signal can stop git before git
+/// looks at the path. Two names such as `a/b` and `a_b` give one directory, so
+/// then a worktree at the path can belong to another run. When the run made a
+/// branch, `made_branch` names it, and `HEAD` of the kept worktree must then
+/// have had that branch ([`had_checked_out`]). A run that makes no branch before
+/// the add (`-c <ref>`, or a repository with no commit) has only the listing for
+/// the answer.
 ///
-/// A git that does not give the listing, or one of those facts after a
-/// refusal, makes the answer [`AddLeftover::Unconfirmed`] when something is at
-/// the path.
+/// A git that does not give the listing, or one of those facts after that code
+/// or a signal, makes the answer [`AddLeftover::Unconfirmed`] when something is
+/// at the path.
 fn what_a_failed_add_left(
     repo_root: &Path,
     worktree_path: &Path,
@@ -2967,11 +2970,11 @@ fn what_a_failed_add_left(
             .any(|path| children::canonical_or_raw(path) == kept)
     });
 
-    let refused = status.code() == Some(GIT_DIE_EXIT_CODE);
+    let hook_exited = status.code().is_some_and(|code| code != GIT_DIE_EXIT_CODE);
     let of_this_run =
         || made_branch.is_none_or(|branch| had_checked_out(repo_root, worktree_path, branch));
 
-    if listed && (!refused || of_this_run()) {
+    if listed && (hook_exited || of_this_run()) {
         AddLeftover::Worktree
     } else {
         AddLeftover::Unconfirmed
