@@ -84,10 +84,10 @@ impl RepoHandle {
     /// The re-open goes through [`open_work_tree`] against the captured
     /// work-tree root, deliberately **not** [`discover_repository`]: the first
     /// resolves `path/.git` (including the `.git` *file* a linked worktree
-    /// uses) but never walks up the directory tree, so if the git dir momentarily vanishes — mid-`git
-    /// gc`, mid-checkout, a worktree being pruned — it simply errors instead of
-    /// silently latching onto a *parent* repository and rendering someone
-    /// else's status.
+    /// uses) but never walks up the directory tree, so if the git dir
+    /// momentarily vanishes — mid-`git gc`, mid-checkout, a worktree being
+    /// pruned — it simply errors instead of silently latching onto a *parent*
+    /// repository and rendering someone else's status.
     ///
     /// A failed re-open, or one that comes back without a work tree, keeps the
     /// handle already in hand: a monitor that blanks out for one tick because
@@ -2537,12 +2537,11 @@ mod tests {
         // `reopened()` re-opens with `open_work_tree` — chosen over
         // `discover_repository` precisely because it resolves that pointer
         // without walking up — so if resolution ever regressed, the open would
-        // simply fail, the handle would
-        // fall back to the stale repository it already holds, and every config
-        // change made mid-watch (`git push -u origin <branch>` above all) would
-        // go unseen until restart, with nothing on screen to say so. The rest
-        // of the re-open tests run against a plain repo or a clone, where a
-        // broken pointer costs nothing.
+        // simply fail, the handle would fall back to the stale repository it
+        // already holds, and every config change made mid-watch (`git push -u
+        // origin <branch>` above all) would go unseen until restart, with
+        // nothing on screen to say so. The rest of the re-open tests run against
+        // a plain repo or a clone, where a broken pointer costs nothing.
         //
         // This guard is not red-first: the property already holds. It exists so
         // a gix upgrade or a later refactor cannot turn the #334 fix into a
