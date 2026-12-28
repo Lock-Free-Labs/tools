@@ -2352,8 +2352,9 @@ enum AddLeftover {
     /// Git confirms that the new worktree is at the path.
     Worktree,
     /// Something is at the path, and git did not confirm that it is the new
-    /// worktree. Git gave no listing, or it does not list the path, or the
-    /// path does not have the branch of the run checked out.
+    /// worktree. Git gave no listing, or it does not list the path, or git
+    /// refused the add and the path does not have the branch of the run
+    /// checked out.
     Unconfirmed,
 }
 
@@ -2877,7 +2878,12 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
     ))
 }
 
-/// Find what a failed `git worktree add` left at `worktree_path`.
+/// The exit code of `git worktree add` when git itself refuses the add, or
+/// cannot do it. It is the code of `die` in git.
+const GIT_DIE_EXIT_CODE: i32 = 128;
+
+/// Find what a failed `git worktree add` left at `worktree_path`. `status` is
+/// the exit status of the add.
 ///
 /// Git runs the `post-checkout` hook as the last step of a plain add. When an
 /// earlier step fails, git removes the directory of the worktree and its entry
@@ -2894,17 +2900,23 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
 /// uses canonical paths, because git lists the resolved path, and
 /// [`WORKTREES_DIR_KEY`] can state a path through a symbolic link.
 ///
-/// When the run made a branch, `made_branch` names it, and the kept worktree
-/// must also have that branch checked out. Two names such as `a/b` and `a-b`
-/// give one directory, so a worktree at the path can belong to another run. A
-/// `-c <ref>` run makes no such branch, and the listing alone gives the answer.
+/// Git refuses an add with [`GIT_DIE_EXIT_CODE`], and it removes the worktree
+/// when the checkout fails. So a listed worktree after a different code, or
+/// after a signal, is a worktree of this run. A hook can have moved its `HEAD`.
 ///
-/// A git that does not give the listing or the branch makes the answer
-/// [`AddLeftover::Unconfirmed`] when something is at the path.
+/// Two names such as `a/b` and `a-b` give one directory, so after a refusal a
+/// worktree at the path can belong to another run. When the run made a branch,
+/// `made_branch` names it, and the kept worktree must then also have that
+/// branch checked out. A `-c <ref>` run makes no such branch, and the listing
+/// alone gives the answer.
+///
+/// A git that does not give the listing, or the branch after a refusal, makes
+/// the answer [`AddLeftover::Unconfirmed`] when something is at the path.
 fn what_a_failed_add_left(
     repo_root: &Path,
     worktree_path: &Path,
     made_branch: Option<&str>,
+    status: ExitStatus,
 ) -> AddLeftover {
     let kept = match fs::canonicalize(worktree_path) {
         Ok(kept) => kept,
@@ -2918,7 +2930,10 @@ fn what_a_failed_add_left(
             .any(|path| children::canonical_or_raw(path) == kept)
     });
 
-    if listed && made_branch.is_none_or(|branch| has_checked_out(worktree_path, branch)) {
+    let refused = status.code() == Some(GIT_DIE_EXIT_CODE);
+    let of_this_run = || made_branch.is_none_or(|branch| has_checked_out(worktree_path, branch));
+
+    if listed && (!refused || of_this_run()) {
         AddLeftover::Worktree
     } else {
         AddLeftover::Unconfirmed
@@ -3122,7 +3137,12 @@ fn try_create_worktree(
         let Some(failed) = ExitCodeStatus::of(status) else {
             return WorktreeResult::AddStoppedBySignal {
                 status,
-                left: what_a_failed_add_left(repo_root, Path::new(worktree_path), made_branch),
+                left: what_a_failed_add_left(
+                    repo_root,
+                    Path::new(worktree_path),
+                    made_branch,
+                    status,
+                ),
                 made_branch: made_branch.map(str::to_owned),
             };
         };
@@ -3133,7 +3153,7 @@ fn try_create_worktree(
         // An orphan add runs no hook.
         if !orphan
             && matches!(
-                what_a_failed_add_left(repo_root, Path::new(worktree_path), made_branch),
+                what_a_failed_add_left(repo_root, Path::new(worktree_path), made_branch, status),
                 AddLeftover::Worktree
             )
         {
