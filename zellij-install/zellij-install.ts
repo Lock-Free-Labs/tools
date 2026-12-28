@@ -171,21 +171,39 @@ export function classifyServers(
   });
 }
 
-// ─── shell helpers ──────────────────────────────────────────────────────────
+// ─── process helpers ────────────────────────────────────────────────────────
+//
+// Both helpers take the arguments as an array and start no shell. The user types
+// `--ref`, and a shell expands it before git reads it.
 
 interface Run {
   readonly ok: boolean;
-  readonly out: string;
+  /** False when the program did not start, or when node stopped it. */
+  readonly completed: boolean;
+  /** The data. */
+  readonly stdout: string;
+  /** Text for a person, and the reason when the program did not start. */
+  readonly stderr: string;
 }
 
-const run = (cmd: string, cwd?: string): Run => {
-  const r = spawnSync("sh", ["-c", cmd], { cwd, encoding: "utf8" });
-  return { ok: r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
+/** Runs a program to its end, and gives what it wrote. */
+const run = (program: string, args: readonly string[], cwd?: string): Run => {
+  const r = spawnSync(program, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  return {
+    ok: r.status === 0,
+    completed: r.error === undefined,
+    stdout: (r.stdout ?? "").trim(),
+    stderr: `${r.stderr ?? ""}\n${r.error?.message ?? ""}`.trim(),
+  };
 };
 
-const stream = (cmd: string, cwd: string): boolean => {
-  process.stderr.write(`\n  $ ${cmd}\n\n`);
-  return spawnSync("sh", ["-c", cmd], { cwd, stdio: "inherit" }).status === 0;
+/** Runs a program on the terminal of the user, and tells if it succeeded. */
+const stream = (program: string, args: readonly string[], cwd: string): boolean => {
+  process.stderr.write(`\n  $ ${[program, ...args].join(" ")}\n\n`);
+  const r = spawnSync(program, args, { cwd, stdio: "inherit" });
+  // A program that did not start wrote nothing itself.
+  if (r.error !== undefined) process.stderr.write(`${r.error.message}\n`);
+  return r.status === 0;
 };
 
 const die = (message: string): never => {
@@ -194,21 +212,52 @@ const die = (message: string): never => {
 };
 
 /**
+ * Asks git a question whose answer decides if a reset is safe.
+ *
+ * Stops the tool when git cannot answer. A failed command is not an answer: its
+ * empty output looks like "nothing to lose", and its error text looks like data.
+ *
+ * @param repo The checkout to ask about.
+ * @param args The arguments of git.
+ * @param nextStep What the user must do when git cannot answer.
+ * @returns The standard output of git, without its warnings.
+ */
+function askGit(repo: string, args: readonly string[], nextStep: string): string {
+  const answer = run("git", args, repo);
+  if (!answer.ok) {
+    die(
+      `\`git ${args.join(" ")}\` failed in ${repo}, so nothing was reset:\n\n` +
+        `${answer.stderr || "(git gave no reason)"}\n\n${nextStep}`,
+    );
+  }
+  return answer.stdout;
+}
+
+/** The reason why the tool cannot tell which servers run the old binary. */
+class ReportError extends Error {}
+
+/**
  * Reads the inode each process currently has open as its executable text.
  *
  * Processes owned by other users are silently absent: `lsof` cannot see them
  * without privileges, and they are classified `foreign` anyway.
+ *
+ * @throws {ReportError} When lsof did not start, or when node stopped it.
  */
 function readRunningInodes(pids: readonly Pid[]): Map<Pid, Inode> {
   const inodes = new Map<Pid, Inode>();
   if (pids.length === 0) return inodes;
 
-  const { out } = run(`lsof -p ${pids.join(",")} -Fpfin 2>/dev/null`);
+  // lsof fails when it cannot read one of the processes, and it still gives the
+  // records of the others. Thus the exit status of an lsof that completed says
+  // nothing here. An lsof that did not complete gives no answer at all.
+  const { completed, stdout, stderr } = run("lsof", ["-p", pids.join(","), "-Fpfin"]);
+  if (!completed) throw new ReportError(`lsof failed: ${stderr}`);
   let pid: Pid | null = null;
   let isText = false;
   let inode: Inode | null = null;
 
-  for (const line of out.split("\n")) {
+  for (const line of stdout.split("\n")) {
     const tag = line[0];
     const value = line.slice(1);
     if (tag === "p") {
@@ -229,19 +278,26 @@ function readRunningInodes(pids: readonly Pid[]): Map<Pid, Inode> {
   return inodes;
 }
 
-/** Gathers every running zellij server and decides which ones are stale. */
+/**
+ * Gathers every running zellij server and decides which ones are stale.
+ *
+ * @throws {ReportError} When ps fails, or when lsof does not complete.
+ */
 function serverReport(installedInode: Inode, installPath: string): ServerVerdict[] {
-  const { out } = run("ps -Ao pid=,user=,args=");
-  const servers = parseZellijServers(out);
+  const { ok, stdout, stderr } = run("ps", ["-Ao", "pid=,user=,args="]);
+  if (!ok) throw new ReportError(`ps failed: ${stderr || "(ps gave no reason)"}`);
+  const servers = parseZellijServers(stdout);
   return classifyServers(servers, readRunningInodes(servers.map((s) => s.pid)), installedInode, installPath);
 }
+
+const REPORT_HEADING = "\n  running servers\n";
 
 function printReport(verdicts: readonly ServerVerdict[], installPath: string): void {
   const stale = verdicts.filter((v) => v.status === "stale");
   const foreign = verdicts.filter((v) => v.status === "foreign");
   const current = verdicts.filter((v) => v.status === "current");
 
-  process.stderr.write(`\n  running servers\n`);
+  process.stderr.write(REPORT_HEADING);
   if (verdicts.length === 0) process.stderr.write(`    ${DOT} none\n`);
   for (const { server, status } of verdicts) {
     const mark = status === "current" ? TICK : status === "stale" ? WARN : DOT;
@@ -272,9 +328,30 @@ function printReport(verdicts: readonly ServerVerdict[], installPath: string): v
   }
 }
 
+/**
+ * Prints the report of the running servers, or the reason why the tool cannot
+ * make it.
+ *
+ * @param installedInode Inode of the binary now at `installPath`.
+ * @param installPath The install destination.
+ * @returns `true` if the tool made the report.
+ */
+function reportServers(installedInode: Inode, installPath: string): boolean {
+  try {
+    printReport(serverReport(installedInode, installPath), installPath);
+    return true;
+  } catch (error) {
+    if (!(error instanceof ReportError)) throw error;
+    process.stderr.write(REPORT_HEADING);
+    process.stderr.write(`    ${WARN} the state of the servers is unknown. ${error.message}\n`);
+    process.stderr.write(`    Correct the problem, then run \`zellij-install --status --dest ${installPath}\`.\n`);
+    return false;
+  }
+}
+
 // ─── orchestration ──────────────────────────────────────────────────────────
 
-interface Options {
+export interface Options {
   readonly repo: string;
   readonly dest: string;
   readonly ref: string;
@@ -284,21 +361,82 @@ interface Options {
   readonly force: boolean;
 }
 
-function parseArgs(argv: readonly string[]): Options {
-  const flag = (name: string): boolean => argv.includes(name);
-  const value = (name: string, fallback: string): string => {
-    const i = argv.indexOf(name);
-    return i === -1 ? fallback : (argv[i + 1] ?? fallback);
-  };
+/** Each option that takes a value, with the value of a run that does not give it.
+ *  This table and {@link FLAGS} are the whole vocabulary of the command line. */
+const VALUE_OPTIONS = {
+  "--repo": DEFAULT_REPO,
+  "--dest": DEFAULT_DEST,
+  "--ref": DEFAULT_REF,
+} as const;
+
+/** Each option that takes no value. */
+const FLAGS = ["--no-fetch", "--dry-run", "--status", "--force"] as const;
+
+type ValueOption = keyof typeof VALUE_OPTIONS;
+type Flag = (typeof FLAGS)[number];
+
+const isValueOption = (token: string): token is ValueOption => Object.hasOwn(VALUE_OPTIONS, token);
+const isFlag = (token: string): token is Flag => (FLAGS as readonly string[]).includes(token);
+
+/** A command line that the tool cannot read. */
+export class UsageError extends Error {}
+
+/**
+ * Reads the command line.
+ *
+ * A run with no flag discards commits and replaces the installed binary, so a
+ * token that this function does not know is never ignored: `--dryrun` must not
+ * become the full run. If an option occurs two times, the last value wins.
+ *
+ * @param argv The arguments after the name of the script, without `--help`.
+ * @returns The options of the run.
+ * @throws {UsageError} For an unknown option, for a stray argument, and for an
+ *   option whose value is missing, is empty, or starts with a dash. Git reads a
+ *   ref that starts with a dash as an option.
+ */
+export function parseOptions(argv: readonly string[]): Options {
+  const values: Record<ValueOption, string> = { ...VALUE_OPTIONS };
+  const flags = new Set<Flag>();
+
+  const tokens = argv.values();
+  for (const token of tokens) {
+    if (isFlag(token)) {
+      flags.add(token);
+    } else if (isValueOption(token)) {
+      const value = tokens.next().value;
+      if (value === undefined) {
+        throw new UsageError(`${token} needs a value, and the command line ends after it.`);
+      }
+      if (value === "" || value.startsWith("-")) {
+        throw new UsageError(`${token} needs a value, and ${JSON.stringify(value)} is not one.`);
+      }
+      values[token] = value;
+    } else if (token.startsWith("-")) {
+      throw new UsageError(`unknown option: ${token}`);
+    } else {
+      throw new UsageError(`unexpected argument: ${JSON.stringify(token)}`);
+    }
+  }
+
   return {
-    repo: value("--repo", DEFAULT_REPO),
-    dest: value("--dest", DEFAULT_DEST),
-    ref: value("--ref", DEFAULT_REF),
-    fetch: !flag("--no-fetch"),
-    dryRun: flag("--dry-run"),
-    statusOnly: flag("--status"),
-    force: flag("--force"),
+    repo: values["--repo"],
+    dest: values["--dest"],
+    ref: values["--ref"],
+    fetch: !flags.has("--no-fetch"),
+    dryRun: flags.has("--dry-run"),
+    statusOnly: flags.has("--status"),
+    force: flags.has("--force"),
   };
+}
+
+/** Reads the command line, and stops the tool when that is not possible. */
+function optionsOrDie(argv: readonly string[]): Options {
+  try {
+    return parseOptions(argv);
+  } catch (error) {
+    if (!(error instanceof UsageError)) throw error;
+    return die(`${error.message}\n\nNothing was changed. Run \`zellij-install --help\` to see the options.`);
+  }
 }
 
 const USAGE = `zellij-install — build zellij from upstream and install it, only if the build carries the ps fix
@@ -318,11 +456,11 @@ function main(): void {
     process.stdout.write(USAGE);
     return;
   }
-  const opts = parseArgs(argv);
+  const opts = optionsOrDie(argv);
 
   if (opts.statusOnly) {
     const inode = existsSync(opts.dest) ? asInode(statSync(opts.dest).ino) : asInode(-1);
-    printReport(serverReport(inode, opts.dest), opts.dest);
+    if (!reportServers(inode, opts.dest)) process.exitCode = 1;
     return;
   }
 
@@ -331,7 +469,11 @@ function main(): void {
   // A reset --hard is unrecoverable for uncommitted work, so refuse to run over
   // a dirty tree rather than deciding on the user's behalf what is disposable.
   if (opts.fetch) {
-    const dirty = run("git status --porcelain --untracked-files=no", opts.repo).out;
+    const dirty = askGit(
+      opts.repo,
+      ["status", "--porcelain", "--untracked-files=no"],
+      "Correct the problem that git reports, then run zellij-install again.",
+    );
     if (dirty !== "") {
       die(`${opts.repo} has uncommitted changes; commit or stash first:\n\n${dirty}`);
     }
@@ -345,20 +487,26 @@ function main(): void {
       const fetchPlan = remote === null ? "would not fetch (local ref)" : `would fetch ${remote}`;
       process.stderr.write(`\n  ${DOT} ${fetchPlan} and reset --hard to ${opts.ref}\n`);
     } else {
-      if (remote !== null && !stream(`git fetch ${remote}`, opts.repo)) {
+      if (remote !== null && !stream("git", ["fetch", remote], opts.repo)) {
         die(`git fetch ${remote} failed`);
       }
 
       // Commits on the checked-out branch that the target ref does not contain
       // would be destroyed by the reset. That is almost always a mistake.
-      const ahead = run(`git log --oneline ${opts.ref}..HEAD`, opts.repo).out;
+      // The `--` tells git that the ref is a revision and not a file name.
+      const ahead = askGit(
+        opts.repo,
+        ["log", "--oneline", `${opts.ref}..HEAD`, "--"],
+        "Give --ref a branch, a tag, or a commit of that checkout.\n" +
+          "`git branch --all` and `git tag` list the names.",
+      );
       if (ahead !== "" && !opts.force) {
         die(
           `HEAD has commits not in ${opts.ref}; reset --hard would discard them.\n` +
             `Re-run with --force if that is intended:\n\n${ahead}`,
         );
       }
-      if (!stream(`git reset --hard ${opts.ref}`, opts.repo)) die("git reset failed");
+      if (!stream("git", ["reset", "--hard", opts.ref, "--"], opts.repo)) die("git reset failed");
     }
   }
 
@@ -368,7 +516,7 @@ function main(): void {
     return;
   }
 
-  if (!stream("cargo build --release", opts.repo)) die("cargo build --release failed");
+  if (!stream("cargo", ["build", "--release"], opts.repo)) die("cargo build --release failed");
   if (!existsSync(built)) die(`build reported success but ${built} is missing`);
 
   // The gate. latin1 maps every byte to one character, so an ASCII marker is
@@ -390,7 +538,8 @@ function main(): void {
   const installedInode = asInode(statSync(opts.dest).ino);
   process.stderr.write(`${TICK} installed ${opts.dest} (inode ${installedInode})\n`);
 
-  printReport(serverReport(installedInode, opts.dest), opts.dest);
+  // The install succeeded, thus a report that failed does not change the status.
+  reportServers(installedInode, opts.dest);
   process.stderr.write("\n");
 }
 

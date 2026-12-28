@@ -16,7 +16,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::support::{
-    self, helper_command, link_this_binary, pid_of, run_files, test_directory, unique_name, Event,
+    self, copy_this_binary, helper_command, pid_of, run_files, test_directory, unique_name, Event,
     Watched, BIN, BUSY_HELPER, DEADLINE_VARIABLE, EVENT_TIMEOUT, IDLE_HELPER,
 };
 use wb::ledger::{Ledger, RunRecord};
@@ -125,10 +125,10 @@ fn wait_until_ignoring(guardian: &Watched) {
     }
 }
 
-/// Starts an idle helper from a link of this test binary named `name`, and
+/// Starts an idle helper from a copy of this test binary named `name`, and
 /// stops it.
 fn start_stopped_helper(directory: &Path, name: &str) -> Watched {
-    let program = link_this_binary(directory, name);
+    let program = copy_this_binary(directory, name);
     let mut command = helper_command(&program, IDLE_HELPER);
     command
         .env(DEADLINE_VARIABLE, HELPER_DEADLINE_MS)
@@ -288,10 +288,10 @@ fn start_wb(
     Watched::start(command)
 }
 
-/// Starts a busy helper from a link of this test binary named `name` in
+/// Starts a busy helper from a copy of this test binary named `name` in
 /// `directory`.
 fn start_busy_helper(directory: &Path, name: &str) -> Watched {
-    let program = link_this_binary(directory, name);
+    let program = copy_this_binary(directory, name);
     let mut command = helper_command(&program, BUSY_HELPER);
     command
         .env(DEADLINE_VARIABLE, HELPER_DEADLINE_MS)
@@ -476,7 +476,7 @@ fn wb_never_limits_its_own_guardian() {
     let other = test_directory();
     let name = unique_name(false);
     let state_dir = directory.path().join("state");
-    let program = support::link(directory.path(), &name, Path::new(BIN));
+    let program = support::copy_program(directory.path(), &name, Path::new(BIN));
     let helper = start_busy_helper(other.path(), &name);
     let wb = start_wb(
         &program,
@@ -561,12 +561,12 @@ fn when_wb_cannot_start_a_new_guardian_it_resumes_the_group_and_exits_1() {
     let state_dir = directory.path().join("state");
     let stderr = directory.path().join("wb.stderr");
     let helper = start_busy_helper(directory.path(), &name);
-    let program = support::link(directory.path(), "wb-copy", Path::new(BIN));
+    let program = support::copy_program(directory.path(), "wb-copy", Path::new(BIN));
     let wb = start_wb(&program, &name, &state_dir, &stderr, false);
     helper.wait_for(Event::Stopped);
     let first = wait_for_guardian(&wb);
 
-    fs::remove_file(&program).expect("delete the link of wb");
+    fs::remove_file(&program).expect("delete the copy of wb");
     // SAFETY: the kill sends a signal and touches no memory.
     let sent = unsafe { libc::kill(libc::pid_t::try_from(first).expect("a pid"), libc::SIGKILL) };
     assert_eq!(sent, 0, "kill the guardian");

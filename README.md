@@ -58,6 +58,8 @@ nothing real. It gives:
 - Pins that the arguments of a caller cannot undo: each argument comes after the subcommand, and each revision
   comes after `--end-of-options`
 - A teardown that removes only its own worktree, and never runs `git worktree prune`
+- A sweep before each new scratch that removes only a scratch worktree in a private folder whose owner marker names a
+  process that is proven dead, so the next scratch removes the worktree of a replay that a signal stopped
 - A shared `testing` module (`write_executable`, `git_shim`, and fixture repositories), which about 30 crates of
   this workspace take as a dev-dependency
 
