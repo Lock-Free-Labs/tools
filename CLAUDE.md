@@ -327,8 +327,11 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   refuses its lock file
 - `nwt` - the worktree path and the branch in the cleanup commands it prints
   when it cannot remove a broken sparse worktree
+- `op-cache` - the token file in the `chmod` and `cat` commands that a refusal
+  prints
 - `popstop` - the state directory in the stop command that a refusal prints
-- `sidecar` - the fixture root that the tests put into the fake `gh`
+- `sidecar` - the fixture root that the tests put into the fake `gh` and the
+  fake `ssh`, and the path of that `ssh` in `GIT_SSH_COMMAND`
 - `swt` - the path of a `.swt-check` override, and the command lines it prints
   for a person to paste
 - `vpn-tunnel` - the `--op-path` value in the `vpn-tunnel invalidate` command
@@ -365,6 +368,9 @@ Take the crate with `ghrest.workspace = true`.
 - `GithubRepo::from_remote_url(url, extra_host)` - the host, the owner, and the
   name of a GitHub remote, or `None`. The caller passes `GH_HOST` as
   `extra_host`.
+- `GithubRepo::read_remote_url(url, extra_host)` - the same read, with the
+  reason (`NotGithub`) in place of `None`. Use it when a message must name the
+  host that the tool refuses.
 - `owner_and_name(url)` - `owner/name` of a remote on any host, or `None`. Use
   it only to name a repository in text.
 - `PullNumber` - the number of a pull request. It displays as `#547`.
@@ -382,15 +388,9 @@ Take the crate with `ghrest.workspace = true`.
 - `cwt` - the repository of `origin`, and the numbers of its pull requests
 - `gsw` - the pull-request indicator of the watch header
 - `ha` - every `gh api -i` reply, and its `ETag` cache
+- `sidecar` - the host and the owner of `origin`, for each `gh api` call of
+  `sidecar add`
 - `workit` - the name of each repository in the report of `workit audit`
-
-### Known Exception
-
-- `sidecar` - `owner` in `src/sidecar/src/remote.rs` reads the GitHub owner of
-  `origin` with its own parser. Its tests use local paths as `origin`, and
-  `GithubRepo::from_remote_url` refuses a local path, so the move needs new
-  fixtures. Issue #678 moves the owner and the host onto `ghrest` and removes
-  this exception.
 
 ## Spawning Git
 

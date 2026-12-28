@@ -29,7 +29,11 @@
 #![cfg_attr(not(test), warn(clippy::unwrap_used))]
 #![cfg_attr(not(test), warn(clippy::expect_used))]
 
+pub mod edit;
+mod files;
 pub mod pathbytes;
+mod planned;
+pub mod remap;
 pub mod repair;
 pub mod scan;
 
@@ -38,21 +42,45 @@ use std::fmt;
 use std::io::Write;
 use std::path::PathBuf;
 
+use edit::Edit;
+use remap::Roots;
+
 /// Everything the caller decides before the walk starts.
 #[derive(Debug, Clone)]
 pub struct Options {
     /// The root of the walk, already absolute.
     pub root: PathBuf,
-    /// The string to put in front of a broken target.
-    pub prepend: Option<OsString>,
-    /// The prefix to take off the front of a broken target.
-    pub remove: Option<OsString>,
+    /// How the run repairs the broken links it finds.
+    pub fix: Fix,
     /// Print the plan and touch nothing.
     pub dry_run: bool,
     /// Write the debug lines to the error stream.
     pub verbose: bool,
-    /// The names of the directories the walk does not enter.
+    /// The names of the directories that no walk of the run enters: not the walk
+    /// for the links, and not the search for the name of a target.
     pub skip: Vec<OsString>,
+}
+
+/// How a run repairs the broken links it finds.
+///
+/// A run has one mode, and this type cannot hold two of them. Each mode builds
+/// its new targets in a different way, and a run that had two modes needs an
+/// order between them that no caller asked for.
+#[derive(Debug, Clone, Default)]
+pub enum Fix {
+    /// The run reports the broken links and repairs none.
+    #[default]
+    ReportOnly,
+    /// The run edits the text of each broken target.
+    Edit(Edit),
+    /// The run moves each broken target from one root to another.
+    Remap {
+        /// The two roots of the tree that moved.
+        roots: Roots,
+        /// Whether a target that is not at the same path below the new root is
+        /// repaired with the one file there that has its name.
+        match_basename: bool,
+    },
 }
 
 /// What one run of the tool did.
@@ -66,10 +94,18 @@ pub struct Summary {
     /// The flag changes what this number counts, and the name of the field
     /// cannot say so on its own, thus a reader of the count reads it beside the
     /// options the run was given. A dry run plans exactly the repairs a real
-    /// run over the same tree would make — the deciding is the same work, and
-    /// only the one call that writes to the tree is left out — so the two
-    /// numbers agree.
+    /// run over the same tree would make, because it also counts with the
+    /// repairs that it planned before, so the two numbers agree. The one
+    /// exception is a replacement that fails in the real run.
     pub fixed: usize,
+    /// The number of broken links that the run had to repair and did not.
+    ///
+    /// No target that the options give resolves for such a link, or the
+    /// replacement of the link failed. A run that repairs nothing counts none.
+    pub unfixable: usize,
+    /// The number of broken links whose target is not under the old root of an
+    /// anchored run. They are not the business of that run.
+    pub outside: usize,
     /// The number of links the run could not resolve, for a reason that is not
     /// absence.
     pub errors: usize,
@@ -117,10 +153,28 @@ pub fn run(options: &Options, out: &mut dyn Write, err: &mut dyn Write) -> Summa
                 "Fixed"
             };
             line(out, format_args!("{verb} {} symlink(s).", summary.fixed));
-        } else if options.prepend.is_some() || options.remove.is_some() {
+        } else if !matches!(options.fix, Fix::ReportOnly) {
             line(
                 out,
                 format_args!("No symlinks could be fixed with the provided options."),
+            );
+        }
+
+        // When the run could fix none of the links it found, the lines above
+        // already give this count, so the run does not repeat it.
+        if summary.unfixable > 0 && summary.unfixable < summary.broken {
+            line(
+                out,
+                format_args!("Could not fix {} symlink(s).", summary.unfixable),
+            );
+        }
+        if summary.outside > 0 {
+            line(
+                out,
+                format_args!(
+                    "Left alone {} symlink(s) whose target is not under --from.",
+                    summary.outside
+                ),
             );
         }
     }

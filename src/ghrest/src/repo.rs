@@ -10,14 +10,15 @@ const GITHUB_SSH_HOST: &str = "ssh.github.com";
 const GIT_SUFFIX: &str = ".git";
 
 /// The URL schemes that name a remote on a network host.
-const NETWORK_SCHEMES: [&str; 4] = ["ssh", "https", "http", "git"];
+const NETWORK_SCHEMES: [&str; 6] = ["ssh", "git+ssh", "ssh+git", "https", "http", "git"];
 
 /// Splits the URL of a remote into its host and its path.
 ///
 /// The URL form `scheme://[user@]host[:port]/path` and the scp-like form
 /// `[user@]host:path` both work. The host keeps its original case and loses
-/// the user and the port. Returns `None` for a scheme that is not a network
-/// scheme, for a local path, and for a port that is not a number.
+/// the user and the port. The path loses its first `/` in both forms. Returns
+/// `None` for a scheme that is not a network scheme, for a local path, and for
+/// a port that is not a number.
 fn split_host_and_path(url: &str) -> Option<(&str, &str)> {
     if let Some((scheme, rest)) = url.split_once("://") {
         if !NETWORK_SCHEMES
@@ -41,7 +42,7 @@ fn split_host_and_path(url: &str) -> Option<(&str, &str)> {
         return None;
     }
     let host = before.rsplit_once('@').map_or(before, |(_, after)| after);
-    Some((host, path))
+    Some((host, path.strip_prefix('/').unwrap_or(path)))
 }
 
 /// Tells if `part` is a valid owner or repository name.
@@ -79,24 +80,38 @@ pub struct GithubRepo {
     name: String,
 }
 
+/// Why the URL of a git remote names no GitHub repository.
+///
+/// [`GithubRepo::read_remote_url`] gives it, so that a tool can tell its user
+/// what to change. Each host is in lowercase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotGithub {
+    /// The URL names no network host, for example a local path or a `file://`
+    /// URL.
+    NoHost,
+    /// The host is not GitHub, and it is not the extra host.
+    OtherHost {
+        /// The host that the URL names.
+        host: String,
+    },
+    /// The host is GitHub or the extra host, but the path is not `OWNER/NAME`.
+    NoOwnerAndName {
+        /// The host that the URL names.
+        host: String,
+    },
+}
+
 impl GithubRepo {
-    /// Reads the URL of a git remote.
+    /// Reads the URL of a git remote, as [`Self::from_remote_url`] does, and
+    /// gives the reason when the URL names no GitHub repository.
     ///
-    /// Returns `Some` only when the host is `github.com`, `ssh.github.com`, or
-    /// equals `extra_host`. The host `ssh.github.com` is the SSH host of GitHub
-    /// on port 443, so it counts as `github.com` and is stored as such. The
-    /// caller passes the value of the `GH_HOST` environment variable as
-    /// `extra_host`. An empty `extra_host` matches nothing.
+    /// # Errors
     ///
-    /// The function accepts the scp-like form `[user@]HOST:OWNER/NAME` and the
-    /// URL forms `ssh://`, `https://`, `http://`, and `git://`. A trailing `/`
-    /// and a trailing `.git` are optional. It returns `None` for local paths,
-    /// `file://` URLs, other hosts, and paths that are not exactly
-    /// `OWNER/NAME`. An SSH alias such as `github-work` is another host, so it
-    /// returns `None` too.
-    #[must_use]
-    pub fn from_remote_url(url: &str, extra_host: Option<&str>) -> Option<Self> {
-        let (host, path) = split_host_and_path(url)?;
+    /// Returns the [`NotGithub`] that fits the URL.
+    pub fn read_remote_url(url: &str, extra_host: Option<&str>) -> Result<Self, NotGithub> {
+        let (host, path) = split_host_and_path(url)
+            .filter(|(host, _)| !host.is_empty())
+            .ok_or(NotGithub::NoHost)?;
         let host = host.to_ascii_lowercase();
         let host = if host == GITHUB_SSH_HOST {
             GITHUB_HOST.to_owned()
@@ -107,14 +122,36 @@ impl GithubRepo {
             || extra_host
                 .is_some_and(|extra| !extra.is_empty() && host == extra.to_ascii_lowercase());
         if !wanted {
-            return None;
+            return Err(NotGithub::OtherHost { host });
         }
-        let (owner, name) = split_owner_and_name(path)?;
-        Some(Self {
+        let Some((owner, name)) = split_owner_and_name(path) else {
+            return Err(NotGithub::NoOwnerAndName { host });
+        };
+        Ok(Self {
             host,
             owner: owner.to_owned(),
             name: name.to_owned(),
         })
+    }
+
+    /// Reads the URL of a git remote.
+    ///
+    /// Returns `Some` only when the host is `github.com`, `ssh.github.com`, or
+    /// equals `extra_host`. The host `ssh.github.com` is the SSH host of GitHub
+    /// on port 443, so it counts as `github.com` and is stored as such. The
+    /// caller passes the value of the `GH_HOST` environment variable as
+    /// `extra_host`. An empty `extra_host` matches nothing.
+    ///
+    /// The function accepts the scp-like form `[user@]HOST:OWNER/NAME`, also
+    /// with a `/` before the owner, and the URL forms `ssh://`, `git+ssh://`,
+    /// `ssh+git://`, `https://`, `http://`, and `git://`. A trailing `/` and a
+    /// trailing `.git` are optional. It returns `None` for local paths,
+    /// `file://` URLs, other hosts, and paths that are not exactly
+    /// `OWNER/NAME`. An SSH alias such as `github-work` is another host, so it
+    /// returns `None` too.
+    #[must_use]
+    pub fn from_remote_url(url: &str, extra_host: Option<&str>) -> Option<Self> {
+        Self::read_remote_url(url, extra_host).ok()
     }
 }
 
@@ -198,6 +235,10 @@ mod tests {
             parsed("github.com:owner/name").as_deref(),
             Some("github.com/owner/name")
         );
+        assert_eq!(
+            parsed("git@github.com:/owner/name.git").as_deref(),
+            Some("github.com/owner/name")
+        );
     }
 
     #[test]
@@ -224,6 +265,8 @@ mod tests {
         for url in [
             "ssh://git@github.com/owner/name.git",
             "ssh://git@github.com:22/owner/name.git",
+            "git+ssh://git@github.com/owner/name.git",
+            "ssh+git://git@github.com/owner/name.git",
             "git://github.com/owner/name.git",
             "HTTPS://github.com/owner/name",
         ] {
@@ -293,6 +336,51 @@ mod tests {
             "",
         ] {
             assert_eq!(owner_and_name(url), None, "{url}");
+        }
+    }
+
+    /// The reason why `url` names no GitHub repository, with the extra host
+    /// `ghe.example.com`.
+    fn reason(url: &str) -> NotGithub {
+        GithubRepo::read_remote_url(url, Some("ghe.example.com")).unwrap_err()
+    }
+
+    #[test]
+    fn the_reason_for_a_url_with_no_host_is_no_host() {
+        for url in [
+            "/srv/owner/repo.git",
+            "../repo",
+            "file:///srv/x.git",
+            "git@:org/repo.git",
+            "https:///org/repo",
+            "",
+        ] {
+            assert_eq!(reason(url), NotGithub::NoHost, "{url}");
+        }
+    }
+
+    #[test]
+    fn the_reason_for_a_different_host_names_that_host() {
+        for (url, host) in [
+            ("git@gitlab.com:owner/name.git", "gitlab.com"),
+            ("https://token@GitLab.com:8443/owner/name", "gitlab.com"),
+            ("git@github-work:owner/name.git", "github-work"),
+            ("https://gitlab.com/a/b/c", "gitlab.com"),
+        ] {
+            let host = host.to_owned();
+            assert_eq!(reason(url), NotGithub::OtherHost { host }, "{url}");
+        }
+    }
+
+    #[test]
+    fn the_reason_for_a_wrong_path_on_github_names_the_host() {
+        for (url, host) in [
+            ("https://github.com/a/b/c", "github.com"),
+            ("git@ssh.github.com:name.git", "github.com"),
+            ("https://GHE.example.com/owner", "ghe.example.com"),
+        ] {
+            let host = host.to_owned();
+            assert_eq!(reason(url), NotGithub::NoOwnerAndName { host }, "{url}");
         }
     }
 
