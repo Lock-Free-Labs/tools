@@ -1,4 +1,5 @@
 use crate::cities;
+use crate::compose::KEY_VARIABLE;
 use crate::record::TunnelRecord;
 use anyhow::Result;
 use std::fs;
@@ -137,7 +138,7 @@ services:
       - VPN_TYPE=wireguard
       # vpn-tunnel gives the key when it starts the tunnel. A plain "docker
       # compose up" gives an empty key, and the tunnel then cannot connect.
-      - WIREGUARD_PRIVATE_KEY=${{WIREGUARD_PRIVATE_KEY:-}}
+      - {KEY_VARIABLE}=${{{KEY_VARIABLE}:-}}
       - SERVER_COUNTRIES=United States
 {city_line}      - FREE_ONLY=false
       - TZ=${{TZ:-America/New_York}}

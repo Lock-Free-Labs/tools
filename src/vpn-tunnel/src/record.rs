@@ -202,7 +202,7 @@ fn value_of<'a>(text: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// The text after `<name>=`, when `line` sets `name`.
-fn assigned<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+pub fn assigned<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.strip_prefix(name)?.strip_prefix('=')
 }
 

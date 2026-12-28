@@ -1,3 +1,4 @@
+use crate::{compose, record};
 use anyhow::{anyhow, Result as AnyResult};
 use op_cache::{ItemField, OpCache, OpPath};
 use std::io;
@@ -193,9 +194,6 @@ pub fn select_credential(
     Err(AllCredentialsInUse { usage })
 }
 
-/// The environment variable that carries a container's WireGuard private key.
-const WIREGUARD_KEY_ENV: &str = "WIREGUARD_PRIVATE_KEY=";
-
 /// The docker template that reports one container per line: its name, a tab,
 /// and its environment, both as JSON.
 ///
@@ -236,7 +234,7 @@ impl DockerError {
 fn wireguard_key_from_env(env: &[String]) -> Option<&str> {
     env.iter()
         .map(|entry| entry.trim_end_matches('\r'))
-        .find_map(|entry| entry.strip_prefix(WIREGUARD_KEY_ENV))
+        .find_map(|entry| record::assigned(entry, compose::KEY_VARIABLE))
 }
 
 /// Reads one line of the `docker inspect` answer: the name and the environment.
