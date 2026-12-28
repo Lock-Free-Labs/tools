@@ -171,21 +171,29 @@ export function classifyServers(
   });
 }
 
-// ─── shell helpers ──────────────────────────────────────────────────────────
+// ─── process helpers ────────────────────────────────────────────────────────
+//
+// Both helpers take the arguments as an array and start no shell. The user types
+// `--ref`, and a shell expands it before git reads it.
 
 interface Run {
   readonly ok: boolean;
   readonly out: string;
 }
 
-const run = (cmd: string, cwd?: string): Run => {
-  const r = spawnSync("sh", ["-c", cmd], { cwd, encoding: "utf8" });
+/** Runs a program to its end, and gives what it wrote. */
+const run = (program: string, args: readonly string[], cwd?: string): Run => {
+  const r = spawnSync(program, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
   return { ok: r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
 };
 
-const stream = (cmd: string, cwd: string): boolean => {
-  process.stderr.write(`\n  $ ${cmd}\n\n`);
-  return spawnSync("sh", ["-c", cmd], { cwd, stdio: "inherit" }).status === 0;
+/** Runs a program on the terminal of the user, and tells if it succeeded. */
+const stream = (program: string, args: readonly string[], cwd: string): boolean => {
+  process.stderr.write(`\n  $ ${[program, ...args].join(" ")}\n\n`);
+  const r = spawnSync(program, args, { cwd, stdio: "inherit" });
+  // A program that did not start wrote nothing itself.
+  if (r.error !== undefined) process.stderr.write(`${r.error.message}\n`);
+  return r.status === 0;
 };
 
 const die = (message: string): never => {
@@ -203,7 +211,7 @@ function readRunningInodes(pids: readonly Pid[]): Map<Pid, Inode> {
   const inodes = new Map<Pid, Inode>();
   if (pids.length === 0) return inodes;
 
-  const { out } = run(`lsof -p ${pids.join(",")} -Fpfin 2>/dev/null`);
+  const { out } = run("lsof", ["-p", pids.join(","), "-Fpfin"]);
   let pid: Pid | null = null;
   let isText = false;
   let inode: Inode | null = null;
@@ -231,7 +239,7 @@ function readRunningInodes(pids: readonly Pid[]): Map<Pid, Inode> {
 
 /** Gathers every running zellij server and decides which ones are stale. */
 function serverReport(installedInode: Inode, installPath: string): ServerVerdict[] {
-  const { out } = run("ps -Ao pid=,user=,args=");
+  const { out } = run("ps", ["-Ao", "pid=,user=,args="]);
   const servers = parseZellijServers(out);
   return classifyServers(servers, readRunningInodes(servers.map((s) => s.pid)), installedInode, installPath);
 }
@@ -331,7 +339,7 @@ function main(): void {
   // A reset --hard is unrecoverable for uncommitted work, so refuse to run over
   // a dirty tree rather than deciding on the user's behalf what is disposable.
   if (opts.fetch) {
-    const dirty = run("git status --porcelain --untracked-files=no", opts.repo).out;
+    const dirty = run("git", ["status", "--porcelain", "--untracked-files=no"], opts.repo).out;
     if (dirty !== "") {
       die(`${opts.repo} has uncommitted changes; commit or stash first:\n\n${dirty}`);
     }
@@ -345,20 +353,21 @@ function main(): void {
       const fetchPlan = remote === null ? "would not fetch (local ref)" : `would fetch ${remote}`;
       process.stderr.write(`\n  ${DOT} ${fetchPlan} and reset --hard to ${opts.ref}\n`);
     } else {
-      if (remote !== null && !stream(`git fetch ${remote}`, opts.repo)) {
+      if (remote !== null && !stream("git", ["fetch", remote], opts.repo)) {
         die(`git fetch ${remote} failed`);
       }
 
       // Commits on the checked-out branch that the target ref does not contain
       // would be destroyed by the reset. That is almost always a mistake.
-      const ahead = run(`git log --oneline ${opts.ref}..HEAD`, opts.repo).out;
+      // The `--` tells git that the ref is a revision and not a file name.
+      const ahead = run("git", ["log", "--oneline", `${opts.ref}..HEAD`, "--"], opts.repo).out;
       if (ahead !== "" && !opts.force) {
         die(
           `HEAD has commits not in ${opts.ref}; reset --hard would discard them.\n` +
             `Re-run with --force if that is intended:\n\n${ahead}`,
         );
       }
-      if (!stream(`git reset --hard ${opts.ref}`, opts.repo)) die("git reset failed");
+      if (!stream("git", ["reset", "--hard", opts.ref, "--"], opts.repo)) die("git reset failed");
     }
   }
 
@@ -368,7 +377,7 @@ function main(): void {
     return;
   }
 
-  if (!stream("cargo build --release", opts.repo)) die("cargo build --release failed");
+  if (!stream("cargo", ["build", "--release"], opts.repo)) die("cargo build --release failed");
   if (!existsSync(built)) die(`build reported success but ${built} is missing`);
 
   // The gate. latin1 maps every byte to one character, so an ASCII marker is
