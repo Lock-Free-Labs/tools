@@ -192,11 +192,17 @@ fn run(cli: Cli) -> Result<()> {
             println!("  ./status.sh          # check VPN IP");
             println!("  ./logs.sh            # view logs");
             println!("  ./stop.sh            # tear down");
-            println!("\nTo route a container through the VPN, add to your docker-compose.yml:");
-            println!("  network_mode: \"service:{gluetun_name}\"");
-            println!("  depends_on:");
-            println!("    {gluetun_name}:");
-            println!("      condition: service_healthy");
+            println!(
+                "\nTo route a container through the VPN, put its service into {}:",
+                output_dir.join(generator::OVERRIDE_FILE).display()
+            );
+            for line in generator::override_example(&record.container).lines() {
+                println!("  {line}");
+            }
+            println!(
+                "Then start the tunnel and that service with: vpn-tunnel up --dir {}",
+                output_dir.display()
+            );
         }
         Commands::Up { dir } => {
             ensure_compose_exists(&dir)?;
