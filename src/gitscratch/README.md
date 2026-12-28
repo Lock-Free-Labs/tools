@@ -1367,13 +1367,13 @@ renamed method or a missing import reports exactly the same green forever.
 
 A block asserting that something does *not* compile passes just as readily when
 it never compiled for an unrelated reason, so each guard carries a control: a
-block beside it that has to compile and that differs by exactly the line under
-test. `Scratch`'s control puts the named operations in place of the reach.
-`Conflicts`'s control puts a measured `replay_rebase` in place of the derive.
+block beside it that has the same setup and that has to compile. A setup that
+stops compiling thus fails the control. `Scratch`'s control puts the named
+operations in place of the reach. `Conflicts`'s control puts a measured
+`replay_rebase` in place of the derive.
 The counter's control puts `hunks.phrase()` in place of `{}`. `Report`'s control
 puts `describing` back on the first of the two lines. `Measurement`'s control
-asks the prepared value in place of the `Repo`. One line differs, so the
-one line is what each ` ```compile_fail ` block measures.
+asks the prepared value in place of the `Repo`.
 
 Each mutation reddens its own guard and nothing else across `gitscratch`,
 `grind` and `grist`. [`MUTATIONS.md`](./MUTATIONS.md) records the first two in
