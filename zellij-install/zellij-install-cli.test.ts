@@ -227,6 +227,33 @@ describe("the guards in front of the reset", () => {
   });
 });
 
+// The tool gave the ref to `sh -c` as text. A shell expands a glob, runs a
+// command substitution, and starts a second command at a semicolon.
+describe("a --ref that a shell reads as more than one word", () => {
+  it("does not run a command substitution in the fetch", (t) => {
+    const fixture = makeFixture(t);
+    assertRefused(fixture, () => fixture.run("--ref", `${REMOTE}$(touch pwned)/${BRANCH}`));
+  });
+
+  it("does not run a second command in the reset", (t) => {
+    const fixture = makeFixture(t);
+    assertRefused(fixture, () => fixture.run("--force", "--ref", `${BRANCH}; touch pwned`));
+  });
+
+  it("does not expand a variable", (t) => {
+    const fixture = makeFixture(t);
+    assertRefused(fixture, () => fixture.run("--ref", `${BRANCH}$NOT_SET`));
+  });
+
+  // Git refuses a name that is a tag and also a file, so the expansion shows
+  // only in the name that git complains about.
+  it("does not expand a glob to a file of the checkout", (t) => {
+    const fixture = makeFixture(t);
+    const { stderr } = assertRefused(fixture, () => fixture.run("--force", "--ref", "v0.4*"));
+    assert.ok(!stderr.includes(OLD_TAG), stderr);
+  });
+});
+
 describe("the report of the running servers", () => {
   // lsof writes warnings to stderr and exits 1 when it cannot read one of the
   // processes. The records of the other processes are still correct.
