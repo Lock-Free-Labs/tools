@@ -2,6 +2,9 @@
 //!
 //! A host repository has an `origin` URL. The URL of a sidecar is the same URL with
 //! only its last segment changed.
+//!
+//! This module rewrites and compares any URL as text. The crate `ghrest` reads the
+//! GitHub host and the owner of a URL.
 
 use std::path::{Path, PathBuf};
 
@@ -32,16 +35,6 @@ pub fn repository_name(url: &str) -> Option<String> {
     let (_, last) = split_last_segment(url);
     let name = last.strip_suffix(GIT_SUFFIX).unwrap_or(last);
     (!name.is_empty()).then(|| name.to_string())
-}
-
-/// The segment before the last one, which is the GitHub owner.
-/// Returns `None` when the URL has no such segment.
-#[must_use]
-pub fn owner(url: &str) -> Option<String> {
-    let (before, _) = split_last_segment(url);
-    let head = before.strip_suffix(SEGMENT_SEPARATORS)?;
-    let segment = head.rsplit(SEGMENT_SEPARATORS).next()?;
-    (!segment.is_empty()).then(|| segment.to_string())
 }
 
 /// The name of the sidecar repository: `<host>-data-<name>`.
@@ -178,29 +171,6 @@ mod tests {
     fn repository_name_of_empty_url_is_none() {
         assert_eq!(repository_name(""), None);
         assert_eq!(repository_name("///"), None);
-    }
-
-    #[test]
-    fn owner_of_scp_url() {
-        assert_eq!(owner(SCP).as_deref(), Some("timmattison"));
-    }
-
-    #[test]
-    fn owner_of_local_path() {
-        assert_eq!(
-            owner("/tmp/x/remotes/fixture-owner/megarepo.git").as_deref(),
-            Some("fixture-owner")
-        );
-    }
-
-    #[test]
-    fn owner_of_multibyte_segment() {
-        assert_eq!(owner("/tmp/日本/megarepo.git").as_deref(), Some("日本"));
-    }
-
-    #[test]
-    fn owner_without_owner_is_none() {
-        assert_eq!(owner("megarepo.git"), None);
     }
 
     #[test]
