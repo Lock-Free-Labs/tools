@@ -7,7 +7,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use crate::process::{format_not_listening, still_listening, ListeningProcess, Pid};
+use crate::process::{format_not_listening, still_listening, KillSignal, ListeningProcess, Pid};
 
 /// Whether a kill confirmation dialog is active.
 #[derive(Debug, Clone)]
@@ -115,7 +115,7 @@ impl AppState {
     pub fn confirm_kill(
         &mut self,
         fresh: Vec<ListeningProcess>,
-        kill: impl FnOnce(Pid) -> anyhow::Result<()>,
+        kill: impl FnOnce(Pid, KillSignal) -> anyhow::Result<()>,
     ) -> bool {
         let KillConfirm::Pending { pid, name, port } = &self.kill_confirm else {
             return false;
@@ -130,7 +130,7 @@ impl AppState {
             };
             return false;
         }
-        match kill(pid) {
+        match kill(pid, KillSignal::Term) {
             Ok(()) => {
                 self.kill_confirm = KillConfirm::Result {
                     message: format!("Sent SIGTERM to {name} (PID {pid})"),
@@ -681,7 +681,7 @@ mod tests {
     fn test_confirm_kill_sends_nothing_when_the_process_exited() {
         let mut state = pending_kill_of_100();
         let called = std::cell::Cell::new(false);
-        let sent = state.confirm_kill(vec![row(200, 3000)], |_| {
+        let sent = state.confirm_kill(vec![row(200, 3000)], |_, _| {
             called.set(true);
             Ok(())
         });
@@ -701,7 +701,7 @@ mod tests {
         let mut reused = row(100, 8080);
         reused.name = "other-program".to_string();
         let called = std::cell::Cell::new(false);
-        let sent = state.confirm_kill(vec![reused], |_| {
+        let sent = state.confirm_kill(vec![reused], |_, _| {
             called.set(true);
             Ok(())
         });
@@ -714,12 +714,12 @@ mod tests {
         let mut state = pending_kill_of_100();
         let target = Pid::try_from(100_u32).unwrap();
         let called_with = std::cell::Cell::new(None);
-        let sent = state.confirm_kill(vec![row(100, 8080)], |pid| {
-            called_with.set(Some(pid));
+        let sent = state.confirm_kill(vec![row(100, 8080)], |pid, signal| {
+            called_with.set(Some((pid, signal)));
             Ok(())
         });
         assert!(sent);
-        assert_eq!(called_with.get(), Some(target));
+        assert_eq!(called_with.get(), Some((target, KillSignal::Term)));
         let (message, is_error) = result_of(&state);
         assert!(!is_error);
         assert_eq!(message, "Sent SIGTERM to proc-100 (PID 100)");

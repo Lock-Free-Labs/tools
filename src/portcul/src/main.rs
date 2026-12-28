@@ -203,7 +203,7 @@ fn run_app(
 
         if event::poll(tick_rate)? {
             if let Some(key) = pressed_key(event::read()?) {
-                if handle_key(&mut state, key, collect_listeners, send_sigterm).is_break() {
+                if handle_key(&mut state, key, collect_listeners, kill_process).is_break() {
                     break;
                 }
             }
@@ -229,7 +229,7 @@ fn handle_key(
     state: &mut AppState,
     key: KeyEvent,
     read_listeners: impl Fn() -> Result<Vec<ListeningProcess>>,
-    kill: impl FnOnce(Pid) -> Result<()>,
+    kill: impl FnOnce(Pid, KillSignal) -> Result<()>,
 ) -> ControlFlow<()> {
     // Ctrl+C exits the app, also during a confirmation.
     if key.code == KeyCode::Char('c') && key.modifiers.contains(KeyModifiers::CONTROL) {
@@ -317,7 +317,7 @@ mod tests {
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
     use super::{handle_key, pressed_key, Cli};
-    use crate::process::{ListeningProcess, Pid};
+    use crate::process::{KillSignal, ListeningProcess, Pid};
     use crate::ui::{AppState, KillConfirm};
 
     /// The one process that [`Keyboard`] shows.
@@ -335,7 +335,7 @@ mod tests {
     /// the list, as a process does that ignores the signal.
     struct Keyboard {
         state: AppState,
-        sent: RefCell<Vec<Pid>>,
+        sent: RefCell<Vec<(Pid, KillSignal)>>,
     }
 
     impl Keyboard {
@@ -355,14 +355,14 @@ mod tests {
                 &mut self.state,
                 KeyEvent::new(code, modifiers),
                 || Ok(vec![server()]),
-                |pid| {
-                    self.sent.borrow_mut().push(pid);
+                |pid, signal| {
+                    self.sent.borrow_mut().push((pid, signal));
                     Ok(())
                 },
             )
         }
 
-        fn sent(&self) -> Vec<Pid> {
+        fn sent(&self) -> Vec<(Pid, KillSignal)> {
             self.sent.borrow().clone()
         }
 
@@ -373,6 +373,9 @@ mod tests {
 
     /// Each key that opens the usual kill dialog.
     const KILL_KEYS: [KeyCode; 3] = [KeyCode::Char('d'), KeyCode::Enter, KeyCode::Delete];
+
+    /// The key that opens the force-kill dialog: Shift+D.
+    const FORCE_KILL_KEY: KeyCode = KeyCode::Char('D');
 
     #[test]
     fn test_a_kill_key_sends_nothing_before_the_confirmation() {
@@ -390,7 +393,33 @@ mod tests {
             let mut keyboard = Keyboard::new();
             let _ = keyboard.press(KeyCode::Char('d'));
             assert!(keyboard.press(KeyCode::Char(confirm)).is_continue());
-            assert_eq!(keyboard.sent(), [server().pid]);
+            assert_eq!(keyboard.sent(), [(server().pid, KillSignal::Term)]);
+        }
+    }
+
+    #[test]
+    fn test_shift_d_sends_sigkill_after_a_confirmation() {
+        let mut keyboard = Keyboard::new();
+        assert!(keyboard.press(FORCE_KILL_KEY).is_continue());
+        assert!(keyboard.asks(), "D must open the dialog");
+        assert_eq!(keyboard.sent(), [], "D must wait for the confirmation");
+
+        assert!(keyboard.press(KeyCode::Char('y')).is_continue());
+        assert_eq!(keyboard.sent(), [(server().pid, KillSignal::Kill)]);
+    }
+
+    #[test]
+    fn test_only_shift_d_sends_sigkill() {
+        // The process ignores each SIGTERM, so each second dialog is for a
+        // process that got a SIGTERM before.
+        for key in KILL_KEYS {
+            let mut keyboard = Keyboard::new();
+            for _ in 0..2 {
+                let _ = keyboard.press(key);
+                let _ = keyboard.press(KeyCode::Char('y'));
+            }
+            let sigterm = (server().pid, KillSignal::Term);
+            assert_eq!(keyboard.sent(), [sigterm, sigterm], "{key:?}");
         }
     }
 
@@ -402,12 +431,15 @@ mod tests {
             KeyCode::Char('q'),
             KeyCode::Char('d'),
             KeyCode::Enter,
+            FORCE_KILL_KEY,
         ] {
-            let mut keyboard = Keyboard::new();
-            let _ = keyboard.press(KeyCode::Char('d'));
-            assert!(keyboard.press(cancel).is_continue());
-            assert!(!keyboard.asks(), "{cancel:?} must close the dialog");
-            assert_eq!(keyboard.sent(), [], "{cancel:?} must send nothing");
+            for open in [KeyCode::Char('d'), FORCE_KILL_KEY] {
+                let mut keyboard = Keyboard::new();
+                let _ = keyboard.press(open);
+                assert!(keyboard.press(cancel).is_continue());
+                assert!(!keyboard.asks(), "{cancel:?} must close the dialog");
+                assert_eq!(keyboard.sent(), [], "{cancel:?} must send nothing");
+            }
         }
     }
 
@@ -437,7 +469,7 @@ mod tests {
             &mut keyboard.state,
             KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
             || Err(anyhow::anyhow!("boom")),
-            |_| panic!("no signal may go out after a failed read"),
+            |_, _| panic!("no signal may go out after a failed read"),
         );
         assert!(flow.is_continue());
         match &keyboard.state.kill_confirm {
