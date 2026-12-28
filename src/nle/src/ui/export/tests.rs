@@ -341,6 +341,6 @@ fn the_notice_of_a_video_names_only_the_zooms() {
             zooms,
             ..EditProject::default()
         };
-        assert_eq!(video_notice(&project).as_deref(), expected);
+        assert_eq!(video_notice(&project), expected);
     }
 }
