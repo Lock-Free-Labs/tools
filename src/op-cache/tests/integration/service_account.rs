@@ -20,6 +20,19 @@ const DECOY: &str = "decoy-of-the-shell";
 /// The mode of a token file that op-cache accepts.
 const PRIVATE_MODE: u32 = 0o600;
 
+/// A mode that op-cache refuses.
+const OPEN_MODE: u32 = 0o644;
+
+/// The one `OP_` variable that the fixture sets.
+const NOTIFY_OFF: &str = "OP_CACHE_NOTIFY=0";
+
+/// The variables that win over the token file.
+const PRIORITY_VARIABLES: [&str; 3] = [
+    "OP_SERVICE_ACCOUNT_TOKEN",
+    "OP_CONNECT_HOST",
+    "OP_CONNECT_TOKEN",
+];
+
 /// The pause between two looks at a child that runs.
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
@@ -110,6 +123,17 @@ fn variable<'a>(environment: &'a str, name: &str) -> Option<&'a str> {
     environment
         .lines()
         .find_map(|line| line.strip_prefix(name)?.strip_prefix('='))
+}
+
+/// The variables of `environment` that start with `OP_`, in order. The fixture
+/// always sets [`NOTIFY_OFF`].
+fn op_settings(environment: &str) -> Vec<&str> {
+    let mut settings: Vec<&str> = environment
+        .lines()
+        .filter(|line| line.starts_with("OP_"))
+        .collect();
+    settings.sort_unstable();
+    settings
 }
 
 #[test]
@@ -344,6 +368,34 @@ fn a_token_file_that_op_cache_cannot_read_is_refused() {
         assert!(
             message.contains("correct the file or remove it"),
             "{case}: the message has no next step: {message}"
+        );
+    }
+}
+
+/// The file has a mode that op-cache refuses, thus a read of it fails the test.
+#[test]
+fn a_1password_variable_wins_and_op_gets_the_environment_unchanged() {
+    for name in PRIORITY_VARIABLES {
+        let fixture = Fixture::new();
+        fixture.write_token_file(service_account_token("ignored"), OPEN_MODE);
+        install_recording_op(&fixture, "echo value");
+
+        let output = fixture
+            .command()
+            .args(["read", REFERENCE])
+            .env(name, "from-the-shell")
+            .output()
+            .expect("run op-cache");
+
+        assert!(
+            output.status.success(),
+            "op-cache read the token file with {name} set: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            op_settings(&op_environment(&fixture)),
+            [NOTIFY_OFF, &format!("{name}=from-the-shell")],
+            "{name} is set, thus op must get the environment unchanged"
         );
     }
 }
