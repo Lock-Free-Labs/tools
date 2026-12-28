@@ -6099,6 +6099,43 @@ mod tests {
         }
     }
 
+    /// The sentence about `--sparse-exclude` in the documents of a failed hook
+    /// gives the rules of a failed hook to a sparse run. A sparse run does not
+    /// obey the rules of a signal that follow, so the sentence comes before
+    /// them.
+    #[test]
+    fn test_help_and_readme_give_a_sparse_run_only_the_rules_of_a_failed_hook() {
+        const SPARSE: &str = "--sparse-exclude";
+        const SIGNAL: &str = "A signal can stop";
+
+        let (help_section, readme_section) = post_checkout_doc_sections();
+
+        for (document, section) in [
+            (
+                "the POST-CHECKOUT HOOK section of --help",
+                help_section.as_str(),
+            ),
+            (
+                "the ## Post-Checkout Hook section of src/nwt/README.md",
+                readme_section,
+            ),
+        ] {
+            let text = join_lines(section);
+            let sparse = text.find(SPARSE);
+            let signal = text.find(SIGNAL);
+            assert!(
+                matches!((sparse, signal), (Some(sparse), Some(signal)) if sparse < signal),
+                "{document} must say {SPARSE:?} before the paragraph that holds {SIGNAL:?}"
+            );
+            let paragraph = paragraph_holding(section, SPARSE);
+            assert!(
+                paragraph.contains("failed hook"),
+                "{document} must say that {SPARSE:?} obeys the rules of a failed hook: \
+                 {paragraph:?}"
+            );
+        }
+    }
+
     /// After a run with `-c <ref>`, the branch is the branch of the user. `-D`
     /// removes the only ref to commits that are only on that branch. Thus each
     /// document of a failed hook must give the caution before the delete

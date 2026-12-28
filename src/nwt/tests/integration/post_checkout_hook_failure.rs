@@ -111,6 +111,24 @@ fn install_failing_post_checkout_hook(repo: &Path, hooks_dir: &Path) {
     install_post_checkout_hook(repo, hooks_dir, &format!("exit {HOOK_EXIT_STATUS}\n"));
 }
 
+/// The repository of [`init_repo`], with a commit that adds the tracked
+/// directory [`HEAVY_DIR`].
+fn init_repo_with_heavy_dir() -> (TempDir, PathBuf) {
+    let (temp, repo) = init_repo();
+    let heavy_file = repo.join(HEAVY_DIR).join("big.txt");
+    std::fs::create_dir_all(repo.join(HEAVY_DIR)).expect("create the heavy directory");
+    std::fs::write(&heavy_file, "big\n").expect("write the heavy file");
+    assert!(run_git(&repo, &["add", "--", "."]), "git add failed");
+    assert!(
+        run_git(
+            &repo,
+            &["-c", "commit.gpgsign=false", "commit", "-m", "add heavy"]
+        ),
+        "git commit failed"
+    );
+    (temp, repo)
+}
+
 /// Run `nwt` in `repo` with `arguments` and [`ONLY_THE_ADD`], and hand back
 /// what it wrote.
 fn run_nwt(repo: &Path, arguments: &[&str]) -> Output {
@@ -589,19 +607,7 @@ fn a_failed_post_checkout_hook_below_a_symbolic_link_names_the_hook() {
 /// and stays sparse.
 #[test]
 fn a_failed_post_checkout_hook_on_the_sparse_path_keeps_the_worktree_and_the_branch() {
-    let (temp, repo) = init_repo();
-    let heavy_file = repo.join(HEAVY_DIR).join("big.txt");
-    std::fs::create_dir_all(repo.join(HEAVY_DIR)).expect("create the heavy directory");
-    std::fs::write(&heavy_file, "big\n").expect("write the heavy file");
-    assert!(run_git(&repo, &["add", "--", "."]), "git add failed");
-    assert!(
-        run_git(
-            &repo,
-            &["-c", "commit.gpgsign=false", "commit", "-m", "add heavy"]
-        ),
-        "git commit failed"
-    );
-
+    let (temp, repo) = init_repo_with_heavy_dir();
     let hooks = tempfile::TempDir::new().expect("create the hooks directory");
     install_failing_post_checkout_hook(&repo, hooks.path());
 
@@ -621,6 +627,50 @@ fn a_failed_post_checkout_hook_on_the_sparse_path_keeps_the_worktree_and_the_bra
         "the kept worktree stays sparse: {}",
         worktree.display()
     );
+}
+
+/// A sparse run whose `git hook run` a signal stops keeps the worktree and the
+/// branch. The error line names the signal, and does not say that the hook
+/// failed. The command of that line removes the worktree.
+#[test]
+fn a_git_hook_run_that_a_signal_stops_names_the_signal() {
+    let (temp, repo) = init_repo_with_heavy_dir();
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_post_checkout_hook(&repo, hooks.path(), "kill -KILL \"$PPID\"\n");
+
+    let branch = unique_branch("hook-run-killed");
+    let output = run_nwt(&repo, &["-b", &branch, "--sparse-exclude", HEAVY_DIR]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(WORKTREE_FAILED), "{stderr}");
+    assert!(stdout.is_empty(), "a failed run prints no path: {stdout:?}");
+
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    let stated = worktree.to_str().expect("a UTF-8 path");
+    let expected = format!(
+        "Error: a signal stopped 'git hook run' (signal: 9 (SIGKILL)), so the {HOOK_NAME} hook \
+         can be incomplete. The new worktree stays at '{stated}'. Remove it with: git worktree \
+         remove --force {}",
+        shellquote::shell_quote(stated)
+    );
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with(NWT_ERROR_PREFIX))
+        .collect();
+    assert_eq!(
+        errors,
+        [expected.as_str()],
+        "the one error line must name the signal and the kept worktree. stderr:\n{stderr}"
+    );
+
+    assert!(worktree.is_dir(), "the worktree stays: {stated}");
+    assert_the_branch_is_there(&repo, &branch);
+    assert!(
+        run_git(&repo, &["worktree", "remove", "--force", stated]),
+        "the command of the error line must remove the worktree"
+    );
+    assert!(!worktree.exists(), "the worktree is gone: {stated}");
 }
 
 /// A branch that was there before the run is still named as such, in a
