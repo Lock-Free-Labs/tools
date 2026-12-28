@@ -1,6 +1,6 @@
 //! The tests of the highlights in the frames of `beta export video`.
 
-use image::{Rgb, RgbImage};
+use image::{imageops::crop_imm, Rgb, RgbImage};
 use serde_json::{json, Value};
 
 use crate::annotations::{
@@ -119,13 +119,24 @@ fn two_row_ranges_each_cover_the_rows_of_the_other_one() {
 
 #[test]
 fn a_highlight_fades_as_a_text_does() {
-    // Each fade lasts at most half the 2 s of the highlight.
-    let list = [with_fade(highlight(rows(1, 2)), 5.0)];
-    let frames = export_frames(&full_screen(&list), "out.mp4", &["--fps", "2"]);
     let shown = [0.0, 0.0, 0.0, 0.5, 1.0, 0.5, 0.0, 0.0];
-    assert_eq!(frames.len(), shown.len());
-    for (frame, opacity) in frames.iter().zip(shown) {
-        assert_dim(frame, (1, 2), DIM * opacity);
+    let frames_with = |region: Value| {
+        // Each fade lasts at most half the 2 s of the highlight.
+        let list = [with_fade(highlight(region), 5.0)];
+        let frames = export_frames(&full_screen(&list), "out.mp4", &["--fps", "2"]);
+        assert_eq!(frames.len(), shown.len());
+        frames.into_iter().zip(shown)
+    };
+    for (frame, opacity) in frames_with(rows(1, 2)) {
+        assert_dim(&frame, (1, 2), DIM * opacity);
+    }
+    let (plain, (left, top)) = (frame_with(&[]), cell_corner(2, 3));
+    let border = (boxed([1, 2, 3, 6], "#ff0000"), (left - BORDER / 2, top));
+    for (region, (x, y)) in [border, (arrow(2, 9, "left"), arrow_shaft(2, 9))] {
+        let place = |frame: &RgbImage| crop_imm(frame, x, y, 1, 1).to_image();
+        for (frame, opacity) in frames_with(region) {
+            assert_cover(&place(&frame), &place(&plain), |_, _| Some((RED, opacity)));
+        }
     }
 }
 
