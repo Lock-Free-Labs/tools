@@ -5,7 +5,8 @@
 //   node --test zellij-install/
 //
 // The Rust test in src/repo-guards/tests/integration/zellij_install.rs starts
-// these tests, thus the pre-push hook and CI run them.
+// these tests, thus the pre-push hook and CI run them. The pre-commit hook also
+// starts that test for a commit that stages a file of zellij-install.
 
 import { describe, it, type TestContext } from "node:test";
 import assert from "node:assert/strict";

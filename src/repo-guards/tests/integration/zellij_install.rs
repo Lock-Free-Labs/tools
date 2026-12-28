@@ -2,7 +2,8 @@
 //!
 //! The tool does `git reset --hard`, and its tests are TypeScript. No other
 //! check of the git hooks or of CI runs them. This test runs them in
-//! `cargo test`, thus the pre-push hook and CI run them.
+//! `cargo test`, thus the pre-push hook and CI run them. The pre-commit hook
+//! also runs this test for a commit that stages a file of `zellij-install`.
 
 use crate::support::repository_root;
 
