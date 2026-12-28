@@ -399,3 +399,35 @@ fn a_1password_variable_wins_and_op_gets_the_environment_unchanged() {
         );
     }
 }
+
+/// An empty variable is not a choice. But op 2.44.0 uses 1Password Connect also
+/// when the two Connect variables are empty, and it then ignores the token.
+/// Thus they must not reach `op` together with the token of the file.
+#[test]
+fn an_empty_1password_variable_does_not_hide_the_token_file() {
+    let fixture = Fixture::new();
+    let token = service_account_token("empty-variables");
+    fixture.write_token_file(&token, PRIVATE_MODE);
+    install_recording_op(&fixture, "echo value");
+
+    let output = fixture
+        .command()
+        .args(["read", REFERENCE])
+        .envs(PRIORITY_VARIABLES.map(|name| (name, "")))
+        .output()
+        .expect("run op-cache");
+
+    assert!(
+        output.status.success(),
+        "op-cache failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        op_settings(&op_environment(&fixture)),
+        [
+            "OP_BIOMETRIC_UNLOCK_ENABLED=false",
+            NOTIFY_OFF,
+            &format!("OP_SERVICE_ACCOUNT_TOKEN={token}"),
+        ]
+    );
+}
