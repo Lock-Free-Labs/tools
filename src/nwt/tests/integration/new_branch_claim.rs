@@ -333,6 +333,21 @@ fn a_worktree_add_that_cannot_start_names_the_branch_that_the_run_made() {
 const BRANCH_STOPPED_LINE: &str =
     "Failed to create worktree: a signal stopped 'git branch' (signal: 9 (SIGKILL))";
 
+/// The start of the line that `nwt` writes when it does not know who made the
+/// branch.
+const UNSURE_BRANCH_PREFIX: &str = "The branch '";
+
+/// The line that `nwt` writes when a signal stopped `git branch` and `branch`
+/// is there.
+fn unsure_branch_line(branch: &str) -> String {
+    format!(
+        "{UNSURE_BRANCH_PREFIX}{branch}' is there, and nwt does not know if this run made it. \
+         If it holds no work of yours, delete it before you run the same command again, with: \
+         git branch -D {}",
+        shellquote::shell_quote(branch)
+    )
+}
+
 /// A fake git that stops itself with SIGKILL when an argument matches the
 /// `case` pattern `pattern`, and runs each other call with the real git.
 fn git_that_a_signal_stops_on(pattern: &str) -> FakeGit {
@@ -377,6 +392,57 @@ fn a_signal_that_stops_git_branch_is_the_reason() {
             .any(|line| line.starts_with(MADE_BRANCH_PREFIX)),
         "this run did not make the branch:\n{stderr}"
     );
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line.starts_with(UNSURE_BRANCH_PREFIX)),
+        "the branch is not there:\n{stderr}"
+    );
+}
+
+/// A fake git that runs `git branch` with the real git, and then stops itself
+/// with SIGKILL. It runs each other call with the real git.
+fn git_that_a_signal_stops_after_the_branch() -> FakeGit {
+    FakeGit::scripted(|real, _dir| {
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = branch ]; then\n\
+             \x20 '{real}' \"$@\"; kill -KILL $$\n\
+             fi\n\
+             exec '{real}' \"$@\"\n"
+        )
+    })
+}
+
+/// A signal stops `git branch` after git made the branch. `nwt` gives the
+/// signal as the reason. It does not know who made the branch, and it says so.
+#[test]
+fn a_signal_after_git_made_the_branch_is_the_reason() {
+    let (_temp, repo) = init_repo();
+    let branch = unique_branch("killed-after-ref");
+    let fake = git_that_a_signal_stops_after_the_branch();
+
+    let output = run_nwt_with(&repo, &fake, &branch);
+
+    assert_names_the_stopped_branch_command(&output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = unsure_branch_line(&branch);
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+    let taken = branch_exists_line(&branch);
+    assert!(
+        !stderr.lines().any(|line| line == taken),
+        "a signal stopped git, so the branch is not the reason:\n{stderr}"
+    );
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| line.starts_with(MADE_BRANCH_PREFIX)),
+        "nwt does not know who made the branch:\n{stderr}"
+    );
+    assert_the_branch_is_there(&repo, &branch);
 }
 
 /// A signal stops the `git branch` that sets the upstream. The run made the
