@@ -247,8 +247,8 @@ A video has these rules too:
   the region is larger than that part, the video shows the region from its first
   row or its first column, and the frame cuts the rest.
 - **Limit**: a zoom needs a picture of the full terminal, also when `--resolution`
-  cuts the frame. An export with a level above 1 thus fails when that picture is
-  larger than about 268 million pixels.
+  cuts the frame. An export with a zoom that moves the view thus fails when that
+  picture is larger than about 268 million pixels.
 
 ### Annotations in a video
 

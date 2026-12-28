@@ -175,8 +175,8 @@ draws them.
   scale (bilinear). The fonts are not drawn again at the larger size, thus a text
   is softer at a high level.
 - **Margin.** The margin gets the background of the theme while the view is not at
-  the full screen.
-  A part of a mark that goes into the margin at the full screen is thus cut.
+  the full screen. A part of a mark that goes into the margin at the full screen is
+  thus cut.
 - **`--resolution`.** A resolution can cut the terminal. The view is then the part
   of the terminal that the frame shows, `Vw` by `Vh` pixels from the top left
   corner of the screen. With no cut, `Vw` is `W` and `Vh` is `H`.

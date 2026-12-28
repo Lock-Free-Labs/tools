@@ -340,44 +340,41 @@ fn a_text_in_a_band_does_not_move_and_the_terminal_does_not_go_over_it() {
     }
 }
 
-/// The view of [`REGION`] at the level 2 in a frame of `width` and `height`
-/// pixels that cuts the terminal. The region fits and centers in the columns and
-/// the rows that the frame shows.
-fn view_in_frame((width, height): (u32, u32)) -> View {
-    let shown = |size: u32, cell: u32, count: u32| {
-        (f64::from(size - MARGIN) / f64::from(cell)).min(f64::from(count))
-    };
-    let across = shown(width, CELL_WIDTH, COLUMNS);
-    let down = shown(height, CELL_HEIGHT, ROWS);
-    let [first_row, last_row, first_column, last_column] = REGION.map(f64::from);
-    let (end_row, end_column) = (last_row + 1.0, last_column + 1.0);
-    let scale = 2.0_f64
-        .min(across / (end_column - first_column))
-        .min(down / (end_row - first_row))
-        .max(1.0);
-    let place = |view: f64, count: u32, start: f64, end: f64| {
-        (view / 2.0 - scale * (start + end) / 2.0)
-            .max(-scale * start)
-            .max(view - scale * f64::from(count))
-            .min(0.0)
-    };
-    View {
-        scale,
-        left: place(across, COLUMNS, first_column, end_column),
-        top: place(down, ROWS, first_row, end_row),
-    }
-}
+/// The view of [`REGION`] at the level 2 in a frame of 300x250. The frame shows
+/// 220 px of the columns and 170 px of the rows. The 6 columns of the region fill
+/// the 220 px.
+const VIEW_IN_300X250: View = View {
+    scale: 1.594_203,
+    left: -12.753_623,
+    top: -4.773_038,
+};
 
 /// `--resolution` cuts the frame of a recording with no band. The zoom then uses
 /// the part of the terminal that the frame shows.
 #[test]
 fn a_zoom_shows_its_region_in_the_part_of_the_terminal_that_a_resolution_keeps() {
     let recording = colored_cells(&[], &[zoom()]);
-    for (width, height) in [(300, 250), (200, 900), (900, 200)] {
+    // The frame shows 120 px of the columns, thus the region does not fit into it.
+    let narrow = View {
+        scale: 1.0,
+        left: -8.0,
+        top: 0.0,
+    };
+    // The 2 rows of the region fill the 120 px that show of the rows.
+    let low = View {
+        scale: 1.132_075,
+        left: -2.452_830,
+        top: -3.396_226,
+    };
+    for ((width, height), view) in [
+        ((300, 250), VIEW_IN_300X250),
+        ((200, 900), narrow),
+        ((900, 200), low),
+    ] {
         let case = format!("{width}x{height}");
         let frame = frame_at_resolution(&recording, &case);
         assert_eq!(frame.dimensions(), (width, height));
-        assert_view(&frame, view_in_frame((width, height)), dim_at(1.0), &case);
+        assert_view(&frame, view, dim_at(1.0), &case);
     }
 }
 
@@ -388,12 +385,11 @@ fn a_zoom_shows_a_text_that_a_resolution_cuts_at_the_full_screen() {
     let (row, column) = (4, 10);
     let text = note(0.0, 4.0, "a text", &overlay(row, column));
     let recording = colored_cells(&[text], &[zoom()]);
-    let (width, height) = (300, 250);
     let args = ["--fps", "1", "--resolution", "300x250"];
     let frames = export_frames(&recording, "out.mp4", &args);
     assert_eq!(color_box(&frames[0], YELLOW), None, "the text shows");
 
-    let view = view_in_frame((width, height));
+    let view = VIEW_IN_300X250;
     let corner = |shift: f64, cell: u32, size: u32| {
         let place = f64::from(MARGIN) + (shift + view.scale * f64::from(cell)) * f64::from(size);
         format!("{place:.0}").parse::<u32>().expect("a pixel")
@@ -401,8 +397,8 @@ fn a_zoom_shows_a_text_that_a_resolution_cuts_at_the_full_screen() {
     let expected = (
         corner(view.left, column, CELL_WIDTH),
         corner(view.top, row, CELL_HEIGHT),
-        width,
-        height,
+        300,
+        250,
     );
     assert_box(color_box(&frames[1], YELLOW), expected, "the text");
 }
