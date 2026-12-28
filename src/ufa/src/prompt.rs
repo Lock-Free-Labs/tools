@@ -300,9 +300,10 @@ pub fn select_or_skip<T: Copy>(
 /// The question as it reads inside a sentence.
 ///
 /// A prompt carries the spacing and the colon that separate it from what the
-/// user types. Neither belongs in an error message.
+/// user types, and a menu question ends in a question mark. None of them
+/// belongs in an error message.
 fn without_prompt_punctuation(question: &str) -> &str {
-    question.trim().trim_end_matches(':').trim_end()
+    question.trim().trim_end_matches([':', '?']).trim_end()
 }
 
 /// Put `question` to the user and return the trimmed answer.
