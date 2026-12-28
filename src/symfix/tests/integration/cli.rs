@@ -57,6 +57,12 @@ const PREPEND: &str = "--prepend-to-fix";
 /// The flag that takes a prefix off the front of a broken target.
 const REMOVE: &str = "--remove-to-fix";
 
+/// The flag that names the directory that held a tree.
+const FROM: &str = "--from";
+
+/// The flag that names the directory that holds the tree now.
+const TO: &str = "--to";
+
 /// The flag that plans every repair and touches nothing.
 const DRY_RUN: &str = "--dry-run";
 
@@ -99,6 +105,15 @@ const NOT_A_DIRECTORY: &str = "Path is not a directory: ";
 /// What `clap` says about an argument this command line has no place for.
 const UNEXPECTED_ARGUMENT: &str = "unexpected argument";
 
+/// What `clap` says about two flags that exclude each other.
+const CONFLICT: &str = "cannot be used with";
+
+/// What `clap` says about a flag that needs another one.
+const INCOMPLETE: &str = "required arguments were not provided";
+
+/// What the report says about a repair the remapping made.
+const FIXED_BY_REMAPPING: &str = "Fixed symlink by remapping: ";
+
 /// The status a run that refused its directory gives back.
 const REFUSED: i32 = 1;
 
@@ -128,6 +143,12 @@ const NO_SUCH_DIRECTORY: &str = "no-such-directory";
 
 /// The name of a plain file one test points `--dir` at.
 const PLAIN_FILE: &str = "plain-file";
+
+/// The name of the directory that held a tree. No fixture makes it.
+const OLD_ROOT: &str = "old";
+
+/// The name of the directory that holds the tree now.
+const NEW_ROOT: &str = "new";
 
 /// Starts the built binary in `working_dir` with `args`, and collects the
 /// status and both streams.
@@ -228,7 +249,7 @@ fn the_help_flag_names_every_flag_on_standard_output() {
     // answers `--help` on standard output.
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let written = stdout(&output);
-    for flag in [DIR, PREPEND, REMOVE, DRY_RUN, SKIP] {
+    for flag in [DIR, FROM, TO, PREPEND, REMOVE, DRY_RUN, SKIP] {
         assert!(written.contains(flag), "{flag} is missing from {written}");
     }
     assert_eq!(stderr(&output), "");
@@ -386,4 +407,116 @@ fn the_report_goes_to_standard_output_and_the_diagnostics_go_to_standard_error()
     assert!(!report.contains(SCANNING), "{report}");
     assert!(diagnostics.contains(SCANNING), "{diagnostics}");
     assert!(!diagnostics.contains(BROKEN), "{diagnostics}");
+}
+
+/// A temporary directory holding `new/target.txt` and `link -> {base}/old/target.txt`.
+///
+/// The tree moved from `old` to `new`, and `old` is gone.
+fn moved_tree() -> TempDir {
+    let base = scratch();
+    let new = base.path().join(NEW_ROOT);
+    fs::create_dir(&new).expect("the directory is made");
+    fs::write(new.join(TARGET), b"contents").expect("the target is written");
+    symlink(stale_target(&base), base.path().join(LINK)).expect("the link is made");
+    base
+}
+
+/// What the link of a [`moved_tree`] holds before a repair.
+fn stale_target(base: &TempDir) -> PathBuf {
+    base.path().join(OLD_ROOT).join(TARGET)
+}
+
+/// Asserts that a run refused its command line or its roots before the walk:
+/// it reported nothing, it scanned nothing, and the link of the
+/// [`moved_tree`] still holds its target.
+#[track_caller]
+fn assert_refused_before_the_walk(base: &TempDir, output: &Output, reason: &str) {
+    let diagnostics = stderr(output);
+    assert!(!output.status.success(), "stdout: {}", stdout(output));
+    assert!(diagnostics.contains(reason), "{reason:?}: {diagnostics}");
+    assert!(!diagnostics.contains(SCANNING), "{diagnostics}");
+    assert_eq!(stdout(output), "");
+    assert_eq!(
+        fs::read_link(base.path().join(LINK)).expect("the link is read"),
+        stale_target(base)
+    );
+}
+
+#[test]
+fn a_moved_tree_through_the_command_line_is_remapped() {
+    // Both roots are relative here, so this also pins that they are read
+    // against the directory of the process.
+    let base = moved_tree();
+
+    let output = run_in(base.path(), &[FROM, OLD_ROOT, TO, NEW_ROOT]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let report = stdout(&output);
+    assert!(report.contains(FIXED_BY_REMAPPING), "{report}");
+    let link = base.path().join(LINK);
+    fs::metadata(&link).expect("the repaired link resolves");
+    let repaired = fs::read_link(&link).expect("the repaired link is read");
+    assert!(
+        repaired.is_absolute() && repaired.ends_with(Path::new(NEW_ROOT).join(TARGET)),
+        "{}",
+        repaired.display()
+    );
+}
+
+#[test]
+fn a_dry_run_of_a_remap_prints_the_plan_and_changes_nothing() {
+    let base = moved_tree();
+
+    let output = run_in(base.path(), &[FROM, OLD_ROOT, TO, NEW_ROOT, DRY_RUN]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let report = stdout(&output);
+    assert!(report.contains(WOULD_FIX), "{report}");
+    assert!(!report.contains(FIXED_BY_REMAPPING), "{report}");
+    assert_eq!(
+        fs::read_link(base.path().join(LINK)).expect("the link is read"),
+        stale_target(&base),
+        "a dry run must not rewrite the link"
+    );
+}
+
+#[test]
+fn a_bad_root_stops_the_run_before_the_walk() {
+    let base = moved_tree();
+    fs::write(base.path().join(PLAIN_FILE), b"contents").expect("the file is written");
+
+    for (from, to, reason) in [
+        (OLD_ROOT, NO_SUCH_DIRECTORY, "Cannot read --to: "),
+        (OLD_ROOT, PLAIN_FILE, "--to is not a directory: "),
+        (PLAIN_FILE, NEW_ROOT, "--from is not a directory: "),
+    ] {
+        let output = run_in(base.path(), &[FROM, from, TO, to]);
+
+        assert_eq!(output.status.code(), Some(REFUSED), "{reason}");
+        assert_refused_before_the_walk(&base, &output, reason);
+    }
+}
+
+#[test]
+fn the_two_roots_and_a_text_edit_cannot_be_given_together() {
+    let base = moved_tree();
+
+    for edit in [PREPEND, REMOVE] {
+        let output = run_in(base.path(), &[FROM, OLD_ROOT, TO, NEW_ROOT, edit, PARENT]);
+
+        assert_refused_before_the_walk(&base, &output, CONFLICT);
+        assert!(stderr(&output).contains(edit), "{}", stderr(&output));
+    }
+}
+
+#[test]
+fn one_root_without_the_other_is_refused() {
+    let base = moved_tree();
+
+    for (given, value, absent) in [(FROM, OLD_ROOT, TO), (TO, NEW_ROOT, FROM)] {
+        let output = run_in(base.path(), &[given, value]);
+
+        assert_refused_before_the_walk(&base, &output, INCOMPLETE);
+        assert!(stderr(&output).contains(absent), "{}", stderr(&output));
+    }
 }
