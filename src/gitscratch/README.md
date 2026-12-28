@@ -181,7 +181,7 @@ both directions: `file_hunks()` yields a `&Path` and a `Hunks` for the same
 reason `hunks()` does, so a renderer never throws the type away and immediately
 rebuilds it, and counts that are all `usize` underneath can never be transposed
 on the way in or out. That holds off the conflict path too —
-`Repo::uncommitted_files()` returns an `Uncommitted`, whose noun is the whole
+`Measurement::uncommitted()` returns an `Uncommitted`, whose noun is the whole
 `"uncommitted file"`, so the one count that is *not* about conflicts still
 arrives knowing what to call itself.
 
@@ -355,6 +355,67 @@ let scratch = Repo::open(repo_path)?.scratch_with_progress("main", Print)?;
 
 A report never changes the answer of a replay. The observer only listens.
 
+## The measurement of HEAD against a branch
+
+A tool that asks "what does this operation cost, from HEAD?" does not write the
+sequence of calls. `Measurement` owns it, and `grind`, `grime`, and `gsw` each
+call it:
+
+```rust
+use gitscratch::{Measurement, Operation};
+
+// Open the repository, resolve HEAD, choose and resolve the branch, and count
+// the uncommitted files. No scratch worktree exists yet.
+let measurement = Measurement::prepare(cwd, Operation::Rebase, named.as_deref())?;
+
+measurement.branch();      // the name that the user gave, else `main`, else `master`
+measurement.uncommitted(); // an `Uncommitted`: staged + unstaged + untracked, per file
+
+// Each replay makes its own scratch worktree of HEAD, and removes it.
+let rebase = measurement.replay(Operation::Rebase)?;
+let merge = measurement.replay(Operation::Merge)?;
+```
+
+The sequence has two steps, because `gsw` does work between them. It shows the
+name of the branch before a replay starts, it runs no replay when HEAD is on the
+default branch, and it reads a stop flag before each of its two replays.
+
+A caller cannot change the order:
+
+- **Each revision resolves before a scratch worktree exists.** `prepare` resolves
+  HEAD and the branch. `replay` resolves the new base of
+  `Operation::RebaseOnto(new_base)`, which is `git rebase --onto`, before it makes
+  the scratch worktree. So a typing error in a name costs no `git worktree add`,
+  and the refusal gives the name.
+- **The count of uncommitted files comes from `prepare`.** A `TMPDIR` under the
+  repository puts a scratch worktree inside it, and `git status` then counts that
+  worktree as work of the user. A count that cannot be read is zero: `git status`
+  cannot run in a bare repository, but a replay can. So the count costs the note
+  and never the answer.
+
+`replay_with_progress` runs the same replay. It also takes a `Capture`, which asks
+for the halt diffs or for none, and an observer for the reports. Neither one
+changes the counts. The report of `Phase::Replay` arrives when the scratch
+worktree exists and the operation has not started, and the quit test of `gsw`
+holds a run at that point.
+
+`Operation` holds the words that belong to one operation, so two tools cannot
+word it in two ways:
+
+- `action(branch)` — what the replay does, for example `replaying HEAD onto main`.
+- `name()` — `rebase` or `merge`.
+- `names_stops()` — whether the words of a result name the count of stops. A merge
+  stops one time or not at all, so its count is a constant.
+- The refusal of a repository with no commit at HEAD. `prepare` takes the first
+  operation of the caller for these words.
+
+A tool cannot write a second copy of the sequence. `Repo::branch_or_default` and
+`Repo::uncommitted_files` answer the two questions that belong to it and to nothing
+else, and both are crate-private. Two `compile_fail` doc-tests hold that — see
+**Testing** below. They do not cover a tool that takes the name of the branch from
+its user and counts nothing, as `grist` does. Such a tool replays something other
+than HEAD, and it uses `Repo` and `Scratch`.
+
 ## The pre-flight
 
 Not every question is worth a worktree. `Repo` answers the cheap ones first, so
@@ -366,7 +427,6 @@ use gitscratch::Repo;
 
 let repo = Repo::open(cwd)?;           // any directory *inside* one; errors if there is none
 let onto = repo.resolve("main")?;      // errors naming the revision that did not resolve
-let dirty = repo.uncommitted_files()?; // an `Uncommitted`: staged + unstaged + untracked, per file
 let patch = repo.patch_of(&onto)?;     // the change of one commit, as bytes for `git apply`
 
 let scratch = repo.scratch(&onto)?;    // the only way to a worktree
@@ -415,18 +475,17 @@ the worktree comes out of the thing that validated it.
 ## The branch a caller did not name
 
 Almost every run of a tool built on this crate means the repository's default
-branch, so `Repo::branch_or_default` is where "which branch did they mean?" is
+branch, so `Measurement::prepare` is where "which branch did they mean?" is
 answered — once, for every consumer:
 
 ```rust
-let branch = repo.branch_or_default(named.as_deref())?; // `None` → main, else master
-let onto = repo.resolve(&branch)?;                      // still the caller's to resolve
+let measurement = Measurement::prepare(cwd, operation, named.as_deref())?;
+measurement.branch(); // `None` → main, else master
 ```
 
-A name the caller *was* given comes straight back, unresolved. Resolving it is
-the caller's line above, and the caller's message is the one that names the typo
-the developer actually made — folding the check in here would answer a typo with
-words about a default that was never reached.
+A name the caller *was* given is kept, and it resolves on its own. So the message
+names the typo the developer actually made, and it says nothing about a default
+that was never reached.
 
 A repository holding neither `DEFAULT_BRANCHES` candidate is an **error**, and
 the message names both — with the first candidate's own failure kept as the
@@ -452,23 +511,24 @@ questions and have to print the same shape — and two renderers would drift apa
 on exactly the details that make the two answers comparable at a glance:
 
 ```rust
-use gitscratch::Report;
+use gitscratch::{Measurement, Operation, Report};
 use termbar::TerminalWidth;
 
 // The tool's name alone, because the note below reads nothing else.
 let unworded = Report::for_tool("grind");
 
-// Read while no scratch worktree stands, and held: a caveat qualifies an
-// answer, so a run that fails before the answer must not print one.
-let note = unworded.dirty_note(repo.uncommitted_files()?);
+let operation = Operation::Rebase;
+let measurement = Measurement::prepare(cwd, operation, Some("main"))?;
+let conflicts = measurement.replay(operation)?;
 
-let conflicts = repo.scratch("HEAD")?.replay_rebase("main")?;
-
-if let Some(note) = note {
+// After the replay: a caveat qualifies an answer, so a run that fails before the
+// answer must not print one.
+if let Some(note) = unworded.dirty_note(measurement.uncommitted()) {
     eprintln!("{note}");
 }
 
-let report = unworded.describing("replaying HEAD onto main");
+let action = operation.action(measurement.branch());
+let report = unworded.describing(&action).naming_stops_of(operation);
 let columns = usize::from(TerminalWidth::get_or_default());
 println!("{}", report.render_within(&conflicts, columns));
 ```
@@ -481,7 +541,7 @@ transposed.
 
 The first call also hands back a *different type*, and that is what closes the
 other half of the same defect. `Report::for_tool` returns an `UnwordedReport`,
-which has no `render`, no `render_within` and no `without_stops`. Its one route
+which has no `render`, no `render_within` and no `naming_stops_of`. Its one route
 to the words is `describing`, and `describing` is what builds the `Report`. So
 the second call is not a step a caller can leave out: a report carrying half a
 sentence has no type to be. One used to, and it printed `grind: clean -  hit no
@@ -493,11 +553,11 @@ doc-test holds the door — see **Testing** below.
 
 `dirty_note` sits on the unworded type rather than on `Report`, because it reads
 the tool's name and nothing else. A caller can read that caveat before it has an
-action string at all. `grind` reads it before the replay and prints it after.
-The count has to be taken while no scratch worktree stands, since a scratch
-worktree can land inside the repository and be counted as the user's own work. A
-caveat qualifies an answer that has arrived. Both types are `Copy`, so neither
-`describing` nor `without_stops` spends the value it was called on.
+action string at all. `grind` prints it after the replay, because a caveat
+qualifies an answer that has arrived. The count in it is older than the replay:
+`Measurement::prepare` takes it while no scratch worktree stands. Both types are
+`Copy`, so neither `describing` nor `naming_stops_of` spends the value it was
+called on.
 
 ```console
 grind: conflicts - replaying HEAD onto main
@@ -507,10 +567,11 @@ grind: conflicts - replaying HEAD onto main
   src/main.rs    1 hunk
 ```
 
-The only variation the two tools get is `Report::without_stops()`, which drops
-the stop count for `grime`: a merge halts exactly once, so the number would be a
-constant dressed up as a measurement. Everything else is fixed — the indent is
-measured from the tool's own name, the counts are padded in *display* width so a
+The only variation the two tools get is `Report::naming_stops_of(operation)`,
+which drops the stop count for `grime`: a merge halts exactly once, so the number
+would be a constant dressed up as a measurement. The rule is
+`Operation::names_stops()`, and `gsw` words its own line from it. Everything else
+is fixed — the indent is measured from the tool's own name, the counts are padded in *display* width so a
 CJK filename still lines its column up, and every noun is pluralised by the
 metric newtype that owns it rather than by whoever is printing it. The dirty
 note is the shape of that last rule: `dirty_note` takes an `Uncommitted` and
@@ -665,7 +726,7 @@ index 1edf9f2,a1ec13b..0000000
 
 A section starts with a stop heading, `stop {i} of {n} - {stopped}`, which
 names the stop and the stopped commit. A halt with no stopped commit gets
-`stop {i} of {n}`. `Report::without_stops()` removes the stop headings and no
+`stop {i} of {n}`. `Report::naming_stops_of` a merge removes the stop headings and no
 other line. A merge halts once and has no stopped commit, so `grime` prints the
 halt diff of its one halt alone, under the empty line.
 
@@ -1272,11 +1333,11 @@ held the literal `1 passed`. `tests/integration/isolation.rs` carried a third co
 same weaker check. One runner is what stops three guards standing at two
 strengths.
 
-**Four properties are pinned by doc-tests**, because each is about what a
+**Five properties are pinned by doc-tests**, because each is about what a
 consumer can *compile* and no ordinary test can state that. Rustdoc compiles a
 doc-test as a program outside this crate, which is exactly the seat a consumer
 sits in, so a ` ```compile_fail ` block is the only place such a property can be
-written down. Each of the four was watched to fail before it was believed —
+written down. Each of the five was watched to fail before it was believed —
 rustdoc reports `Test compiled successfully, but it's marked compile_fail` —
 and each refusal was then read, because a block that failed over a typo, a
 renamed method or a missing import reports exactly the same green forever.
@@ -1298,6 +1359,12 @@ renamed method or a missing import reports exactly the same green forever.
   hands back an `UnwordedReport` that cannot render. Watched to fail with a
   `render` put back on the unworded type, and the refusal read as
   `error[E0599]: no method named render found for struct UnwordedReport<'a>`.
+- **The one sequence**, on `Measurement`. Two blocks ask a `Repo` for the default
+  branch and for the count of uncommitted files. Each passes only while that
+  method is crate-private, so a tool cannot build a copy of the sequence. Watched
+  to fail with both methods public, and the refusals read as `error[E0624]: method
+  branch_or_default is private` and `error[E0624]: method uncommitted_files is
+  private`.
 
 A block asserting that something does *not* compile passes just as readily when
 it never compiled for an unrelated reason, so each guard carries a control: a
@@ -1305,18 +1372,22 @@ block beside it that has to compile and that differs by exactly the line under
 test. `Scratch`'s control puts the named operations in place of the reach.
 `Conflicts`'s control puts a measured `replay_rebase` in place of the derive.
 The counter's control puts `hunks.phrase()` in place of `{}`. `Report`'s control
-puts `describing` back on the first of the two lines. One line differs, so the
+puts `describing` back on the first of the two lines. `Measurement`'s control
+asks the prepared value in place of the `Repo`. One line differs, so the
 one line is what each ` ```compile_fail ` block measures.
 
 Each mutation reddens its own guard and nothing else across `gitscratch`,
 `grind` and `grist`. [`MUTATIONS.md`](./MUTATIONS.md) records the first two in
 its map, because what each of them costs is a plausible wrong answer nobody
 sees: a runner in a consumer's hands, and a clean verdict for a replay that
-never happened. The other two are out of that map, on the basis the two
+never happened. The other three are out of that map. A copy of the sequence costs
+no wrong answer on the day somebody writes it, only a second place for the order
+to go wrong. The counter and the unworded report are out on the basis the two
 render-boundary tests in `src/report.rs` set — a `Display` on a counter costs
 `4 across 2` and an unworded report costs `grind: clean -  hit no conflicts`,
-and both of those are sentences a reader sees on screen. Each still carries its
-own record, in `MUTATIONS.md` under a heading that says why it is not a map row.
+and both of those are sentences a reader sees on screen. Each of the three still
+carries its own record, in `MUTATIONS.md` under a heading that says why it is not
+a map row.
 
 The rest are about this document rather than about the code.
 `every_guard_the_safety_config_pins_is_named_in_the_readme_inventory` asks
@@ -1888,7 +1959,7 @@ gitscratch = { workspace = true, features = ["testing"] }
 - [`bibibi`](../bibibi/README.md) — which commit caused this
   regression, found with a test from a later commit?
 - [`gsw`](../gsw/README.md) — the rebase and the merge that one press of `m`
-  measures, with the same calls that `grind` and `grime` make
+  measures, through the same `Measurement` that `grind` and `grime` use
 
 The `testing` module is shared too. About 30 crates of this workspace take it
 as a dev-dependency, for `write_executable`, `git_shim`, and the fixture
