@@ -41,6 +41,15 @@
   `popstop --stop` command in place of the Ctrl-C line. `popstop --stop` sends `SIGTERM`, so a copy
   whose parent set `SIGTERM` to ignore refuses to start with exit status 1, and the message says
   why. A background start then makes no copy and writes nothing into the log.
+- A Mac with a heavy load can need minutes to open the audio device. Ctrl-C, a hangup, and
+  `popstop --stop` end a copy also while its device opens. That copy kept no device awake, so it
+  says so and ends with exit status 1. A device that does not close within 3 seconds does not hold
+  a copy either: the copy ends, and macOS closes the device of a process that ended.
+- The default tests open no audio device, so they pass on a Mac with a heavy load and on a Mac with
+  no output device. The hidden flag `--device-double` gives each copy of these tests a double of
+  the device. The tests of Core Audio itself are opt-in, and no hook and no CI job runs them. Run
+  them on a Mac that has an output device, after each change of `src/output.rs` or
+  `src/keepalive.rs`: `cargo test -p popstop -- --ignored`.
 - The idea comes from [eamq/mac-audio-keepalive](https://github.com/eamq/mac-audio-keepalive)
   (MIT), which solves the same problem with a clone, a shell script, and a `launchd` service.
   popstop is new code with the same purpose, and it installs with `cargo install`.
