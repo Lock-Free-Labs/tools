@@ -15,7 +15,7 @@ use termvideo::annotation as video_annotation;
 use super::*;
 use crate::annotation::{
     Annotation, AnnotationContent, AnnotationPosition, AnnotationShape, AnnotationStyle,
-    AnnotationText, AnnotationTransition, HexColor, Highlight,
+    AnnotationText, AnnotationTransition, ArrowDirection, HexColor, Highlight,
 };
 use crate::commands::tests::block_on;
 use crate::commands::Machine;
@@ -270,20 +270,6 @@ fn a_video_has_each_part_of_the_recording_and_each_setting() {
             AnnotationTransition::Instant,
             0.5,
         ),
-        // A video draws no highlight, thus the expected frames do not hold it.
-        Annotation {
-            start: 0.0,
-            duration: 1.0,
-            content: AnnotationContent {
-                shape: AnnotationShape::Highlight {
-                    highlight: Highlight::Rows {
-                        first_row: 0,
-                        last_row: 0,
-                    },
-                },
-                transition: AnnotationTransition::Instant,
-            },
-        },
     ];
 
     let video_style = |scale| video_annotation::AnnotationStyle {
@@ -404,6 +390,150 @@ fn a_video_has_each_part_of_the_recording_and_each_setting() {
             "{name}: the frames differ"
         );
     }
+}
+
+/// A highlight gets into the video with each of its values, thus the frames are the
+/// frames of `termvideo`, which `beta` also uses.
+#[test]
+fn a_video_has_each_kind_of_highlight() {
+    // Each value of a highlight changes the frames of this terminal.
+    let recording = Recording {
+        width: 12,
+        height: 6,
+        ..recording()
+    };
+    let red = HexColor::from_rgb(0xff, 0, 0);
+    let arrow = |direction, video_direction| {
+        (
+            Highlight::Arrow {
+                row: 3,
+                column: 5,
+                direction,
+                color: red,
+            },
+            video_annotation::Highlight::Arrow {
+                row: 3,
+                column: 5,
+                direction: video_direction,
+                color: "#ff0000".to_owned(),
+            },
+        )
+    };
+    let machine = FakeMachine::that_keeps_frames();
+    let mut seen = vec![highlight_frames(&machine, &recording, None)];
+    for (highlight, expected) in [
+        (
+            Highlight::Rows {
+                first_row: 1,
+                last_row: 3,
+            },
+            video_annotation::Highlight::Rows {
+                first_row: 1,
+                last_row: 3,
+            },
+        ),
+        (
+            Highlight::Box {
+                first_row: 1,
+                last_row: 2,
+                first_column: 3,
+                last_column: 7,
+                color: red,
+            },
+            video_annotation::Highlight::Box {
+                first_row: 1,
+                last_row: 2,
+                first_column: 3,
+                last_column: 7,
+                color: "#ff0000".to_owned(),
+            },
+        ),
+        arrow(ArrowDirection::Up, video_annotation::ArrowDirection::Up),
+        arrow(ArrowDirection::Down, video_annotation::ArrowDirection::Down),
+        arrow(ArrowDirection::Left, video_annotation::ArrowDirection::Left),
+        arrow(
+            ArrowDirection::Right,
+            video_annotation::ArrowDirection::Right,
+        ),
+    ] {
+        let frames = highlight_frames(&machine, &recording, Some(highlight));
+        assert!(
+            frames == expected_highlight_frames(&machine, &recording, expected),
+            "{highlight:?}: the frames differ"
+        );
+        assert!(!seen.contains(&frames), "{highlight:?} does not show");
+        seen.push(frames);
+    }
+}
+
+/// The start, the duration, and the fade of the highlight of
+/// [`a_video_has_each_kind_of_highlight`], in seconds.
+const HIGHLIGHT_TIMES: (f64, f64, f64) = (0.25, 0.75, 0.25);
+
+/// The frames that the editor makes for `recording` with `highlight`.
+fn highlight_frames(
+    machine: &FakeMachine,
+    recording: &Recording,
+    highlight: Option<Highlight>,
+) -> Vec<u8> {
+    let (start, duration, seconds) = HIGHLIGHT_TIMES;
+    let mut recording = recording.clone();
+    recording.annotations = highlight
+        .map(|highlight| Annotation {
+            start,
+            duration,
+            content: AnnotationContent {
+                shape: AnnotationShape::Highlight { highlight },
+                transition: AnnotationTransition::Fade { seconds },
+            },
+        })
+        .into_iter()
+        .collect();
+    let out = tempfile::tempdir().unwrap();
+    let output = out.path().join("out.mp4");
+    let target = four_frames(Theme::Dracula);
+    export(recording, &output, target, machine.machine())
+        .0
+        .unwrap();
+    std::fs::read(output).unwrap()
+}
+
+/// The frames that `termvideo` makes for `recording` with `highlight`.
+fn expected_highlight_frames(
+    machine: &FakeMachine,
+    recording: &Recording,
+    highlight: video_annotation::Highlight,
+) -> Vec<u8> {
+    let (start, duration, seconds) = HIGHLIGHT_TIMES;
+    let events: Vec<_> = recording.events.iter().map(video_event).collect();
+    let source = termvideo::Source {
+        columns: recording.width,
+        rows: recording.height,
+        duration: recording.duration,
+        events: &events,
+        chapters: &[],
+        annotations: &[video_annotation::Annotation::Highlight(
+            video_annotation::HighlightAnnotation {
+                start,
+                duration,
+                highlight,
+                transition: video_annotation::AnnotationTransition::Fade { seconds },
+            },
+        )],
+    };
+    let out = tempfile::tempdir().unwrap();
+    let output = out.path().join("out.mp4");
+    let settings = termvideo::Settings {
+        output: &output,
+        fps: 4,
+        resolution: None,
+        theme: TerminalTheme::dracula(),
+        optimize_web: false,
+        font: Some(&font()),
+        ffmpeg: &machine.home.path().join("ffmpeg"),
+    };
+    termvideo::export_video(&source, &settings, &mut |_| {}, None).unwrap();
+    std::fs::read(output).unwrap()
 }
 
 #[test]

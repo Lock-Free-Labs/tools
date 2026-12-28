@@ -176,6 +176,7 @@ Benefits of the channel-based shutdown:
   dynamic width)
 - `whyslow` - the display width of each label (`str_display_width_as_u16`)
 - `zth` - the progress bar of the scan (custom template with dynamic width)
+- `wu` - the width that wraps its table (`TerminalWidth`)
 
 ## Colored Output in Tests
 
