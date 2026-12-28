@@ -13,6 +13,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -767,4 +768,96 @@ fn a_link_whose_new_target_is_the_link_itself_is_still_looked_for_by_name() {
 
     assert_eq!(by_name.summary.fixed, 1, "{}", by_name.out);
     assert_eq!(fs::read_link(&link).unwrap(), tree.new.join("real/foo.txt"));
+}
+
+/// The line the tool writes for a link whose new target gives no answer.
+fn unreadable_line(link: &Path, target: &Path, error: &io::Error) -> String {
+    format!(
+        "Cannot fix, symfix cannot read the new target ({error}). Remove the cause, then run \
+         symfix again: {} -> {}\n",
+        link.display(),
+        target.display()
+    )
+}
+
+#[test]
+fn a_new_target_behind_a_loop_of_links_is_not_called_absent() {
+    // A loop gives each user an error that is not absence, also root.
+    let tree = Moved::with_files(&["x/foo.txt"]);
+    link_at(&tree.new, "loop", "loop");
+    link_at(&tree.new, "self.txt", "self.txt");
+    let links = [
+        ("through-a-loop", "loop/foo.txt"),
+        ("to-a-loop", "self.txt"),
+    ]
+    .map(|(name, below)| {
+        let stale = tree.old.join(below);
+        let link = link_at(&tree.links, name, &stale);
+        (link, stale, tree.new.join(below))
+    });
+
+    for options in [tree.options(), tree.options_with_basename()] {
+        // The walk does not reach the loops, so the report holds only the two
+        // links.
+        let run = run_with(&Options {
+            root: tree.links.clone(),
+            verbose: true,
+            ..options
+        });
+
+        assert_eq!(run.summary.unfixable, 2, "{}", run.out);
+        assert_eq!(run.summary.fixed, 0, "{}", run.out);
+        for (link, stale, new_target) in &links {
+            assert_eq!(&fs::read_link(link).unwrap(), stale);
+            let error = fs::metadata(new_target).unwrap_err();
+            let line = unreadable_line(link, new_target, &error);
+            assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
+        }
+        assert!(!run.err.contains("does not exist"), "{}", run.err);
+    }
+}
+
+#[test]
+fn a_new_target_in_a_closed_directory_is_not_replaced_by_a_file_with_its_name() {
+    // `x/foo.txt` only has the name of the right target. `--skip` keeps the
+    // search out of the closed directory, so nothing else stops that repair.
+    let tree = Moved::with_files(&["private/foo.txt", "x/foo.txt"]);
+    link_at(&tree.new, "alias.txt", "private/foo.txt");
+    let links = [
+        ("into-the-directory", "private/foo.txt"),
+        ("to-a-link-into-it", "alias.txt"),
+    ]
+    .map(|(name, below)| {
+        let stale = tree.old.join(below);
+        let link = link_at(&tree.links, name, &stale);
+        (link, stale, tree.new.join(below))
+    });
+    let closed = tree.new.join("private");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    // A process that runs as root reads such a directory, so the assertions only
+    // run when the mode took effect.
+    let still_readable = fs::read_dir(&closed).is_ok();
+
+    let run = run_with(&Options {
+        root: tree.links.clone(),
+        skip: vec![OsString::from("private")],
+        ..tree.options_with_basename()
+    });
+    let results = links.map(|(link, stale, new_target)| {
+        let held = fs::read_link(&link).unwrap();
+        let error = fs::metadata(&new_target).err();
+        (link, stale, new_target, held, error)
+    });
+
+    // The mode goes back before any assertion, else a failing assertion would
+    // leave a directory the temporary directory cannot delete.
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+
+    if !still_readable {
+        for (link, stale, new_target, held, error) in results {
+            assert_eq!(held, stale, "{}", run.out);
+            let line = unreadable_line(&link, &new_target, &error.unwrap());
+            assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
+        }
+    }
 }
