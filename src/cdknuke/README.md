@@ -1,7 +1,8 @@
 # cdknuke
 
 - Removes the `cdk.out` directories of AWS CDK projects throughout a repository. The walk ignores
-  `.gitignore`, because a `cdk.out` is usually gitignored.
+  `.gitignore`, because a `cdk.out` is usually gitignored. The walk never goes into a `node_modules`
+  directory.
 - Options:
   - `--no-root` starts from the current directory, and not from the root of the git repository.
   - `--dry-run` names each `cdk.out` that a real run removes, and removes nothing.

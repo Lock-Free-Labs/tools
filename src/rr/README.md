@@ -2,7 +2,7 @@
 
 - Rust remover - runs `cargo clean` in all Rust projects to free disk space. Shows the size of each
   target directory before it cleans the project, and the total space freed at the end. `rr` always
-  goes into hidden directories.
+  goes into hidden directories, and it never goes into a `node_modules` directory.
 - Options:
   - `--no-root` starts from the current directory, and not from the root of the git repository.
   - `--dry-run` names each project that a real run cleans, and cleans nothing.

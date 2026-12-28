@@ -2,5 +2,7 @@
 
 - Updates npm/pnpm/yarn packages in all directories with package.json. Intelligently detects which
   package manager to use based on lock files. Supports `--latest` flag for major version updates,
-  `--npm`/`--pnpm` to force a specific package manager, and `--no-root` to start from current directory.
+  `--npm`/`--pnpm` to force a specific package manager, and `--no-root` to start from current
+  directory. It skips each `node_modules` directory and each linked git worktree below the start
+  directory.
 - To install: `cargo install --git https://github.com/timmattison/tools nodeup`
