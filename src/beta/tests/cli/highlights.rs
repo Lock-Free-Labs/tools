@@ -285,3 +285,146 @@ fn a_border_shows_at_a_very_small_scale() {
     let frame = frame_at_resolution(&full_screen(&list), "39x38");
     assert!(color_box(&frame, RED).is_some(), "the border does not show");
 }
+
+/// The length of an arrow, in pixels: 3 cell heights.
+const ARROW_LENGTH: u32 = 3 * CELL_HEIGHT;
+
+/// The four directions of an arrow.
+const DIRECTIONS: [&str; 4] = ["up", "down", "left", "right"];
+
+/// A red arrow that points at the cell at `row` and `column`.
+fn arrow(row: u32, column: u32, direction: &str) -> Value {
+    json!({
+        "kind": "arrow", "row": row, "column": column, "direction": direction,
+        "color": "#ff0000",
+    })
+}
+
+/// The smallest box that holds each pixel of `frame` that is not the pixel of
+/// `plain`, as `(left, top, right, bottom)`. The right and the bottom are not in
+/// the box.
+fn changed_box(frame: &RgbImage, plain: &RgbImage) -> Option<(u32, u32, u32, u32)> {
+    let changed = || {
+        frame
+            .enumerate_pixels()
+            .filter(|(x, y, pixel)| *pixel != plain.get_pixel(*x, *y))
+    };
+    Some((
+        changed().map(|(x, _, _)| x).min()?,
+        changed().map(|(_, y, _)| y).min()?,
+        changed().map(|(x, _, _)| x).max()? + 1,
+        changed().map(|(_, y, _)| y).max()? + 1,
+    ))
+}
+
+/// The box of an arrow that points at the cell at `row` and `column`, as
+/// `(left, top, right, bottom)`. The tip is in the middle of one of its sides, and
+/// that side touches the cell.
+fn arrow_box(row: u32, column: u32, direction: &str) -> (u32, u32, u32, u32) {
+    let (left, top, right, bottom) = cells_box([row, row, column, column]);
+    // A cell is 23 px wide and an arrow is 53 px wide.
+    let beside = (CELL_HEIGHT - CELL_WIDTH) / 2;
+    match direction {
+        "up" => (left - beside, bottom, right + beside, bottom + ARROW_LENGTH),
+        "down" => (left - beside, top - ARROW_LENGTH, right + beside, top),
+        "left" => (right, top, right + ARROW_LENGTH, bottom),
+        "right" => (left - ARROW_LENGTH, top, left, bottom),
+        other => panic!("no direction {other}"),
+    }
+}
+
+/// How far the middle of the pixel at `(x, y)` is behind the tip of an arrow in
+/// the box `area`, and how far it is from the middle line of that arrow.
+fn from_tip((x, y): (u32, u32), area: (u32, u32, u32, u32), direction: &str) -> (f64, f64) {
+    let (left, top, right, bottom) = area;
+    let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+    let to_middle = |place: f64, start: u32, end: u32| (place - f64::from(start + end) / 2.0).abs();
+    match direction {
+        "up" => (y - f64::from(top), to_middle(x, left, right)),
+        "down" => (f64::from(bottom) - y, to_middle(x, left, right)),
+        "left" => (x - f64::from(left), to_middle(y, top, bottom)),
+        "right" => (f64::from(right) - x, to_middle(y, top, bottom)),
+        other => panic!("no direction {other}"),
+    }
+}
+
+#[test]
+fn an_arrow_touches_its_cell_and_points_at_it() {
+    let plain = frame_with(&[]);
+    // The head has 0.4 of the length, and the shaft has 0.3 of the width.
+    let (head, half_width) = (0.4 * f64::from(ARROW_LENGTH), f64::from(CELL_HEIGHT) / 2.0);
+    for direction in DIRECTIONS {
+        let frame = frame_with(&[highlight(arrow(2, 9, direction))]);
+        let area = arrow_box(2, 9, direction);
+        assert_eq!(changed_box(&frame, &plain), Some(area), "{direction}");
+
+        for (x, y, actual) in frame.enumerate_pixels() {
+            let (behind, beside) = from_tip((x, y), area, direction);
+            let half = if behind < head {
+                half_width * behind / head
+            } else {
+                0.3 * half_width
+            };
+            // A pixel on an edge of the arrow has a part of the color.
+            let is_on_edge = (half - beside).abs() < 1.0 || (behind - head).abs() < 1.0;
+            let is_in_box = (0.0..f64::from(ARROW_LENGTH)).contains(&behind);
+            if is_in_box && is_on_edge {
+                continue;
+            }
+            let expected = if is_in_box && beside < half {
+                RED
+            } else {
+                *plain.get_pixel(x, y)
+            };
+            assert_eq!(*actual, expected, "{direction}: the pixel at ({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn an_arrow_at_a_cell_outside_the_screen_points_at_the_last_cell() {
+    let plain = frame_with(&[]);
+    let frame = frame_with(&[highlight(arrow(99, 999, "right"))]);
+    let expected = arrow_box(ROWS - 1, COLUMNS - 1, "right");
+    assert_eq!(changed_box(&frame, &plain), Some(expected));
+}
+
+#[test]
+fn the_frame_cuts_an_arrow_that_is_longer_than_its_margin() {
+    let plain = frame_with(&[]);
+    let (left, top, _, bottom) = cells_box([0, 0, 0, 0]);
+    let frame = frame_with(&[highlight(arrow(0, 0, "right"))]);
+    assert_eq!(changed_box(&frame, &plain), Some((0, top, left, bottom)));
+    let frame = frame_with(&[highlight(arrow(0, 0, "down"))]);
+    let (_, cut_top, _, cut_bottom) = changed_box(&frame, &plain).expect("the arrow shows");
+    assert_eq!((cut_top, cut_bottom), (0, top));
+}
+
+#[test]
+fn an_arrow_with_a_color_that_is_not_rrggbb_does_not_show() {
+    let mut region = arrow(2, 9, "left");
+    region["color"] = json!("none");
+    assert!(frame_with(&[highlight(region)]) == frame_with(&[]));
+}
+
+#[test]
+fn an_arrow_scales_with_the_frame() {
+    // The natural size with the band is 780x750, thus the scale is one half.
+    let band = note(0.0, 4.0, "Hello", &below());
+    let frame_of = |list: &[Value]| frame_at_resolution(&full_screen(list), "390x375");
+    let plain = frame_of(std::slice::from_ref(&band));
+    let frame = frame_of(&[band, highlight(arrow(2, 9, "left"))]);
+    let (left, top, right, bottom) = changed_box(&frame, &plain).expect("the arrow shows");
+    let natural = arrow_box(2, 9, "left");
+    for (edge, natural) in [
+        (left, natural.0),
+        (top, natural.1),
+        (right, natural.2),
+        (bottom, natural.3),
+    ] {
+        assert!(
+            (2 * edge).abs_diff(natural) <= 3,
+            "({left}, {top}, {right}, {bottom}) is not at half of {natural:?}"
+        );
+    }
+}
