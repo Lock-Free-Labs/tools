@@ -1915,9 +1915,14 @@ POST-CHECKOUT HOOK:
 
     A run that made no branch ends this line with 'Run the same command again.'
 
-    Git can give no answer about the worktree, for example when it cannot list the
-    worktrees. The same is true when a different run made a worktree at the same path at the
-    same time. nwt then does not know what stays, and it prints this line:
+    In these cases, nwt does not know if the new worktree stays:
+
+    - Git gives no answer, for example when it cannot list the worktrees.
+    - A different run made a worktree at the same path at the same time.
+    - The run made no branch before 'git worktree add'. This is each run with '-c REF' and
+      each run in a repository with no commit.
+
+    nwt then prints this line:
 
         Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, and it holds no work of yours, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
 
@@ -2381,7 +2386,8 @@ enum AddLeftover {
     /// Something is at the path, and git did not confirm that it is the new
     /// worktree. Git gave no listing, or it does not list the path. Or git
     /// refused the add or a signal stopped it, and the path never had the branch
-    /// of the run checked out.
+    /// of the run checked out. Or a signal stopped the add of a run that made
+    /// no branch.
     Unconfirmed,
 }
 
@@ -2947,8 +2953,9 @@ const GIT_DIE_EXIT_CODE: i32 = 128;
 /// then a worktree at the path can belong to another run. When the run made a
 /// branch, `made_branch` names it, and `HEAD` of the kept worktree must then
 /// have had that branch ([`had_checked_out`]). A run that makes no branch before
-/// the add (`-c <ref>`, or a repository with no commit) has only the listing for
-/// the answer.
+/// the add (`-c <ref>`, or a repository with no commit) has only the listing.
+/// That is sufficient after an exit code, but not after a signal. Then the
+/// answer is [`AddLeftover::Unconfirmed`].
 ///
 /// A git that does not give the listing, or one of those facts after that code
 /// or a signal, makes the answer [`AddLeftover::Unconfirmed`] when something is
@@ -2972,8 +2979,10 @@ fn what_a_failed_add_left(
     });
 
     let hook_exited = status.code().is_some_and(|code| code != GIT_DIE_EXIT_CODE);
-    let of_this_run =
-        || made_branch.is_none_or(|branch| had_checked_out(repo_root, worktree_path, branch));
+    let of_this_run = || match made_branch {
+        Some(branch) => had_checked_out(repo_root, worktree_path, branch),
+        None => status.code().is_some(),
+    };
 
     if listed && (hook_exited || of_this_run()) {
         AddLeftover::Worktree
