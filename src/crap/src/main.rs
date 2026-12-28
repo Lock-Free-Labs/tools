@@ -1332,8 +1332,8 @@ enum HereResolveError {
     /// the searched roots.
     ///
     /// Carries the owner-only directories the scan had to step over (see
-    /// [`SkippedDir`]), so the failure the user sees can distinguish "that id is
-    /// not on this machine" from "it is not anywhere I was allowed to look".
+    /// [`SkippedDir`]), so the failure the user sees can distinguish "no searched
+    /// root holds that id" from "it is not anywhere I was allowed to look".
     SessionNotFound {
         /// The owner-only directories skipped while searching, in scan order.
         skipped: Vec<SkippedDir>,
@@ -1697,7 +1697,7 @@ enum StatusError {
     /// Carries the owner-only directories the cross-user scan had to step over
     /// (see [`SkippedDir`]), so a status miss can hand back the same "it is not
     /// anywhere I was allowed to look" guidance the resume forms do, rather than
-    /// asserting a "not on this machine" certainty an opaque directory denies it.
+    /// asserting a certainty of absence that an opaque directory denies it.
     SessionNotFound {
         /// The owner-only directories skipped while searching, in scan order.
         skipped: Vec<SkippedDir>,
@@ -2424,17 +2424,31 @@ fn format_metadata_dir(session_id: &str, metadata_dir: Option<&Path>) -> String 
     )
 }
 
-/// The next step for an id that has a metadata directory and no transcript,
-/// indented to hang under the `Error:` line.
+/// The next step after a miss, indented to hang under the `Error:` line.
 ///
-/// Returns an empty string when `metadata_dir` is `None`, because the id then
-/// names nothing that `crap` found. Also returns an empty string when `skipped`
-/// is not empty, because a skipped folder can hold the transcript, and the
-/// guidance for the skipped folders is then the next step.
-fn format_no_transcript_next_step(metadata_dir: Option<&Path>, skipped: &[SkippedDir]) -> String {
+/// When `--user` limited `search` to one account, the step is to run the command
+/// again without `--user`. That step works for each miss, also for an id with no
+/// metadata directory, and also after the guidance for a skipped folder.
+///
+/// Else the step is for an id that has a metadata directory and no transcript.
+/// The function then returns an empty string when `metadata_dir` is `None`,
+/// because the id names nothing that `crap` found. It also returns an empty
+/// string when `skipped` is not empty, because a skipped folder can hold the
+/// transcript, and the guidance for the skipped folders is then the next step.
+fn format_miss_next_step(
+    search: &SearchRoots,
+    metadata_dir: Option<&Path>,
+    skipped: &[SkippedDir],
+) -> String {
     /// The hanging indent that aligns a detail line under the `Error:` prefix.
     const INDENT: &str = "       ";
 
+    if search.only_account.is_some() {
+        return format!(
+            "{INDENT}run the command again without --user. crap then searches your own tree,\n\
+             {INDENT}the other accounts of this machine, and your backups.\n"
+        );
+    }
     if metadata_dir.is_none() || !skipped.is_empty() {
         return String::new();
     }
@@ -2471,13 +2485,18 @@ fn readable_qualifier(skipped: &[SkippedDir]) -> &'static str {
 /// Each not-found path goes through here, so that the message is assembled in
 /// one place. `lookup` selects only the words of the headline.
 /// The headline, the "where I looked" summary, the owner-only guidance, the
-/// list of unreadable backup directories, and the next step for an id with no
-/// transcript are facets of one answer, and splitting them across call sites is
+/// list of unreadable backup directories, and the next step are facets of one answer, and splitting them across call sites is
 /// how they drift. The headline hedges — "no *readable* Claude
 /// session" — precisely when the scan was refused
 /// entry somewhere, because with an opaque directory in the way "it is not here"
 /// is a certainty `crap` does not have; a clean miss keeps the flat wording it
 /// has always had.
+///
+/// When `--user` limited the search, the headline of a transcript miss names the
+/// account, because `crap` makes no claim about the other trees. The next lines
+/// then say to run the command again without `--user` (see
+/// [`format_miss_next_step`]). The `--forks` headline has no such form, because
+/// clap refuses `--forks` with `--user`.
 ///
 /// An id can also name a metadata directory with no transcript (see
 /// [`find_metadata_dir`]). "No session found" is then misleading, because the
@@ -2495,19 +2514,27 @@ fn readable_qualifier(skipped: &[SkippedDir]) -> &'static str {
 fn exit_session_not_found(
     lookup: MissedLookup,
     session_id: &str,
-    roots: &[UserProjects],
+    search: &SearchRoots,
     skipped: &[SkippedDir],
 ) -> ! {
+    let roots = &search.roots;
     let pwd = std::env::current_dir().unwrap_or_default();
     let qualifier = readable_qualifier(skipped);
     let prefix = "Error:".red().bold();
     let metadata_dir = find_metadata_across(roots, session_id);
+    let limit = search
+        .only_account
+        .as_ref()
+        .map(|name| format!(" in the account '{name}'"))
+        .unwrap_or_default();
     match lookup {
         MissedLookup::Transcript if metadata_dir.is_some() => {
-            eprintln!("{prefix} session '{session_id}' has no {qualifier}transcript to resume");
+            eprintln!(
+                "{prefix} session '{session_id}' has no {qualifier}transcript to resume{limit}"
+            );
         }
         MissedLookup::Transcript => {
-            eprintln!("{prefix} no {qualifier}Claude session found with id '{session_id}'");
+            eprintln!("{prefix} no {qualifier}Claude session found with id '{session_id}'{limit}");
         }
         MissedLookup::TranscriptAndForkLog => eprintln!(
             "{prefix} no {qualifier}Claude session and no fork log line has id '{session_id}'"
@@ -2525,7 +2552,7 @@ fn exit_session_not_found(
     eprint!("{}", format_unreadable_backups(skipped));
     eprint!(
         "{}",
-        format_no_transcript_next_step(metadata_dir.as_deref(), skipped)
+        format_miss_next_step(search, metadata_dir.as_deref(), skipped)
     );
     exit(exit_codes::SESSION_NOT_FOUND);
 }
@@ -2545,7 +2572,7 @@ fn exit_session_not_found(
 /// live original is never blocked or corrupted. Each fork adds one line to the
 /// fork log at `fork_log` (see [`log_fork`]) before the output is printed.
 fn run_here(
-    roots: &[UserProjects],
+    search: &SearchRoots,
     dest_projects_dir: &Path,
     session_id: &str,
     new_session_id: Option<&str>,
@@ -2570,7 +2597,7 @@ fn run_here(
         // Exits unless the session has no compaction. Then the run continues
         // as without `--expand`.
         expand_here_or_continue(
-            roots,
+            search,
             dest_projects_dir,
             &pwd,
             session_id,
@@ -2582,7 +2609,7 @@ fn run_here(
     // Guard before creating anything, so an aborted resume leaves no stray link.
     abort_if_session_live(session_id, true, force);
 
-    match resolve_here_import(roots, dest_projects_dir, &pwd, session_id) {
+    match resolve_here_import(&search.roots, dest_projects_dir, &pwd, session_id) {
         Ok(import) => {
             log_fork(
                 fork_log,
@@ -2603,12 +2630,12 @@ fn run_here(
             );
             exit(0);
         }
-        Err(err) => exit_for_here_error(&err, session_id, roots),
+        Err(err) => exit_for_here_error(&err, session_id, search),
     }
 }
 
 /// Prints why `--here` could not place `session_id`, and exits.
-fn exit_for_here_error(err: &HereResolveError, session_id: &str, roots: &[UserProjects]) -> ! {
+fn exit_for_here_error(err: &HereResolveError, session_id: &str, search: &SearchRoots) -> ! {
     match err {
         HereResolveError::InvalidSessionId => {
             eprintln!(
@@ -2618,7 +2645,7 @@ fn exit_for_here_error(err: &HereResolveError, session_id: &str, roots: &[UserPr
             exit(exit_codes::INVALID_SESSION_ID);
         }
         HereResolveError::SessionNotFound { skipped } => {
-            exit_session_not_found(MissedLookup::Transcript, session_id, roots, skipped);
+            exit_session_not_found(MissedLookup::Transcript, session_id, search, skipped);
         }
         HereResolveError::Io(err) => {
             eprintln!(
@@ -2743,16 +2770,16 @@ fn write_expansion_or_exit(
 /// function writes nothing and returns, and the caller continues as without
 /// `--expand`.
 fn expand_here_or_continue(
-    roots: &[UserProjects],
+    search: &SearchRoots,
     dest_projects_dir: &Path,
     pwd: &Path,
     session_id: &str,
     fork_id: &ForkId,
     fork_log: Option<&Path>,
 ) {
-    let (source, root) = match locate_here_source(roots, session_id) {
+    let (source, root) = match locate_here_source(&search.roots, session_id) {
         Ok(found) => found,
-        Err(err) => exit_for_here_error(&err, session_id, roots),
+        Err(err) => exit_for_here_error(&err, session_id, search),
     };
     let Some(import) = write_expansion_or_exit(&source, dest_projects_dir, pwd, session_id) else {
         return;
@@ -2823,7 +2850,7 @@ fn log_fork(log: Option<&Path>, record: &fork_log::ForkRecord) {
 /// transcript or folder that cannot be read adds to a count line of the report
 /// on stdout. The exit code stays 0 in both cases.
 fn run_forks(
-    roots: &[UserProjects],
+    search: &SearchRoots,
     projects_dir: &Path,
     fork_log: Option<&Path>,
     session_id: &str,
@@ -2876,13 +2903,13 @@ fn run_forks(
         .map(|record| fork_log::ForkLine {
             record,
             saved: matches!(
-                find_session_across(roots, &record.fork_id),
+                find_session_across(&search.roots, &record.fork_id),
                 FoundSession::Found { .. }
             ),
         })
         .collect();
     let chain = fork_log::source_chain(&records, session_id);
-    let transcript = find_session_across(roots, session_id);
+    let transcript = find_session_across(&search.roots, session_id);
 
     let log_knows_id = !forks.is_empty() || !chain.links.is_empty();
     if !log_knows_id {
@@ -2890,7 +2917,7 @@ fn run_forks(
             exit_session_not_found(
                 MissedLookup::TranscriptAndForkLog,
                 session_id,
-                roots,
+                search,
                 skipped,
             );
         }
@@ -2942,9 +2969,9 @@ fn fork_time_now() -> String {
 /// when `json` is set. A miss goes through the shared not-found path, so an id
 /// that turned up in nothing readable while owner-only directories were skipped
 /// gets the same actionable guidance the resume forms print.
-fn run_status(roots: &[UserProjects], session_id: &str, json: bool) -> ! {
+fn run_status(search: &SearchRoots, session_id: &str, json: bool) -> ! {
     let sessions_dir = claude_sessions_dir().unwrap_or_default();
-    match resolve_status_report(roots, &sessions_dir, session_id, pid_is_alive) {
+    match resolve_status_report(&search.roots, &sessions_dir, session_id, pid_is_alive) {
         Ok(report) => {
             if json {
                 println!("{}", format_status_json(&report));
@@ -2961,7 +2988,7 @@ fn run_status(roots: &[UserProjects], session_id: &str, json: bool) -> ! {
             exit(exit_codes::INVALID_SESSION_ID);
         }
         Err(StatusError::SessionNotFound { skipped }) => {
-            exit_session_not_found(MissedLookup::Transcript, session_id, roots, &skipped);
+            exit_session_not_found(MissedLookup::Transcript, session_id, search, &skipped);
         }
     }
 }
@@ -3188,7 +3215,7 @@ fn exit_with_failure(failure: &ResolveFailure) -> ! {
 /// check does not apply, because a fork never writes to the original. A session
 /// with no compaction continues as without `expand`.
 fn run_resume(
-    roots: &[UserProjects],
+    search: &SearchRoots,
     dest_projects_dir: &Path,
     session_id: &str,
     force: bool,
@@ -3203,10 +3230,10 @@ fn run_resume(
         exit(exit_codes::INVALID_SESSION_ID);
     }
 
-    let (path, root) = match find_session_across(roots, session_id) {
+    let (path, root) = match find_session_across(&search.roots, session_id) {
         FoundSession::Found { path, root } => (path, root),
         FoundSession::NotFound { skipped } => {
-            exit_session_not_found(MissedLookup::Transcript, session_id, roots, &skipped);
+            exit_session_not_found(MissedLookup::Transcript, session_id, search, &skipped);
         }
     };
 
@@ -3325,6 +3352,15 @@ fn with_backups(
     roots
 }
 
+/// The ordered roots of one search, and the limit that `--user` put on it.
+struct SearchRoots {
+    /// The roots, in the order of the search.
+    roots: Vec<UserProjects>,
+    /// The account that `--user` named. `None` when the search covers each
+    /// root that `crap` knows.
+    only_account: Option<String>,
+}
+
 /// Builds the ordered search roots for a session lookup, honoring `--user`.
 ///
 /// This is the one place that reads the env-coupled home layout —
@@ -3340,7 +3376,9 @@ fn with_backups(
 /// The machine backups of `~/claude-backups` come last, after all the accounts
 /// (see [`with_backups`]). `--user` never searches a backup.
 /// With `--user <name>`, only that sibling's tree is searched — the current user's
-/// is skipped, which is also how an id is disambiguated on purpose.
+/// is skipped, which is also how an id is disambiguated on purpose. The result
+/// then holds the name in [`SearchRoots::only_account`], because the count of
+/// the roots does not show that limit.
 ///
 /// A `--user` naming no account with a `.claude/projects` tree (a typo, or an
 /// account that never ran Claude) exits with [`exit_codes::INVALID_USER`] *here*,
@@ -3348,8 +3386,8 @@ fn with_backups(
 /// An owner-only tree is a valid target — a real account merely sealed to us — so
 /// it resolves and the search's owner-only guidance handles it. A home with no
 /// resolvable parent/name keeps today's single-user behavior with no fallback.
-fn resolve_search_roots(home: &Path, user: Option<&str>) -> Vec<UserProjects> {
-    match user {
+fn resolve_search_roots(home: &Path, user: Option<&str>) -> SearchRoots {
+    let roots = match user {
         None => {
             let roots = match (home.file_name().and_then(|n| n.to_str()), home.parent()) {
                 (Some(self_name), Some(users_parent)) => {
@@ -3388,6 +3426,10 @@ fn resolve_search_roots(home: &Path, user: Option<&str>) -> Vec<UserProjects> {
                 }
             }
         }
+    };
+    SearchRoots {
+        roots,
+        only_account: user.map(str::to_string),
     }
 }
 
@@ -3421,8 +3463,8 @@ fn main() {
             // the current directory, which is inherently the current user's, so it
             // stays self-only and ignores `--user`.
             Some(id) => {
-                let roots = resolve_search_roots(&home, cli.user.as_deref());
-                run_status(&roots, id, cli.json);
+                let search = resolve_search_roots(&home, cli.user.as_deref());
+                run_status(&search, id, cli.json);
             }
             None => run_dir_status(&projects_dir, cli.json),
         }
@@ -3439,9 +3481,9 @@ fn main() {
     let fork_log = dirs::data_dir().map(|data| fork_log::fork_log_path(&data));
 
     if cli.forks {
-        let roots = resolve_search_roots(&home, None);
+        let search = resolve_search_roots(&home, None);
         run_forks(
-            &roots,
+            &search,
             &projects_dir,
             fork_log.as_deref(),
             &session_id,
@@ -3454,11 +3496,11 @@ fn main() {
     // `--here --user <ghost>` rejects for free. Both `--here` and the default
     // resume search the same roots, so a cross-user source is reachable either
     // way.
-    let roots = resolve_search_roots(&home, cli.user.as_deref());
+    let search = resolve_search_roots(&home, cli.user.as_deref());
 
     if cli.here {
         run_here(
-            &roots,
+            &search,
             &projects_dir,
             &session_id,
             cli.new_session_id.as_deref(),
@@ -3469,7 +3511,7 @@ fn main() {
     }
 
     run_resume(
-        &roots,
+        &search,
         &projects_dir,
         &session_id,
         cli.force,

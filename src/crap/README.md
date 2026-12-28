@@ -211,6 +211,8 @@ Error: session 'b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75' has no transcript to resum
 
 `--here`, `--expand`, and `--status` give the same message, and the exit code is `1`, as for an unknown id. A transcript in a different account or in a backup comes before the directory. If the search skipped a folder that it cannot read, the message says "no *readable* transcript", because [that folder](#when-a-project-directory-is-owner-only) can hold the transcript. The message then gives the guidance for that folder in place of the last two lines.
 
+With `--user <name>`, `crap` searches that account only. The first line then ends with `in the account '<name>'`. In place of the last two lines, `crap` tells you to run the command again without `--user`.
+
 `--forks` has a different first line: `no Claude session and no fork log line has id`. After a skipped folder, that line says "no *readable* Claude session". All of the other lines are the same.
 
 ## When a project directory is owner-only
@@ -240,7 +242,7 @@ Those four lines do exactly what `crap` would have done for you if it could see:
 
 That is where `crap` stops. It prints the escalation for you to read, weigh, and run yourself — it never runs one, not even to satisfy the request you just made. This isn't a convention a later change could quietly relax: a test scans the compiled source for every program the binary spawns and fails on anything outside a two-entry allowlist (`ps`, for the is-it-still-running check, and `bash`, which the shell-integration tests use), and it holds the shell function `--shell-setup` installs to the same rule. Escalating stays your decision, and the audit trail points at you rather than at a tool that reached for `sudo` on your behalf.
 
-If nothing was skipped, `crap` looked everywhere it can look. It then says plainly that no session has that id, or, for an id that has only a metadata directory, that [the session has no transcript](#when-a-session-has-no-transcript).
+If nothing was skipped and you did not give `--user`, `crap` looked everywhere it can look. It then says plainly that no session has that id, or, for an id that has only a metadata directory, that [the session has no transcript](#when-a-session-has-no-transcript). With `--user`, `crap` looked in one account only. The message then names the account, and it tells you to run the command again without `--user`.
 
 ## When the original directory is gone or sealed, or the account is wrong
 
