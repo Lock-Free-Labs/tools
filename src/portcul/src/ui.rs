@@ -294,23 +294,32 @@ fn render_status_bar(frame: &mut Frame, area: Rect, state: &AppState) {
             }
         }
         KillConfirm::Pending {
-            pid, name, port, ..
-        } => Line::from(vec![
-            Span::styled(" Kill ", Style::default().fg(Color::Yellow)),
-            Span::styled(
-                format!("{name} (PID {pid}, port {port})"),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("? ", Style::default().fg(Color::Yellow)),
-            Span::styled(
-                "[y/n]",
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]),
+            pid,
+            name,
+            port,
+            signal,
+        } => {
+            // The signal comes before the name, so a long name cannot push it
+            // off the screen.
+            let (question, color) = match signal {
+                KillSignal::Term => (" Kill ".to_string(), Color::Yellow),
+                KillSignal::Kill => (format!(" Force kill ({signal}) "), Color::Red),
+            };
+            Line::from(vec![
+                Span::styled(question, Style::default().fg(color)),
+                Span::styled(
+                    format!("{name} (PID {pid}, port {port})"),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("? ", Style::default().fg(color)),
+                Span::styled(
+                    "[y/n]",
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                ),
+            ])
+        }
         KillConfirm::Result { message, is_error } => {
             let color = if *is_error { Color::Red } else { Color::Green };
             Line::from(Span::styled(
