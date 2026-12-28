@@ -215,6 +215,17 @@ pub struct Running {
     pub reaped: bool,
 }
 
+/// Describes `child` for the message of a failed test: that it is alive, or its
+/// exit code or the signal that ended it.
+pub fn state_of(child: &mut Child) -> String {
+    let pid = child.id();
+    match child.try_wait() {
+        Ok(None) => format!("pid {pid} is alive"),
+        Ok(Some(status)) => format!("pid {pid} ended with {status}"),
+        Err(error) => format!("the wait for pid {pid} failed: {error}"),
+    }
+}
+
 impl Running {
     /// Starts `command` with a pipe to its standard input.
     pub fn start(mut command: Command) -> Self {
@@ -238,6 +249,14 @@ impl Running {
     /// Gives the process ID as the kernel calls take it.
     pub fn raw_pid(&self) -> libc::pid_t {
         libc::pid_t::try_from(self.pid()).expect("a process ID fits in pid_t")
+    }
+
+    /// Gives [`state_of`] the child. The read reaps a child that ended, thus a
+    /// drop then sends no signal to its process ID.
+    pub fn state(&mut self) -> String {
+        let state = state_of(&mut self.child);
+        self.reaped |= matches!(self.child.try_wait(), Ok(Some(_)));
+        state
     }
 
     /// Takes the standard output of the child.
