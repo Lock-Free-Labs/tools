@@ -5,6 +5,10 @@
 //! open. It then runs the `wu` binary with `--json` on that file. It checks
 //! that wu reports the pid of the child, the descriptor, and the path.
 //!
+//! The other tests read the table that wu prints for a person. They give wu a
+//! file with a long name, because the width of the output decides if that name
+//! stays on one line.
+//!
 //! The test runs on Linux (procfs) and on macOS (lsof). The holder needs
 //! `/bin/sh`, so no other platform is in scope.
 
@@ -12,7 +16,9 @@
 
 use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
+
+use gitscratch::testing::pty::Pty;
 
 /// Script of the holder. The shell opens the file named by its first argument
 /// on descriptor 3. It then prints `ready`. Then it replaces itself with
@@ -32,6 +38,16 @@ const EXPECTED_DESCRIPTOR: &str = "3";
 /// the access mode. The mode is `r` for a read-only descriptor.
 #[cfg(target_os = "macos")]
 const EXPECTED_DESCRIPTOR: &str = "3r";
+
+/// A file name that is longer than [`NARROW`].
+const LONG_NAME: &str =
+    "a-file-name-that-is-longer-than-the-narrow-terminal-of-these-tests-0123456789.txt";
+
+/// The width of a terminal that cannot show [`LONG_NAME`] on one line.
+const NARROW: u16 = 60;
+
+/// The variable that states the width of the output, in columns.
+const WIDTH_VARIABLE: &str = "COLUMNS";
 
 /// A running holder process. The `Drop` implementation kills the child and
 /// waits for it. A failed assertion thus does not leave the child running.
@@ -121,5 +137,39 @@ fn wu_reports_the_process_that_holds_a_file_open() {
         entry["file_descriptor"].as_str(),
         Some(EXPECTED_DESCRIPTOR),
         "wu reported another descriptor: {entry}"
+    );
+}
+
+/// Gives the command that prints the table for `held`.
+///
+/// The command states no width, because the shell of the person who runs the
+/// tests can export one.
+fn wu_table(held: &Path) -> Command {
+    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_wu"));
+    command.arg(held).env_remove(WIDTH_VARIABLE);
+    command
+}
+
+/// The terminal of the person can be narrow, but a pipe has no width. Each
+/// process thus stays on one line, and `wu file | grep name` finds it.
+#[test]
+fn wu_keeps_a_long_path_on_one_line_in_a_pipe() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let held = dir.path().join(LONG_NAME);
+    std::fs::write(&held, b"some bytes").expect("the held file must be written");
+    let holder = Holder::start(&held);
+
+    let terminal = Pty::open(NARROW);
+    let mut command = wu_table(&held);
+    terminal.give_as_controlling_terminal(&mut command);
+    let output = command.output().expect("wu must run");
+
+    let stdout = String::from_utf8(output.stdout).expect("wu must print UTF-8");
+    let pid = holder.pid().to_string();
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line.contains(&pid) && line.contains(LONG_NAME)),
+        "no line holds the pid {pid} and the whole file name:\n{stdout}"
     );
 }

@@ -21,7 +21,9 @@ walkdir.workspace = true
 which.workspace = true
 
 [dev-dependencies]
+gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+unicode-width.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 procfs.workspace = true

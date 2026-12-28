@@ -40,3 +40,46 @@ fn truncate_string(s: &str, max_len: usize) -> String {
         format!("{prefix}...")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use unicode_width::UnicodeWidthStr;
+
+    /// The access mode of each entry of these tests.
+    const ACCESS: &str = "fd:3";
+
+    /// Gives an entry for the process `pid` that has `path` open.
+    fn process(pid: u32, name: &str, path: &str) -> ProcessInfo {
+        ProcessInfo {
+            pid,
+            name: name.to_string(),
+            user: Some("1000".to_string()),
+            access_mode: Some(ACCESS.to_string()),
+            file_descriptor: Some("3".to_string()),
+            file_path: Some(PathBuf::from(path)),
+        }
+    }
+
+    /// A character of a name can take two columns of the terminal. A layout
+    /// that counts characters then moves each column to the right of that name.
+    #[test]
+    fn a_name_with_wide_characters_does_not_move_the_next_columns() {
+        let table = render(&[
+            process(1, "sleep", "/tmp/a"),
+            process(4_194_304, "日本語テスト", "/tmp/日本語/🎉/café.txt"),
+        ]);
+
+        let starts: Vec<usize> = table
+            .lines()
+            .filter_map(|line| line.split_once(ACCESS))
+            .map(|(before, _)| before.width())
+            .collect();
+        assert_eq!(starts.len(), 2, "one row for each process:\n{table}");
+        assert_eq!(
+            starts[0], starts[1],
+            "the ACCESS column starts at two places:\n{table}"
+        );
+    }
+}
