@@ -1030,6 +1030,31 @@ mod tests {
         assert!(!lock.exists(), "the lock outlived its region");
     }
 
+    // A region that lasts longer than the staleness window loses its lock to a
+    // waiter, which then creates its own file at the same path. The release of
+    // the late holder must leave that file, else a third run starts beside the
+    // waiter.
+    #[test]
+    fn a_successor_lock_survives_the_release_of_the_run_that_it_replaced() {
+        let _serial = serialize_at_risk();
+        let dir = lock_dir();
+        let lock = dir.path().join(LOCK_FILE);
+
+        locked(&lock, FAST, || {
+            // What a waiter does after the staleness window.
+            fs::remove_file(&lock).expect("the reap of the waiter");
+            fs::write(&lock, SUCCESSOR_OWNER).expect("the lock of the waiter");
+        })
+        .expect("an uncontended lock must be acquired");
+
+        assert_eq!(
+            fs::read(&lock).ok().as_deref(),
+            Some(SUCCESSOR_OWNER),
+            "the release removed the lock of a successor at {}",
+            lock.display()
+        );
+    }
+
     // Never remove a file whose owner cannot be established at all. Such a lock
     // is waited out and reported instead — bounded by the timeout, so it is a
     // report rather than a deadlock — rather than deleted on the strength of an
