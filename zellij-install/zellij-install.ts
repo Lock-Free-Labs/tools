@@ -178,13 +178,20 @@ export function classifyServers(
 
 interface Run {
   readonly ok: boolean;
-  readonly out: string;
+  /** The data. */
+  readonly stdout: string;
+  /** Text for a person, and the reason when the program did not start. */
+  readonly stderr: string;
 }
 
 /** Runs a program to its end, and gives what it wrote. */
 const run = (program: string, args: readonly string[], cwd?: string): Run => {
   const r = spawnSync(program, args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
-  return { ok: r.status === 0, out: `${r.stdout ?? ""}${r.stderr ?? ""}`.trim() };
+  return {
+    ok: r.status === 0,
+    stdout: (r.stdout ?? "").trim(),
+    stderr: `${r.stderr ?? ""}\n${r.error?.message ?? ""}`.trim(),
+  };
 };
 
 /** Runs a program on the terminal of the user, and tells if it succeeded. */
@@ -202,6 +209,28 @@ const die = (message: string): never => {
 };
 
 /**
+ * Asks git a question whose answer decides if a reset is safe.
+ *
+ * Stops the tool when git cannot answer. A failed command is not an answer: its
+ * empty output looks like "nothing to lose", and its error text looks like data.
+ *
+ * @param repo The checkout to ask about.
+ * @param args The arguments of git.
+ * @param nextStep What the user must do when git cannot answer.
+ * @returns The standard output of git, without its warnings.
+ */
+function askGit(repo: string, args: readonly string[], nextStep: string): string {
+  const answer = run("git", args, repo);
+  if (!answer.ok) {
+    die(
+      `\`git ${args.join(" ")}\` failed in ${repo}, so nothing was reset:\n\n` +
+        `${answer.stderr || "(git gave no reason)"}\n\n${nextStep}`,
+    );
+  }
+  return answer.stdout;
+}
+
+/**
  * Reads the inode each process currently has open as its executable text.
  *
  * Processes owned by other users are silently absent: `lsof` cannot see them
@@ -211,12 +240,14 @@ function readRunningInodes(pids: readonly Pid[]): Map<Pid, Inode> {
   const inodes = new Map<Pid, Inode>();
   if (pids.length === 0) return inodes;
 
-  const { out } = run("lsof", ["-p", pids.join(","), "-Fpfin"]);
+  // lsof fails when it cannot read one of the processes, and it still gives the
+  // records of the others. Thus its exit status says nothing here.
+  const { stdout } = run("lsof", ["-p", pids.join(","), "-Fpfin"]);
   let pid: Pid | null = null;
   let isText = false;
   let inode: Inode | null = null;
 
-  for (const line of out.split("\n")) {
+  for (const line of stdout.split("\n")) {
     const tag = line[0];
     const value = line.slice(1);
     if (tag === "p") {
@@ -239,8 +270,8 @@ function readRunningInodes(pids: readonly Pid[]): Map<Pid, Inode> {
 
 /** Gathers every running zellij server and decides which ones are stale. */
 function serverReport(installedInode: Inode, installPath: string): ServerVerdict[] {
-  const { out } = run("ps", ["-Ao", "pid=,user=,args="]);
-  const servers = parseZellijServers(out);
+  const { stdout } = run("ps", ["-Ao", "pid=,user=,args="]);
+  const servers = parseZellijServers(stdout);
   return classifyServers(servers, readRunningInodes(servers.map((s) => s.pid)), installedInode, installPath);
 }
 
@@ -339,7 +370,11 @@ function main(): void {
   // A reset --hard is unrecoverable for uncommitted work, so refuse to run over
   // a dirty tree rather than deciding on the user's behalf what is disposable.
   if (opts.fetch) {
-    const dirty = run("git", ["status", "--porcelain", "--untracked-files=no"], opts.repo).out;
+    const dirty = askGit(
+      opts.repo,
+      ["status", "--porcelain", "--untracked-files=no"],
+      "Correct the problem that git reports, then run zellij-install again.",
+    );
     if (dirty !== "") {
       die(`${opts.repo} has uncommitted changes; commit or stash first:\n\n${dirty}`);
     }
@@ -360,7 +395,12 @@ function main(): void {
       // Commits on the checked-out branch that the target ref does not contain
       // would be destroyed by the reset. That is almost always a mistake.
       // The `--` tells git that the ref is a revision and not a file name.
-      const ahead = run("git", ["log", "--oneline", `${opts.ref}..HEAD`, "--"], opts.repo).out;
+      const ahead = askGit(
+        opts.repo,
+        ["log", "--oneline", `${opts.ref}..HEAD`, "--"],
+        "Give --ref a branch, a tag, or a commit of that checkout.\n" +
+          "`git branch --all` and `git tag` list the names.",
+      );
       if (ahead !== "" && !opts.force) {
         die(
           `HEAD has commits not in ${opts.ref}; reset --hard would discard them.\n` +
