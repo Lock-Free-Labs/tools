@@ -178,6 +178,7 @@ Each test in `src/vpn-tunnel/tests/integration/` starts the real binary in an em
 - Two starts at the same time get different keys. A gate file holds the first `compose up` open, and no clock orders the two runs
 - A second `up` keeps the key of the running tunnel, and a key that left 1Password gives way to a new one
 - A restart that finds no key stops no tunnel
+- A start refuses a record that it cannot use, and a `compose up` that fails stops the run
 - `start.sh` and `restart.sh` start the tunnel through `vpn-tunnel`
 - Each of the five scripts finds its own directory through a symlink, and a script that cannot find it does nothing
 - The real `docker compose config` prints no warning, and it accepts the override file that `generate` prints. These two tests need the Docker CLI and no daemon. They are skipped where docker compose is not installed, but not on the Linux runner of CI

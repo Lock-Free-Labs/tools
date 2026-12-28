@@ -78,6 +78,10 @@ cat "$dir/op/$4/$8.json"
 ///
 /// The file `docker-down` makes `docker ps` fail with the text of the file.
 ///
+/// The file `compose-<command>-fails` makes `docker compose <command>` write one
+/// line to stderr and exit with status 1. The call changes nothing, but the log
+/// holds it.
+///
 /// A call that is not in the list stops with exit status 97.
 const FAKE_DOCKER: &str = r#"#!/bin/sh
 # A fake docker for the end-to-end tests of vpn-tunnel.
@@ -103,6 +107,11 @@ unexpected() {
 own_name() {
     sed -n 's/^ *container_name: //p' docker-compose.yml
 }
+
+if [ "$1" = compose ] && [ -e "$dir/compose-$2-fails" ]; then
+    echo "fake docker: compose $2 fails" >&2
+    exit 1
+fi
 
 case "$1 $2" in
 "compose up")
@@ -354,6 +363,11 @@ impl Fixture {
     /// Makes `docker ps` fail with `message` on stderr.
     pub fn docker_is_down(&self, message: &str) {
         self.write("docker-down", message);
+    }
+
+    /// Makes each `docker compose <command>` call fail.
+    pub fn compose_fails(&self, command: &str) {
+        self.write(&format!("compose-{command}-fails"), "");
     }
 
     /// Puts the `vpn-tunnel` of this build on `PATH`, as an install does.

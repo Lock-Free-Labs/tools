@@ -303,3 +303,66 @@ fn the_health_and_the_ip_come_from_the_recorded_container() {
         "{targets:?}"
     );
 }
+
+#[test]
+fn a_start_refuses_a_record_that_it_cannot_use() {
+    let fixture = Fixture::new();
+    let env_file = fixture.generate("a").join(".env");
+    let record = std::fs::read_to_string(&env_file).expect("the record");
+    let lines_without = |variable: &str| -> String {
+        record
+            .lines()
+            .filter(|line| !line.starts_with(variable))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    };
+    let refusal = |name: &str, texts: &[&str]| {
+        let run = fixture.run(&["up", "--dir", "a"]).failure();
+        for text in texts {
+            assert!(run.stderr.contains(text), "{name}: {run:?}");
+        }
+        assert_eq!(fixture.compose_calls("up"), [], "{name}");
+    };
+    let generate_again = "Run 'vpn-tunnel generate' into this directory again";
+
+    let bad_item = format!(
+        "{}VPN_TUNNEL_OP_PATH=not-a-path\n",
+        lines_without("VPN_TUNNEL_OP_PATH=")
+    );
+    std::fs::write(&env_file, bad_item).expect("the .env file");
+    refusal(
+        "a path that names no item",
+        &["the line VPN_TUNNEL_OP_PATH of", generate_again],
+    );
+
+    std::fs::write(&env_file, lines_without("VPN_TUNNEL_CONTAINER=")).expect("the .env file");
+    refusal(
+        "no container",
+        &["has no line VPN_TUNNEL_CONTAINER", generate_again],
+    );
+
+    // A directory cannot be read as a file, also by the user root.
+    std::fs::remove_file(&env_file).expect("the .env file");
+    std::fs::create_dir(&env_file).expect("a directory");
+    refusal("a .env that cannot be read", &["cannot read", ".env"]);
+}
+
+#[test]
+fn a_compose_up_that_fails_stops_the_run() {
+    let fixture = Fixture::new();
+    fixture.generate("a");
+    fixture.compose_fails("up");
+
+    let run = fixture.run(&["up", "--dir", "a"]).failure();
+
+    assert!(
+        run.stderr.contains("docker compose exited with status"),
+        "{run:?}"
+    );
+    let health_calls: Vec<_> = fixture
+        .docker_calls()
+        .into_iter()
+        .filter(|call| call.args.iter().any(|argument| argument.contains("Health")))
+        .collect();
+    assert_eq!(health_calls, []);
+}
