@@ -4,6 +4,7 @@
 use crate::xdg;
 use shellquote::shell_quote;
 use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -98,9 +99,17 @@ fn token_path(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<P
         .map(|config| config.join("op-cache").join("service-account-token"))
 }
 
-/// A service account token.
-#[derive(Debug)]
+/// A service account token. Only [`Credentials::give_to`] reads the value.
+///
+/// The type has no `Display`, and its `Debug` does not show the value, thus no
+/// message and no log can hold it by accident.
 pub(crate) struct ServiceAccountToken(String);
+
+impl fmt::Debug for ServiceAccountToken {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ServiceAccountToken(<hidden>)")
+    }
+}
 
 impl ServiceAccountToken {
     /// Reads the token file at `path`, or gives `None` when no file is there.
@@ -195,7 +204,10 @@ fn refuse_other_users(_path: &Path, _metadata: &Metadata) -> Result<(), TokenFil
 pub(crate) enum Credentials {
     /// The environment holds a 1Password variable. `op` gets the environment
     /// as it is.
-    Environment,
+    Environment {
+        /// Whether the environment holds a service account token.
+        service_account: bool,
+    },
     /// `op` gets the token of the token file at `path`.
     TokenFile {
         path: PathBuf,
@@ -220,8 +232,9 @@ impl Credentials {
         variable: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self, TokenFileError> {
         let is_set = |name| variable(name).is_some_and(|value| !value.is_empty());
-        if is_set(TOKEN_VARIABLE) || CONNECT_VARIABLES.into_iter().any(is_set) {
-            return Ok(Self::Environment);
+        let service_account = is_set(TOKEN_VARIABLE);
+        if service_account || CONNECT_VARIABLES.into_iter().any(is_set) {
+            return Ok(Self::Environment { service_account });
         }
         let Some(path) = token_path(
             variable("XDG_CONFIG_HOME").as_deref(),
@@ -249,17 +262,23 @@ impl Credentials {
                 .env(DESKTOP_APP_VARIABLE, "false");
         }
     }
+
     /// The token file, if `op` gets its token from there.
     pub(crate) fn token_file(&self) -> Option<&Path> {
         match self {
             Self::TokenFile { path, .. } => Some(path),
-            Self::Environment | Self::DesktopApp => None,
+            Self::Environment { .. } | Self::DesktopApp => None,
         }
     }
 
-    /// Whether `op` can ask a person for an approval.
+    /// Whether `op` can ask a person for an approval. 1Password shows no prompt
+    /// for a service account token.
     pub(crate) fn can_prompt(&self) -> bool {
-        true
+        match self {
+            Self::TokenFile { .. } => false,
+            Self::Environment { service_account } => !service_account,
+            Self::DesktopApp => true,
+        }
     }
 }
 
@@ -297,8 +316,8 @@ mod tests {
         home
     }
 
-    /// 1Password never asks a person when `op` has a service account token.
-    /// The issue changes nothing for Connect and for the desktop app.
+    /// 1Password never asks a person when `op` has a service account token. A
+    /// Connect server and the desktop app keep the notification.
     #[test]
     fn only_a_service_account_token_stops_the_prompt() {
         let home = configuration_home();
@@ -327,5 +346,44 @@ mod tests {
 
         assert!(text.contains("ServiceAccountToken"), "{text}");
         assert!(!text.contains(TOKEN), "the token is in {text}");
+    }
+
+    /// This test does its work when it compiles. A type that implements
+    /// `Display` implements `NoDisplay` two times, and the compiler then cannot
+    /// infer the parameter in the last line.
+    #[test]
+    fn the_token_has_no_display() {
+        trait NoDisplay<Case> {
+            fn holds() {}
+        }
+        struct WithDisplay;
+        impl<T> NoDisplay<()> for T {}
+        impl<T: fmt::Display> NoDisplay<WithDisplay> for T {}
+
+        <ServiceAccountToken as NoDisplay<_>>::holds();
+    }
+
+    #[test]
+    fn the_token_path_obeys_the_rule_of_the_base_directory() {
+        let below_home = Some("/home/tim/.config/op-cache/service-account-token");
+        let cases = [
+            (
+                Some("/xdg"),
+                Some("/home/tim"),
+                Some("/xdg/op-cache/service-account-token"),
+            ),
+            (None, Some("/home/tim"), below_home),
+            (Some(""), Some("/home/tim"), below_home),
+            (Some("relative"), Some("/home/tim"), below_home),
+            (None, None, None),
+            (Some("relative"), Some(""), None),
+        ];
+        for (configured, home, expected) in cases {
+            assert_eq!(
+                token_path(configured.map(OsStr::new), home.map(OsStr::new)),
+                expected.map(PathBuf::from),
+                "XDG_CONFIG_HOME={configured:?} HOME={home:?}"
+            );
+        }
     }
 }
