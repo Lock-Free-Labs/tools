@@ -156,7 +156,7 @@ pub enum LibraryUsersError {
     },
     /// The heading of a library has no list that the guard can read.
     #[error(
-        "{document}:{line}: the entry of `{library}` has no list of its users that the guard can read. Write {}",
+        "{document}:{line}: the entry of `{library}` has no list of its users that the guard can read. Write {}. If the library has no user, remove the heading",
         document.list_form()
     )]
     NoNames {
@@ -211,6 +211,37 @@ pub enum Violation {
     },
 }
 
+impl fmt::Display for Violation {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Missing {
+                document,
+                line,
+                library,
+                user,
+            } => write!(
+                f,
+                "{document}:{line}: `{user}` depends on `{library}`, and the list of `{library}` does not name it. Add `{user}` to the list."
+            ),
+            Self::Stale {
+                document,
+                line,
+                library,
+                name,
+            } => {
+                write!(
+                    f,
+                    "{document}:{line}: the list of `{library}` names `{name}`, and `{name}` is not a crate of this workspace that depends on `{library}`. "
+                )?;
+                if !document.counts(Some(DEV_KIND)) {
+                    write!(f, "A dev-dependency does not count in this document. ")?;
+                }
+                write!(f, "Remove `{name}` from the list.")
+            }
+        }
+    }
+}
+
 /// The verdict of [`audit`].
 #[derive(Debug)]
 pub struct Report {
@@ -243,7 +274,22 @@ impl Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} violations", self.violations.len())
+        if self.is_compliant() {
+            return write!(
+                f,
+                "each of the {} lists of the users of a shared library agrees with cargo",
+                self.lists.len()
+            );
+        }
+        write!(
+            f,
+            "{} names in the lists of the users of the shared libraries do not agree with cargo:",
+            self.violations.len()
+        )?;
+        for violation in &self.violations {
+            write!(f, "\n- {violation}")?;
+        }
+        Ok(())
     }
 }
 
