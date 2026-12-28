@@ -259,11 +259,14 @@ impl<'a> OpRun<'a> {
         result
     }
 
-    /// Starts the notification of one attempt, unless `OP_CACHE_NOTIFY=0`.
+    /// Starts the notification of one attempt, unless `OP_CACHE_NOTIFY=0` or
+    /// the credentials of `op` show no prompt.
     /// A failure prints at most one warning for this request and never stops
     /// the read.
     fn start_notification(&mut self, attempt: u32) -> Option<std::process::Child> {
-        if !notify::notifications_enabled(self.environment.op_cache_notify.as_deref()) {
+        if !self.credentials.can_prompt()
+            || !notify::notifications_enabled(self.environment.op_cache_notify.as_deref())
+        {
             return None;
         }
         let claude_name = self

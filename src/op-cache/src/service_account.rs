@@ -99,6 +99,7 @@ fn token_path(xdg_config_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<P
 }
 
 /// A service account token.
+#[derive(Debug)]
 pub(crate) struct ServiceAccountToken(String);
 
 impl ServiceAccountToken {
@@ -190,6 +191,7 @@ fn refuse_other_users(_path: &Path, _metadata: &Metadata) -> Result<(), TokenFil
 }
 
 /// How `op` proves who it is, for all attempts of one request.
+#[derive(Debug)]
 pub(crate) enum Credentials {
     /// The environment holds a 1Password variable. `op` gets the environment
     /// as it is.
@@ -253,5 +255,77 @@ impl Credentials {
             Self::TokenFile { path, .. } => Some(path),
             Self::Environment | Self::DesktopApp => None,
         }
+    }
+
+    /// Whether `op` can ask a person for an approval.
+    pub(crate) fn can_prompt(&self) -> bool {
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A token that is not a real credential.
+    const TOKEN: &str = "ops_not-a-real-token-5d1c7e";
+
+    /// Environment variables, each with its value.
+    type Pairs<'a> = &'a [(&'a str, &'a OsStr)];
+
+    /// An environment that holds only `pairs`.
+    fn environment(pairs: Pairs<'_>) -> impl Fn(&str) -> Option<OsString> + '_ {
+        |name| {
+            pairs
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_os_string())
+        }
+    }
+
+    /// A configuration home whose token file holds [`TOKEN`].
+    fn configuration_home() -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let file = token_path(Some(home.path().as_os_str()), None).unwrap();
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, TOKEN).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        home
+    }
+
+    /// 1Password never asks a person when `op` has a service account token.
+    /// The issue changes nothing for Connect and for the desktop app.
+    #[test]
+    fn only_a_service_account_token_stops_the_prompt() {
+        let home = configuration_home();
+        let home = home.path().as_os_str();
+        let set = OsStr::new("set");
+        let cases: [(&str, Pairs<'_>, bool); 4] = [
+            ("the token file", &[("XDG_CONFIG_HOME", home)], false),
+            ("the token variable", &[(TOKEN_VARIABLE, set)], false),
+            ("Connect", &[(CONNECT_VARIABLES[0], set)], true),
+            ("the desktop app", &[], true),
+        ];
+        for (case, pairs, can_prompt) in cases {
+            let credentials = Credentials::find(environment(pairs)).unwrap();
+            assert_eq!(credentials.can_prompt(), can_prompt, "{case}");
+        }
+    }
+
+    #[test]
+    fn the_debug_text_of_the_credentials_does_not_show_the_token() {
+        let home = configuration_home();
+        let credentials =
+            Credentials::find(environment(&[("XDG_CONFIG_HOME", home.path().as_os_str())]))
+                .unwrap();
+
+        let text = format!("{credentials:?} {credentials:#?}");
+
+        assert!(text.contains("ServiceAccountToken"), "{text}");
+        assert!(!text.contains(TOKEN), "the token is in {text}");
     }
 }

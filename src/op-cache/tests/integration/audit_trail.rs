@@ -821,17 +821,22 @@ mod notification {
         assert_eq!(output.stdout, sentinel.as_bytes());
     }
 
+    /// Installs a fake `op` that waits, for 2 seconds at most, for a record that
+    /// must never come, and then prints `sentinel`.
+    fn install_patient_op(fixture: &Fixture, sentinel: &str) {
+        let dir = record_dir(fixture);
+        fixture.install_fake_op(&format!(
+            "i=0\nwhile [ \"$(ls '{dir}' | wc -l)\" -lt 1 ] && [ \"$i\" -lt 20 ]; do sleep 0.1; i=$((i+1)); done\necho '{sentinel}'",
+            dir = dir.display()
+        ));
+    }
+
     #[test]
     fn op_cache_notify_0_shows_no_notification() {
         let fixture = Fixture::new();
         let sentinel = unique_token("quiet");
         install_fake_osascript(&fixture, "exit 0");
-        // Waits 2 seconds at most for a record that must never come.
-        let dir = record_dir(&fixture);
-        fixture.install_fake_op(&format!(
-            "i=0\nwhile [ \"$(ls '{dir}' | wc -l)\" -lt 1 ] && [ \"$i\" -lt 20 ]; do sleep 0.1; i=$((i+1)); done\necho '{sentinel}'",
-            dir = dir.display()
-        ));
+        install_patient_op(&fixture, &sentinel);
         assert!(fixture.path("bin").join("osascript").exists());
 
         let output = fixture
@@ -843,6 +848,36 @@ mod notification {
 
         assert_eq!(output.stdout, sentinel.as_bytes());
         assert_eq!(osascript_calls(&fixture), vec![]);
+    }
+
+    /// 1Password shows no prompt for a service account, thus a notification
+    /// announces nothing.
+    #[test]
+    fn a_service_account_token_shows_no_notification() {
+        for from_file in [true, false] {
+            let fixture = Fixture::new();
+            let sentinel = unique_token("service-account");
+            install_fake_osascript(&fixture, "exit 0");
+            install_patient_op(&fixture, &sentinel);
+            let mut command = notifying_command(&fixture);
+            if from_file {
+                fixture.write_token_file("ops_token", 0o600);
+            } else {
+                command.env("OP_SERVICE_ACCOUNT_TOKEN", "ops_token");
+            }
+
+            let output = command
+                .args(["read", REFERENCE])
+                .output()
+                .expect("run op-cache");
+
+            assert_eq!(output.stdout, sentinel.as_bytes(), "from_file={from_file}");
+            assert_eq!(
+                osascript_calls(&fixture),
+                vec![],
+                "from_file={from_file} showed a notification"
+            );
+        }
     }
 
     #[test]
