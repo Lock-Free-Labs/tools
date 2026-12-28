@@ -210,8 +210,8 @@ impl LockGuard {
     /// Records a freshly created lock as this process's responsibility.
     ///
     /// `path` must be a lock file this process just created with `O_EXCL`, and
-    /// `owner` the token that this process writes into it; registering somebody
-    /// else's would authorize deleting it.
+    /// `owner` what that file holds after the write of the token; registering
+    /// somebody else's would authorize deleting it.
     fn hold(path: PathBuf, owner: Vec<u8>) -> Self {
         // Armed before the registration, never after: the other order leaves an
         // instant in which the registry names a lock and no thread is reading the
@@ -426,11 +426,12 @@ fn interpose_before_reap() {
     });
 }
 
-/// Reads the token whoever created a lock file wrote into it, for the
-/// identification that happens *before* the staleness verdict.
+/// Reads the token whoever created a lock file wrote into it. The reap reads it
+/// to identify a file *before* the staleness verdict, and the run that created a
+/// file reads it to record what the file holds.
 ///
 /// `None` means no owner could be established: the file has gone, or it cannot
-/// be read. Either way this run cannot say which file the coming verdict is
+/// be read. Either way a reap cannot say which file the coming verdict is
 /// about, so a `None` refuses the reap outright and the lock is waited out
 /// rather than removed. The two are told apart only at the confirmation read in
 /// [`reap_corpse`], where a file that has gone is a freed path rather than an
@@ -524,15 +525,18 @@ fn acquire(
                 // release path, and a process that dies still leaves the file
                 // behind either way — which is what the staleness reap below is
                 // for, and what the token in it makes safe.
-                let owner = UniqueToken::mint().to_string();
-                let guard = LockGuard::hold(lock_path.to_path_buf(), owner.clone().into_bytes());
-                // Deliberately after the guard, and deliberately best effort. A
-                // token that could not be written costs this lock only its name
-                // in somebody's future reap — it still excludes, and it reads
-                // back as the old format, which is reapable. Failing out here
-                // instead would leak the lock and block the repository.
-                let _ = file.write_all(owner.as_bytes());
+                // Deliberately best effort. A token that could not be written
+                // costs this lock only its name in somebody's future reap — it
+                // still excludes, and it reads back as the old format or as a
+                // part of a token, which is reapable. Failing out here instead
+                // would leak the lock and block the repository.
+                let _ = file.write_all(UniqueToken::mint().to_string().as_bytes());
                 drop(file);
+                // The registry records what the file holds, not the token that
+                // this run made. After a failed or short write, the two differ,
+                // and the run must still release its own lock.
+                let owner = lock_owner(lock_path).unwrap_or_default();
+                let guard = LockGuard::hold(lock_path.to_path_buf(), owner);
                 return Ok(guard);
             }
             // Somebody else holds it. Fall through and wait.
