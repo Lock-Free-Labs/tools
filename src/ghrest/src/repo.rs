@@ -108,7 +108,27 @@ impl GithubRepo {
     ///
     /// Returns the [`NotGithub`] that fits the URL.
     pub fn read_remote_url(url: &str, extra_host: Option<&str>) -> Result<Self, NotGithub> {
-        Self::from_remote_url(url, extra_host).ok_or(NotGithub::NoHost)
+        let (host, path) = split_host_and_path(url).ok_or(NotGithub::NoHost)?;
+        let host = host.to_ascii_lowercase();
+        let host = if host == GITHUB_SSH_HOST {
+            GITHUB_HOST.to_owned()
+        } else {
+            host
+        };
+        let wanted = host == GITHUB_HOST
+            || extra_host
+                .is_some_and(|extra| !extra.is_empty() && host == extra.to_ascii_lowercase());
+        if !wanted {
+            return Err(NotGithub::OtherHost { host });
+        }
+        let Some((owner, name)) = split_owner_and_name(path) else {
+            return Err(NotGithub::NoOwnerAndName { host });
+        };
+        Ok(Self {
+            host,
+            owner: owner.to_owned(),
+            name: name.to_owned(),
+        })
     }
 
     /// Reads the URL of a git remote.
@@ -127,25 +147,7 @@ impl GithubRepo {
     /// returns `None` too.
     #[must_use]
     pub fn from_remote_url(url: &str, extra_host: Option<&str>) -> Option<Self> {
-        let (host, path) = split_host_and_path(url)?;
-        let host = host.to_ascii_lowercase();
-        let host = if host == GITHUB_SSH_HOST {
-            GITHUB_HOST.to_owned()
-        } else {
-            host
-        };
-        let wanted = host == GITHUB_HOST
-            || extra_host
-                .is_some_and(|extra| !extra.is_empty() && host == extra.to_ascii_lowercase());
-        if !wanted {
-            return None;
-        }
-        let (owner, name) = split_owner_and_name(path)?;
-        Some(Self {
-            host,
-            owner: owner.to_owned(),
-            name: name.to_owned(),
-        })
+        Self::read_remote_url(url, extra_host).ok()
     }
 }
 
