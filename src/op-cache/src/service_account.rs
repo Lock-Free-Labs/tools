@@ -12,6 +12,9 @@ use std::process::Command;
 /// The variable in which `op` gets a service account token.
 const TOKEN_VARIABLE: &str = "OP_SERVICE_ACCOUNT_TOKEN";
 
+/// The variables that make `op` use a 1Password Connect server.
+const CONNECT_VARIABLES: [&str; 2] = ["OP_CONNECT_HOST", "OP_CONNECT_TOKEN"];
+
 /// The variable that lets `op` use the desktop app.
 const DESKTOP_APP_VARIABLE: &str = "OP_BIOMETRIC_UNLOCK_ENABLED";
 
@@ -188,6 +191,9 @@ fn refuse_other_users(_path: &Path, _metadata: &Metadata) -> Result<(), TokenFil
 
 /// How `op` proves who it is, for all attempts of one request.
 pub(crate) enum Credentials {
+    /// The environment holds a 1Password variable. `op` gets the environment
+    /// as it is.
+    Environment,
     /// `op` gets the token of the token file.
     TokenFile { token: ServiceAccountToken },
     /// `op` uses the desktop app.
@@ -198,12 +204,20 @@ impl Credentials {
     /// Finds the credentials of one request. `variable` gives the value of an
     /// environment variable.
     ///
+    /// A 1Password variable that is set and not empty wins, and op-cache then
+    /// does not read the token file. Else, the token file wins. Else, `op` uses
+    /// the desktop app.
+    ///
     /// # Errors
     ///
     /// Returns a [`TokenFileError`] when op-cache refuses the token file.
     pub(crate) fn find(
         variable: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self, TokenFileError> {
+        let is_set = |name| variable(name).is_some_and(|value| !value.is_empty());
+        if is_set(TOKEN_VARIABLE) || CONNECT_VARIABLES.into_iter().any(is_set) {
+            return Ok(Self::Environment);
+        }
         let path = token_path(
             variable("XDG_CONFIG_HOME").as_deref(),
             variable("HOME").as_deref(),
