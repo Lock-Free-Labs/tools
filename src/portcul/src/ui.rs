@@ -770,6 +770,23 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_the_footer_of_the_dialog_shows_its_keys() {
+        let [_, footer] = bottom_lines(&mut pending(KillSignal::Term));
+        assert_eq!(footer, " y confirm  n/Esc cancel");
+    }
+
+    #[test]
+    fn test_only_the_keys_of_the_footer_are_white() {
+        let buffer = draw(&mut AppState::new(vec![row(100, 8080)]));
+        let white: String = (0..COLUMNS)
+            .map(|x| &buffer[(x, HELP_FOOTER)])
+            .filter(|cell| cell.fg == Color::White)
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert_eq!(white, "Up/Downd/EnterDrqEsc");
+    }
+
     fn result_of(state: &AppState) -> (String, bool) {
         match &state.kill_confirm {
             KillConfirm::Result { message, is_error } => (message.clone(), *is_error),
