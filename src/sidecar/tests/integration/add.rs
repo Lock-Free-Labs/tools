@@ -5,7 +5,7 @@ use std::path::Path;
 
 use sidecar::registry::Registry;
 
-use crate::support::{Fixture, HOST};
+use crate::support::{Fixture, GITHUB, HOST, OWNER};
 
 /// The name of the new sidecar in these tests.
 const NAME: &str = "pics";
@@ -159,7 +159,7 @@ fn a_new_name_makes_a_private_repository_and_links_it() {
     assert_eq!(run.code, 0, "{run:?}");
     assert!(
         fixture.gh_calls().contains(
-            &"api -X POST user/repos -f name=megarepo-data-pics -F private=true --jq .full_name"
+            &"api --hostname github.com -X POST user/repos -f name=megarepo-data-pics -F private=true --jq .full_name"
                 .to_string()
         ),
         "{:?}",
@@ -198,8 +198,48 @@ fn a_new_name_for_an_organization_uses_the_org_path() {
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(
         posts(&fixture),
-        ["api -X POST orgs/fixture-owner/repos -f name=megarepo-data-pics -F private=true --jq .full_name"]
+        ["api --hostname github.com -X POST orgs/fixture-owner/repos -f name=megarepo-data-pics -F private=true --jq .full_name"]
     );
+    assert!(fixture.sidecar_remote(NAME).exists());
+}
+
+/// Asserts that each `gh` call names `host`, and that there is a read and a POST.
+fn assert_each_gh_call_names(fixture: &Fixture, host: &str) {
+    let calls = fixture.gh_calls();
+    let start = format!("api --hostname {host} ");
+    for call in &calls {
+        assert!(call.starts_with(&start), "{call:?} does not name {host}");
+    }
+    assert!(calls.len() > posts(fixture).len(), "no read: {calls:?}");
+    assert_eq!(posts(fixture).len(), 1, "{calls:?}");
+}
+
+#[test]
+fn an_origin_on_the_host_of_gh_host_asks_that_host() {
+    for login in [OWNER, "someone-else"] {
+        let fixture = Fixture::on_host(ENTERPRISE, &[]);
+        fixture.set_gh_user(login);
+        let run = fixture.run_with_env(
+            &fixture.main_checkout(),
+            &["add", NAME, "--yes"],
+            &[("GH_HOST", ENTERPRISE)],
+        );
+        assert_eq!(run.code, 0, "{run:?}");
+        assert_each_gh_call_names(&fixture, ENTERPRISE);
+        assert!(fixture.sidecar_remote(NAME).exists());
+    }
+}
+
+#[test]
+fn an_origin_on_github_asks_github_when_gh_host_names_a_different_host() {
+    let fixture = Fixture::new(&[]);
+    let run = fixture.run_with_env(
+        &fixture.main_checkout(),
+        &["add", NAME, "--yes"],
+        &[("GH_HOST", ENTERPRISE)],
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_each_gh_call_names(&fixture, GITHUB);
     assert!(fixture.sidecar_remote(NAME).exists());
 }
 
