@@ -2959,6 +2959,14 @@ mod tests {
     }
 
     #[test]
+    fn plan_section_caps_survives_a_demand_above_usize() {
+        // The sum of the two demands does not fit in `usize`, so it is more
+        // than the rows. The one-row log keeps its row, and the files get the
+        // rest.
+        assert_eq!(plan_section_caps(usize::MAX, 1, 10), (9, 1));
+    }
+
+    #[test]
     fn plan_section_caps_floors_log_at_five_rows_when_files_dominate() {
         // Repro of the "too many files" report: a branch with ~129
         // changed files vs a 20-commit log on a ~26-row
