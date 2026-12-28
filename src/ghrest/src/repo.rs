@@ -108,7 +108,9 @@ impl GithubRepo {
     ///
     /// Returns the [`NotGithub`] that fits the URL.
     pub fn read_remote_url(url: &str, extra_host: Option<&str>) -> Result<Self, NotGithub> {
-        let (host, path) = split_host_and_path(url).ok_or(NotGithub::NoHost)?;
+        let (host, path) = split_host_and_path(url)
+            .filter(|(host, _)| !host.is_empty())
+            .ok_or(NotGithub::NoHost)?;
         let host = host.to_ascii_lowercase();
         let host = if host == GITHUB_SSH_HOST {
             GITHUB_HOST.to_owned()
