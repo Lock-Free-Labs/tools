@@ -2766,7 +2766,7 @@ fn run_forks(
     }
     print!(
         "{}",
-        fork_log::format_log_report(session_id, &forks, &chain)
+        fork_log::format_log_report(session_id, &forks, &chain, &chrono::Local)
     );
     if scan {
         println!();
@@ -6937,9 +6937,9 @@ mod tests {
         assert_eq!(reports[0].state, "busy (live, pid 17041)");
     }
 
-    /// The zone of the reader in the tests of the status table. It is not UTC,
-    /// thus a text in UTC cannot pass.
-    fn reader_zone() -> chrono::FixedOffset {
+    /// The zone of the reader in the tests of the status table and of the fork
+    /// report. It is not UTC, thus a text in UTC cannot pass.
+    pub(crate) fn reader_zone() -> chrono::FixedOffset {
         chrono::FixedOffset::west_opt(4 * 3600).expect("the offset is valid")
     }
 
