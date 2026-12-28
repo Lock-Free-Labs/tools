@@ -15,13 +15,17 @@ childenv.workspace = true
 clap.workspace = true
 anyhow.workspace = true
 colored.workspace = true
+dirs.workspace = true
 which.workspace = true
 op-cache.workspace = true
 serde_json.workspace = true
 shellquote.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
+gitscratch = { workspace = true, features = ["testing"] }
+testcolor.workspace = true
+testwait.workspace = true

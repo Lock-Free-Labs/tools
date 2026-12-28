@@ -3,14 +3,17 @@
 use std::io::{BufRead, IsTerminal};
 use std::path::Path;
 
+use anyhow::anyhow;
+use ghrest::{GithubRepo, NotGithub};
+
 use crate::clone::{inspect_clone, CloneState};
 use crate::gh;
-use crate::git::MAIN_BRANCH;
+use crate::git::{MAIN_BRANCH, TOKEN_HOST};
 use crate::host::{Host, RegistryPolicy};
 use crate::link::{inspect_link, LinkState};
 use crate::name::SidecarName;
 use crate::registry::{self, REGISTRY_FILE};
-use crate::remote::{self, DATA_INFIX};
+use crate::remote::DATA_INFIX;
 use crate::setup::run_setup;
 
 /// The question that `sidecar add` asks on standard error.
@@ -27,8 +30,9 @@ pub enum Confirmation {
     Declined,
 }
 
-/// The URL where a person gives the CI token read access to a repository.
-pub const PAT_SETTINGS_URL: &str = "https://github.com/settings/personal-access-tokens";
+/// The page of github.com where a person gives the CI token read access to a
+/// repository.
+const PAT_SETTINGS_URL: &str = "https://github.com/settings/personal-access-tokens";
 
 /// One step of the plan. The plan holds only the steps that are not done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,27 +47,60 @@ enum Step {
 
 /// What `sidecar add` found before it changed anything.
 struct Facts {
-    owner: String,
+    /// The repository of the host on GitHub. The sidecar has the same host and owner.
+    origin: GithubRepo,
     repo: String,
     url: String,
     /// The steps that are not done, in the order that `sidecar add` does them.
     steps: Vec<Step>,
 }
 
+/// The environment variable that names one more GitHub host, as `gh` reads it.
+const GH_HOST_VARIABLE: &str = "GH_HOST";
+
+/// Reads the GitHub repository that the URL `origin` names. `gh_host` is the value of
+/// `GH_HOST`.
+///
+/// # Errors
+///
+/// Returns an error that names the host and the next step when `origin` is not on
+/// `github.com` or on `gh_host`, or when its path is not `OWNER/NAME`.
+fn read_origin(origin: &str, gh_host: Option<&str>) -> anyhow::Result<GithubRepo> {
+    GithubRepo::read_remote_url(origin, gh_host).map_err(|reason| match reason {
+        NotGithub::NoHost => anyhow!(
+            "sidecar add makes a repository on GitHub, and the URL of origin names no host. \
+             Give origin a URL on github.com: \
+             git remote set-url origin git@github.com:OWNER/NAME.git"
+        ),
+        NotGithub::OtherHost { host } => anyhow!(
+            "sidecar add makes a repository on GitHub, and origin is on the host {host}, \
+             which is not github.com and not the host of {GH_HOST_VARIABLE}. \
+             If {host} is a GitHub Enterprise host, set {GH_HOST_VARIABLE}={host}. \
+             If {host} is an SSH alias of github.com, give origin a URL on github.com: \
+             git remote set-url origin git@github.com:OWNER/NAME.git"
+        ),
+        NotGithub::NoOwnerAndName { host } => anyhow!(
+            "The URL of origin names no repository OWNER/NAME on {host}. \
+             Correct it: git remote set-url origin git@{host}:OWNER/NAME.git"
+        ),
+    })
+}
+
 /// Asks GitHub and git about the sidecar repository. Returns whether the repository
 /// exists and whether it has the branch `main`.
 fn read_repository(
     host: &Host,
-    owner: &str,
+    origin: &GithubRepo,
     repo: &str,
     url: &str,
 ) -> anyhow::Result<(bool, bool)> {
-    match gh::repository_visibility(owner, repo)? {
+    match gh::repository_visibility(origin, repo)? {
         None => return Ok((false, false)),
         Some(gh::Visibility::Private) => {}
         Some(gh::Visibility::Other(word)) => anyhow::bail!(
-            "The repository {owner}/{repo} is {word}. A sidecar must be private. \
-             sidecar add changes nothing."
+            "The repository {}/{repo} is {word}. A sidecar must be private. \
+             sidecar add changes nothing.",
+            origin.owner()
         ),
     }
     let heads = host.git().run(
@@ -83,11 +120,11 @@ fn read_repository(
 
 /// Reads the state of the world. This function changes nothing.
 fn read_facts(host: &Host, name: &SidecarName) -> anyhow::Result<Facts> {
-    let owner = remote::owner(host.origin())
-        .ok_or_else(|| anyhow::anyhow!("the origin {} names no owner", host.origin()))?;
+    let gh_host = std::env::var(GH_HOST_VARIABLE).ok();
+    let origin = read_origin(host.origin(), gh_host.as_deref())?;
     let repo = host.sidecar_repository(name);
     let url = host.sidecar_url(name)?;
-    let (repository_exists, has_main) = read_repository(host, &owner, &repo, &url)?;
+    let (repository_exists, has_main) = read_repository(host, &origin, &repo, &url)?;
     let main_clone = host.main_clone(name);
     let clone_ready = inspect_clone(host.git(), &url, &main_clone) == CloneState::Ready;
     let link_ready = matches!(
@@ -107,7 +144,7 @@ fn read_facts(host: &Host, name: &SidecarName) -> anyhow::Result<Facts> {
         .filter_map(|(step, needed)| needed.then_some(step))
         .collect();
     Ok(Facts {
-        owner,
+        origin,
         repo,
         url,
         steps,
@@ -118,8 +155,10 @@ fn read_facts(host: &Host, name: &SidecarName) -> anyhow::Result<Facts> {
 fn describe(step: Step, host: &Host, name: &SidecarName, facts: &Facts) -> String {
     match step {
         Step::MakeRepository => format!(
-            "make the private repository {}/{} on GitHub",
-            facts.owner, facts.repo
+            "make the private repository {}/{} on {}",
+            facts.origin.owner(),
+            facts.repo,
+            facts.origin.host()
         ),
         Step::FirstCommit => {
             format!("push a first commit on {MAIN_BRANCH} with README.md and .gitattributes")
@@ -151,7 +190,7 @@ pub fn run(cwd: &Path, raw_name: &str, yes: bool) -> anyhow::Result<bool> {
     let facts = read_facts(&host, &name)?;
     if facts.steps.is_empty() {
         println!("The sidecar {name} is ready. sidecar add changes nothing.");
-        print_manual_steps(&facts.owner, &facts.repo, &name);
+        print_manual_steps(&facts.origin, &facts.repo, &name);
         return Ok(true);
     }
     println!("sidecar add will do these steps:");
@@ -248,9 +287,9 @@ fn append_line(path: &Path, line: &str) -> anyhow::Result<()> {
 /// Does the steps of the plan in order. Returns true when the new link is correct.
 fn do_steps(host: &Host, name: &SidecarName, facts: &Facts) -> anyhow::Result<bool> {
     if facts.steps.contains(&Step::MakeRepository) {
-        let login = gh::authenticated_user()?;
-        let owner_is_user = facts.owner.eq_ignore_ascii_case(&login);
-        gh::create_private_repository(&facts.owner, &facts.repo, owner_is_user)?;
+        let login = gh::authenticated_user(&facts.origin)?;
+        let owner_is_user = facts.origin.owner().eq_ignore_ascii_case(&login);
+        gh::create_private_repository(&facts.origin, &facts.repo, owner_is_user)?;
     }
     if facts.steps.contains(&Step::FirstCommit) {
         push_first_commit(host, name, &facts.url)?;
@@ -269,14 +308,25 @@ fn do_steps(host: &Host, name: &SidecarName, facts: &Facts) -> anyhow::Result<bo
     for warning in &report.warnings {
         eprintln!("warning: {warning}");
     }
-    print_manual_steps(&facts.owner, &facts.repo, name);
+    print_manual_steps(&facts.origin, &facts.repo, name);
     Ok(report.unlinked.is_empty())
 }
 
 /// Prints the steps that a person does by hand.
-fn print_manual_steps(owner: &str, repo: &str, name: &SidecarName) {
+fn print_manual_steps(origin: &GithubRepo, repo: &str, name: &SidecarName) {
     println!("Do these steps by hand:");
-    println!("  1. Give the CI token read access to {owner}/{repo}: {PAT_SETTINGS_URL}");
+    if origin.host() == TOKEN_HOST {
+        println!(
+            "  1. Give the CI token read access to {}/{repo}: {PAT_SETTINGS_URL}",
+            origin.owner()
+        );
+    } else {
+        println!(
+            "  1. Give CI its own credential that reads {}/{}/{repo}, for example an SSH key or a git credential helper. sidecar sends the CI token to github.com only.",
+            origin.host(),
+            origin.owner()
+        );
+    }
     println!("  2. Name the sidecar {name} in the README of the project.");
     println!(
         "  3. Commit {REGISTRY_FILE} and {IGNORE_FILE}, and merge them through a pull request."
@@ -312,6 +362,37 @@ mod tests {
     use std::io::Cursor;
 
     use super::*;
+
+    /// The message of `read_origin` for a refused URL, with `ghe.example.com` in `GH_HOST`.
+    fn refusal(origin: &str) -> String {
+        read_origin(origin, Some("ghe.example.com"))
+            .expect_err("the origin is refused")
+            .to_string()
+    }
+
+    #[test]
+    fn an_origin_without_an_owner_names_its_host_and_the_repair() {
+        for (origin, host) in [
+            ("git@github.com:megarepo.git", "github.com"),
+            ("https://ghe.example.com/a/b/c", "ghe.example.com"),
+        ] {
+            let repair = format!("git remote set-url origin git@{host}:OWNER/NAME.git");
+            let message = refusal(origin);
+            assert!(message.contains(&repair), "{origin}: {message}");
+        }
+    }
+
+    #[test]
+    fn a_refusal_never_prints_the_credentials_of_the_url() {
+        for origin in [
+            "https://user:s3cr3t@gitlab.example.com/owner/megarepo.git",
+            "https://user:s3cr3t@github.com/megarepo.git",
+            "ftp://user:s3cr3t@github.com/owner/megarepo.git",
+        ] {
+            let message = refusal(origin);
+            assert!(!message.contains("s3cr3t"), "{message}");
+        }
+    }
 
     fn answer(yes: bool, is_terminal: bool, text: &str) -> (Confirmation, u64) {
         let mut input = Cursor::new(text.as_bytes().to_vec());
