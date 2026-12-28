@@ -56,7 +56,7 @@ Tim approves each exception. Remove an entry in the commit that removes its patt
 
 - **Pattern:** an integration test reads `env!("CARGO_BIN_EXE_<name>")` or `env!("CARGO_TARGET_TMPDIR")`. Each value is a path below the target directory, and each checkout has its own target directory.
 - **Reason:** cargo sets `CARGO_TARGET_TMPDIR` only for the compilation, thus a test cannot read it at run time. With cargo 1.98.0, a test can read `CARGO_BIN_EXE_<name>` at run time. The decision keeps the compile-time form, which the black-box tests use. That form stops the compilation when the program does not exist.
-- **Cost:** 151 targets compile and link again in each new worktree. 118 of them read only `CARGO_BIN_EXE_<name>`, 17 also read `CARGO_TARGET_TMPDIR`, and 16 also read `CARGO_MANIFEST_DIR` ([the table](#misses-with-a-different-cause)).
+- **Cost:** on 2026-12-23, 151 targets compiled and linked again in a new worktree. 118 of them read only `CARGO_BIN_EXE_<name>`, 17 also read `CARGO_TARGET_TMPDIR`, and 16 also read `CARGO_MANIFEST_DIR` ([the table](#misses-with-a-different-cause)). Issues #967 and #971 then put the integration tests of each package into one target. On 2026-12-27, 10 targets of the 13 packages of issue #972 missed because of this exception ([the proof](#the-reads-of-cargo_manifest_dir)).
 - **Limit:** cargo sets the two variables only for integration tests and benchmarks, and no crate depends on such a target. Thus no other target misses. The exception does not include `CARGO_MANIFEST_DIR`. Issue #972 removed [those reads](#the-reads-of-cargo_manifest_dir).
 - **Decision:** issue #968, 2026-12-23, Tim.
 - **Guard entry:** none. No guard reads these two variables.
