@@ -764,6 +764,14 @@ fn find_session_across(roots: &[UserProjects], id: &str) -> FoundSession {
     FoundSession::NotFound { skipped }
 }
 
+/// Finds the metadata directory of `session_id` (see [`find_metadata_dir`]) in
+/// the first root that holds one, in the order of the search.
+fn find_metadata_across(roots: &[UserProjects], session_id: &str) -> Option<PathBuf> {
+    roots
+        .iter()
+        .find_map(|root| find_metadata_dir(&root.projects_dir, session_id))
+}
+
 /// The "where I looked" detail lines for a not-found session, indented to hang
 /// under the `Error:` line that precedes them.
 ///
@@ -2419,9 +2427,7 @@ fn exit_session_not_found(session_id: &str, roots: &[UserProjects], skipped: &[S
     let pwd = std::env::current_dir().unwrap_or_default();
     let qualifier = if skipped.is_empty() { "" } else { "readable " };
     let prefix = "Error:".red().bold();
-    let metadata_dir = roots
-        .iter()
-        .find_map(|root| find_metadata_dir(&root.projects_dir, session_id));
+    let metadata_dir = find_metadata_across(roots, session_id);
     if let Some(dir) = metadata_dir {
         eprintln!("{prefix} session '{session_id}' has no {qualifier}transcript to resume");
         eprintln!(
