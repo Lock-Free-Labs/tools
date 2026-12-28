@@ -590,7 +590,7 @@ fn the_report_gives_the_place_the_fact_and_the_repair_of_each_violation() {
     let report = library_users::audit(workspace.path()).expect("the audit reaches a verdict");
     assert_eq!(
         report.to_string(),
-        "3 names in the lists of the users of the shared libraries do not agree with cargo:\n\
+        "disagreements between the lists of the users of the shared libraries and cargo: 3\n\
          - CLAUDE.md:5: `lamp` depends on `wire`, and the list of `wire` does not name it. \
          Add `lamp` to the list.\n\
          - CLAUDE.md:8: the list of `wire` names `gone`, and `gone` is not a crate of this \
