@@ -11,6 +11,7 @@
 )]
 
 mod cli;
+mod remap;
 mod repair;
 mod scan;
 mod support;

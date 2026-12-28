@@ -31,6 +31,7 @@
 
 pub mod edit;
 pub mod pathbytes;
+pub mod remap;
 pub mod repair;
 pub mod scan;
 
@@ -40,6 +41,7 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use edit::Edit;
+use remap::Roots;
 
 /// Everything the caller decides before the walk starts.
 #[derive(Debug, Clone)]
@@ -68,6 +70,8 @@ pub enum Fix {
     ReportOnly,
     /// The run edits the text of each broken target.
     Edit(Edit),
+    /// The run moves each broken target from one root to another.
+    Remap(Roots),
 }
 
 /// What one run of the tool did.

@@ -103,7 +103,7 @@ pub struct Repair {
 /// turn, and there is no flag that can disagree with the order.
 pub fn plan(options: &Options, link: &Path, target: &OsStr, err: &mut dyn Write) -> Option<Repair> {
     match &options.fix {
-        Fix::ReportOnly => None,
+        Fix::ReportOnly | Fix::Remap(_) => None,
         Fix::Edit(edit) => edit
             .proposals(target)
             .find_map(|proposal| Repair::check(options, link, target, proposal, err)),
