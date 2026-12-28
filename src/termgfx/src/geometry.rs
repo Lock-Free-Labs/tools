@@ -1349,6 +1349,16 @@ mod tests {
         assert_eq!(cells_to_pixels(40, 12, 16, 32), (640, 384));
     }
 
+    /// A count of cells that is absurdly large gives the largest size, and it
+    /// does not overflow the product.
+    #[test]
+    fn cells_to_pixels_saturates() {
+        assert_eq!(
+            cells_to_pixels(u32::MAX, u32::MAX, 10, 20),
+            (u32::MAX, u32::MAX)
+        );
+    }
+
     // =========================================================================
     // Tests for downscale_to_display_pixels
     // =========================================================================
@@ -1619,6 +1629,17 @@ mod tests {
                 TEST_CELL_HEIGHT_PX
             ),
             5
+        );
+    }
+
+    /// The product of the height, the columns and the width of a cell is larger
+    /// than a `u64` here. The image renders more pixels high than a `u32` holds,
+    /// so the answer is the rows of `u32::MAX` pixels.
+    #[test]
+    fn image_rows_in_cells_survives_a_product_above_u64() {
+        assert_eq!(
+            image_rows_in_cells(1, u32::MAX, Some(u32::MAX), None, u32::MAX, 1),
+            u32::MAX
         );
     }
 
