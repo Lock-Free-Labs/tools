@@ -91,6 +91,13 @@ enum Commands {
         #[arg(long, default_value = "./vpn")]
         dir: PathBuf,
     },
+    /// Forget the cached WireGuard credentials of a 1Password item. Run this
+    /// after you change a credential in 1Password
+    Invalidate {
+        /// 1Password item whose cached credentials to forget (op://vault/item)
+        #[arg(long, default_value = DEFAULT_OP_PATH)]
+        op_path: String,
+    },
 }
 
 fn main() {
@@ -257,6 +264,15 @@ fn run(cli: Cli) -> Result<()> {
             println!("{}", "Waiting for VPN to become healthy...".blue());
             wait_for_healthy(&dir)?;
             show_vpn_ip(&dir)?;
+        }
+        Commands::Invalidate { op_path } => {
+            let item = op_cache::OpPath::new(&op_path).map_err(|e| anyhow::anyhow!("{e}"))?;
+            UserDirectory::find()?
+                .op_cache()
+                .invalidate(&item)
+                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            println!("Forgot the cached credentials of {op_path}.");
+            println!("The next start of a tunnel reads them from 1Password.");
         }
     }
 
