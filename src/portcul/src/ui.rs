@@ -716,6 +716,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn test_the_footer_shows_the_force_kill_key_in_80_columns() {
+        let [_, footer] = bottom_lines(&mut AppState::new(vec![row(100, 8080)]));
+        assert_eq!(
+            footer,
+            " Up/Down navigate  d/Enter kill  D force kill  r refresh  q/Esc quit"
+        );
+    }
+
     fn result_of(state: &AppState) -> (String, bool) {
         match &state.kill_confirm {
             KillConfirm::Result { message, is_error } => (message.clone(), *is_error),
