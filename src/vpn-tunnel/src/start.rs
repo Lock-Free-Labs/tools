@@ -40,7 +40,8 @@ pub fn restart(dir: &Path) -> Result<()> {
     start(dir, || compose::run(dir, &["down"]))
 }
 
-/// Selects a key, runs `before_up`, and starts the tunnel of `dir`.
+/// Selects a key, runs `before_up`, records the label of the key, and starts the
+/// tunnel of `dir`.
 fn start(dir: &Path, before_up: impl FnOnce() -> Result<()>) -> Result<()> {
     which::which("docker").context("docker not found in PATH — install Docker Desktop")?;
 
@@ -51,8 +52,10 @@ fn start(dir: &Path, before_up: impl FnOnce() -> Result<()>) -> Result<()> {
     match TunnelDirectory::read(dir)? {
         TunnelDirectory::Recorded(record) => {
             let selected = select(&user, &record)?;
-            record::record_credential_field(dir, &selected.field_label)?;
             before_up()?;
+            // The record comes before the start, because an `up` that fails in part
+            // can leave a container with the new key.
+            record::record_credential_field(dir, &selected.field_label)?;
             compose::up(dir, Key::Selected(&selected.key))
         }
         TunnelDirectory::HoldsKey => {

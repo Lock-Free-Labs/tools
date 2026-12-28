@@ -111,8 +111,9 @@ CREDENTIAL_FIELD=credential-2
    and start this tunnel again. The cache keeps the old list of credentials until then.
    Or stop an existing tunnel with: vpn-tunnel down --dir <path>
    ```
-8. **Record the label** of the credential.
-9. **Start.** `restart` runs `docker compose down` first. The selection comes before the stop, so a restart that finds no key leaves the tunnel in operation. Then run `docker compose up -d` with the key in the environment of that process. No argument and no file of the tunnel directory holds the key.
+8. **Stop the tunnel.** Only `restart` does this step, with `docker compose down`. The selection comes before the stop, so a restart that finds no key leaves the tunnel in operation.
+9. **Record the label** of the credential. This comes after the stop, thus a stop that fails keeps the label of the tunnel that runs.
+10. **Start.** Run `docker compose up -d` with the key in the environment of that process. No argument and no file of the tunnel directory holds the key.
 
 The output names the credential, and the next line gives the reason when a rule other than the last one applied:
 
