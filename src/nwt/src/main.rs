@@ -5982,6 +5982,26 @@ mod tests {
         }
     }
 
+    /// A failed `post-checkout` hook exits [`exit_codes::WORKTREE_FAILED`] too,
+    /// and the worktree then exists. So that line of `--help` names both causes.
+    #[test]
+    fn test_help_names_the_hook_in_the_exit_code_of_a_failed_worktree() {
+        use clap::CommandFactory;
+
+        let long_about = Cli::command()
+            .get_long_about()
+            .expect("nwt sets long_about")
+            .to_string();
+        let line = format!(
+            "{}  Git worktree creation failed, or the post-checkout hook failed",
+            exit_codes::WORKTREE_FAILED
+        );
+        assert!(
+            has_sample_line(doc_section(&long_about, "\nEXIT CODES:\n", "\n\n"), &line),
+            "the EXIT CODES section of --help must hold the line: {line}"
+        );
+    }
+
     // One mutation fixture for each rule of `escape_sparse_pattern`. Remove one
     // rule from the function, and exactly one of these tests fails. Each input
     // holds the character two times where it can, so a rule that escapes only
