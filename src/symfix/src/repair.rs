@@ -34,6 +34,8 @@ pub enum Strategy {
     Prepend,
     /// The new target is the old one with a prefix taken off the front.
     Remove,
+    /// The new target is the same path below a different root.
+    Remap,
 }
 
 impl Strategy {
@@ -47,6 +49,7 @@ impl Strategy {
         match self {
             Self::Prepend => "prepending",
             Self::Remove => "removing prefix",
+            Self::Remap => "remapping",
         }
     }
 
@@ -55,6 +58,7 @@ impl Strategy {
         match self {
             Self::Prepend => "Prepended target",
             Self::Remove => "Target with removed prefix",
+            Self::Remap => "Remapped target",
         }
     }
 }
@@ -103,10 +107,14 @@ pub struct Repair {
 /// turn, and there is no flag that can disagree with the order.
 pub fn plan(options: &Options, link: &Path, target: &OsStr, err: &mut dyn Write) -> Option<Repair> {
     match &options.fix {
-        Fix::ReportOnly | Fix::Remap(_) => None,
+        Fix::ReportOnly => None,
         Fix::Edit(edit) => edit
             .proposals(target)
             .find_map(|proposal| Repair::check(options, link, target, proposal, err)),
+        Fix::Remap(roots) => {
+            let proposal = roots.proposal(target)?;
+            Repair::check(options, link, target, proposal, err)
+        }
     }
 }
 
