@@ -54,6 +54,9 @@ const EXIT_AFTER_SECONDS: &str = "600";
 /// milliseconds, thus a machine with a heavy load reaches the open in time.
 const LIMIT_AFTER_THE_OPEN_SECONDS: &str = "10";
 
+/// A time limit that ends a copy soon, as `--exit-after` takes it.
+const SHORT_LIMIT_SECONDS: &str = "1";
+
 /// The flag that gives a background start the longest time that it waits for
 /// the report of its copy.
 const HANDSHAKE_BOUND_FLAG: &str = "--handshake-bound";
@@ -1596,7 +1599,7 @@ fn a_copy_that_no_stop_can_reach_refuses_to_start(arguments: &[impl AsRef<OsStr>
 
 #[test]
 fn a_foreground_copy_refuses_to_start_when_its_parent_ignores_sigterm() {
-    a_copy_that_no_stop_can_reach_refuses_to_start(&["--exit-after", "1"]);
+    a_copy_that_no_stop_can_reach_refuses_to_start(&["--exit-after", SHORT_LIMIT_SECONDS]);
 }
 
 #[test]
@@ -1909,7 +1912,13 @@ fn the_help_lists_the_five_exit_statuses_and_hides_the_flags_of_the_tests() {
         );
     }
 
-    let (status, _) = ask(&[device_double::FLAG, DeviceDouble::Plays.flag_value()]);
+    // A copy that starts here is a defect, and the time limit ends it.
+    let (status, _) = ask(&[
+        device_double::FLAG,
+        DeviceDouble::Plays.flag_value(),
+        "--exit-after",
+        SHORT_LIMIT_SECONDS,
+    ]);
     assert_eq!(
         status.code(),
         Some(2),
@@ -2006,7 +2015,7 @@ fn a_copy_whose_device_never_opens_does_not_outlive_its_time_limit() {
     let copy = Copy::start_from(
         popstop_that_never_opens_its_device(),
         &dir,
-        &["--exit-after", "1"],
+        &["--exit-after", SHORT_LIMIT_SECONDS],
     );
 
     // On a machine with a heavy load, the limit can pass before the call starts.
