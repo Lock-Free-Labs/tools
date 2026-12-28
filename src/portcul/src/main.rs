@@ -18,7 +18,7 @@ mod ui;
 
 use process::{
     collect_listeners, filter_by_port, format_kill_header, format_kill_prompt, format_process_line,
-    kill_after_confirmation, kill_process, kill_targets, ListeningProcess, Pid,
+    kill_after_confirmation, kill_process, kill_targets, KillSignal, ListeningProcess, Pid,
 };
 use ui::{AppState, KillConfirm};
 
@@ -127,7 +127,7 @@ fn cmd_kill(port: u16, yes: bool) -> Result<()> {
 
     if yes {
         // Non-interactive: kill immediately
-        kill_targets(&targets, &listeners, kill_process)?;
+        kill_targets(&targets, &listeners, send_sigterm)?;
     } else {
         // Interactive: show processes and ask for confirmation.
         // Print one line per address so output is easy to grep/pipe.
@@ -145,10 +145,19 @@ fn cmd_kill(port: u16, yes: bool) -> Result<()> {
         let mut input = String::new();
         io::stdin().read_line(&mut input)?;
 
-        kill_after_confirmation(&targets, &input, collect_listeners, kill_process)?;
+        kill_after_confirmation(&targets, &input, collect_listeners, send_sigterm)?;
     }
 
     Ok(())
+}
+
+/// Sends SIGTERM to the process `pid`.
+///
+/// # Errors
+///
+/// Returns the error of [`kill_process`].
+fn send_sigterm(pid: Pid) -> Result<()> {
+    kill_process(pid, KillSignal::Term)
 }
 
 /// Lists processes listening on ports (CLI mode).
@@ -194,7 +203,7 @@ fn run_app(
 
         if event::poll(tick_rate)? {
             if let Some(key) = pressed_key(event::read()?) {
-                if handle_key(&mut state, key, collect_listeners, kill_process).is_break() {
+                if handle_key(&mut state, key, collect_listeners, send_sigterm).is_break() {
                     break;
                 }
             }

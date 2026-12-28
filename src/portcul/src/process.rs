@@ -177,16 +177,25 @@ pub fn collect_listeners() -> anyhow::Result<Vec<ListeningProcess>> {
     Ok(result)
 }
 
-/// Sends a signal to kill a process by PID.
-///
-/// Uses SIGTERM (15) for a graceful shutdown request.
+/// A signal that `portcul` sends to stop a process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KillSignal {
+    /// SIGTERM, which asks the process to stop. The process can clean up
+    /// first, and it can ignore the signal.
+    Term,
+    /// SIGKILL, which stops the process at once. The process cannot ignore the
+    /// signal, and it cannot clean up.
+    Kill,
+}
+
+/// Sends `signal` to the process `pid`.
 ///
 /// # Errors
 ///
 /// Returns the error of the kill syscall, with its errno (for example EPERM,
 /// when the process belongs to a different user). ESRCH gets its own message,
 /// because it means that the process exited after the list was read.
-pub fn kill_process(pid: Pid) -> anyhow::Result<()> {
+pub fn kill_process(pid: Pid, _signal: KillSignal) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
         // SAFETY: libc::kill is a standard POSIX call. We pass a valid signal number
@@ -393,7 +402,25 @@ pub fn filter_by_port(listeners: &[ListeningProcess], port: u16) -> Vec<&Listeni
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Mutex, MutexGuard, PoisonError};
+
     use super::*;
+
+    /// Each test that reads the sockets of this process, or that starts a
+    /// child process, holds this lock.
+    ///
+    /// Between `fork` and `exec`, a child holds a copy of each open socket. On
+    /// Linux, the `listeners` crate gives a socket to only one of the processes
+    /// that hold it. Thus, without the lock, a listener of this process can go
+    /// to the child in the list.
+    static SOCKETS_AND_CHILDREN: Mutex<()> = Mutex::new(());
+
+    /// Takes the lock, also after a test that panicked with it.
+    fn lock_sockets_and_children() -> MutexGuard<'static, ()> {
+        SOCKETS_AND_CHILDREN
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
 
     #[test]
     fn test_collect_listeners_returns_sorted() {
@@ -416,6 +443,7 @@ mod tests {
     fn collect_listeners_holds_only_sockets_that_listen() {
         use std::net::{TcpListener, TcpStream, UdpSocket};
 
+        let _lock = lock_sockets_and_children();
         let own_ports = || -> Vec<u16> {
             collect_listeners()
                 .expect("the list of the listeners can be read")
@@ -451,7 +479,7 @@ mod tests {
 
     #[test]
     fn test_kill_nonexistent_process() {
-        let result = kill_process(Pid::try_from(NO_SUCH_PID).unwrap());
+        let result = kill_process(Pid::try_from(NO_SUCH_PID).unwrap(), KillSignal::Term);
         assert!(result.is_err());
     }
 
@@ -460,7 +488,8 @@ mod tests {
     fn test_kill_of_an_exited_process_says_that_it_exited() {
         // No process has this PID, so kill(2) gives ESRCH: the process
         // exited after the list was read.
-        let error = kill_process(Pid::try_from(NO_SUCH_PID).unwrap()).unwrap_err();
+        let error =
+            kill_process(Pid::try_from(NO_SUCH_PID).unwrap(), KillSignal::Term).unwrap_err();
         let text = error.to_string();
         assert!(
             text.contains("exited"),
@@ -470,6 +499,45 @@ mod tests {
             text.contains("os error"),
             "the message must keep the errno: {text}"
         );
+    }
+
+    /// Starts a child that ignores the signals of `ignored`, sends it each
+    /// signal of `signals`, and returns the signal that stopped it.
+    ///
+    /// The child is `cat`, which ends when its standard input closes. Thus a
+    /// child that no signal stopped ends by itself with `None`, and the test
+    /// needs no time limit.
+    #[cfg(unix)]
+    fn signal_that_stops_a_child(ignored: &[i32], signals: &[KillSignal]) -> Option<i32> {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::Stdio;
+
+        let _lock = lock_sockets_and_children();
+        let mut command = childenv::fixture_command("cat");
+        command.stdin(Stdio::piped()).stdout(Stdio::null());
+        stopsignals::testing::start_with_dispositions(&mut command, ignored);
+        let mut child = command.spawn().expect("start cat");
+        let pid = Pid::try_from(child.id()).expect("the PID of a child is in range");
+        for &signal in signals {
+            kill_process(pid, signal).expect("send the signal to the child");
+        }
+        // `wait` closes the standard input of the child first.
+        child.wait().expect("wait for the child").signal()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_sigkill_stops_a_process_that_ignores_sigterm() {
+        let stopped_by =
+            signal_that_stops_a_child(&[libc::SIGTERM], &[KillSignal::Term, KillSignal::Kill]);
+        assert_eq!(stopped_by, Some(libc::SIGKILL));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_sigterm_stops_a_process_that_does_not_ignore_it() {
+        let stopped_by = signal_that_stops_a_child(&[], &[KillSignal::Term]);
+        assert_eq!(stopped_by, Some(libc::SIGTERM));
     }
 
     fn kill_target(pid: u32) -> ListeningProcess {
