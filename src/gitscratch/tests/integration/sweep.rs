@@ -6,6 +6,7 @@
 
 #![cfg(unix)]
 
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
@@ -379,4 +380,24 @@ fn a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict(
     );
     assert_leftovers_stay(&repo, &[("a locked leftover", root, leftover)]);
     drop(scratch);
+}
+
+/// The folder of a scratch is private to its user. A user who can write into it
+/// can put a forged `owner` file or a FIFO there, and the sweep of a later
+/// scratch reads that file.
+#[test]
+fn a_scratch_folder_has_mode_0700() {
+    let repo = conflicting_repo();
+    let scratch = Repo::open(repo.path())
+        .expect("open the fixture")
+        .scratch("main")
+        .expect("build a scratch worktree");
+    let root = scratch.path().parent().expect("the worktree has a parent");
+
+    let mode = std::fs::metadata(root)
+        .expect("read the scratch folder")
+        .permissions()
+        .mode();
+
+    assert_eq!(mode & 0o777, 0o700, "the mode of {root:?}");
 }
