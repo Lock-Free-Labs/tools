@@ -187,7 +187,7 @@ fn push_branch_to_remote(fixture: &Fixture, branch: &str) -> String {
         &[
             "clone",
             "--quiet",
-            &fixture.sidecar_remote(NAME).to_string_lossy(),
+            &fixture.sidecar_url(NAME),
             &scratch.to_string_lossy(),
         ],
     );
@@ -550,7 +550,7 @@ fn push_commits_to_remote_main(fixture: &Fixture, tag: &str, count: usize) {
         &[
             "clone",
             "--quiet",
-            &fixture.sidecar_remote(NAME).to_string_lossy(),
+            &fixture.sidecar_url(NAME),
             &scratch.to_string_lossy(),
         ],
     );

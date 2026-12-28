@@ -5,10 +5,13 @@ use std::path::Path;
 
 use sidecar::registry::Registry;
 
-use crate::support::Fixture;
+use crate::support::{Fixture, GITHUB, HOST, OWNER};
 
 /// The name of the new sidecar in these tests.
 const NAME: &str = "pics";
+
+/// A GitHub Enterprise host.
+const ENTERPRISE: &str = "ghe.example.com";
 
 /// The text of a file, or an empty string when the file is missing.
 fn read(path: &Path) -> String {
@@ -59,19 +62,55 @@ fn an_invalid_name_is_refused_before_any_call() {
     assert!(!fixture.main_clone("Bad_Name").exists());
 }
 
+/// Asserts that `sidecar add` refuses the `origin` of `fixture`, that the message holds
+/// each text of `parts`, and that the run starts no `gh` and changes nothing.
+fn assert_origin_is_refused(fixture: &Fixture, env: &[(&str, &str)], parts: &[&str]) {
+    let checkout = fixture.main_checkout();
+    let before = edited_files(&checkout);
+    let run = fixture.run_with_env(&checkout, &["add", NAME, "--yes"], env);
+    assert_eq!(run.code, 1, "{run:?}");
+    for part in parts {
+        assert!(run.stderr.contains(part), "{part:?} not in {run:?}");
+    }
+    assert!(fixture.gh_calls().is_empty(), "{:?}", fixture.gh_calls());
+    assert_eq!(before, edited_files(&checkout));
+    assert!(!fixture.main_clone(NAME).exists());
+}
+
 #[test]
-fn sidecar_add_prints_the_plan_before_it_does_it() {
+fn an_origin_on_a_different_host_is_refused_before_any_gh_call() {
+    let fixture = Fixture::on_host("gitlab.example.com", &[]);
+    let parts = ["gitlab.example.com", "GH_HOST"];
+    assert_origin_is_refused(&fixture, &[], &parts);
+    assert_origin_is_refused(&fixture, &[("GH_HOST", ENTERPRISE)], &parts);
+}
+
+#[test]
+fn an_origin_at_a_local_path_is_refused_before_any_gh_call() {
     let fixture = Fixture::new(&[]);
-    let run = fixture.run(&fixture.main_checkout(), &["add", NAME, "--yes"]);
-    assert!(
-        run.stdout.contains("sidecar add will do these steps:"),
-        "{run:?}"
+    let local = fixture.remote(HOST);
+    fixture.git(
+        &fixture.main_checkout(),
+        &["remote", "set-url", "origin", &local.to_string_lossy()],
     );
-    assert!(
-        run.stdout
-            .contains("  - make the private repository fixture-owner/megarepo-data-pics on GitHub"),
-        "{run:?}"
-    );
+    assert_origin_is_refused(&fixture, &[], &["origin", "github.com"]);
+}
+
+#[test]
+fn sidecar_add_prints_the_plan_with_the_host_before_it_does_it() {
+    for host in [GITHUB, ENTERPRISE] {
+        let fixture = Fixture::on_host(host, &[]);
+        let run = fixture.run_with_env(
+            &fixture.main_checkout(),
+            &["add", NAME, "--yes"],
+            &[("GH_HOST", ENTERPRISE)],
+        );
+        let plan = format!(
+            "sidecar add will do these steps:\n  \
+             - make the private repository {OWNER}/megarepo-data-pics on {host}\n"
+        );
+        assert!(run.stdout.contains(&plan), "{plan:?} not in {run:?}");
+    }
 }
 
 #[test]
@@ -122,7 +161,7 @@ fn a_new_name_makes_a_private_repository_and_links_it() {
     assert_eq!(run.code, 0, "{run:?}");
     assert!(
         fixture.gh_calls().contains(
-            &"api -X POST user/repos -f name=megarepo-data-pics -F private=true --jq .full_name"
+            &"api --hostname github.com -X POST user/repos -f name=megarepo-data-pics -F private=true --jq .full_name"
                 .to_string()
         ),
         "{:?}",
@@ -161,9 +200,62 @@ fn a_new_name_for_an_organization_uses_the_org_path() {
     assert_eq!(run.code, 0, "{run:?}");
     assert_eq!(
         posts(&fixture),
-        ["api -X POST orgs/fixture-owner/repos -f name=megarepo-data-pics -F private=true --jq .full_name"]
+        ["api --hostname github.com -X POST orgs/fixture-owner/repos -f name=megarepo-data-pics -F private=true --jq .full_name"]
     );
     assert!(fixture.sidecar_remote(NAME).exists());
+}
+
+/// Asserts that each `gh` call names `host`, and that there is a read and a POST.
+fn assert_each_gh_call_names(fixture: &Fixture, host: &str) {
+    let calls = fixture.gh_calls();
+    let start = format!("api --hostname {host} ");
+    for call in &calls {
+        assert!(call.starts_with(&start), "{call:?} does not name {host}");
+    }
+    assert!(calls.len() > posts(fixture).len(), "no read: {calls:?}");
+    assert_eq!(posts(fixture).len(), 1, "{calls:?}");
+}
+
+#[test]
+fn an_origin_on_the_host_of_gh_host_asks_that_host() {
+    for login in [OWNER, "someone-else"] {
+        let fixture = Fixture::on_host(ENTERPRISE, &[]);
+        fixture.set_gh_user(login);
+        let run = fixture.run_with_env(
+            &fixture.main_checkout(),
+            &["add", NAME, "--yes"],
+            &[("GH_HOST", ENTERPRISE)],
+        );
+        assert_eq!(run.code, 0, "{run:?}");
+        assert_each_gh_call_names(&fixture, ENTERPRISE);
+        assert!(fixture.sidecar_remote(NAME).exists());
+    }
+}
+
+#[test]
+fn an_origin_on_github_asks_github_when_gh_host_names_a_different_host() {
+    let fixture = Fixture::new(&[]);
+    let run = fixture.run_with_env(
+        &fixture.main_checkout(),
+        &["add", NAME, "--yes"],
+        &[("GH_HOST", ENTERPRISE)],
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_each_gh_call_names(&fixture, GITHUB);
+    assert!(fixture.sidecar_remote(NAME).exists());
+}
+
+#[test]
+fn add_reads_the_url_that_git_uses_and_not_the_raw_url_of_origin() {
+    let fixture = Fixture::new(&[]);
+    let checkout = fixture.main_checkout();
+    let short = format!("gh:{OWNER}/{HOST}.git");
+    fixture.git(&checkout, &["remote", "set-url", "origin", &short]);
+    let rule = format!("url.git@{GITHUB}:.insteadOf");
+    fixture.git(&checkout, &["config", &rule, "gh:"]);
+    let run = fixture.run(&checkout, &["add", NAME, "--yes"]);
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_each_gh_call_names(&fixture, GITHUB);
 }
 
 /// Asserts that `sidecar add` adds `/data/` on its own line to a `.gitignore` that
@@ -212,6 +304,27 @@ fn add_prints_the_token_step_with_the_settings_url() {
     );
     assert!(
         run.stdout.contains("fixture-owner/megarepo-data-pics"),
+        "{run:?}"
+    );
+}
+
+#[test]
+fn add_prints_no_token_step_for_an_origin_on_an_enterprise_host() {
+    let fixture = Fixture::on_host(ENTERPRISE, &[]);
+    let run = fixture.run_with_env(
+        &fixture.main_checkout(),
+        &["add", NAME, "--yes"],
+        &[("GH_HOST", ENTERPRISE)],
+    );
+    assert_eq!(run.code, 0, "{run:?}");
+    let step = format!(
+        "  1. Give CI its own credential that reads {ENTERPRISE}/{OWNER}/megarepo-data-pics, \
+         for example an SSH key or a git credential helper. sidecar sends the CI token to \
+         github.com only."
+    );
+    assert!(run.stdout.contains(&step), "{run:?}");
+    assert!(
+        !run.stdout.contains("settings/personal-access-tokens"),
         "{run:?}"
     );
 }

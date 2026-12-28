@@ -20,5 +20,10 @@ ratatui.workspace = true
 textfit.workspace = true
 unicode-width.workspace = true
 
+[dev-dependencies]
+childenv.workspace = true
+# Starts a child that ignores SIGTERM, for the tests of the two signals.
+stopsignals = { workspace = true, features = ["testing"] }
+
 [lints]
 workspace = true

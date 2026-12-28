@@ -7,15 +7,20 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use crate::process::{format_not_listening, still_listening, ListeningProcess, Pid};
+use crate::process::{format_not_listening, still_listening, KillSignal, ListeningProcess, Pid};
 
 /// Whether a kill confirmation dialog is active.
 #[derive(Debug, Clone)]
 pub enum KillConfirm {
     /// No confirmation dialog shown.
     None,
-    /// Asking user to confirm killing a process.
-    Pending { pid: Pid, name: String, port: u16 },
+    /// Asking user to confirm killing a process with `signal`.
+    Pending {
+        pid: Pid,
+        name: String,
+        port: u16,
+        signal: KillSignal,
+    },
     /// Kill was attempted, showing result.
     Result { message: String, is_error: bool },
 }
@@ -90,8 +95,23 @@ impl AppState {
         self.table_state.select(Some(i));
     }
 
+    /// Opens the dialog that asks to send `signal` to the selected process.
+    ///
+    /// An empty list has no selected process, and no dialog opens.
+    pub fn ask_to_kill(&mut self, signal: KillSignal) {
+        if let Some(listener) = self.selected_listener() {
+            self.kill_confirm = KillConfirm::Pending {
+                pid: listener.pid,
+                name: listener.name.clone(),
+                port: listener.port,
+                signal,
+            };
+        }
+    }
+
     /// Sends the kill that the confirmation dialog asked for.
     ///
+    /// `kill` gets the PID and the signal of the dialog.
     /// `fresh` is the list of listeners, read after the user confirmed. The
     /// signal goes out through `kill` only when `fresh` still has a row with
     /// the PID, the name, and the port of the dialog. Else the process exited,
@@ -102,12 +122,18 @@ impl AppState {
     pub fn confirm_kill(
         &mut self,
         fresh: Vec<ListeningProcess>,
-        kill: impl FnOnce(Pid) -> anyhow::Result<()>,
+        kill: impl FnOnce(Pid, KillSignal) -> anyhow::Result<()>,
     ) -> bool {
-        let KillConfirm::Pending { pid, name, port } = &self.kill_confirm else {
+        let KillConfirm::Pending {
+            pid,
+            name,
+            port,
+            signal,
+        } = &self.kill_confirm
+        else {
             return false;
         };
-        let (pid, name, port) = (*pid, name.clone(), *port);
+        let (pid, name, port, signal) = (*pid, name.clone(), *port, *signal);
         let listens = still_listening(&fresh, pid, &name, port);
         self.refresh(fresh);
         if !listens {
@@ -117,10 +143,10 @@ impl AppState {
             };
             return false;
         }
-        match kill(pid) {
+        match kill(pid, signal) {
             Ok(()) => {
                 self.kill_confirm = KillConfirm::Result {
-                    message: format!("Sent SIGTERM to {name} (PID {pid})"),
+                    message: format!("Sent {signal} to {name} (PID {pid})"),
                     is_error: false,
                 };
                 true
@@ -267,22 +293,33 @@ fn render_status_bar(frame: &mut Frame, area: Rect, state: &AppState) {
                 Line::from("")
             }
         }
-        KillConfirm::Pending { pid, name, port } => Line::from(vec![
-            Span::styled(" Kill ", Style::default().fg(Color::Yellow)),
-            Span::styled(
-                format!("{name} (PID {pid}, port {port})"),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("? ", Style::default().fg(Color::Yellow)),
-            Span::styled(
-                "[y/n]",
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]),
+        KillConfirm::Pending {
+            pid,
+            name,
+            port,
+            signal,
+        } => {
+            // The signal comes before the name, so a long name cannot push it
+            // off the screen.
+            let (question, color) = match signal {
+                KillSignal::Term => (" Kill ".to_string(), Color::Yellow),
+                KillSignal::Kill => (format!(" Force kill ({signal}) "), Color::Red),
+            };
+            Line::from(vec![
+                Span::styled(question, Style::default().fg(color)),
+                Span::styled(
+                    format!("{name} (PID {pid}, port {port})"),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("? ", Style::default().fg(color)),
+                Span::styled(
+                    "[y/n]",
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                ),
+            ])
+        }
         KillConfirm::Result { message, is_error } => {
             let color = if *is_error { Color::Red } else { Color::Green };
             Line::from(Span::styled(
@@ -339,6 +376,13 @@ fn render_help_footer(frame: &mut Frame, area: Rect, state: &AppState) {
                     .add_modifier(Modifier::BOLD),
             ),
             Span::styled(" kill  ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                "D",
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" force kill  ", Style::default().fg(Color::DarkGray)),
             Span::styled(
                 "r",
                 Style::default()
@@ -645,16 +689,85 @@ mod tests {
         }
     }
 
-    /// A state whose dialog asks to kill `row(100, 8080)`.
-    fn pending_kill_of_100() -> AppState {
-        let target = row(100, 8080);
-        let mut state = AppState::new(vec![target.clone()]);
-        state.kill_confirm = KillConfirm::Pending {
-            pid: target.pid,
-            name: target.name,
-            port: target.port,
-        };
+    /// A state whose dialog asks to send `signal` to `row(100, 8080)`.
+    fn pending(signal: KillSignal) -> AppState {
+        let mut state = AppState::new(vec![row(100, 8080)]);
+        state.ask_to_kill(signal);
         state
+    }
+
+    /// The size of the screen that [`draw`] uses.
+    const COLUMNS: u16 = 80;
+    const ROWS: u16 = 10;
+
+    /// The last two lines of the screen.
+    const STATUS_BAR: u16 = ROWS - 2;
+    const HELP_FOOTER: u16 = ROWS - 1;
+
+    /// Draws `state` on a screen of 80 columns.
+    fn draw(state: &mut AppState) -> ratatui::buffer::Buffer {
+        let backend = ratatui::backend::TestBackend::new(COLUMNS, ROWS);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(frame, state)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// The text of the status bar and of the help footer.
+    fn bottom_lines(state: &mut AppState) -> [String; 2] {
+        let buffer = draw(state);
+        [STATUS_BAR, HELP_FOOTER].map(|y| {
+            let line: String = (0..COLUMNS).map(|x| buffer[(x, y)].symbol()).collect();
+            line.trim_end().to_string()
+        })
+    }
+
+    /// The colors of the text of the status bar, from left to right, with one
+    /// entry for each change of the color.
+    fn status_bar_colors(state: &mut AppState) -> Vec<Color> {
+        let buffer = draw(state);
+        let mut colors: Vec<Color> = (0..COLUMNS)
+            .map(|x| &buffer[(x, STATUS_BAR)])
+            .filter(|cell| cell.symbol() != " ")
+            .map(|cell| cell.fg)
+            .collect();
+        colors.dedup();
+        colors
+    }
+
+    #[test]
+    fn test_the_dialog_of_a_force_kill_says_that_it_is_one() {
+        let [term, _] = bottom_lines(&mut pending(KillSignal::Term));
+        assert_eq!(term, " Kill proc-100 (PID 100, port 8080)? [y/n]");
+
+        let [kill, _] = bottom_lines(&mut pending(KillSignal::Kill));
+        assert_eq!(
+            kill,
+            " Force kill (SIGKILL) proc-100 (PID 100, port 8080)? [y/n]"
+        );
+    }
+
+    #[test]
+    fn test_only_the_dialog_of_a_force_kill_is_red() {
+        // The name of the process is white between the question and `[y/n]`.
+        for (signal, color) in [
+            (KillSignal::Term, Color::Yellow),
+            (KillSignal::Kill, Color::Red),
+        ] {
+            assert_eq!(
+                status_bar_colors(&mut pending(signal)),
+                [color, Color::White, color],
+                "{signal}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_the_footer_shows_the_force_kill_key_in_80_columns() {
+        let [_, footer] = bottom_lines(&mut AppState::new(vec![row(100, 8080)]));
+        assert_eq!(
+            footer,
+            " Up/Down navigate  d/Enter kill  D force kill  r refresh  q/Esc quit"
+        );
     }
 
     fn result_of(state: &AppState) -> (String, bool) {
@@ -666,9 +779,9 @@ mod tests {
 
     #[test]
     fn test_confirm_kill_sends_nothing_when_the_process_exited() {
-        let mut state = pending_kill_of_100();
+        let mut state = pending(KillSignal::Term);
         let called = std::cell::Cell::new(false);
-        let sent = state.confirm_kill(vec![row(200, 3000)], |_| {
+        let sent = state.confirm_kill(vec![row(200, 3000)], |_, _| {
             called.set(true);
             Ok(())
         });
@@ -684,11 +797,11 @@ mod tests {
 
     #[test]
     fn test_confirm_kill_sends_nothing_when_the_pid_has_a_new_owner() {
-        let mut state = pending_kill_of_100();
+        let mut state = pending(KillSignal::Term);
         let mut reused = row(100, 8080);
         reused.name = "other-program".to_string();
         let called = std::cell::Cell::new(false);
-        let sent = state.confirm_kill(vec![reused], |_| {
+        let sent = state.confirm_kill(vec![reused], |_, _| {
             called.set(true);
             Ok(())
         });
@@ -698,18 +811,28 @@ mod tests {
 
     #[test]
     fn test_confirm_kill_sends_the_signal_when_the_row_is_still_there() {
-        let mut state = pending_kill_of_100();
+        let mut state = pending(KillSignal::Term);
         let target = Pid::try_from(100_u32).unwrap();
         let called_with = std::cell::Cell::new(None);
-        let sent = state.confirm_kill(vec![row(100, 8080)], |pid| {
-            called_with.set(Some(pid));
+        let sent = state.confirm_kill(vec![row(100, 8080)], |pid, signal| {
+            called_with.set(Some((pid, signal)));
             Ok(())
         });
         assert!(sent);
-        assert_eq!(called_with.get(), Some(target));
+        assert_eq!(called_with.get(), Some((target, KillSignal::Term)));
         let (message, is_error) = result_of(&state);
         assert!(!is_error);
         assert_eq!(message, "Sent SIGTERM to proc-100 (PID 100)");
+    }
+
+    #[test]
+    fn test_confirm_kill_names_sigkill_in_its_result() {
+        let mut state = pending(KillSignal::Kill);
+        assert!(state.confirm_kill(vec![row(100, 8080)], |_, _| Ok(())));
+        assert_eq!(
+            result_of(&state),
+            ("Sent SIGKILL to proc-100 (PID 100)".to_string(), false)
+        );
     }
 
     #[test]
