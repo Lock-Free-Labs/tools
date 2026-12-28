@@ -24,11 +24,14 @@ const KEY_VARIABLE: &str = "WIREGUARD_PRIVATE_KEY";
 pub fn up(dir: &Path) -> Result<()> {
     which::which("docker").context("docker not found in PATH — install Docker Desktop")?;
 
+    let user = UserDirectory::find()?;
+    // The turn lasts until this function returns, thus until compose returns.
+    let _turn = user.start_turn()?;
+
     let Some(record) = TunnelRecord::read(dir)? else {
         bail!("{} has no record of its 1Password item", dir.display());
     };
-    let cache = UserDirectory::find()?.op_cache();
-    let credentials = credential::read_credentials(&cache, &record.op_path)?;
+    let credentials = credential::read_credentials(&user.op_cache(), &record.op_path)?;
     let running = credential::find_running_tunnels()
         .context("could not determine which credentials running tunnels hold")?;
     let selected = credential::select_credential(
