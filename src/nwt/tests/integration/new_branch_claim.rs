@@ -19,7 +19,8 @@ use crate::branch_tracks_remote::{
 };
 use crate::support::fake_git::FakeGit;
 use crate::support::{
-    git_stdout, init_repo, made_branch_stays_line, nanos, nwt_command, run_git, MADE_BRANCH_PREFIX,
+    add_killed_unconfirmed_line, git_stdout, init_repo, made_branch_stays_line, nanos, nwt_command,
+    run_git, MADE_BRANCH_PREFIX,
 };
 
 /// The exit code `nwt` returns when git does not make the worktree.
@@ -66,6 +67,18 @@ fn worktree_path(temp: &Path, branch: &str) -> PathBuf {
 /// A fake git that runs the real git with `other_run`, one time, immediately
 /// before the first call whose `"$1 $2"` matches `pattern`.
 fn git_with_another_run_before(pattern: &str, other_run: &[&str]) -> FakeGit {
+    git_with_another_run(pattern, other_run, "")
+}
+
+/// A fake git that does as [`git_with_another_run_before`] says, but it stops
+/// itself with SIGKILL in place of the matched call.
+fn git_with_another_run_and_a_signal(pattern: &str, other_run: &[&str]) -> FakeGit {
+    git_with_another_run(pattern, other_run, "\n      kill -KILL $$")
+}
+
+/// The script of the two fake gits above. `then` is what the fake git does
+/// after the other run, before it runs the matched call.
+fn git_with_another_run(pattern: &str, other_run: &[&str], then: &str) -> FakeGit {
     let other_run: Vec<String> = other_run
         .iter()
         .map(|argument| shellquote::shell_quote(argument))
@@ -78,7 +91,7 @@ fn git_with_another_run_before(pattern: &str, other_run: &[&str]) -> FakeGit {
              \x20 case \"$1 $2\" in\n\
              \x20   {pattern})\n\
              \x20     : > '{dir}/other-run-done'\n\
-             \x20     '{real}' {other_run} > /dev/null 2>&1 || exit {OTHER_RUN_FAILED_STATUS} ;;\n\
+             \x20     '{real}' {other_run} > /dev/null 2>&1 || exit {OTHER_RUN_FAILED_STATUS}{then} ;;\n\
              \x20 esac\n\
              fi\n\
              exec '{real}' \"$@\"\n"
@@ -206,6 +219,42 @@ fn another_worktree_at_the_path_is_not_a_failed_hook() {
     assert!(
         stderr.lines().any(|line| line == expected),
         "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+    assert_the_worktree_is_there(&repo, &worktree, &other_branch);
+}
+
+/// The other run made a worktree at the same path with a different branch, and
+/// then a signal stopped the add of this run. Git did not look at the path, so
+/// the worktree there is not the new worktree.
+#[test]
+fn another_worktree_at_the_path_after_a_signal_is_not_the_new_worktree() {
+    let (temp, repo) = init_repo();
+    let branch = unique_branch("killed-same-path");
+    let other_branch = format!("{branch}-other");
+    let worktree = worktree_path(temp.path(), &branch);
+    let stated = worktree.to_str().expect("a UTF-8 path");
+    let fake = git_with_another_run_and_a_signal(
+        ADDS_THE_WORKTREE,
+        &["worktree", "add", stated, "-b", &other_branch],
+    );
+
+    let output = run_nwt_with(&repo, &fake, &branch);
+
+    assert_failed_without_the_hook(&output, WORKTREE_FAILED);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let expected = add_killed_unconfirmed_line(stated);
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("The new worktree stays"),
+        "the worktree at the path is of the other run:\n{stderr}"
+    );
+    let made = made_branch_stays_line(&branch);
+    assert!(
+        stderr.lines().any(|line| line == made),
+        "stderr must hold the line {made:?}:\n{stderr}"
     );
     assert_the_worktree_is_there(&repo, &worktree, &other_branch);
 }

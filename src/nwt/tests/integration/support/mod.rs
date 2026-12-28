@@ -274,6 +274,17 @@ pub fn made_branch_stays_line(branch: &str) -> String {
     )
 }
 
+/// The line that `nwt` writes when SIGKILL stops the worktree add, something is
+/// at `worktree`, and git does not confirm that it is the new worktree.
+pub fn add_killed_unconfirmed_line(worktree: &str) -> String {
+    format!(
+        "Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at \
+         '{worktree}', and git did not confirm that it is the new worktree. If 'git worktree list' \
+         shows it, remove it with: git worktree remove --force --force {}",
+        shellquote::shell_quote(worktree)
+    )
+}
+
 /// Makes the repository of [`init_repo`] with one more commit, which gives
 /// `README.md` the required filter `filter`. `smudge` is the command that git
 /// runs to write the file during a checkout. When that command fails, the

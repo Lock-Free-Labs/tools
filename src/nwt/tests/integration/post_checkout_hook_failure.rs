@@ -36,8 +36,9 @@ use tempfile::TempDir;
 
 use crate::support::fake_git::FakeGit;
 use crate::support::{
-    git_stdout, init_repo, install_post_checkout_hook, made_branch_stays_line, nanos, nwt_command,
-    repo_with_smudge_filter, run_git, smudge_filter_that_stops_the_add, MADE_BRANCH_PREFIX,
+    add_killed_unconfirmed_line, git_stdout, init_repo, install_post_checkout_hook,
+    made_branch_stays_line, nanos, nwt_command, repo_with_smudge_filter, run_git,
+    smudge_filter_that_stops_the_add, MADE_BRANCH_PREFIX,
 };
 
 /// The exit code `nwt` returns when git does not make the worktree, or when the
@@ -397,12 +398,7 @@ fn a_git_that_gives_no_listing_after_a_signal_does_not_deny_the_worktree() {
         worktree.display()
     );
     let stated = worktree.to_str().expect("a UTF-8 path");
-    let expected = format!(
-        "Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at \
-         '{stated}', and git did not confirm that it is the new worktree. If 'git worktree list' \
-         shows it, remove it with: git worktree remove --force --force {}",
-        shellquote::shell_quote(stated)
-    );
+    let expected = add_killed_unconfirmed_line(stated);
     let stderr = String::from_utf8_lossy(&output.stderr);
     let errors: Vec<&str> = stderr
         .lines()
