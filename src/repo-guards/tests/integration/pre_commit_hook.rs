@@ -2050,10 +2050,172 @@ fn push_runs_the_full_list_without_git_variables() {
 
     assert_clean_recording(
         &calls,
-        &["fmt", "machete", "audit", "clippy", "test"],
+        &["fmt", "machete", "audit", "clippy", "test", "kani"],
         "pre-push hook",
     );
     assert!(accepted, "the push must pass with a fake cargo: {output}");
+}
+
+/// The file name of the tool that cargo starts for `cargo kani`.
+const KANI_BINARY_NAME: &str = "cargo-kani";
+
+/// The start of the one cargo call that runs the proofs. The names of the
+/// crates come after it.
+const KANI_CARGO_CALL: &str = "kani -j --output-format terse -p ";
+
+/// The two calls that install Kani, at the version that the script pins.
+const KANI_INSTALL_CALLS: [&str; 2] = [
+    "install --locked --version 0.68.0 kani-verifier",
+    "kani setup",
+];
+
+/// What `cargo-kani --version` prints for the version that the script pins.
+const PINNED_KANI: &str = "Kani Rust Verifier 0.68.0 (cargo plugin)";
+
+/// Make a fake `cargo-kani` that prints `version` and exits zero. The check
+/// script asks this program, and not cargo, for the version of Kani.
+fn install_fake_kani(dir: &Path, version: &str) {
+    let bin_dir = dir.join("fake-bin");
+    fs::create_dir_all(&bin_dir).expect("create fake bin dir");
+    write_executable(
+        bin_dir.join(KANI_BINARY_NAME),
+        format!("#!/bin/sh\necho {}\n", shellquote::shell_quote(version)),
+    )
+    .expect("write fake cargo-kani");
+}
+
+/// Run the real check script with `options` in a new fixture, with the fake
+/// programs first on `PATH`, and give back the arguments of each cargo call.
+fn cargo_calls_of_the_check_script(options: &[&str]) -> Vec<String> {
+    let dir = unique_fixture_dir();
+    write_toolchain_and_check_script(&dir);
+    let cargo = install_fake_cargo_and_audit(&dir, None);
+    install_fake_kani(&dir, PINNED_KANI);
+
+    let mut command = childenv::fixture_command(dir.join(RUST_CHECKS_SCRIPT));
+    plant_fake_and_git_variables(&mut command, &cargo);
+    let output = command
+        .args(options)
+        .output()
+        .expect("failed to spawn the check script");
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert!(
+        output.status.success(),
+        "the check script must pass with a fake cargo ({options:?}): {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_clean_recording(&calls, &[], "check script");
+    calls.arguments
+}
+
+/// With `--full`, the check script must run each check of a run with no option,
+/// and then the proofs. No other option may run the proofs, because Kani is too
+/// slow for a commit.
+#[test]
+fn only_the_full_option_runs_the_proofs() {
+    let plain = cargo_calls_of_the_check_script(&[]);
+    for (call, check) in plain
+        .iter()
+        .zip(["fmt", "machete", "audit", "clippy", "test"])
+    {
+        assert!(call.starts_with(check), "{check} is not next: {plain:?}");
+    }
+    assert_eq!(plain.len(), 5, "a run with no option: {plain:?}");
+
+    let skip_audit = cargo_calls_of_the_check_script(&["--skip-audit"]);
+    assert!(
+        !skip_audit.iter().any(|call| call.starts_with("kani")),
+        "a commit must not run the proofs: {skip_audit:?}"
+    );
+
+    let full = cargo_calls_of_the_check_script(&["--full"]);
+    assert_eq!(full[..plain.len()], plain, "the same checks come first");
+    assert_eq!(full.len(), plain.len() + 1, "one call more: {full:?}");
+    assert!(
+        full[plain.len()].starts_with(KANI_CARGO_CALL),
+        "the last call must run the proofs: {full:?}"
+    );
+}
+
+/// A push must fail when a proof fails. Each other cargo command passes, so
+/// only the proofs can refuse the push.
+#[test]
+fn failed_proof_refuses_the_push() {
+    let dir = push_fixture();
+    let cargo = install_fake_cargo_and_audit(&dir, Some(KANI_CARGO_CALL));
+    install_fake_kani(&dir, PINNED_KANI);
+
+    let PushRun { accepted, output } = push(&dir, |command| {
+        plant_fake_and_git_variables(command, &cargo);
+    });
+    cleanup(&dir);
+
+    assert!(!accepted, "a failed proof must refuse the push: {output}");
+}
+
+/// The check script must install the pinned version of Kani when the machine has
+/// none, and when it has a different one. With the pinned version, it must
+/// install nothing. A machine that keeps an old version gives a different
+/// verdict from CI, and nothing says so.
+#[test]
+fn the_full_list_installs_the_pinned_kani_one_time() {
+    for (version, installs) in [
+        (None, true),
+        (Some("Kani Rust Verifier 0.67.0 (cargo plugin)"), true),
+        (Some("Kani Rust Verifier 10.68.0 (cargo plugin)"), true),
+        (Some(PINNED_KANI), false),
+    ] {
+        let dir = push_fixture();
+        let cargo = install_fake_cargo_and_audit(&dir, None);
+        if let Some(version) = version {
+            install_fake_kani(&dir, version);
+        }
+        // `PATH` holds only the fakes and the programs that the push, the hook
+        // and the script run, so a `cargo-kani` of this machine cannot be found.
+        let links =
+            directory_of_links(&dir, &[HUSKY_SHELL, "bash", "dirname", "env", "git", "sed"]);
+        let path = std::env::join_paths([&cargo.bin_dir, &links]).expect("join PATH");
+
+        let PushRun { accepted, output } = push(&dir, |command| {
+            command.env("PATH", path);
+        });
+        let calls = read_recording(&cargo);
+        cleanup(&dir);
+
+        let found: Vec<&str> = calls
+            .arguments
+            .iter()
+            .map(String::as_str)
+            .filter(|call| KANI_INSTALL_CALLS.contains(call))
+            .collect();
+        let expected: &[&str] = if installs { &KANI_INSTALL_CALLS } else { &[] };
+        assert_eq!(found, expected, "with {version:?}: {output}");
+        assert!(
+            calls
+                .arguments
+                .last()
+                .is_some_and(|call| call.starts_with(KANI_CARGO_CALL)),
+            "the proofs must run last, with {version:?}: {:?}",
+            calls.arguments
+        );
+        assert!(accepted, "the push must pass with {version:?}: {output}");
+    }
+}
+
+/// CI must run the same list as a push. A workflow that starts the script with
+/// no option passes on code whose proofs fail.
+#[test]
+fn the_ci_workflow_runs_the_full_list() {
+    let workflow = fs::read_to_string(repository_root().join(".github/workflows/ci.yml"))
+        .expect("read the CI workflow");
+    let runs: Vec<&str> = workflow
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("run:") && line.contains("rust-checks.sh"))
+        .collect();
+    assert_eq!(runs, ["run: ./scripts/rust-checks.sh --full"]);
 }
 
 /// Git writes the pushed refs to the standard input of a pre-push hook, and it

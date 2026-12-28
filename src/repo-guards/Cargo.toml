@@ -31,6 +31,8 @@ walkdir.workspace = true
 # process runs each of them. They copy the helper that the check script sources
 # with `fs::copy`, because no process runs it.
 gitscratch = { workspace = true, features = ["testing"] }
+# The version line in the stub cargo-kani.
+shellquote.workspace = true
 tempfile.workspace = true
 # Keeps the comments of `.cargo/audit.toml`, which the crate `toml` drops.
 toml_edit.workspace = true
