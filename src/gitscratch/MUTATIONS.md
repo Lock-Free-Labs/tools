@@ -1511,7 +1511,7 @@ consumer's hands, a clean verdict for a replay that never happened, a miscounted
 rename that reads as an ordinary number. What a `Display` on a counter costs is
 `4 across 2` printed on a developer's screen, which is the same visibility that
 keeps the two render-boundary tests in `src/report.rs` out of this map. The
-README carries the record for it, beside the account of the other three.
+README carries the record for it, beside the account of the others.
 
 ### The ` ```compile_fail ` doc-test on the unworded report, and why it is not in the map
 
@@ -1593,7 +1593,7 @@ damage nobody sees. What an unworded report costs is
 and a missing phrase, in the one line the tool exists to print — which is the
 visibility that keeps the two render-boundary tests in `src/report.rs` out of
 this map as well. The README carries the record for it, beside the account of
-the other three.
+the others.
 
 ### The ` ```compile_fail ` doc-tests on `Measurement`, and why they are not in the map
 
