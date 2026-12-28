@@ -54,6 +54,14 @@ const MISS_FORMS: &[&[&str]] = &[
     &["--forks"],
 ];
 
+/// The command forms that read the transcript of the id: each entry of
+/// [`MISS_FORMS`] but the ones with `--forks`. `--forks` finds the transcript
+/// and reports from the fork log, thus a transcript that `crap` cannot read is
+/// not a failure for it.
+fn reading_forms() -> impl Iterator<Item = &'static &'static [&'static str]> {
+    MISS_FORMS.iter().filter(|form| !form.contains(&"--forks"))
+}
+
 /// A temp directory of its own for one test. It removes itself on drop.
 fn unique_root(tag: &str) -> tempfile::TempDir {
     tempfile::Builder::new()
@@ -98,10 +106,14 @@ fn run_crap(root: &Path, args: &[&str]) -> Output {
 fn miss_stderr(root: &Path, args: &[&str]) -> String {
     let out = run_crap(root, args);
     let stderr = testcolor::strip_ansi(&String::from_utf8_lossy(&out.stderr));
-    assert_eq!(out.status.code(), Some(SESSION_NOT_FOUND_EXIT), "{stderr}");
+    assert_eq!(
+        out.status.code(),
+        Some(SESSION_NOT_FOUND_EXIT),
+        "{args:?}: {stderr}"
+    );
     assert!(
         out.stdout.is_empty(),
-        "a miss must give the shell function nothing to run: {}",
+        "{args:?}: a miss must give the shell function nothing to run: {}",
         String::from_utf8_lossy(&out.stdout)
     );
     stderr
@@ -431,11 +443,21 @@ fn an_unreadable_transcript_is_not_reported_as_absent() {
         return;
     };
 
-    // `--forks` finds the transcript, thus it is not a miss.
-    for options in MISS_FORMS.iter().filter(|form| !form.contains(&"--forks")) {
+    for options in reading_forms() {
         assert_no_flat_claim(root, options, None);
     }
     drop(seal);
+}
+
+/// The names of the project folders in the own tree, in sorted order.
+#[cfg(unix)]
+fn own_folders(root: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(projects_of(root, "home"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }
 
 #[cfg(unix)]
@@ -448,19 +470,24 @@ fn a_sealed_transcript_of_another_account_gives_the_copy_commands() {
         return;
     };
 
-    let forms: [&[&str]; 2] = [&["--status", ID], &[ID]];
-    for args in forms {
-        let stderr = miss_stderr(root, args);
+    for options in reading_forms() {
+        let mut args = options.to_vec();
+        args.push(ID);
+        let stderr = miss_stderr(root, &args);
         assert_unreadable_headline(&stderr);
         assert!(
             stderr.contains(&transcript.display().to_string()),
-            "{stderr}"
+            "{args:?}: {stderr}"
         );
-        assert!(stderr.contains("sudo -u other find"), "{stderr}");
-        assert!(stderr.contains("sudo -u other cat"), "{stderr}");
-        assert!(stderr.contains(&format!("crap --here {ID}")), "{stderr}");
-        assert!(!stderr.contains("metadata directory"), "{stderr}");
-        assert!(!stderr.contains("owner-only"), "{stderr}");
+        assert!(stderr.contains("sudo -u other find"), "{args:?}: {stderr}");
+        assert!(stderr.contains("sudo -u other cat"), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(&format!("crap --here {ID}")),
+            "{args:?}: {stderr}"
+        );
+        assert!(!stderr.contains("metadata directory"), "{args:?}: {stderr}");
+        assert!(!stderr.contains("owner-only"), "{args:?}: {stderr}");
+        assert_eq!(own_folders(root), Vec::<String>::new(), "{args:?}");
     }
     drop(seal);
 }
@@ -475,15 +502,43 @@ fn a_sealed_transcript_in_your_own_tree_asks_for_read_permission() {
         return;
     };
 
-    let stderr = miss_stderr(root, &[ID]);
+    for options in reading_forms() {
+        let mut args = options.to_vec();
+        args.push(ID);
+        let stderr = miss_stderr(root, &args);
+        assert_unreadable_headline(&stderr);
+        assert!(
+            stderr.contains(&transcript.display().to_string()),
+            "{args:?}: {stderr}"
+        );
+        assert!(
+            stderr.contains("give your account read permission for this file"),
+            "{args:?}: {stderr}"
+        );
+        assert!(!stderr.contains("sudo"), "{args:?}: {stderr}");
+        assert_eq!(own_folders(root), [FOLDER], "{args:?}");
+    }
     drop(seal);
+}
 
-    assert_unreadable_headline(&stderr);
-    assert!(
-        stderr.contains("give your account read permission for this file"),
-        "{stderr}"
-    );
-    assert!(!stderr.contains("sudo"), "{stderr}");
+/// `--here` and `--here --expand` do not need the text of the transcript, thus
+/// they continue with bytes that are not UTF-8.
+#[test]
+fn here_continues_with_a_transcript_that_is_not_utf8() {
+    let forms: [&[&str]; 2] = [&["--here", ID], &["--here", "--expand", ID]];
+    for args in forms {
+        let tmp = unique_root("not-utf8-here");
+        let root = tmp.path();
+        plant_transcript(&projects_of(root, "home"), b"\xff\xfe\n");
+
+        let out = run_crap(root, args);
+
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 #[test]
