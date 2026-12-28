@@ -626,6 +626,64 @@ fn the_report_gives_the_place_the_fact_and_the_repair_of_each_violation() {
 }
 
 #[test]
+fn each_refusal_gives_the_fact_and_the_next_step() {
+    let rows = [
+        (
+            "# Guide\n".to_owned(),
+            good_readme(),
+            "CLAUDE.md has no list of the users of a library, so the guard proves nothing. \
+             Write a heading `### Tools Currently Using <library>`, with its list",
+        ),
+        (
+            good_claude(),
+            "# Tools\n".to_owned(),
+            "README.md has no list of the users of a library, so the guard proves nothing. \
+             Write a heading `### <library>` below `## Shared Libraries`, with its list",
+        ),
+        (
+            format!(
+                "{}\n### Tools Currently Using gone\n\n{KITE_ITEM}\n",
+                good_claude()
+            ),
+            good_readme(),
+            "CLAUDE.md:9: the heading is for the library `gone`, and the workspace has no \
+             member of that name. Write a heading `### Tools Currently Using <library>`, or \
+             remove the heading",
+        ),
+        (
+            good_claude(),
+            format!("{}\n### gone\n\n{KITE_SENTENCE}\n", good_readme()),
+            "README.md:10: the heading is for the library `gone`, and the workspace has no \
+             member of that name. Write a heading `### <library>` below `## Shared Libraries`, \
+             or remove the heading",
+        ),
+        (
+            CLAUDE_PREFIX.to_owned(),
+            good_readme(),
+            "CLAUDE.md:5: the entry of `wire` has no list of its users that the guard can read. \
+             Write one top-level list item for each user: \"- `<crate>` - <what it uses>\". If \
+             the library has no user, remove the heading",
+        ),
+        (
+            good_claude(),
+            README_PREFIX.to_owned(),
+            "README.md:7: the entry of `rope` has no list of its users that the guard can read. \
+             Write a paragraph with the sentence \"Used by `<crate>`, `<crate>`, and \
+             `<crate>`.\". If the library has no user, remove the heading",
+        ),
+        (
+            format!("{CLAUDE_PREFIX}- lamp\n"),
+            good_readme(),
+            "CLAUDE.md:7: an item of the list of the users of `wire` does not start with a code \
+             span. Write one top-level list item for each user: \"- `<crate>` - <what it uses>\"",
+        ),
+    ];
+    for (claude, readme, expected) in rows {
+        assert_eq!(refusal(&claude, &readme).to_string(), expected);
+    }
+}
+
+#[test]
 fn a_clean_report_gives_the_number_of_the_lists() {
     let workspace = workspace(&[], &good_claude(), &good_readme());
     let report = library_users::audit(workspace.path()).expect("the audit reaches a verdict");
