@@ -131,6 +131,9 @@ remove, names exactly the paths that a real run removes.
 - `respect_gitignore(bool)`: Respect gitignore files when using `walk_with_ignore()` (default: true)
 - `include_hidden(bool)`: Include hidden files and directories (default: false)
 
+The options work together. With `skip_node_modules` and `skip_worktrees` both on, a walk goes into no
+`node_modules` directory and into no linked worktree below the root.
+
 ## Used By
 
 This library is used by several tools in this repository:
