@@ -465,8 +465,9 @@ A signal stops `grime` with no teardown: an interrupt, `timeout`, or a closed
 terminal. The scratch worktree then stays registered in your repository, and
 its folder stays in `$TMPDIR`. The next replay in the same repository removes
 it: a run of `grime` or `grind`, the `m` key of `gsw`, or each other tool built
-on `gitscratch`. It removes only a worktree whose `owner` file
-names a process that is dead, so it never touches a worktree that you made.
+on `gitscratch`. It removes only a worktree that `gitscratch`
+made, in a private folder whose `owner` file names a process that is dead, so
+it never touches a worktree that you made.
 
 A leftover of an earlier version has no `owner` file, so no run removes it.
 Find it, then remove it by hand:

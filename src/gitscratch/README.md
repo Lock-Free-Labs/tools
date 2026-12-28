@@ -955,13 +955,18 @@ So the next scratch of the same repository removes it. The rule is in
    `Scratch::create` writes it before `git worktree add`. It holds the line
    `gitscratch-owner 1`, and then the line `pid <pid>`.
 2. Before each new scratch, the sweep reads `git worktree list --porcelain -z`.
-   For each linked worktree, it reads the file `owner` in the folder above it.
+   For each linked worktree, it reads the file `owner` in the folder above it
+   only when that folder is private. A private folder has no write permission
+   for the group or for other users.
 3. The sweep removes an entry only when that file has exactly this format and
    `kill(pid, 0)` gives `ESRCH`. Git removes the worktree with
    `git worktree remove --force`. Only when git succeeds does the folder go.
 
 The sweep keeps each entry that it cannot prove dead:
 
+- An entry in a folder that the group or other users can write into. A
+  different user can put a forged `owner` file or a FIFO there. A worktree that
+  you made directly in `/tmp` is such an entry.
 - An entry with no `owner` file, or with a file of a different format. A
   worktree that you made has no such file. A binary of an earlier version also
   writes none, and one of them can run a replay now.
@@ -1006,7 +1011,9 @@ before `git rebase`. The test sends SIGKILL to the process group of the child,
 and the next scratch removes the leftover and its folder. The other tests hold
 that the sweep keeps an entry whose owner is alive, an entry with no valid
 `owner` file, and an entry that git refuses to remove. In the last case, the
-replay still gives its verdict. `MUTATIONS.md` records the mutant that turns
+replay still gives its verdict. They also hold that a scratch folder has mode
+0700, and that the sweep keeps an entry in a folder that other users can write
+into, also with a FIFO with the name `owner` in that folder. `MUTATIONS.md` records the mutant that turns
 each of them red.
 
 `tests/integration/safety.rs` pins nine properties across eight tests, each verified by

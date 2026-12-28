@@ -6,8 +6,10 @@
 //! scratch worktree removes such a leftover before it starts.
 //!
 //! Each scratch directory holds a marker file that names the process that made
-//! it. The sweep removes a leftover only when the marker is valid and the
-//! process is proven dead. Each other case keeps the entry.
+//! it. The sweep reads that file only in a private folder: a folder with no
+//! write permission for the group or for other users. It removes a leftover
+//! only when the folder is private, the marker is valid, and the process is
+//! proven dead. Each other case keeps the entry.
 //!
 //! The sweep never runs `git worktree prune`. Pruning is repo-wide, and it
 //! deletes the state of a worktree whose folder is only missing for now, for
@@ -59,6 +61,29 @@ pub(crate) fn private_dir() -> std::io::Result<TempDir> {
         builder.permissions(std::fs::Permissions::from_mode(PRIVATE_DIR_MODE));
     }
     builder.tempdir()
+}
+
+/// The permission bits that let the group or other users write into a folder.
+#[cfg(unix)]
+const SHARED_WRITE_BITS: u32 = 0o022;
+
+/// Tell if the folder `root` is private: no write permission for the group or
+/// for other users. An error of the read gives `false`.
+///
+/// The sweep asks this before it reads a file in `root`. A different user can
+/// put a forged marker or a FIFO into a folder that is not private.
+#[cfg(unix)]
+fn is_private(root: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.mode() & SHARED_WRITE_BITS == 0)
+}
+
+/// Tell if the folder `root` is private. This platform has no check, thus the
+/// answer is always `false` and the sweep keeps each entry.
+#[cfg(not(unix))]
+fn is_private(_root: &Path) -> bool {
+    false
 }
 
 /// Write the marker of this process into `root`.
@@ -141,8 +166,9 @@ fn is_proven_dead(_pid: i32) -> bool {
 /// Remove each scratch worktree of the repository that a dead process left.
 ///
 /// `repo_git` is a runner rooted in the repository. An entry goes only when
-/// its marker is valid and its process is proven dead. The folder goes only
-/// when git removed the worktree. This function ignores each failure, and it
+/// the folder above it is private, its marker is valid, and its process is
+/// proven dead. The sweep reads no file in a folder that is not private. The
+/// folder goes only when git removed the worktree. This function ignores each failure, and it
 /// never fails a replay.
 pub(crate) fn sweep(repo_git: &Git) {
     let Ok(listing) = repo_git.verbatim("worktree", &["list", "--porcelain", "-z"]) else {
@@ -152,6 +178,9 @@ pub(crate) fn sweep(repo_git: &Git) {
         let Some(root) = entry.parent() else {
             continue;
         };
+        if !is_private(root) {
+            continue;
+        }
         let Some(pid) = read_marker(root) else {
             continue;
         };
