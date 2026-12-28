@@ -1896,8 +1896,8 @@ POST-CHECKOUT HOOK:
 
         Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
 
-    When the run made the branch, nwt also prints this line. It prints the same line
-    each time the run made the branch and git then made no worktree:
+    When the run made the branch, and the branch is still there, nwt also prints this
+    line. It prints the same line each time such a run makes no worktree:
 
         This run made the branch 'issue-42', and the branch stays. Before you run the same command again, delete the branch with: git branch -D 'issue-42'
 
@@ -2330,7 +2330,8 @@ enum WorktreeResult {
     HookRunStoppedBySignal(ExitStatus),
     /// A signal stopped `git worktree add`, with this status. `left` is the
     /// answer of [`what_a_failed_add_left`]. A worktree that stays can be
-    /// incomplete or locked. `made_branch` names the branch that the run made.
+    /// incomplete or locked. `made_branch` names the branch that the run made
+    /// and left.
     AddStoppedBySignal {
         status: ExitStatus,
         made_branch: Option<String>,
@@ -2409,7 +2410,7 @@ const SHOW_REF_MISSING_STATUS: i32 = 1;
 /// [`try_create_worktree`] asks before the add of a sparse `-c` run. Its
 /// cleanup deletes the branch of the checkout DWIM only after a known absence.
 /// [`new_branch_start`] asks before it looks for a remote branch.
-/// [`had_checked_out`] asks after a failed add.
+/// [`had_checked_out`] and [`try_create_worktree`] also ask after a failed add.
 ///
 /// [`branch_exists`] takes each failure as "not there".
 fn branch_known_absent(repo_root: &Path, branch: &str) -> bool {
@@ -2978,9 +2979,9 @@ fn had_checked_out(repo_root: &Path, worktree: &Path, branch: &str) -> bool {
 ///
 /// The run makes its branch before the add, so it knows which branch it made.
 /// A failed add keeps that branch. After such an add that has an exit code and
-/// kept no worktree, the result is [`WorktreeResult::GitError`] with
-/// `made_branch`, and the run does not try a new name, because the branch is
-/// there.
+/// kept no worktree, the result is [`WorktreeResult::GitError`], and the run
+/// does not try a new name. `made_branch` of a failed add is empty when git
+/// answers that the branch is not there any more.
 ///
 /// A repository with no commit has no commit where a branch can start. There the
 /// run makes no branch of its own, and `git worktree add <path> -b <branch_name>`
@@ -3143,6 +3144,12 @@ fn try_create_worktree(
             Err(e) => WorktreeResult::PostCheckoutHookNotStarted(e),
         }
     } else {
+        // The branch that the run made and that stays. A hook can rename it,
+        // and then no line tells the user to delete it.
+        let branch_that_stays = made_branch
+            .filter(|branch| !branch_known_absent(repo_root, branch))
+            .map(str::to_owned);
+
         // A signal stopped git. Git can write no reason then.
         let Some(failed) = ExitCodeStatus::of(status) else {
             return WorktreeResult::AddStoppedBySignal {
@@ -3153,7 +3160,7 @@ fn try_create_worktree(
                     made_branch,
                     status,
                 ),
-                made_branch: made_branch.map(str::to_owned),
+                made_branch: branch_that_stays,
             };
         };
 
@@ -3172,10 +3179,10 @@ fn try_create_worktree(
 
         // Before each read of the stderr: a run that made its branch does not
         // try again.
-        if let Some(branch) = made_branch {
+        if made_branch.is_some() {
             return WorktreeResult::GitError {
                 stderr,
-                made_branch: Some(branch.to_string()),
+                made_branch: branch_that_stays,
             };
         }
 

@@ -277,7 +277,7 @@ Git can give no answer about the worktree, for example when it cannot list the w
 Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
 ```
 
-When the run made the branch, nwt also prints this line. It prints the same line each time the run made the branch and git then made no worktree:
+When the run made the branch, and the branch is still there, nwt also prints this line. It prints the same line each time such a run makes no worktree:
 
 ```text
 This run made the branch 'issue-42', and the branch stays. Before you run the same command again, delete the branch with: git branch -D 'issue-42'
