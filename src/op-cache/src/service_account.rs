@@ -15,6 +15,9 @@ const TOKEN_VARIABLE: &str = "OP_SERVICE_ACCOUNT_TOKEN";
 /// The variable that lets `op` use the desktop app.
 const DESKTOP_APP_VARIABLE: &str = "OP_BIOMETRIC_UNLOCK_ENABLED";
 
+/// The prefix of each service account token.
+const TOKEN_PREFIX: &str = "ops_";
+
 /// The reason that op-cache refuses the token file. A refusal stops the read
 /// before `op` starts, and no text of it shows the content of the file.
 #[derive(Debug, thiserror::Error)]
@@ -31,6 +34,40 @@ pub enum TokenFileError {
         /// The permission bits of the file.
         mode: u32,
     },
+
+    /// The file holds nothing, or only blank space.
+    #[error("the service account token file {} is empty — {}", .path.display(), write_again(.path))]
+    Empty {
+        /// The token file.
+        path: PathBuf,
+    },
+
+    /// The file holds bytes that are not UTF-8.
+    #[error("the service account token file {} is not UTF-8 — {}", .path.display(), write_again(.path))]
+    NotUtf8 {
+        /// The token file.
+        path: PathBuf,
+    },
+
+    /// The content does not have the prefix of each service account token.
+    #[error(
+        "the service account token file {} does not start with \"{TOKEN_PREFIX}\" — {}",
+        .path.display(),
+        write_again(.path)
+    )]
+    NoTokenPrefix {
+        /// The token file.
+        path: PathBuf,
+    },
+}
+
+/// The step that repairs a token file with an incorrect content. The command
+/// takes the token from the terminal, thus the token is on no command line.
+fn write_again(path: &Path) -> String {
+    format!(
+        "write the token to the file again: run (umask 077; cat > {}), paste the token, press Enter, then press Ctrl-D",
+        shell_quote(&path.to_string_lossy())
+    )
 }
 
 /// `<configuration home>/op-cache/service-account-token`, or `None` when no
@@ -54,11 +91,27 @@ impl ServiceAccountToken {
             return Ok(None);
         };
         refuse_other_users(path, &file)?;
-        let mut content = String::new();
-        if file.read_to_string(&mut content).is_err() {
+        let mut content = Vec::new();
+        if file.read_to_end(&mut content).is_err() {
             return Ok(None);
         }
-        Ok(Some(Self(content.trim().to_owned())))
+        Self::parse(path, content).map(Some)
+    }
+
+    /// The token in `content`, the bytes of the token file at `path`.
+    fn parse(path: &Path, content: Vec<u8>) -> Result<Self, TokenFileError> {
+        let path = || path.to_path_buf();
+        // The error of the conversion holds the bytes, thus it stops here.
+        let content =
+            String::from_utf8(content).map_err(|_| TokenFileError::NotUtf8 { path: path() })?;
+        let token = content.trim();
+        if token.is_empty() {
+            Err(TokenFileError::Empty { path: path() })
+        } else if token.starts_with(TOKEN_PREFIX) {
+            Ok(Self(token.to_owned()))
+        } else {
+            Err(TokenFileError::NoTokenPrefix { path: path() })
+        }
     }
 }
 
