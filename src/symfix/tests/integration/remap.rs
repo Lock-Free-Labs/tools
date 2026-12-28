@@ -15,10 +15,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use symfix::remap::Roots;
-use symfix::{Fix, Options};
+use symfix::{Fix, Options, Summary};
 use tempfile::TempDir;
 
-use crate::support::{dir_at, link_at, options, run_with};
+use crate::support::{broken_line, dir_at, link_at, options, run_with, NOTHING_FIXED};
 
 /// The name of the directory that held the tree. The fixtures do not make it,
 /// because a tree that moved leaves no old root behind.
@@ -89,6 +89,113 @@ fn a_target_under_the_old_root_moves_to_the_same_path_under_the_new_root() {
     assert!(
         run.out.contains(&remapped_line(&link, &expected)),
         "the repair is reported: {:?}",
+        run.out
+    );
+}
+
+/// The line the tool writes for a link whose new target is not there.
+fn missing_line(link: &Path, target: &Path) -> String {
+    format!(
+        "Cannot fix, the new target does not exist: {} -> {}\n",
+        link.display(),
+        target.display()
+    )
+}
+
+/// The line the tool writes for a link whose target is not under the old root.
+fn outside_line(link: &Path, target: &Path) -> String {
+    format!(
+        "Left alone, the target is not under --from: {} -> {}\n",
+        link.display(),
+        target.display()
+    )
+}
+
+#[test]
+fn a_new_target_that_does_not_exist_leaves_the_link_alone() {
+    let tree = Moved::with_files(&["other.txt"]);
+    let target = tree.old.join("foo.txt");
+    let link = link_at(&tree.links, "link", &target);
+
+    let run = run_with(&tree.options());
+
+    assert_eq!(
+        run.summary,
+        Summary {
+            broken: 1,
+            unfixable: 1,
+            ..Summary::default()
+        }
+    );
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    assert_eq!(
+        run.out,
+        format!(
+            "{}{}Found 1 broken symlink(s).\n{NOTHING_FIXED}",
+            broken_line(&link, &target.display().to_string()),
+            missing_line(&link, &tree.new.join("foo.txt"))
+        )
+    );
+}
+
+#[test]
+fn a_target_outside_the_old_root_is_reported_and_left_alone() {
+    // `older/foo.txt` starts with the text of the old root and does not sit
+    // under it, and `new/er/foo.txt` is there. A remapping of text writes a
+    // wrong target here, so the root must match by whole components.
+    let tree = Moved::with_files(&["er/foo.txt"]);
+    let target = tree.base.path().join("older/foo.txt");
+    let link = link_at(&tree.links, "link", &target);
+
+    let run = run_with(&tree.options());
+
+    assert_eq!(
+        run.summary,
+        Summary {
+            broken: 1,
+            outside: 1,
+            ..Summary::default()
+        }
+    );
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    assert_eq!(
+        run.out,
+        format!(
+            "{}{}Found 1 broken symlink(s).\n{NOTHING_FIXED}\
+             Left alone 1 symlink(s) whose target is not under --from.\n",
+            broken_line(&link, &target.display().to_string()),
+            outside_line(&link, &target)
+        )
+    );
+}
+
+#[test]
+fn the_closing_lines_account_for_every_broken_link() {
+    let tree = Moved::with_files(&["foo.txt"]);
+    link_at(&tree.links, "repairable", tree.old.join("foo.txt"));
+    link_at(&tree.links, "missing", tree.old.join("missing.txt"));
+    link_at(&tree.links, "outside", tree.base.path().join("elsewhere"));
+
+    let run = run_with(&tree.options());
+
+    assert_eq!(
+        run.summary,
+        Summary {
+            broken: 3,
+            fixed: 1,
+            unfixable: 1,
+            outside: 1,
+            errors: 0
+        }
+    );
+    assert!(
+        run.out.ends_with(
+            "Found 3 broken symlink(s).\n\
+             Fixed 1 symlink(s).\n\
+             Could not fix 1 symlink(s).\n\
+             Left alone 1 symlink(s) whose target is not under --from.\n"
+        ),
+        "{}",
         run.out
     );
 }

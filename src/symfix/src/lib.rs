@@ -89,6 +89,14 @@ pub struct Summary {
     /// only the one call that writes to the tree is left out — so the two
     /// numbers agree.
     pub fixed: usize,
+    /// The number of broken links that the run had to repair and did not.
+    ///
+    /// No target that the options give resolves for such a link, or the
+    /// replacement of the link failed. A run that repairs nothing counts none.
+    pub unfixable: usize,
+    /// The number of broken links whose target is not under the old root of an
+    /// anchored run. They are not the business of that run.
+    pub outside: usize,
     /// The number of links the run could not resolve, for a reason that is not
     /// absence.
     pub errors: usize,

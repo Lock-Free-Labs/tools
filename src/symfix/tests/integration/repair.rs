@@ -26,6 +26,7 @@
 
 use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use symfix::edit::Edit;
@@ -85,6 +86,8 @@ fn a_prepend_that_resolves_repairs_the_link() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -147,6 +150,8 @@ fn a_prepend_that_does_not_resolve_makes_no_repair() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -220,6 +225,8 @@ fn an_absolute_candidate_the_link_would_not_resolve_to_is_refused() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -259,6 +266,8 @@ fn an_absolute_candidate_that_resolves_repairs_the_link() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -349,6 +358,8 @@ fn one_repair_among_two_broken_links_is_counted_alone() {
         Summary {
             broken: 2,
             fixed: 1,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -471,6 +482,8 @@ fn a_remove_that_resolves_repairs_the_link() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -522,6 +535,8 @@ fn a_target_without_the_prefix_gets_no_repair() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -625,6 +640,8 @@ fn the_remove_runs_when_the_prepend_does_not_resolve() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -687,6 +704,8 @@ fn an_absolute_remove_candidate_the_link_would_not_resolve_to_is_refused() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -732,6 +751,8 @@ fn an_absolute_remove_candidate_that_resolves_repairs_the_link() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -857,6 +878,8 @@ fn a_remove_of_the_whole_target_makes_no_repair() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -953,6 +976,8 @@ fn a_dry_run_plans_a_prepend_and_changes_nothing() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -998,6 +1023,8 @@ fn a_dry_run_plans_a_remove_and_changes_nothing() {
         Summary {
             broken: 1,
             fixed: 1,
+            unfixable: 0,
+            outside: 0,
             errors: 0
         }
     );
@@ -1048,6 +1075,8 @@ fn a_dry_run_plans_no_repair_for_a_remove_of_the_whole_target() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -1080,6 +1109,8 @@ fn a_dry_run_that_can_plan_nothing_says_so() {
         Summary {
             broken: 1,
             fixed: 0,
+            unfixable: 1,
+            outside: 0,
             errors: 0
         }
     );
@@ -1149,4 +1180,46 @@ fn the_same_fixture_repaired_for_real_reports_a_repair_that_happened() {
         run.out
     );
     assert_eq!(fs::read_link(&link).unwrap(), Path::new("../target.txt"));
+}
+
+#[test]
+fn a_replacement_that_fails_is_counted_as_unfixable() {
+    // The new target resolves, and the directory of the link takes no new
+    // entry, so the replacement itself fails. The link is still broken, thus
+    // the run did not fix it and says so.
+    let dir = TempDir::new().unwrap();
+    let link = moved_up_one_directory(dir.path());
+    let deeper = link.parent().unwrap();
+    fs::set_permissions(deeper, fs::Permissions::from_mode(0o500)).unwrap();
+    // A process that runs as root writes to such a directory, so the
+    // assertions only run when the mode took effect.
+    let probe = deeper.join("probe");
+    let still_writable = fs::write(&probe, b"").is_ok();
+    if still_writable {
+        fs::remove_file(&probe).unwrap();
+    }
+
+    let run = run_with(&with_prepend(dir.path(), "../"));
+
+    // The mode goes back before any assertion, else a failing assertion would
+    // leave a directory the temporary directory cannot delete.
+    fs::set_permissions(deeper, fs::Permissions::from_mode(0o700)).unwrap();
+
+    if !still_writable {
+        assert_eq!(
+            run.summary,
+            Summary {
+                broken: 1,
+                unfixable: 1,
+                ..Summary::default()
+            }
+        );
+        assert!(
+            run.err
+                .contains(&format!("Warning: cannot replace {}", link.display())),
+            "the failure is named on the error stream: {:?}",
+            run.err
+        );
+        assert_eq!(fs::read_link(&link).unwrap(), Path::new("target.txt"));
+    }
 }
