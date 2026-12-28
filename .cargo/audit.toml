@@ -63,29 +63,6 @@ ignore = [
     # rustls-pemfile is unmaintained. subito gives it no PEM text. Issue #739.
     "RUSTSEC-2025-0134",
 
-    # heapless 0.8.0, unsound code. gsw and portplz-core get it through gix 0.83
-    # and faster-hex 0.10.1, which uses only `String` and `Vec`. The fix is in
-    # the version that gix 0.91 uses.
-
-    # `FindMutView`, which faster-hex does not use. Issue #739.
-    "RUSTSEC-2026-0574",
-    # `Spsc`, which faster-hex does not use. Issue #739.
-    "RUSTSEC-2026-0575",
-    # `IndexMap`, which faster-hex does not use. Issue #739.
-    "RUSTSEC-2026-0576",
-    # A `Drop` that panics. faster-hex keeps only bytes. Issue #739.
-    "RUSTSEC-2026-0577",
-    # `SortedLinkedList`, which faster-hex does not use. Issue #739.
-    "RUSTSEC-2026-0578",
-    # `Deque`, which faster-hex does not use. Issue #739.
-    "RUSTSEC-2026-0579",
-    # The treiber stack, which faster-hex does not use. Issue #739.
-    "RUSTSEC-2026-0580",
-    # `Deque`, which faster-hex does not use. Issue #739.
-    "RUSTSEC-2026-0581",
-    # `IndexMap`, which faster-hex does not use. Issue #739.
-    "RUSTSEC-2026-0582",
-
     # The GTK 0.18 crates. Only a Linux build compiles them, through tauri (msgs)
     # and dioxus (nle). The fix waits for a release that leaves GTK 0.18.
 
