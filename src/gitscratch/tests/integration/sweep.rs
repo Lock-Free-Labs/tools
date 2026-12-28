@@ -10,6 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gitscratch::testing::git_shim::GitShim;
@@ -195,6 +196,9 @@ fn a_later_scratch_removes_the_worktree_of_a_replay_that_sigkill_stopped() {
     drop(scratch);
 }
 
+/// The name of a file in a root folder that no scratch made.
+const UNRELATED_FILE: &str = "unrelated";
+
 /// The first line of a valid marker. The test spells the on-disk format out
 /// here and does not take it from the crate, so a change of the format fails
 /// the tests and does not pass unseen.
@@ -216,6 +220,11 @@ enum Shape {
     Bare,
 }
 
+/// Set the mode of `path`. The umask has no effect on it.
+fn set_mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("set the mode");
+}
+
 /// The PID of a process that has finished and been reaped. The system does not
 /// give the PID to a new process at once, so `kill(pid, 0)` gives `ESRCH`.
 fn dead_pid() -> u32 {
@@ -233,8 +242,13 @@ fn dead_pid() -> u32 {
 /// macOS can spell `/var/...` as `/private/var/...`, so the path comes from the
 /// list of git and not from the root folder. The caller keeps the root folder
 /// alive, and its drop removes the files of the test.
+///
+/// The root folder has mode 0700, as the folder of a scratch has. With a umask
+/// of 002, a new folder has mode 0775, and the sweep then keeps each entry for
+/// that reason alone.
 fn fabricated_leftover(repo: &TestRepo, shape: Shape) -> (tempfile::TempDir, PathBuf) {
     let root = tempfile::TempDir::new().expect("make a root folder");
+    set_mode(root.path(), 0o700);
     let write_owner = |contents: &str| {
         std::fs::write(root.path().join("owner"), contents).expect("write the owner file");
     };
@@ -400,4 +414,77 @@ fn a_scratch_folder_has_mode_0700() {
         .mode();
 
     assert_eq!(mode & 0o777, 0o700, "the mode of {root:?}");
+}
+
+/// A leftover in a folder that other users can write into stays, although its
+/// marker is valid and names a dead process. A different user can forge such a
+/// marker, and the sweep then removes the worktree and the whole folder. Case
+/// one has the mode of `/tmp`, where each user can write. Case two has a folder
+/// that the group can write into.
+#[test]
+fn a_leftover_in_a_folder_that_other_users_can_write_stays() {
+    let repo = conflicting_repo();
+    let dead = dead_pid();
+    let cases = [("mode 1777", 0o1777), ("mode 0775", 0o775)];
+    let leftovers: Vec<_> = cases
+        .iter()
+        .map(|&(case, mode)| {
+            let (root, leftover) = fabricated_leftover(&repo, Shape::Marker(marker_for(dead)));
+            std::fs::write(root.path().join(UNRELATED_FILE), "keep").expect("write a file");
+            set_mode(root.path(), mode);
+            (case, root, leftover)
+        })
+        .collect();
+
+    let scratch = Repo::open(repo.path())
+        .expect("open the fixture")
+        .scratch("main")
+        .expect("build a later scratch");
+
+    let problems: Vec<String> = leftovers
+        .iter()
+        .flat_map(|(case, root, leftover)| {
+            let mut problems = leftover_problems(&repo, leftover, case);
+            if !root.path().join(UNRELATED_FILE).exists() {
+                problems.push(format!("{case}: the unrelated file is gone"));
+            }
+            problems
+        })
+        .collect();
+    assert!(problems.is_empty(), "{problems:#?}");
+    drop(scratch);
+}
+
+/// A FIFO with the name `owner`, in a folder that each user can write into,
+/// does not stop a new scratch. An open of a FIFO for a read blocks until a
+/// writer comes, thus a sweep that opens it never returns.
+#[test]
+fn a_fifo_owner_file_in_a_shared_folder_does_not_block_a_scratch() {
+    let repo = conflicting_repo();
+    let (root, leftover) = fabricated_leftover(&repo, Shape::Bare);
+    let made = childenv::fixture_command("mkfifo")
+        .arg(root.path().join("owner"))
+        .status()
+        .expect("start `mkfifo`");
+    assert!(made.success(), "mkfifo failed: {made}");
+    set_mode(root.path(), 0o1777);
+
+    let fixture = repo.path().to_path_buf();
+    let (sender, receiver) = mpsc::channel();
+    let builder = std::thread::spawn(move || {
+        let result = Repo::open(&fixture)
+            .and_then(|repo| repo.scratch("main"))
+            .map(drop)
+            .map_err(|error| format!("{error:#}"));
+        // The send fails only when the test stopped its wait.
+        let _ = sender.send(result);
+    });
+
+    let result = receiver
+        .recv_timeout(testwait::EVENT_BOUND)
+        .expect("the sweep blocked on the FIFO with the name `owner`");
+
+    result.expect("build a later scratch");
+    builder.join().expect("join the thread of the scratch");
+    assert_leftovers_stay(&repo, &[("a FIFO owner", root, leftover)]);
 }
