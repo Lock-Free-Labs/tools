@@ -2487,9 +2487,10 @@ any first line (3b) fails case three alone:
 ]
 ```
 
-3a had collateral. It removes each linked worktree of the repository, also the
-live scratch of a test that runs at the same time. Three tests failed with a
-missing folder:
+3a had collateral before the check of the name in slice 8. The fixture of each of
+three tests has a linked worktree `wt-left` in the folder of the fixture
+repository. The sweep removed `wt-left`, and then the folder above it, which was
+the fixture repository itself. Git then had no folder to start in:
 
 ```text
 test replays_under_the_environment_a_git_hook_hands_down ... FAILED  (tests/hook_environment.rs)
@@ -2502,7 +2503,8 @@ Caused by:
     No such file or directory (os error 2)
 ```
 
-3b had no collateral.
+The check of the name now keeps `wt-left`. After slice 8, the full command above
+makes only the test of slice 3 fail under 3a. 3b had no collateral.
 
 **Slice 4, `a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict`.**
 The leftover has a valid marker and a dead PID, and `git worktree lock` locks
