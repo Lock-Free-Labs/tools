@@ -1479,6 +1479,18 @@ fn print_tracking_notice(source: WorktreeSource<'_>, quiet: bool) {
     }
 }
 
+/// The one stderr line after a run whose `post-checkout` hook fails with
+/// `status`. It names the worktree at `worktree`, which stays.
+///
+/// `--help` and the README of this crate show this line as a sample. `main`
+/// prints it for [`WorktreeResult::PostCheckoutHookFailed`].
+fn post_checkout_hook_failed_message(status: ExitStatus, worktree: &Path) -> String {
+    format!(
+        "Error: the post-checkout hook failed ({status}). The new worktree stays at '{}'.",
+        worktree.display()
+    )
+}
+
 /// The one stderr line that tells the user which directories the new worktree
 /// does not hold, and how to get them.
 ///
@@ -3724,9 +3736,8 @@ fn main() {
                 // tracking notice follows the error line.
                 error!(
                     config.quiet,
-                    "Error: the post-checkout hook failed ({}). The new worktree stays at '{}'.",
-                    status,
-                    worktree_path.display()
+                    "{}",
+                    post_checkout_hook_failed_message(status, &worktree_path)
                 );
                 print_tracking_notice(source, config.quiet);
                 exit(exit_codes::WORKTREE_FAILED);
@@ -5739,6 +5750,60 @@ mod tests {
                  line: {sample}"
             );
         }
+    }
+
+    /// The two documents of a failed `post-checkout` hook: the POST-CHECKOUT
+    /// HOOK section of `--help`, and the `## Post-Checkout Hook` section of the
+    /// README of this crate.
+    #[cfg(unix)]
+    fn post_checkout_doc_sections() -> (String, &'static str) {
+        use clap::CommandFactory;
+
+        let long_about = Cli::command()
+            .get_long_about()
+            .expect("nwt sets long_about")
+            .to_string();
+        let help_section = doc_section(
+            &long_about,
+            "\nPOST-CHECKOUT HOOK:\n",
+            "\nHOOK BOOTSTRAP:\n",
+        )
+        .to_owned();
+        let readme_section = doc_section(NWT_README, "\n## Post-Checkout Hook\n", "\n## ");
+        (help_section, readme_section)
+    }
+
+    /// The error line of a failed `post-checkout` hook shows as a sample in two
+    /// documents. The POST-CHECKOUT HOOK section of `--help` holds it, and so
+    /// does the `## Post-Checkout Hook` section of the README.
+    ///
+    /// The samples are copies, and only the function runs. So this test builds
+    /// the line with [`post_checkout_hook_failed_message`], and each document
+    /// must hold that line as a line of its own. Change the wording in the code
+    /// alone, and this test fails and names the document that did not change.
+    ///
+    /// The sample shows a Unix exit status, so the test runs on Unix only.
+    #[cfg(unix)]
+    #[test]
+    fn test_help_and_readme_samples_match_the_post_checkout_hook_line() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let line = post_checkout_hook_failed_message(
+            ExitStatus::from_raw(3 << 8),
+            Path::new("/Users/me/code/repo-worktrees/issue-42"),
+        );
+
+        let (help_section, readme_section) = post_checkout_doc_sections();
+
+        assert!(
+            has_sample_line(&help_section, &line),
+            "the POST-CHECKOUT HOOK section of --help must hold the runtime line: {line}"
+        );
+        assert!(
+            has_sample_line(readme_section, &line),
+            "the ## Post-Checkout Hook section of src/nwt/README.md must hold the runtime line: \
+             {line}"
+        );
     }
 
     // One mutation fixture for each rule of `escape_sparse_pattern`. Remove one
