@@ -239,7 +239,8 @@ The HTML player has these rules too:
 A video has these rules too:
 
 - **Size**: a zoom does not change the size of the frame. The terminal shows in the
-  same area as with no zoom, and the margin around it stays empty.
+  same area as with no zoom. While the view is not at the full screen, the margin
+  around the terminal stays empty.
 - **`--resolution`**: when it cuts the frame, it cuts the frame after the zoom. Thus
   a zoom can show cells that are outside the frame at the full screen.
 - **Limit**: a zoom needs a picture of the full terminal, also when `--resolution`
