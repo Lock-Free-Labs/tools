@@ -39,9 +39,9 @@
 //! last one drains. The registry also holds the owner token of each lock,
 //! because a path can change its owner. A region that lasts longer than the
 //! staleness window loses its lock to a waiter, which then creates its own file
-//! at the same path. The release of a guard removes the file only while it still
-//! holds the token of this process. Without that check, two runs get into one
-//! locked region.
+//! at the same path. Each release removes the file only while it still holds the
+//! token of this process. Without that check, two runs get into one locked
+//! region.
 //!
 //! **That a reap only ever removes the file it judged.** A lock older than the
 //! staleness window is presumed abandoned, and deleting it is the one place
@@ -155,7 +155,8 @@ fn remove_if_owned_by(lock_path: &Path, owner: &[u8]) -> bool {
 }
 
 /// Removes every lock file this process is currently holding, and never one it
-/// did not create.
+/// did not create. A file that no longer holds the token of this process stays:
+/// a waiter reaped the lock of this process and created that file.
 ///
 /// This is the third release path, the one no destructor can cover: a process
 /// that exits from inside a locked region unwinds nothing, so [`LockGuard`]'s
@@ -180,10 +181,10 @@ fn remove_if_owned_by(lock_path: &Path, owner: &[u8]) -> bool {
 pub fn release_all_held_locks() {
     // Latched by taking the paths out of the registry up front.
     let locks = std::mem::take(&mut *held_locks());
-    for path in locks.into_keys() {
+    for (path, owner) in locks {
         // Best effort: the process is going down and there is nothing useful to
         // report to.
-        let _ = fs::remove_file(&path);
+        remove_if_owned_by(&path, &owner);
     }
 }
 
