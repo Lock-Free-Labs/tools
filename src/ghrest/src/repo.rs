@@ -79,7 +79,38 @@ pub struct GithubRepo {
     name: String,
 }
 
+/// Why the URL of a git remote names no GitHub repository.
+///
+/// [`GithubRepo::read_remote_url`] gives it, so that a tool can tell its user
+/// what to change. Each host is in lowercase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotGithub {
+    /// The URL names no network host, for example a local path or a `file://`
+    /// URL.
+    NoHost,
+    /// The host is not GitHub, and it is not the extra host.
+    OtherHost {
+        /// The host that the URL names.
+        host: String,
+    },
+    /// The host is GitHub or the extra host, but the path is not `OWNER/NAME`.
+    NoOwnerAndName {
+        /// The host that the URL names.
+        host: String,
+    },
+}
+
 impl GithubRepo {
+    /// Reads the URL of a git remote, as [`Self::from_remote_url`] does, and
+    /// gives the reason when the URL names no GitHub repository.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`NotGithub`] that fits the URL.
+    pub fn read_remote_url(url: &str, extra_host: Option<&str>) -> Result<Self, NotGithub> {
+        Self::from_remote_url(url, extra_host).ok_or(NotGithub::NoHost)
+    }
+
     /// Reads the URL of a git remote.
     ///
     /// Returns `Some` only when the host is `github.com`, `ssh.github.com`, or
@@ -293,6 +324,44 @@ mod tests {
             "",
         ] {
             assert_eq!(owner_and_name(url), None, "{url}");
+        }
+    }
+
+    /// The reason why `url` names no GitHub repository, with the extra host
+    /// `ghe.example.com`.
+    fn reason(url: &str) -> NotGithub {
+        GithubRepo::read_remote_url(url, Some("ghe.example.com")).unwrap_err()
+    }
+
+    #[test]
+    fn the_reason_for_a_url_with_no_host_is_no_host() {
+        for url in ["/srv/owner/repo.git", "../repo", "file:///srv/x.git", ""] {
+            assert_eq!(reason(url), NotGithub::NoHost, "{url}");
+        }
+    }
+
+    #[test]
+    fn the_reason_for_a_different_host_names_that_host() {
+        for (url, host) in [
+            ("git@gitlab.com:owner/name.git", "gitlab.com"),
+            ("https://token@GitLab.com:8443/owner/name", "gitlab.com"),
+            ("git@github-work:owner/name.git", "github-work"),
+            ("https://gitlab.com/a/b/c", "gitlab.com"),
+        ] {
+            let host = host.to_owned();
+            assert_eq!(reason(url), NotGithub::OtherHost { host }, "{url}");
+        }
+    }
+
+    #[test]
+    fn the_reason_for_a_wrong_path_on_github_names_the_host() {
+        for (url, host) in [
+            ("https://github.com/a/b/c", "github.com"),
+            ("git@ssh.github.com:name.git", "github.com"),
+            ("https://GHE.example.com/owner", "ghe.example.com"),
+        ] {
+            let host = host.to_owned();
+            assert_eq!(reason(url), NotGithub::NoOwnerAndName { host }, "{url}");
         }
     }
 
