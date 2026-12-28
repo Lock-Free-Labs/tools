@@ -1,5 +1,6 @@
 //! What `nwt` leaves behind, and what it says, when the `post-checkout` hook of
-//! a repository fails, or when a signal stops `git worktree add`.
+//! a repository fails, or when a signal stops `git worktree add` or
+//! `git hook run`.
 //!
 //! `git worktree add` runs the `post-checkout` hook after it writes the files.
 //! When the hook exits non-zero, git exits with the status of the hook, but it
@@ -15,7 +16,8 @@
 //!
 //! When a signal stops git, `nwt` names the signal and not the hook. The
 //! worktree stays after some signals, for example SIGKILL. Git removes it after
-//! others, for example SIGTERM.
+//! others, for example SIGTERM. A signal that stops the `git hook run` of a
+//! sparse run keeps the worktree.
 //!
 //! The last tests hold the other side: a failed add that kept no worktree is
 //! not a failed hook, also when the repository has a hook that fails.
