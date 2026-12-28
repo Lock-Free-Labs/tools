@@ -1,4 +1,5 @@
 use crate::cities;
+use crate::record::TunnelRecord;
 use anyhow::Result;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -14,41 +15,41 @@ pub fn gluetun_container_name(container_prefix: &str) -> String {
 
 /// Generate docker-compose.yml, .env, and helper scripts in the output directory.
 ///
+/// No file holds a WireGuard key. `record` names what the next start needs to
+/// select one, and the generated files take the name of the container from it.
+///
 /// # Errors
 ///
 /// Returns an error if directory creation or file writing fails.
 pub fn generate(
     output_dir: &Path,
     city: Option<&str>,
-    container_prefix: &str,
     gluetun_version: &str,
-    wireguard_key: &str,
-    credential_field: &str,
+    record: &TunnelRecord,
     extra_ports: &[String],
 ) -> Result<()> {
     fs::create_dir_all(output_dir)?;
 
-    let gluetun_name = gluetun_container_name(container_prefix);
+    let gluetun_name = &record.container;
     let canonical_city = city.and_then(cities::canonical_city);
 
     // docker-compose.yml
     write_compose(
         output_dir,
-        &gluetun_name,
+        gluetun_name,
         gluetun_version,
         canonical_city,
         extra_ports,
     )?;
 
-    // .env file with WireGuard key (mode 600)
-    write_env(output_dir, wireguard_key, credential_field)?;
+    record.write(output_dir)?;
 
     // Helper scripts
-    write_script(output_dir, "start.sh", &start_script(&gluetun_name))?;
+    write_script(output_dir, "start.sh", &start_script(gluetun_name))?;
     write_script(output_dir, "stop.sh", &stop_script())?;
     write_script(output_dir, "restart.sh", &restart_script())?;
     write_script(output_dir, "logs.sh", &logs_script())?;
-    write_script(output_dir, "status.sh", &status_script(&gluetun_name))?;
+    write_script(output_dir, "status.sh", &status_script(gluetun_name))?;
 
     // .gitignore for the .env file
     let gitignore_path = output_dir.join(".gitignore");
@@ -140,16 +141,6 @@ volumes:
     Ok(())
 }
 
-fn write_env(output_dir: &Path, wireguard_key: &str, credential_field: &str) -> Result<()> {
-    let env_path = output_dir.join(".env");
-    fs::write(
-        &env_path,
-        format!("WIREGUARD_PRIVATE_KEY={wireguard_key}\n# Used by vpn-tunnel status and generate (not a Docker variable)\nCREDENTIAL_FIELD={credential_field}\n"),
-    )?;
-    fs::set_permissions(&env_path, fs::Permissions::from_mode(0o600))?;
-    Ok(())
-}
-
 fn write_script(output_dir: &Path, name: &str, content: &str) -> Result<()> {
     let path = output_dir.join(name);
     fs::write(&path, content)?;
@@ -233,35 +224,6 @@ echo "VPN IP: $VPN_IP"
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
-
-    #[test]
-    fn env_file_contains_credential_field() {
-        let dir = tempfile::tempdir().unwrap();
-        write_env(dir.path(), "test-wg-key", "credential-2").unwrap();
-
-        let env_path = dir.path().join(".env");
-        let content = fs::read_to_string(&env_path).unwrap();
-        assert!(content.contains("WIREGUARD_PRIVATE_KEY=test-wg-key"));
-        assert!(content.contains("CREDENTIAL_FIELD=credential-2"));
-
-        let perms = fs::metadata(&env_path).unwrap().permissions();
-        assert_eq!(perms.mode() & 0o777, 0o600);
-    }
-
-    #[test]
-    fn env_file_says_that_generate_also_reads_the_credential_field() {
-        // A user who edits or removes the line changes which key the next
-        // generate selects, so the comment names generate as a reader.
-        let dir = tempfile::tempdir().unwrap();
-        write_env(dir.path(), "test-wg-key", "credential-2").unwrap();
-
-        let content = fs::read_to_string(dir.path().join(".env")).unwrap();
-        assert!(
-            content.contains("\n# Used by vpn-tunnel status and generate (not a Docker variable)\nCREDENTIAL_FIELD="),
-            "{content}"
-        );
-    }
 
     #[test]
     fn the_gluetun_container_name_carries_the_prefix() {
@@ -274,10 +236,15 @@ mod tests {
         // this name holds its key. That is sound only while docker gives the
         // container this exact name.
         let dir = tempfile::tempdir().unwrap();
-        generate(dir.path(), None, "b", "v3.40", "key", "credential", &[]).unwrap();
+        let record = TunnelRecord {
+            op_path: op_cache::OpPath::new("op://Private/Item").unwrap(),
+            container: "b-gluetun".to_string(),
+            credential_field: None,
+        };
+        generate(dir.path(), None, "v3.40", &record, &[]).unwrap();
 
         let compose = fs::read_to_string(dir.path().join("docker-compose.yml")).unwrap();
-        let pinned = format!("\n    container_name: {}\n", gluetun_container_name("b"));
+        let pinned = format!("\n    container_name: {}\n", record.container);
         assert!(compose.contains(&pinned), "{compose}");
     }
 }

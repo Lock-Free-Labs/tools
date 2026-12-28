@@ -1,13 +1,14 @@
 mod cities;
 mod credential;
 mod generator;
+mod record;
 mod user_dir;
 
 use anyhow::{bail, Context, Result};
 use buildinfo::version_string;
 use clap::{Parser, Subcommand};
 use colored::Colorize;
-use std::fs;
+use record::TunnelRecord;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use user_dir::UserDirectory;
@@ -147,46 +148,22 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
 
-            // Check docker is available
-            which::which("docker").context("docker not found in PATH — install Docker Desktop")?;
-
-            // Fetch available WireGuard credentials via op-cache
-            let op_path_validated =
-                op_cache::OpPath::new(&op_path).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let cache = UserDirectory::find()?.op_cache();
-
-            let available_fields = cache
-                .read_item_fields(&op_path_validated, CREDENTIAL_FIELD_PREFIX)
+            // Read the item now, so that a bad `--op-path` stops this command
+            // and not the first start of the tunnel. The keys go nowhere.
+            let item = op_cache::OpPath::new(op_path.trim()).map_err(|e| anyhow::anyhow!("{e}"))?;
+            let credentials = UserDirectory::find()?
+                .op_cache()
+                .read_item_fields(&item, CREDENTIAL_FIELD_PREFIX)
                 .map_err(|e| anyhow::anyhow!("{e}"))?;
 
-            // Check which credentials running containers already hold.
-            // A docker failure stops the command: handing out a credential on
-            // unknown state risks reusing a key a running tunnel already holds.
-            let running_tunnels = credential::find_running_tunnels()
-                .context("could not determine which credentials running tunnels hold")?;
-
-            // A directory that was generated before names its credential in
-            // its own .env. A second run keeps that credential, because a new
-            // selection can hand this directory the key of a directory that
-            // nobody has started. The exception is a running tunnel of another
-            // name that holds the key. Then `select_credential` selects a free
-            // credential and names that tunnel. A directory that was generated
-            // before the `CREDENTIAL_FIELD` line existed names no credential.
-            // Then `select_credential` keeps the credential whose key the
-            // running tunnel of this directory holds.
-            let existing_field = read_credential_field(&output_dir);
             let gluetun_name = generator::gluetun_container_name(&container_prefix);
-
-            let selected = credential::select_credential(
-                &available_fields,
-                &running_tunnels,
-                existing_field.as_deref(),
-                &gluetun_name,
-            )
-            .map_err(|err| anyhow::anyhow!("{}", all_in_use_message(&err, &op_path)))?;
-
-            let wg_key = &selected.key;
-            let credential_field = &selected.field_label;
+            let record = TunnelRecord {
+                op_path: item,
+                container: gluetun_name.clone(),
+                // The tunnel of this directory can run, and this label then
+                // names its credential.
+                credential_field: record::credential_field(&output_dir),
+            };
 
             let extra_port_list: Vec<String> = extra_ports
                 .map(|p| p.split(',').map(|s| s.trim().to_string()).collect())
@@ -195,10 +172,8 @@ fn run(cli: Cli) -> Result<()> {
             generator::generate(
                 &output_dir,
                 city.as_deref(),
-                &container_prefix,
                 &gluetun_version,
-                wg_key,
-                credential_field,
+                &record,
                 &extra_port_list,
             )?;
 
@@ -207,20 +182,12 @@ fn run(cli: Cli) -> Result<()> {
                 "done:".green().bold(),
                 output_dir.display()
             );
-            // The count is the number of credentials that a running tunnel holds.
-            let held = if selected.in_use == 1 {
-                "1 held by a running tunnel".to_string()
-            } else {
-                format!("{} held by running tunnels", selected.in_use)
-            };
             println!(
-                "Using credential: {} ({} available, {held})",
-                credential_field.cyan(),
-                selected.total
+                "Credentials in {}: {}",
+                record.op_path.to_string().cyan(),
+                credentials.len()
             );
-            if let Some(note) = selection_note(&selected, &output_dir) {
-                println!("{note}");
-            }
+            println!("No file holds a key. The tunnel gets a free one when it starts.");
             println!("\nNext steps:");
             println!("  cd {} && ./start.sh", output_dir.display());
             println!("  ./status.sh          # check VPN IP");
@@ -252,7 +219,7 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Status { dir } => {
             ensure_compose_exists(&dir)?;
             docker_compose(&dir, &["ps"])?;
-            if let Some(field) = read_credential_field(&dir) {
+            if let Some(field) = record::credential_field(&dir) {
                 println!("Credential: {}", field.cyan());
             }
             show_vpn_ip(&dir)?;
@@ -378,30 +345,6 @@ fn show_vpn_ip(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Reads the name of the 1Password credential field that the tunnel in `dir`
-/// was generated from.
-///
-/// The name comes off the first `CREDENTIAL_FIELD=` line of `<dir>/.env`, with
-/// the surrounding whitespace taken off, because a hand-edited file carries a
-/// trailing space or a carriage return that no reader of `status` can see.
-/// A first line that holds no name after that returns [`None`] rather than an
-/// empty name, and the search stops there: [`None`] is also the answer when the
-/// file is missing, unreadable, or names no field at all.
-fn read_credential_field(dir: &Path) -> Option<String> {
-    let env_path = dir.join(".env");
-    let content = fs::read_to_string(env_path).ok()?;
-    for line in content.lines() {
-        if let Some(value) = line.strip_prefix("CREDENTIAL_FIELD=") {
-            let value = value.trim();
-            if value.is_empty() {
-                return None;
-            }
-            return Some(value.to_string());
-        }
-    }
-    None
-}
-
 /// The line that says how `generate` came to the credential it selected.
 ///
 /// A run that keeps the credential that the `.env` names says so. A run that
@@ -508,81 +451,6 @@ mod tests {
             "  credential           -> held by scraper-gluetun"
         );
         assert_eq!(lines[3], "  credential-2         -> held by vpn-gluetun");
-    }
-
-    /// Writes a `.env` holding `content` into a fresh temporary directory.
-    ///
-    /// The directory is keyed by the operating system, so two copies of the
-    /// same test running at once never read each other's fixture. The caller
-    /// holds the returned handle, because the directory goes away when it
-    /// drops.
-    fn env_dir(content: &str) -> tempfile::TempDir {
-        let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join(".env"), content).unwrap();
-        dir
-    }
-
-    #[test]
-    fn plain_value_reads_back_unchanged() {
-        let dir = env_dir("WIREGUARD_PRIVATE_KEY=k\nCREDENTIAL_FIELD=credential-2\n");
-        assert_eq!(
-            read_credential_field(dir.path()),
-            Some("credential-2".to_string())
-        );
-    }
-
-    #[test]
-    fn trailing_space_is_dropped() {
-        let dir = env_dir("CREDENTIAL_FIELD=credential-2  \n");
-        assert_eq!(
-            read_credential_field(dir.path()),
-            Some("credential-2".to_string())
-        );
-    }
-
-    #[test]
-    fn trailing_carriage_return_is_dropped() {
-        // `str::lines` takes a carriage return off a line only when a line feed
-        // follows it, so a file whose last line carries no line feed keeps the
-        // carriage return. A Windows editor writes that file.
-        let dir = env_dir("WIREGUARD_PRIVATE_KEY=k\r\nCREDENTIAL_FIELD=credential-2\r");
-        assert_eq!(
-            read_credential_field(dir.path()),
-            Some("credential-2".to_string())
-        );
-    }
-
-    #[test]
-    fn crlf_line_ending_leaves_no_carriage_return() {
-        let dir = env_dir("CREDENTIAL_FIELD=credential-2\r\nWIREGUARD_PRIVATE_KEY=k\r\n");
-        assert_eq!(
-            read_credential_field(dir.path()),
-            Some("credential-2".to_string())
-        );
-    }
-
-    #[test]
-    fn a_value_of_whitespace_is_no_field() {
-        let dir = env_dir("CREDENTIAL_FIELD=   \n");
-        assert_eq!(read_credential_field(dir.path()), None);
-    }
-
-    #[test]
-    fn an_empty_value_is_no_field() {
-        let dir = env_dir("CREDENTIAL_FIELD=\n");
-        assert_eq!(read_credential_field(dir.path()), None);
-    }
-
-    #[test]
-    fn the_first_line_decides_even_when_it_is_blank() {
-        let dir = env_dir("CREDENTIAL_FIELD=\nCREDENTIAL_FIELD=credential-3\n");
-        assert_eq!(read_credential_field(dir.path()), None);
-    }
-
-    #[test]
-    fn a_file_without_the_line_has_no_field() {
-        let dir = env_dir("WIREGUARD_PRIVATE_KEY=k\n");
-        assert_eq!(read_credential_field(dir.path()), None);
     }
 
     /// A credential that `select_credential` selected in the given way.
