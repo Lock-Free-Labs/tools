@@ -109,10 +109,12 @@ function makeFixture(t: TestContext): Fixture {
     return gitIn(cwd, "rev-parse", "HEAD");
   };
 
-  // A file with the name of the tag, so that a shell can expand a glob to it.
+  // The tool gives git the words `<ref>` and `<ref>..HEAD`. Each word has a file
+  // that matches it, so a shell expands a glob in the ref at both places.
   gitIn(upstream, "init", "--quiet", "--initial-branch", BRANCH);
   assert.equal(gitIn(upstream, "rev-parse", "--show-toplevel"), upstream);
   writeFileSync(join(upstream, OLD_TAG), "");
+  writeFileSync(join(upstream, `${OLD_TAG}..HEAD`), "");
   commitIn(upstream, "first");
   gitIn(upstream, "tag", OLD_TAG);
   commitIn(upstream, "second");
@@ -254,7 +256,7 @@ describe("a --ref that a shell reads as more than one word", () => {
     assertRefused(fixture, () => fixture.run("--ref", `${BRANCH}$NOT_SET`));
   });
 
-  // Git refuses a name that is a tag and also a file, so the expansion shows
+  // Git refuses the ref with a shell and with no shell, so the expansion shows
   // only in the name that git complains about.
   it("does not expand a glob to a file of the checkout", (t) => {
     const fixture = makeFixture(t);
