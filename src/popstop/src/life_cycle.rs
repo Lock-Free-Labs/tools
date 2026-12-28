@@ -327,7 +327,11 @@ pub fn run(
     let deadline = deadline_after(settings.exit_after);
     let qos = set_background_qos();
     let (sender, arrivals) = mpsc::channel();
-    let events = Events { arrivals, deadline };
+    let mut events = Events {
+        arrivals,
+        deadline,
+        early_stop: None,
+    };
 
     // The signals come first. From here on, a signal stops this copy in the
     // way that this module says, and never in the way of the system, which
@@ -486,12 +490,15 @@ impl Drop for EventSender {
 ///
 /// Each wait blocks on the channel. The main thread never polls. An event that
 /// arrived before the wait comes before the time limit, thus a device that
-/// opened in time counts as open on a machine of any speed.
+/// opened in time counts as open on a machine of any speed. A device whose open
+/// is in the channel behind a stop counts as open too.
 struct Events {
     /// The events that arrived.
     arrivals: Receiver<Event>,
     /// The moment at which the copy stops by itself, if it has a time limit.
     deadline: Option<Instant>,
+    /// The stop that arrived before the event of a device that opened.
+    early_stop: Option<StopReason>,
 }
 
 impl Events {
@@ -506,13 +513,16 @@ impl Events {
         }
     }
 
-    /// Waits until the device is open, and gives its name.
+    /// Waits until the device is open, and gives its name. If the event of an
+    /// open device is in the channel behind a stop, [`Events::wait_for_stop`]
+    /// gives that stop.
     ///
     /// # Errors
     ///
     /// Returns a [`Failure`] when the device cannot open, and when a stop signal
-    /// or the time limit came first. The open can still run then.
-    fn wait_for_the_device(&self) -> Result<String, Failure> {
+    /// or the time limit came first and no event of an open device is in the
+    /// channel. The open can still run then.
+    fn wait_for_the_device(&mut self) -> Result<String, Failure> {
         let reason = match self.next() {
             Ok(Event::Opened(opened)) => return opened.map_err(|problem| Failure::error(&problem)),
             Ok(Event::Signal(signal)) => StopReason::Signal(signal),
@@ -520,13 +530,24 @@ impl Events {
             Ok(Event::ThreadEnded(thread)) => return Err(ended_thread(thread)),
             Err(RecvTimeoutError::Disconnected) => return Err(ended_thread(SIGNAL_THREAD_NAME)),
         };
+        // Core Audio can play already. A device in the channel takes the normal
+        // path, thus it stops with its ramp down and not with a click.
+        let opened = self.arrivals.try_iter().find_map(|event| match event {
+            Event::Opened(Ok(name)) => Some(name),
+            _ => None,
+        });
+        if let Some(name) = opened {
+            self.early_stop = Some(reason);
+            return Ok(name);
+        }
         Err(Failure::new(
             exit_status::ERROR,
             message::stopped_before_the_device_opened(&reason),
         ))
     }
 
-    /// Waits until a signal arrives, or until the time limit passes.
+    /// Waits until a signal arrives, or until the time limit passes. A stop that
+    /// [`Events::wait_for_the_device`] kept ends the wait at once.
     ///
     /// # Errors
     ///
@@ -534,6 +555,9 @@ impl Events {
     /// for a signal which can no longer arrive waits for ever, thus the wait
     /// ends here instead.
     fn wait_for_stop(&self) -> Result<StopReason, Failure> {
+        if let Some(reason) = self.early_stop {
+            return Ok(reason);
+        }
         loop {
             match self.next() {
                 Ok(Event::Signal(signal)) => return Ok(StopReason::Signal(signal)),
@@ -677,13 +701,18 @@ mod tests {
         for event in sent {
             sender.send(event).expect("send an event");
         }
-        (sender, Events { arrivals, deadline })
+        let events = Events {
+            arrivals,
+            deadline,
+            early_stop: None,
+        };
+        (sender, events)
     }
 
     #[test]
     fn a_device_that_opened_counts_as_open_when_the_limit_passed_before_the_look() {
         let passed = Some(Instant::now());
-        let (_sender, events) = events(passed, [Event::Opened(Ok(DEVICE_NAME.to_owned()))]);
+        let (_sender, mut events) = events(passed, [Event::Opened(Ok(DEVICE_NAME.to_owned()))]);
 
         assert_eq!(events.wait_for_the_device(), Ok(DEVICE_NAME.to_owned()));
         assert_eq!(events.wait_for_stop(), Ok(StopReason::TimeLimit));
@@ -695,7 +724,7 @@ mod tests {
             (None, vec![Event::Signal(libc::SIGTERM)], "SIGTERM arrived"),
             (Some(Instant::now()), Vec::new(), "the time limit passed"),
         ] {
-            let (_sender, events) = events(deadline, sent);
+            let (_sender, mut events) = events(deadline, sent);
 
             let failure = events
                 .wait_for_the_device()
@@ -711,14 +740,14 @@ mod tests {
     #[test]
     fn a_device_that_cannot_open_gives_the_call_that_failed() {
         let problem = AudioError::from_status("AudioOutputUnitStart", -1);
-        let (_sender, events) = events(None, [Event::Opened(Err(problem.clone()))]);
+        let (_sender, mut events) = events(None, [Event::Opened(Err(problem.clone()))]);
 
         assert_eq!(events.wait_for_the_device(), Err(Failure::error(&problem)));
     }
 
     #[test]
     fn a_signal_that_arrives_while_the_copy_plays_stops_it() {
-        let (_sender, events) = events(
+        let (_sender, mut events) = events(
             None,
             [
                 Event::Opened(Ok(DEVICE_NAME.to_owned())),
@@ -732,7 +761,7 @@ mod tests {
 
     #[test]
     fn a_device_that_opened_directly_after_a_stop_counts_as_open() {
-        let (_sender, events) = events(
+        let (_sender, mut events) = events(
             None,
             [
                 Event::Signal(libc::SIGINT),
@@ -784,9 +813,10 @@ mod tests {
         let _signals = sender.clone();
         let _device = DeviceThread::start(|| panic!("the open panics on purpose"), sender)
             .expect("the thread of the device starts");
-        let events = Events {
+        let mut events = Events {
             arrivals,
             deadline: deadline_after(Some(EVENT_BOUND)),
+            early_stop: None,
         };
 
         assert_eq!(
@@ -797,7 +827,7 @@ mod tests {
 
     #[test]
     fn a_channel_that_no_thread_holds_names_the_signal_thread() {
-        let (sender, events) = events(None, []);
+        let (sender, mut events) = events(None, []);
         drop(sender);
 
         let ended = super::ended_thread(super::SIGNAL_THREAD_NAME);
