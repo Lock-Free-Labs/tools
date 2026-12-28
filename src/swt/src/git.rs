@@ -200,17 +200,22 @@ where
 /// It starts no thread, because `swt` also runs where each start of a thread
 /// fails. Thus stdout and stderr share one pipe. The registry is not borrowed
 /// during the read, so that a stop can reach the child.
+///
+/// The borrow starts before the spawn and ends after the registration. A stop
+/// thus finds each child that runs, and no child starts during a stop.
 fn stoppable_output(mut command: Command) -> io::Result<Outcome> {
     let (mut reader, writer) = io::pipe()?;
     command
         .stdin(Stdio::null())
         .stdout(writer.try_clone()?)
         .stderr(writer);
+    let mut running = stoppable_child();
     let child = command.spawn()?;
     // The command holds the write ends of the pipe. The read does not end while
     // they are open.
     drop(command);
-    *stoppable_child() = Some(child);
+    *running = Some(child);
+    drop(running);
 
     let mut output = Vec::new();
     let read = reader.read_to_end(&mut output);
