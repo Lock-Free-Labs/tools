@@ -75,6 +75,9 @@ ufa cloud hosts
 
 # With custom output format
 ufa cloud hosts --output json
+
+# Sorted by a column of the table
+ufa cloud hosts --sort name
 ```
 
 ### Get Console Details
