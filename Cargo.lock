@@ -9654,11 +9654,13 @@ dependencies = [
  "altscreen",
  "anyhow",
  "buildinfo",
+ "childenv",
  "clap",
  "crossterm",
  "libc",
  "listeners",
  "ratatui",
+ "stopsignals",
  "textfit",
  "unicode-width",
 ]
