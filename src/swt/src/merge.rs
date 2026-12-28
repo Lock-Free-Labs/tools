@@ -34,6 +34,7 @@ use shellquote::shell_quote;
 use crate::git::{git, git_must, worktree_dirt};
 use crate::green_check::{is_green, Outcome};
 use crate::lock::{with_parent_lock, with_worktree_lock_if_free_in_time};
+use crate::teardown::with_teardown_sequence;
 
 /// The git query that names the root of the worktree `swt` was invoked in.
 const TOPLEVEL_ARGS: [&str; 2] = ["rev-parse", "--show-toplevel"];
@@ -203,7 +204,13 @@ fn merge_under_lock(root: &Path, wt: &Path, branch: &str, parent_branch: &str) -
     // Both commands read every worktree entry, so both wait for a concurrent
     // `git worktree add`. Taken only here, after the green check above, so the
     // worktree lock never covers a check. The merge lock is always the outer one.
-    with_worktree_lock_if_free_in_time(root, || remove_merged(root, wt, branch))
+    //
+    // The teardown sequence is inside the worktree lock and not around it. A wait
+    // for that lock can last 60 s, and a signal in that wait must still end the
+    // run at once.
+    with_worktree_lock_if_free_in_time(root, || {
+        with_teardown_sequence(|| remove_merged(root, wt, branch))
+    })
 }
 
 /// Removes a subagent worktree and its branch after the parent has their work.
@@ -212,6 +219,9 @@ fn merge_under_lock(root: &Path, wt: &Path, branch: &str, parent_branch: &str) -
 /// process. `root` is the parent worktree, `wt` the subagent worktree, and
 /// `branch` the branch checked out in `wt`. Returns success with the line to
 /// print, or the failure to report.
+///
+/// The caller holds the teardown sequence. A signal to `swt` thus waits until
+/// both git commands ended before it releases the lock files.
 fn remove_merged(root: &Path, wt: &Path, branch: &str) -> Outcome {
     // Deliberately without `--force`: everything the user typed has already been
     // verified clean, so git's own dirty-worktree refusal is a backstop against

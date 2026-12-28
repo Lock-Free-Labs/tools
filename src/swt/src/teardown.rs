@@ -29,7 +29,7 @@
 //! [`stopsignals::STOP_SIGNALS`] mean teardown first and then an exit with the
 //! conventional 128 + signal status. The signals are SIGHUP (129), SIGINT (130)
 //! and SIGTERM (143). A closed terminal window, a dropped SSH session and a
-//! killed tmux pane send SIGHUP. Five properties of that are load-bearing:
+//! killed tmux pane send SIGHUP. Six properties of that are load-bearing:
 //!
 //! - **It is scoped.** [`arm_signal_teardown`] is called only in the act of
 //!   taking a responsibility, or of trying to take a lock file — never at
@@ -58,6 +58,10 @@
 //!   lock. The signal thread stops that git and waits until it ended, and only
 //!   then releases the lock (see [`with_git_stopped`]). A lock that comes free
 //!   while its add still runs lets a different run add beside it.
+//! - **The removal at the end of `swt merge` ends first.** Its two git commands
+//!   run under [`TEARDOWN_SEQUENCE`], and they get no SIGTERM. A signal to `swt`
+//!   alone waits until both ended, and only then releases the lock files (see
+//!   [`with_teardown_sequence`]).
 //!
 //! SIGKILL is the exception no program is allowed to handle, and `swt` does not
 //! pretend otherwise.
@@ -206,7 +210,8 @@ pub(crate) fn take_arming_witness() -> Option<bool> {
 ///
 /// The teardown sequence is taken before the question of what is at risk. A
 /// signal that arrives during a teardown in flight thus waits for both git
-/// commands of that teardown, then takes its own ending.
+/// commands of that teardown, then takes its own ending. It waits in the same way
+/// for the two git commands of the removal at the end of `swt merge`.
 ///
 /// Before the teardown, a running `git worktree add` gets a SIGTERM, and the
 /// teardown waits until that git ended.
@@ -313,7 +318,9 @@ fn unverified_worktree() -> MutexGuard<'static, Option<UnverifiedWorktree>> {
 }
 
 /// Held for the length of one teardown, so two of them cannot interleave and —
-/// more importantly — so nobody can end the process in the middle of one.
+/// more importantly — so nobody can end the process in the middle of one. The
+/// removal at the end of `swt merge` holds it too, through
+/// [`with_teardown_sequence`].
 ///
 /// The latch below already keeps the *work* to a single run. This is the other
 /// half: the signal thread holds this across both of its endings, the
@@ -332,6 +339,19 @@ fn teardown_sequence() -> MutexGuard<'static, ()> {
     TEARDOWN_SEQUENCE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `f` while this thread holds the teardown sequence.
+///
+/// It is for work that a signal must not cut, and that the signal must wait for.
+/// The signal thread takes the sequence before it releases a lock file or ends
+/// the process.
+///
+/// `f` must not take the sequence again, because the mutex is not reentrant.
+/// Returns the result of `f`.
+pub(crate) fn with_teardown_sequence<T>(f: impl FnOnce() -> T) -> T {
+    let _sequence = teardown_sequence();
+    f()
 }
 
 /// One caller's claim on an unverified worktree, given up by exactly one of
@@ -433,8 +453,7 @@ pub fn hold_unverified_worktree(root: &Path, path: &Path, branch: &str) -> Workt
 ///   path — never from inside a raw `signal(2)` handler.
 #[must_use]
 pub fn remove_unverified_worktree() -> Option<Outcome> {
-    let _sequence = teardown_sequence();
-    remove_held_worktree()
+    with_teardown_sequence(remove_held_worktree)
 }
 
 /// Tears the held worktree down, for a caller that already holds the teardown

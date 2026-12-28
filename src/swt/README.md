@@ -28,10 +28,12 @@
   and a part of the directory can stay behind, and `swt list` does not always show them. To remove
   them, run `rm -rf <directory>`, `git worktree prune`, and `git branch -D <branch>`. If a signal
   arrives while `swt` removes the worktree and the branch of a red check, `swt` finishes both
-  removals first. The run then exits 1 or ends by the signal. A signal that the parent set to ignore
-  stays ignored, so `nohup swt merge <path> &` survives a closed terminal. A signal to the whole
-  process group also stops the green check, and the run can then exit 1 in place of 128 + the
-  signal. Nothing stays behind in that case either.
+  removals first. The run then exits 1 or ends by the signal. If a signal to `swt` alone arrives
+  while `swt merge` removes the merged worktree and its branch, `swt` finishes both removals first.
+  Only then does it remove the lock files. The run then exits 0, exits 128 + the signal, or ends by
+  the signal. A signal that the parent set to ignore stays ignored, so `nohup swt merge <path> &`
+  survives a closed terminal. A signal to the whole process group also stops the green check, and the
+  run can then exit 1 in place of 128 + the signal. Nothing stays behind in that case either.
 - In a parent worktree on the branch `<branch>`, `swt create <name>` makes the branch
   `swt/<branch>/<name>-<token>` and the directory `<parent-worktree-name>--<name>-<token>.swt`
   beside the parent. One token keys both names, and `ls` shows each child next to its parent.
