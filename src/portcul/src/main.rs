@@ -351,8 +351,14 @@ mod tests {
             }
         }
 
+        /// Presses `code` with the modifiers that crossterm gives for it on
+        /// Unix: Shift for an uppercase letter, and none for each other key.
         fn press(&mut self, code: KeyCode) -> ControlFlow<()> {
-            self.press_with(code, KeyModifiers::NONE)
+            let modifiers = match code {
+                KeyCode::Char(c) if c.is_uppercase() => KeyModifiers::SHIFT,
+                _ => KeyModifiers::NONE,
+            };
+            self.press_with(code, modifiers)
         }
 
         fn press_with(&mut self, code: KeyCode, modifiers: KeyModifiers) -> ControlFlow<()> {
