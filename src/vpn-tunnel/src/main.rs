@@ -157,10 +157,9 @@ fn run(cli: Cli) -> Result<()> {
             let cache = UserDirectory::find()?.op_cache();
             let credentials = credential::read_credentials(&cache, &item)?;
 
-            let gluetun_name = generator::gluetun_container_name(&container_prefix);
             let record = TunnelRecord {
                 op_path: item,
-                container: gluetun_name.clone(),
+                container: generator::gluetun_container_name(&container_prefix),
                 // The tunnel of this directory can run, and this label then
                 // names its credential.
                 credential_field: record::credential_field(&output_dir),
@@ -264,19 +263,30 @@ fn ensure_compose_exists(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn wait_for_healthy(dir: &Path) -> Result<()> {
-    // Find the gluetun container name from running containers
+/// The name of the gluetun container of the tunnel in `dir`.
+///
+/// The record of the directory names it. A directory of an older version has no
+/// such record. For that directory, the name is the first container of the
+/// compose project whose name holds the word `gluetun`.
+fn gluetun_container(dir: &Path) -> Result<String> {
+    if let Some(name) = record::container(dir) {
+        return Ok(name);
+    }
     let output = childenv::command("docker")
         .args(["compose", "ps", "--format", "{{.Name}}"])
         .current_dir(dir)
         .output()
         .context("failed to list containers")?;
-
     let containers = String::from_utf8_lossy(&output.stdout);
-    let gluetun_name = containers
+    Ok(containers
         .lines()
-        .find(|l| l.contains("gluetun"))
-        .unwrap_or("gluetun");
+        .find(|line| line.contains("gluetun"))
+        .unwrap_or("gluetun")
+        .to_string())
+}
+
+fn wait_for_healthy(dir: &Path) -> Result<()> {
+    let gluetun_name = gluetun_container(dir)?;
 
     for i in 0..30 {
         let health = childenv::command("docker")
@@ -284,7 +294,7 @@ fn wait_for_healthy(dir: &Path) -> Result<()> {
                 "inspect",
                 "--format",
                 "{{.State.Health.Status}}",
-                gluetun_name,
+                &gluetun_name,
             ])
             .output();
 
@@ -304,23 +314,17 @@ fn wait_for_healthy(dir: &Path) -> Result<()> {
         }
     }
     eprintln!();
-    bail!("VPN failed to become healthy within 90s — check logs with 'vpn-tunnel logs'");
+    bail!(
+        "VPN failed to become healthy within 90s\nCheck the logs with: vpn-tunnel logs --dir {}",
+        shellquote::shell_quote(&dir.display().to_string())
+    );
 }
 
 fn show_vpn_ip(dir: &Path) -> Result<()> {
-    let output = childenv::command("docker")
-        .args(["compose", "ps", "--format", "{{.Name}}"])
-        .current_dir(dir)
-        .output()?;
-
-    let containers = String::from_utf8_lossy(&output.stdout);
-    let gluetun_name = containers
-        .lines()
-        .find(|l| l.contains("gluetun"))
-        .unwrap_or("gluetun");
+    let gluetun_name = gluetun_container(dir)?;
 
     let ip_output = childenv::command("docker")
-        .args(["exec", gluetun_name, "wget", "-qO-", "icanhazip.com"])
+        .args(["exec", &gluetun_name, "wget", "-qO-", "icanhazip.com"])
         .output();
 
     match ip_output {

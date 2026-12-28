@@ -172,8 +172,21 @@ fn with_credential_field(text: &str, label: &str) -> String {
 /// [`None`] when that line holds no label, and when the file is missing,
 /// unreadable, or has no such line.
 pub fn credential_field(dir: &Path) -> Option<String> {
+    value_in(dir, CREDENTIAL_FIELD)
+}
+
+/// The name of the gluetun container of the tunnel in `dir`.
+///
+/// It gives [`None`] for a directory of an older version, which records no name,
+/// and when the file is missing or unreadable.
+pub fn container(dir: &Path) -> Option<String> {
+    value_in(dir, CONTAINER)
+}
+
+/// The value of `name` in the `.env` file of `dir`, as [`value_of`] reads it.
+fn value_in(dir: &Path, name: &str) -> Option<String> {
     let text = fs::read_to_string(dir.join(FILE_NAME)).ok()?;
-    value_of(&text, CREDENTIAL_FIELD).map(str::to_owned)
+    value_of(&text, name).map(str::to_owned)
 }
 
 /// The value of the first line of `text` that sets `name`.
