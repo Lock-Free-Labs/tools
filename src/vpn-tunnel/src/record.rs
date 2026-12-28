@@ -5,7 +5,8 @@
 //! that the last start selected. None of them is a secret, and no key is in the
 //! record.
 
-use anyhow::{anyhow, Context, Result};
+use crate::compose;
+use anyhow::{anyhow, bail, Context, Result};
 use op_cache::OpPath;
 use std::fs;
 use std::io::Write;
@@ -25,6 +26,10 @@ const CONTAINER: &str = "VPN_TUNNEL_CONTAINER";
 /// of this tool writes it too.
 const CREDENTIAL_FIELD: &str = "CREDENTIAL_FIELD";
 
+/// The step that repairs a directory whose record is not complete.
+pub const GENERATE_AGAIN: &str =
+    "Run 'vpn-tunnel generate' into this directory again, with the same options";
+
 /// What a tunnel directory records.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TunnelRecord {
@@ -37,37 +42,63 @@ pub struct TunnelRecord {
     pub credential_field: Option<String>,
 }
 
-impl TunnelRecord {
-    /// Reads the record of `dir`. It gives [`None`] when the directory has no
-    /// record of a 1Password item.
+/// How the tunnel of a directory gets its key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TunnelDirectory {
+    /// The directory has a record, and each start selects a key.
+    Recorded(TunnelRecord),
+    /// An older version of this tool wrote the key into the `.env` file, and
+    /// compose reads it from there. The directory names no 1Password item.
+    HoldsKey,
+}
+
+impl TunnelDirectory {
+    /// Reads the `.env` file of `dir`.
     ///
     /// # Errors
     ///
-    /// Returns an error when the file exists and cannot be read, and when a line
-    /// of the record holds no usable value.
-    pub fn read(dir: &Path) -> Result<Option<Self>> {
+    /// Returns an error when the file names no 1Password item and holds no key,
+    /// when the file exists and cannot be read, and when a line of the record
+    /// holds no usable value.
+    pub fn read(dir: &Path) -> Result<Self> {
         let path = dir.join(FILE_NAME);
         let text = match fs::read_to_string(&path) {
             Ok(text) => text,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
             Err(error) => {
                 return Err(error).with_context(|| format!("cannot read {}", path.display()))
             }
         };
         let Some(op_path) = value_of(&text, OP_PATH) else {
-            return Ok(None);
+            if value_of(&text, compose::KEY_VARIABLE).is_some() {
+                return Ok(Self::HoldsKey);
+            }
+            bail!(
+                "{} names no 1Password item and holds no key\n{GENERATE_AGAIN}.",
+                path.display()
+            );
         };
-        let op_path = OpPath::new(op_path)
-            .map_err(|error| anyhow!("the line {OP_PATH} of {}: {error}", path.display()))?;
-        let container = value_of(&text, CONTAINER)
-            .with_context(|| format!("{} has no line {CONTAINER}", path.display()))?;
-        Ok(Some(Self {
+        let op_path = OpPath::new(op_path).map_err(|error| {
+            anyhow!(
+                "the line {OP_PATH} of {}: {error}\n{GENERATE_AGAIN}.",
+                path.display()
+            )
+        })?;
+        let container = value_of(&text, CONTAINER).with_context(|| {
+            format!(
+                "{} has no line {CONTAINER}\n{GENERATE_AGAIN}.",
+                path.display()
+            )
+        })?;
+        Ok(Self::Recorded(TunnelRecord {
             op_path,
             container: container.to_owned(),
             credential_field: value_of(&text, CREDENTIAL_FIELD).map(str::to_owned),
         }))
     }
+}
 
+impl TunnelRecord {
     /// Writes the record to `dir`, in place of the complete `.env` file.
     ///
     /// An older version of this tool wrote the key into that file, thus no line

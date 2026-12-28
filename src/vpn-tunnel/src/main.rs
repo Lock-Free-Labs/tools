@@ -63,7 +63,7 @@ enum Commands {
         #[arg(long)]
         list_cities: bool,
     },
-    /// Start the VPN tunnel (docker compose up)
+    /// Select a free WireGuard key and start the VPN tunnel
     Up {
         /// Directory containing docker-compose.yml
         #[arg(long, default_value = "./vpn")]
@@ -87,14 +87,16 @@ enum Commands {
         #[arg(long, default_value = "./vpn")]
         dir: PathBuf,
     },
-    /// Restart the VPN tunnel
+    /// Stop the VPN tunnel, then start it as `up` does
     Restart {
         /// Directory containing docker-compose.yml
         #[arg(long, default_value = "./vpn")]
         dir: PathBuf,
     },
-    /// Forget the cached WireGuard credentials of a 1Password item. Run this
-    /// after you change a credential in 1Password
+    /// Forget the cached WireGuard credentials of a 1Password item
+    ///
+    /// Run this after you add or change a credential in 1Password. The next start
+    /// of a tunnel then reads the item again.
     Invalidate {
         /// 1Password item whose cached credentials to forget (op://vault/item)
         #[arg(long, default_value = DEFAULT_OP_PATH)]
@@ -188,7 +190,8 @@ fn run(cli: Cli) -> Result<()> {
             );
             println!("No file holds a key. The tunnel gets a free one when it starts.");
             println!("\nNext steps:");
-            println!("  cd {} && ./start.sh", output_dir.display());
+            let quoted_dir = shellquote::shell_quote(&output_dir.display().to_string());
+            println!("  cd {quoted_dir} && ./start.sh");
             println!("  ./status.sh          # check VPN IP");
             println!("  ./logs.sh            # view logs");
             println!("  ./stop.sh            # tear down");
@@ -200,8 +203,7 @@ fn run(cli: Cli) -> Result<()> {
                 println!("  {line}");
             }
             println!(
-                "Then start the tunnel and that service with: vpn-tunnel up --dir {}",
-                output_dir.display()
+                "Then start the tunnel and that service with: vpn-tunnel up --dir {quoted_dir}"
             );
         }
         Commands::Up { dir } => {

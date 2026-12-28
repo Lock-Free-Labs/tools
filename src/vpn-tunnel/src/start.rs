@@ -3,11 +3,11 @@
 //! A start selects the WireGuard key, and gives it to `docker compose up`
 //! through the environment of that process. No file and no argument holds it.
 
-use crate::compose;
+use crate::compose::{self, Key};
 use crate::credential;
-use crate::record::{self, TunnelRecord};
+use crate::record::{self, TunnelDirectory, TunnelRecord, GENERATE_AGAIN};
 use crate::user_dir::UserDirectory;
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{anyhow, Context, Result};
 use colored::Colorize;
 use std::path::Path;
 
@@ -16,10 +16,13 @@ use std::path::Path;
 /// A tunnel that runs keeps its key while a credential in 1Password holds that
 /// key. Compose then finds no change, and does not create the container again.
 ///
+/// A directory of an older version holds its key, and it names no 1Password item.
+/// Its tunnel starts with that key, and one line tells the user what to do.
+///
 /// # Errors
 ///
-/// Returns an error when the directory has no record, when no credential can be
-/// selected, and when docker fails.
+/// Returns an error when the directory names no 1Password item and holds no key,
+/// when no credential can be selected, and when docker fails.
 pub fn up(dir: &Path) -> Result<()> {
     start(dir, || Ok(()))
 }
@@ -44,13 +47,23 @@ fn start(dir: &Path, before_up: impl FnOnce() -> Result<()>) -> Result<()> {
     // The turn lasts until this function returns, thus until compose returns.
     let _turn = user.start_turn()?;
 
-    let Some(record) = TunnelRecord::read(dir)? else {
-        bail!("{} has no record of its 1Password item", dir.display());
-    };
-    let selected = select(&user, &record)?;
-    record::record_credential_field(dir, &selected.field_label)?;
-    before_up()?;
-    compose::up(dir, &selected.key)
+    match TunnelDirectory::read(dir)? {
+        TunnelDirectory::Recorded(record) => {
+            let selected = select(&user, &record)?;
+            record::record_credential_field(dir, &selected.field_label)?;
+            before_up()?;
+            compose::up(dir, Key::Selected(&selected.key))
+        }
+        TunnelDirectory::HoldsKey => {
+            eprintln!(
+                "The .env file of {} holds a WireGuard key, because an older version of \
+                 vpn-tunnel wrote it. {GENERATE_AGAIN}, to remove the key.",
+                shellquote::shell_quote(&dir.display().to_string())
+            );
+            before_up()?;
+            compose::up(dir, Key::InEnvFile)
+        }
+    }
 }
 
 /// Selects the credential for the tunnel of `record`, and prints its label.
