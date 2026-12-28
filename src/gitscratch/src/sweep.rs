@@ -6,8 +6,9 @@
 //! scratch worktree removes such a leftover before it starts.
 //!
 //! Each scratch directory holds a marker file that names the process that made
-//! it. The sweep reads that file only in a private folder: a folder with no
-//! write permission for the group or for other users. It removes a leftover
+//! it. The sweep reads that file only in a private folder: a real folder of the
+//! same user, with no write permission for the group or for other users. It
+//! removes a leftover
 //! only when the folder is private, the marker is valid, and the process is
 //! proven dead. Each other case keeps the entry.
 //!
@@ -67,19 +68,22 @@ pub(crate) fn private_dir() -> std::io::Result<TempDir> {
 #[cfg(unix)]
 const SHARED_WRITE_BITS: u32 = 0o022;
 
-/// Tell if the folder `root` is private: no write permission for the group or
-/// for other users. An error of the read gives `false`.
+/// Tell if `root` is a private folder of the user `uid`: a real folder and not
+/// a symlink, owned by `uid`, with no write permission for the group or for
+/// other users. An error of the read gives `false`.
 ///
 /// The sweep asks this before it reads a file in `root`. A different user can
 /// put a forged marker or a FIFO into a folder that is not private.
 #[cfg(unix)]
-fn is_private_to(root: &Path, _uid: u32) -> bool {
+fn is_private_to(root: &Path, uid: u32) -> bool {
     use std::os::unix::fs::MetadataExt;
 
-    std::fs::symlink_metadata(root).is_ok_and(|metadata| metadata.mode() & SHARED_WRITE_BITS == 0)
+    std::fs::symlink_metadata(root).is_ok_and(|metadata| {
+        metadata.is_dir() && metadata.uid() == uid && metadata.mode() & SHARED_WRITE_BITS == 0
+    })
 }
 
-/// Tell if the folder `root` is private. This platform has no check, thus the
+/// Tell if `root` is a private folder. This platform has no check, thus the
 /// answer is always `false` and the sweep keeps each entry.
 #[cfg(not(unix))]
 fn is_private_to(_root: &Path, _uid: u32) -> bool {
