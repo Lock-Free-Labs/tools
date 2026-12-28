@@ -710,8 +710,8 @@ fn with_repo_lock<T>(lock: &RepoLock, repo_root: &Path, f: impl FnOnce() -> T) -
 #[cfg(test)]
 mod tests {
     use super::{
-        acquire, locked_if_free_in_time, LockFailure, LockTimings, RepoLock, LOCK_FILE,
-        NOTICE_AFTER, REAP_INTERPOSER,
+        acquire, held_locks, lock_owner, locked_if_free_in_time, LockFailure, LockTimings,
+        RepoLock, LOCK_FILE, NOTICE_AFTER, REAP_INTERPOSER,
     };
     use crate::teardown::serialize_at_risk;
     #[cfg(unix)]
@@ -822,6 +822,10 @@ mod tests {
     #[cfg(unix)]
     const SHORT_WRITE_BYTES: u64 = 4;
 
+    /// How many times the test of the registry takes and releases its lock. Each
+    /// turn gives the observer one more chance to read between two steps.
+    const OBSERVED_TURNS: usize = 1_000;
+
     /// A private directory for one test's lock file.
     ///
     /// Every path comes from a fresh [`TempDir`], never a fixed name: two copies
@@ -912,6 +916,42 @@ mod tests {
             "the signal teardown was armed after the lock was registered, \
              leaving an instant in which swt held a lock nobody was watching"
         );
+    }
+
+    // The signal thread reads the registry at any instant, and it ends the
+    // process with no cleanup when the registry is empty. A lock file that exists
+    // while the registry does not name it thus stays behind. The observer models
+    // that read. The test is one-sided: correct code never fails it, whatever the
+    // load is, because the observer compares the two only while it holds the
+    // borrow of the registry.
+    #[test]
+    fn the_registry_names_the_lock_for_exactly_as_long_as_its_file_exists() {
+        let _serial = serialize_at_risk();
+        let dir = lock_dir();
+        let lock = dir.path().join(LOCK_FILE);
+        let done = AtomicBool::new(false);
+
+        thread::scope(|scope| {
+            let observer = scope.spawn(|| {
+                while !done.load(Ordering::SeqCst) {
+                    let registry = held_locks();
+                    assert_eq!(
+                        registry.get(&lock),
+                        lock_owner(&lock).as_ref(),
+                        "the registry and the lock file disagree"
+                    );
+                    drop(registry);
+                    thread::yield_now();
+                }
+            });
+
+            let turns = (0..OBSERVED_TURNS).try_for_each(|_| locked(&lock, FAST, || ()));
+            // Before the result is unwrapped: a panic here with the flag unset
+            // leaves the observer in its loop, and the scope then hangs.
+            done.store(true, Ordering::SeqCst);
+            turns.expect("an uncontended lock must be acquired");
+            observer.join().expect("the observer of the registry");
+        });
     }
 
     // A lock somebody else is still holding is not a corpse. Reaping it early is
