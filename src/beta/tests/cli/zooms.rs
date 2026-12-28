@@ -1,7 +1,7 @@
 //! The tests of the zooms in the frames of `beta export video`. The unit tests of
 //! `termvideo::zoom` hold the rules of the view.
 
-use image::{imageops::crop_imm, Rgb, RgbImage};
+use image::{Rgb, RgbImage};
 use serde_json::{json, Value};
 
 use crate::annotations::{
@@ -340,21 +340,69 @@ fn a_text_in_a_band_does_not_move_and_the_terminal_does_not_go_over_it() {
     }
 }
 
-/// `--resolution` cuts the frame of a recording with no band. The view can then
-/// show cells that are outside the frame at the full screen.
-#[test]
-fn a_resolution_cuts_the_frame_after_the_zoom() {
-    // The text shows before the zoom starts, and it starts outside the frame.
-    let text = note(0.0, 4.0, "a text", &overlay(4, 14));
-    let recording = colored_cells(&[text], &[zoom()]);
-    let full = &frames_of(&recording)[1];
-    for (width, height) in [(300, 250), (200, 900), (900, 200)] {
-        let frame = frame_at_resolution(&recording, &format!("{width}x{height}"));
-        let shown = |frame: &RgbImage| {
-            let (width, height) = (width.min(full.width()), height.min(full.height()));
-            crop_imm(frame, 0, 0, width, height).to_image()
-        };
-        assert_eq!(frame.dimensions(), (width, height));
-        assert!(shown(&frame) == shown(full), "{width}x{height}");
+/// The view of [`REGION`] at the level 2 in a frame of `width` and `height`
+/// pixels that cuts the terminal. The region fits and centers in the columns and
+/// the rows that the frame shows.
+fn view_in_frame((width, height): (u32, u32)) -> View {
+    let shown = |size: u32, cell: u32, count: u32| {
+        (f64::from(size - MARGIN) / f64::from(cell)).min(f64::from(count))
+    };
+    let across = shown(width, CELL_WIDTH, COLUMNS);
+    let down = shown(height, CELL_HEIGHT, ROWS);
+    let [first_row, last_row, first_column, last_column] = REGION.map(f64::from);
+    let (end_row, end_column) = (last_row + 1.0, last_column + 1.0);
+    let scale = 2.0_f64
+        .min(across / (end_column - first_column))
+        .min(down / (end_row - first_row))
+        .max(1.0);
+    let place = |view: f64, count: u32, start: f64, end: f64| {
+        (view / 2.0 - scale * (start + end) / 2.0)
+            .max(-scale * start)
+            .max(view - scale * f64::from(count))
+            .min(0.0)
+    };
+    View {
+        scale,
+        left: place(across, COLUMNS, first_column, end_column),
+        top: place(down, ROWS, first_row, end_row),
     }
+}
+
+/// `--resolution` cuts the frame of a recording with no band. The zoom then uses
+/// the part of the terminal that the frame shows.
+#[test]
+fn a_zoom_shows_its_region_in_the_part_of_the_terminal_that_a_resolution_keeps() {
+    let recording = colored_cells(&[], &[zoom()]);
+    for (width, height) in [(300, 250), (200, 900), (900, 200)] {
+        let case = format!("{width}x{height}");
+        let frame = frame_at_resolution(&recording, &case);
+        assert_eq!(frame.dimensions(), (width, height));
+        assert_view(&frame, view_in_frame((width, height)), dim_at(1.0), &case);
+    }
+}
+
+/// The text starts outside the frame at the full screen, and it shows during the
+/// zoom.
+#[test]
+fn a_zoom_shows_a_text_that_a_resolution_cuts_at_the_full_screen() {
+    let (row, column) = (4, 10);
+    let text = note(0.0, 4.0, "a text", &overlay(row, column));
+    let recording = colored_cells(&[text], &[zoom()]);
+    let (width, height) = (300, 250);
+    let args = ["--fps", "1", "--resolution", "300x250"];
+    let frames = export_frames(&recording, "out.mp4", &args);
+    assert_eq!(color_box(&frames[0], YELLOW), None, "the text shows");
+
+    let view = view_in_frame((width, height));
+    let corner = |shift: f64, cell: u32, size: u32| {
+        let place = f64::from(MARGIN) + (shift + view.scale * f64::from(cell)) * f64::from(size);
+        format!("{place:.0}").parse::<u32>().expect("a pixel")
+    };
+    let expected = (
+        corner(view.left, column, CELL_WIDTH),
+        corner(view.top, row, CELL_HEIGHT),
+        width,
+        height,
+    );
+    assert_box(color_box(&frames[1], YELLOW), expected, "the text");
 }

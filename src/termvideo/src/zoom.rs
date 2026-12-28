@@ -92,6 +92,14 @@ impl ZoomTrack {
     /// show. A row or a column of a region outside the screen becomes the last
     /// one, and a region that ends before its start gets its first cell.
     pub fn new(zooms: &[Zoom], columns: u16, rows: u16) -> Self {
+        let view = (f64::from(columns), f64::from(rows));
+        Self::in_view(zooms, (columns, rows), view)
+    }
+
+    /// The track of `zooms` for a `screen` of columns and rows, when the player
+    /// shows only the columns and the rows of `view`, from the top-left cell.
+    pub fn in_view(zooms: &[Zoom], screen: (u16, u16), _view: (f64, f64)) -> Self {
+        let (columns, rows) = screen;
         let mut shown: Vec<&Zoom> = zooms
             .iter()
             .filter(|zoom| shows_for_a_time(zoom.start, zoom.duration))
@@ -116,7 +124,7 @@ impl ZoomTrack {
     }
 
     /// Tells if the view scales the screen at a time of the recording.
-    pub fn scales(&self) -> bool {
+    pub fn moves(&self) -> bool {
         self.items.iter().any(|item| item.target.scale > 1.0)
     }
 

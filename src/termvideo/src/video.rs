@@ -384,7 +384,7 @@ impl FramePainter {
         layout.check_frame_area()?;
 
         let zooms = ZoomTrack::new(source.zooms, columns, rows);
-        let picture = if zooms.scales() {
+        let picture = if zooms.moves() {
             layout.with_full_terminal()
         } else {
             layout

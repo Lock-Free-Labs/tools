@@ -247,22 +247,63 @@ fn a_zoom_with_no_time_does_not_show() {
         let track = ZoomTrack::new(&[zoom], COLUMNS, ROWS);
         let full_screen = ZoomTrack::new(&[], COLUMNS, ROWS).view_at(3.0);
         assert_eq!(track.view_at(3.0), full_screen, "{start} s, {duration} s");
-        assert!(!track.scales());
+        assert!(!track.moves());
     }
 }
 
 #[test]
-fn a_track_scales_only_with_a_zoom_that_is_larger_than_the_screen() {
-    let scales = |zoom| ZoomTrack::new(&[zoom], COLUMNS, ROWS).scales();
-    assert!(scales(zoom()));
+fn a_track_moves_only_with_a_zoom_that_is_larger_than_the_screen() {
+    let moves = |zoom| ZoomTrack::new(&[zoom], COLUMNS, ROWS).moves();
+    assert!(moves(zoom()));
     let level_1 = Zoom {
         level: 1.0,
         ..zoom()
     };
-    assert!(!scales(level_1));
+    assert!(!moves(level_1));
     let each_row = Zoom {
         region: region([0, 23, 0, 0]),
         ..zoom()
     };
-    assert!(!scales(each_row));
+    assert!(!moves(each_row));
+}
+
+/// A frame can cut the terminal. The region then fits into the part that the
+/// frame shows, and its center goes to the center of that part.
+#[test]
+fn the_region_fits_and_centers_in_the_part_of_the_screen_that_shows() {
+    for (case, level, cells, expected, moves) in [
+        (
+            "a region inside",
+            2.0,
+            [6, 11, 20, 39],
+            [2.0, -40.0, -12.0],
+            true,
+        ),
+        (
+            "the bottom right corner",
+            2.0,
+            [22, 23, 76, 79],
+            [2.0, -120.0, -36.0],
+            true,
+        ),
+        (
+            "a region that is wider than the view",
+            2.0,
+            [10, 11, 30, 79],
+            [1.0, -30.0, -5.0],
+            true,
+        ),
+        ("the full screen", 8.0, [0, 23, 0, 79], FULL_SCREEN, false),
+        ("a level of 1", 1.0, [22, 23, 76, 79], FULL_SCREEN, false),
+    ] {
+        let zoom = Zoom {
+            level,
+            region: region(cells),
+            ..zoom()
+        };
+        let track = ZoomTrack::in_view(&[zoom], (COLUMNS, ROWS), (40.0, 12.0));
+        let view = track.view_at(3.0);
+        assert_near([view.scale, view.left, view.top], expected, case);
+        assert_eq!(track.moves(), moves, "{case}");
+    }
 }

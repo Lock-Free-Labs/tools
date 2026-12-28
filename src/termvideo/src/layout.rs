@@ -168,6 +168,12 @@ impl FrameLayout {
         (self.columns, self.rows)
     }
 
+    /// The number of columns and of rows of the terminal that the frame shows,
+    /// from the top-left cell.
+    pub fn shown_cells(&self) -> (f64, f64) {
+        (f64::from(self.columns), f64::from(self.rows))
+    }
+
     /// This layout with a frame that holds the full terminal. A `resolution` can
     /// make a frame that cuts the terminal, and a zoom shows cells that such a
     /// frame cuts. The place of each part stays the same.
@@ -430,5 +436,27 @@ mod tests {
             layout.check_frame_area().is_ok()
         };
         assert_eq!([passes(818_272), passes(818_273)], [true, false]);
+    }
+
+    #[test]
+    fn a_frame_shows_the_part_of_the_terminal_that_is_in_it() {
+        let no_band = Bands {
+            above: 0.0,
+            below: 0.0,
+        };
+        let shown = |bands, resolution| FrameLayout::new(80, 24, bands, resolution).shown_cells();
+        assert_eq!(shown(no_band, None), (80.0, 24.0));
+
+        // The terminal starts at 80 px, and a row is 53 px high.
+        let (columns, rows) = shown(no_band, Some((1920, 1080)));
+        assert!((columns - 80.0).abs() < 1e-9, "{columns} columns");
+        assert!((rows - 1000.0 / 53.0).abs() < 1e-9, "{rows} rows");
+
+        // A frame with a band scales down, and it does not cut the terminal.
+        let band = Bands {
+            above: 100.0,
+            below: 0.0,
+        };
+        assert_eq!(shown(band, Some((640, 360))), (80.0, 24.0));
     }
 }
