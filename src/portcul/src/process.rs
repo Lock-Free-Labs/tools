@@ -188,6 +188,26 @@ pub enum KillSignal {
     Kill,
 }
 
+impl KillSignal {
+    /// Returns the number of the signal.
+    #[cfg(unix)]
+    fn as_raw(self) -> libc::c_int {
+        match self {
+            Self::Term => libc::SIGTERM,
+            Self::Kill => libc::SIGKILL,
+        }
+    }
+}
+
+impl fmt::Display for KillSignal {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Term => "SIGTERM",
+            Self::Kill => "SIGKILL",
+        })
+    }
+}
+
 /// Sends `signal` to the process `pid`.
 ///
 /// # Errors
@@ -195,14 +215,14 @@ pub enum KillSignal {
 /// Returns the error of the kill syscall, with its errno (for example EPERM,
 /// when the process belongs to a different user). ESRCH gets its own message,
 /// because it means that the process exited after the list was read.
-pub fn kill_process(pid: Pid, _signal: KillSignal) -> anyhow::Result<()> {
+pub fn kill_process(pid: Pid, signal: KillSignal) -> anyhow::Result<()> {
     #[cfg(unix)]
     {
-        // SAFETY: libc::kill is a standard POSIX call. We pass a valid signal number
-        // (SIGTERM = 15). Pid::as_i32() is safe because the Pid type validates at
-        // construction that the value is in 1..=i32::MAX, preventing kill(0, sig)
-        // and kill(-1, sig).
-        let ret = unsafe { libc::kill(pid.as_i32(), libc::SIGTERM) };
+        // SAFETY: libc::kill is a standard POSIX call. KillSignal::as_raw() gives
+        // only the valid signal numbers SIGTERM and SIGKILL. Pid::as_i32() is safe
+        // because the Pid type validates at construction that the value is in
+        // 1..=i32::MAX, preventing kill(0, sig) and kill(-1, sig).
+        let ret = unsafe { libc::kill(pid.as_i32(), signal.as_raw()) };
         if ret != 0 {
             return Err(kill_error(&std::io::Error::last_os_error()));
         }
@@ -212,7 +232,7 @@ pub fn kill_process(pid: Pid, _signal: KillSignal) -> anyhow::Result<()> {
     #[cfg(not(unix))]
     {
         Err(anyhow::anyhow!(
-            "cannot send SIGTERM to PID {pid}: killing processes is not supported on this platform"
+            "cannot send {signal} to PID {pid}: killing processes is not supported on this platform"
         ))
     }
 }
