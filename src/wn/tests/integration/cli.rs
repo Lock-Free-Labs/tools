@@ -2669,6 +2669,60 @@ fn a_run_that_printed_a_text_no_reader_can_read_names_the_run() {
     }
 }
 
+/// The line that opens the full answer of a run on standard error.
+const FULL_ANSWER: &str = "wn: this is the full answer of claude:";
+
+/// What a refusal of an answer tells the reader to do next.
+const AFTER_AN_UNREAD_ANSWER: &str = "\
+The full answer is above. If it holds a plan, write that plan to a file, correct it, and give \
+the file to wn:
+
+    wn < FILE
+
+If it holds no plan, run the same command again to build a new one. The new run costs money too.
+";
+
+#[test]
+fn the_full_answer_of_a_run_that_no_reader_can_read_goes_to_standard_error() {
+    // The run cost money, and the answer is the only thing the reader got for
+    // it. So the whole answer goes to standard error, under the price and
+    // above the refusal. The clipboard keeps what it held, because an answer
+    // no reader can read is an answer each later run reads again.
+    //
+    // The first answer is prose, which no reader claims. The second one is a
+    // plan written as JSON with no end, which the JSON reader claims and
+    // refuses.
+    let prose =
+        "I read the backlog of 58 issues.\n\n| a | table |\nIssue #91 is the only open one.";
+    let broken = "{\n  \"version\": 1,\n  \"streams\": [\n    { \"id\": \"S1\" }";
+    for (answer, refusal) in [
+        (prose, ANSWERED_WITH_NO_PLAN),
+        (
+            broken,
+            "wn: the run of claude printed a plan wn cannot read: ",
+        ),
+    ] {
+        let gh = FakeGh::new(JSON_ISSUES)
+            .with_shims(ONE_OPEN_CHAIN)
+            .with_claude(&prints(answer));
+        let output = run_through_shims(&gh, &["--refresh", "--repo", REPO], Claude::On);
+        assert_eq!(output.status.code(), Some(2), "the run could not answer");
+        assert_eq!(stdout(&output), "", "a pipe gets no part of the answer");
+        assert_eq!(gh.recorded_clipboard(), ONE_OPEN_CHAIN);
+        let message = stderr(&output);
+        let shown = format!(
+            "{}\n{FULL_ANSWER}\n\n{answer}\n\n{refusal}",
+            report_at("low")
+        );
+        assert!(message.contains(&shown), "{message}");
+        assert!(
+            message.ends_with(&format!("\n\n{AFTER_AN_UNREAD_ANSWER}")),
+            "{message}"
+        );
+        assert_eq!(message.matches(answer).count(), 1, "{message}");
+    }
+}
+
 #[test]
 fn a_run_that_outlives_its_deadline_is_killed_and_says_so() {
     // The fake `claude` replaces itself with the sleep, so the process the
