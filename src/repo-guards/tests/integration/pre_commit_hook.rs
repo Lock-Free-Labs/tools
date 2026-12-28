@@ -623,14 +623,20 @@ const STDIN_MARKER: &str = "--- stdin: ";
 /// because on Linux a file that this process held open for writing gives
 /// ETXTBSY when the hook runs it while another test thread forks.
 fn install_fake_program(dir: &Path, program: &str, fails_on: Option<&str>) -> FakeRecording {
-    let bin_dir = dir.join("fake-bin");
-    fs::create_dir_all(&bin_dir).expect("create fake bin dir");
-    let log = dir.join(format!("{program}-recording.txt"));
     let failure = fails_on
         .map(|prefix| format!("case \"$*\" in '{prefix}'*) exit 1 ;; esac\n"))
         .unwrap_or_default();
+    install_fake_program_running(dir, program, &failure)
+}
+
+/// Make the fake of [`install_fake_program`]. It runs the shell code of
+/// `before_exit` after it records the call, and then it exits zero.
+fn install_fake_program_running(dir: &Path, program: &str, before_exit: &str) -> FakeRecording {
+    let bin_dir = dir.join("fake-bin");
+    fs::create_dir_all(&bin_dir).expect("create fake bin dir");
+    let log = dir.join(format!("{program}-recording.txt"));
     let script = format!(
-        "#!/bin/sh\nenv >> '{log}'\necho '{CALL_MARKER}'\"$*\" >> '{log}'\nsed 's/^/{STDIN_MARKER}/' >> '{log}'\n{failure}exit 0\n",
+        "#!/bin/sh\nenv >> '{log}'\necho '{CALL_MARKER}'\"$*\" >> '{log}'\nsed 's/^/{STDIN_MARKER}/' >> '{log}'\n{before_exit}exit 0\n",
         log = log.display()
     );
     let fake = bin_dir.join(program);
@@ -2117,6 +2123,22 @@ fn install_fake_kani(dir: &Path, version: &str) {
     .expect("write fake cargo-kani");
 }
 
+/// Make a fake `cargo` whose install of `kani-verifier` works. That call puts a
+/// fake `cargo-kani` of `version` into the directory of the fake programs.
+fn install_fake_cargo_that_installs_kani(dir: &Path, version: &str) -> FakeRecording {
+    let installed = dir.join("installed");
+    install_fake_kani(&installed, version);
+    let source = installed.join("fake-bin").join(KANI_BINARY_NAME);
+    let destination = dir.join("fake-bin").join(KANI_BINARY_NAME);
+    // The closed `PATH` has no `cp`, thus the fake names it by its path.
+    let install = format!(
+        "case \"$*\" in *' kani-verifier') /bin/cp {} {} ;; esac\n",
+        shellquote::shell_quote(&source.to_string_lossy()),
+        shellquote::shell_quote(&destination.to_string_lossy())
+    );
+    install_fake_program_running(dir, "cargo", &install)
+}
+
 /// Run the real check script with `options` in a new fixture, with the fake
 /// programs on a closed `PATH`, and give back the arguments of each cargo call.
 fn cargo_calls_of_the_check_script(options: &[&str]) -> Vec<String> {
@@ -2230,7 +2252,7 @@ fn the_full_list_installs_the_pinned_kani_one_time() {
     ] {
         let dir = push_fixture();
         install_fake_program(&dir, AUDIT_BINARY_NAME, None);
-        let cargo = install_fake_cargo(&dir);
+        let cargo = install_fake_cargo_that_installs_kani(&dir, &pinned);
         if let Some(version) = version {
             install_fake_kani(&dir, version);
         }
@@ -2261,6 +2283,41 @@ fn the_full_list_installs_the_pinned_kani_one_time() {
         );
         assert!(accepted, "the push must pass with {version:?}: {output}");
     }
+}
+
+/// The install can pass while `PATH` still gives a different `cargo-kani`, for
+/// example one from a second install root. The check script must then stop
+/// before the proofs, and it must name that file.
+#[test]
+fn a_different_kani_after_the_install_refuses_the_push() {
+    let dir = push_fixture();
+    install_fake_program(&dir, AUDIT_BINARY_NAME, None);
+    // This fake `cargo` installs nothing, thus the old version stays.
+    let cargo = install_fake_cargo(&dir);
+    install_fake_kani(&dir, "0.0.1");
+    let path = closed_path(&cargo.bin_dir);
+
+    let PushRun { accepted, output } = push(&dir, |command| {
+        command.env("PATH", path);
+    });
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert!(!accepted, "a different Kani must refuse the push: {output}");
+    assert!(
+        !calls
+            .arguments
+            .iter()
+            .any(|call| call.starts_with(KANI_CARGO_CALL)),
+        "no proof must start: {:?}",
+        calls.arguments
+    );
+    let found = cargo.bin_dir.join(KANI_BINARY_NAME);
+    assert!(
+        output.contains(&*found.to_string_lossy()),
+        "the error must name {}: {output}",
+        found.display()
+    );
 }
 
 /// CI must run the same list as a push. A workflow that starts the script with
