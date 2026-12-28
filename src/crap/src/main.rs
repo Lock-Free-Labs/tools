@@ -1920,9 +1920,6 @@ where
     // place. The match is only ever read here — status copies and forks nothing.
     // A miss keeps the owner-only directories the scan stepped over, so a
     // not-found can carry the same guidance the resume forms print.
-    // Locate the transcript across the roots (self first, then siblings, or one
-    // sibling for `--user`), so a session under another user is reported in
-    // place. The match is only ever read here: status copies and forks nothing.
     // The transcript is the only evidence for a session that is not live. Thus
     // a missing or unreadable transcript is an `Err` that says why.
     let transcript = match find_session_across(roots, session_id) {
@@ -3132,8 +3129,9 @@ fn describe_unreadable_transcript(
 /// `--here` ignores the recorded directory entirely, so it succeeds in exactly
 /// the case that just failed. The one non-directory variant deliberately does
 /// not: a transcript that records no cwd at all is not something `--here` can
-/// route around, and dangling the hint there would be a false lead. That "only the directory failures get the hint" rule lives
-/// here, in one place, precisely so it cannot be half-applied.
+/// route around, and dangling the hint there would be a false lead. That "only
+/// the directory failures get the hint" rule lives here, in one place, precisely
+/// so it cannot be half-applied.
 ///
 /// With `expand`, the hint for a directory failure names `crap --here
 /// --expand <id>`, so the user keeps the expansion when the fork moves to
