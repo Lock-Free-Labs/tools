@@ -7,7 +7,9 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use crate::process::{format_not_listening, still_listening, KillSignal, ListeningProcess, Pid};
+use crate::process::{
+    format_not_listening, matches_filter, still_listening, KillSignal, ListeningProcess, Pid,
+};
 
 /// Whether a kill confirmation dialog is active.
 #[derive(Debug, Clone)]
@@ -27,9 +29,16 @@ pub enum KillConfirm {
 
 /// Application state for rendering.
 pub struct AppState {
-    /// Currently discovered listening processes.
-    pub listeners: Vec<ListeningProcess>,
-    /// Table selection state for ratatui.
+    /// Currently discovered listening processes. The table shows only the ones
+    /// that [`AppState::visible_listeners`] gives.
+    listeners: Vec<ListeningProcess>,
+    /// The text that the name or the port of each row contains. An empty text
+    /// shows each process.
+    filter: String,
+    /// Whether the user types the filter now, so a letter is text and not a
+    /// command.
+    typing_filter: bool,
+    /// Table selection state for ratatui. The index counts the visible rows.
     pub table_state: TableState,
     /// Current kill confirmation state.
     pub kill_confirm: KillConfirm,
@@ -46,28 +55,56 @@ impl AppState {
         }
         Self {
             listeners,
+            filter: String::new(),
+            typing_filter: false,
             table_state,
             kill_confirm: KillConfirm::None,
             refresh_error: None,
         }
     }
 
+    /// Returns the listeners that match the filter, one for each row of the
+    /// table.
+    fn visible_listeners(&self) -> impl Iterator<Item = &ListeningProcess> {
+        self.listeners
+            .iter()
+            .filter(|listener| matches_filter(listener, &self.filter))
+    }
+
     /// Returns the currently selected listener, if any.
     pub fn selected_listener(&self) -> Option<&ListeningProcess> {
         self.table_state
             .selected()
-            .and_then(|i| self.listeners.get(i))
+            .and_then(|i| self.visible_listeners().nth(i))
+    }
+
+    /// Returns `true` while the user types the filter.
+    pub fn is_typing_filter(&self) -> bool {
+        self.typing_filter
+    }
+
+    /// Starts to type the filter. The text of a filter that is there stays.
+    pub fn start_filter(&mut self) {
+        self.typing_filter = true;
+    }
+
+    /// Adds `c` to the end of the filter.
+    pub fn push_filter(&mut self, c: char) {
+        self.filter.push(c);
+        let has_rows = self.visible_listeners().next().is_some();
+        self.table_state.select(has_rows.then_some(0));
     }
 
     /// Moves the selection up by one row.
     pub fn select_previous(&mut self) {
-        if self.listeners.is_empty() {
+        let rows = self.visible_listeners().count();
+        if rows == 0 {
             return;
         }
         let i = match self.table_state.selected() {
             Some(i) => {
                 if i == 0 {
-                    self.listeners.len() - 1
+                    rows - 1
                 } else {
                     i - 1
                 }
@@ -79,12 +116,13 @@ impl AppState {
 
     /// Moves the selection down by one row.
     pub fn select_next(&mut self) {
-        if self.listeners.is_empty() {
+        let rows = self.visible_listeners().count();
+        if rows == 0 {
             return;
         }
         let i = match self.table_state.selected() {
             Some(i) => {
-                if i >= self.listeners.len() - 1 {
+                if i >= rows - 1 {
                     0
                 } else {
                     i + 1
@@ -172,14 +210,13 @@ impl AppState {
         let selected_row = self.selected_listener().map(|l| (l.pid, l.port));
         self.listeners = new_listeners;
 
-        let Some(last) = self.listeners.len().checked_sub(1) else {
+        let Some(last) = self.visible_listeners().count().checked_sub(1) else {
             self.table_state.select(None);
             return;
         };
         let new_index = selected_row
             .and_then(|(pid, port)| {
-                self.listeners
-                    .iter()
+                self.visible_listeners()
                     .position(|l| l.pid == pid && l.port == port)
             })
             .unwrap_or_else(|| old_index.unwrap_or(0).min(last));
@@ -246,8 +283,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .bottom_margin(1);
 
     let rows: Vec<Row> = state
-        .listeners
-        .iter()
+        .visible_listeners()
         .map(|listener| {
             Row::new(vec![
                 listener.port.to_string(),

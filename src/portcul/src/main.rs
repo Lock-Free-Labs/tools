@@ -2,7 +2,7 @@
 //!
 //! Displays an interactive table of all processes with open listening sockets.
 //! Navigate with arrow keys, kill with 'd' or Enter, force kill (SIGKILL) with
-//! 'D', refresh with 'r'.
+//! 'D', refresh with 'r'. Filter the rows by process name or port with '/'.
 
 use std::io::{self, Write};
 use std::ops::ControlFlow;
@@ -219,8 +219,9 @@ fn run_app(
 
 /// Changes `state` for one key press, and tells whether the app continues.
 ///
-/// While the confirmation dialog is open, `y` confirms it, Ctrl+C exits the
-/// app, and each other key cancels the dialog. After a confirmation, the
+/// While the user types the filter, [`handle_filter_key`] gets each key but
+/// Ctrl+C. While the confirmation dialog is open, `y` confirms it, Ctrl+C exits
+/// the app, and each other key cancels the dialog. After a confirmation, the
 /// function reads the list again through `read_listeners`, so `kill` gets only
 /// the process that the user confirmed (see [`AppState::confirm_kill`]). No
 /// other key reaches `kill`.
@@ -268,6 +269,11 @@ fn handle_key(
         state.kill_confirm = KillConfirm::None;
     }
 
+    if state.is_typing_filter() {
+        handle_filter_key(state, key);
+        return ControlFlow::Continue(());
+    }
+
     match key.code {
         KeyCode::Char('q') | KeyCode::Esc => return ControlFlow::Break(()),
         KeyCode::Up | KeyCode::Char('k') => state.select_previous(),
@@ -278,9 +284,22 @@ fn handle_key(
         // The only key that asks to send SIGKILL.
         KeyCode::Char('D') => state.ask_to_kill(KillSignal::Kill),
         KeyCode::Char('r') => refresh_listeners(state, read_listeners),
+        KeyCode::Char('/') => state.start_filter(),
         _ => {}
     }
     ControlFlow::Continue(())
+}
+
+/// Changes the filter for one key press, while the user types it.
+///
+/// Each character is text, also the letter of a command such as `q` or `d`. A
+/// character with Ctrl or Alt is not text, and it does nothing.
+fn handle_filter_key(state: &mut AppState, key: KeyEvent) {
+    let not_text = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    match key.code {
+        KeyCode::Char(c) if !key.modifiers.intersects(not_text) => state.push_filter(c),
+        _ => {}
+    }
 }
 
 /// Returns the key of `event` when the event is a key press.
