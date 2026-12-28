@@ -2863,6 +2863,20 @@ mod tests {
         assert_eq!(marked(&view.rows), ["Run(101)*"]);
     }
 
+    /// The sum of the offset and the largest height does not fit in `usize`.
+    #[test]
+    fn a_view_of_the_largest_height_shows_all_rows() {
+        let mut board = long_board(10, 0);
+        for _ in 0..9 {
+            board.select_next(now());
+        }
+        assert_eq!(board.view(now(), 4).first, 7);
+
+        let everything = board.view(now(), usize::MAX);
+        assert_eq!(everything.first, 0);
+        assert_eq!(everything.rows.len(), 13);
+    }
+
     #[test]
     fn a_taller_view_shows_more_rows_above_instead_of_blank_rows_below() {
         let mut board = long_board(10, 0);
