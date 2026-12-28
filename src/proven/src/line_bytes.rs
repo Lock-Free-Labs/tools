@@ -76,7 +76,19 @@ pub proof fn two_chunks_split_as_one(state: Unfinished, a: Seq<u8>, b: Seq<u8>)
             let (after, second) = split(between, b);
             (after, first + second)
         }),
+    decreases b.len(),
 {
+    let (between, first) = split(state, a);
+    if b.len() == 0 {
+        assert(a + b =~= a);
+        assert(first + Seq::<Seq<u8>>::empty() =~= first);
+    } else {
+        two_chunks_split_as_one(state, a, b.drop_last());
+        assert((a + b).drop_last() =~= a + b.drop_last());
+        let (before, second) = split(between, b.drop_last());
+        let (_, more) = next_byte(before, b.last());
+        assert((first + second) + more =~= first + (second + more));
+    }
 }
 
 /// After a bare `\r`, the splitter continues as if it never got the partial line.
@@ -86,6 +98,10 @@ pub proof fn a_bare_cr_drops_the_partial_line(state: Unfinished, next: u8)
     ensures
         split(state, seq![CR, next]) == split(nothing(), seq![next]),
 {
+    reveal_with_fuel(split, 3);
+    assert(seq![CR, next].drop_last() =~= seq![CR]);
+    assert(seq![CR].drop_last() =~= Seq::empty());
+    assert(seq![next].drop_last() =~= Seq::empty());
 }
 
 /// The bytes of one stream that wait for the end of their line.
@@ -134,8 +150,20 @@ impl LineBytes {
         let mut partial = self.take_partial();
         let mut pending_cr = self.pending_cr;
         let mut lines: Vec<Vec<u8>> = Vec::new();
-        for byte in chunk.iter() {
+        assert(bytes_of(lines@) =~= Seq::empty());
+        assert(chunk@.take(0) =~= Seq::empty());
+        for byte in read: chunk.iter()
+            invariant
+                (Unfinished { partial: partial@, pending_cr }, bytes_of(lines@)) == split(
+                    old(self)@,
+                    chunk@.take(read.index@),
+                ),
+                has_no_terminator(partial@),
+                forall|i: int| 0 <= i < lines@.len() ==> has_no_terminator(#[trigger] lines@[i]@),
+        {
             let byte = *byte;
+            let ghost before = bytes_of(lines@);
+            assert(chunk@.take(read.index@ + 1).drop_last() =~= chunk@.take(read.index@));
             if pending_cr && byte != LF {
                 partial.clear();
             }
@@ -143,10 +171,15 @@ impl LineBytes {
             if byte == LF {
                 lines.push(partial);
                 partial = Vec::new();
-            } else if byte != CR {
-                partial.push(byte);
+                assert(bytes_of(lines@) =~= before + seq![lines@.last()@]);
+            } else {
+                assert(before =~= before + Seq::<Seq<u8>>::empty());
+                if byte != CR {
+                    partial.push(byte);
+                }
             }
         }
+        assert(chunk@.take(chunk@.len() as int) =~= chunk@);
         self.partial = partial;
         self.pending_cr = pending_cr;
         lines
@@ -161,6 +194,9 @@ impl LineBytes {
             has_no_terminator(partial@),
             final(self)@ == (Unfinished { partial: Seq::empty(), ..old(self)@ }),
     {
+        proof {
+            use_type_invariant(&*self);
+        }
         let mut partial = Vec::new();
         core::mem::swap(&mut partial, &mut self.partial);
         partial
