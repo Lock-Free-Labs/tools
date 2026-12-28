@@ -272,8 +272,8 @@ wn asked for a plan written as JSON, with the prompt {PROMPT}.\n\n{AFTER_AN_UNRE
         }
     }
 
-    /// The full answer of the run of `claude` that built this text, or `None`
-    /// for a text no run of this process built.
+    /// The full answer of the run of `claude` that built this text, safe to
+    /// print, or `None` for a text no run of this process built.
     ///
     /// A caller prints it when no reader can read the text. The run cost
     /// money, and such an answer never reaches the clipboard (see
@@ -284,9 +284,25 @@ wn asked for a plan written as JSON, with the prompt {PROMPT}.\n\n{AFTER_AN_UNRE
     /// text from the clipboard can hold a password, and
     /// [`blame`](Chain::blame) states why no message writes it out. So neither
     /// of them is an answer.
+    ///
+    /// The skill reads the text of each issue, and anybody can write an issue
+    /// in a public repository. So a control character of the answer comes back
+    /// as text, such as `\u{1b}`, and the terminal does not obey it. A line
+    /// feed and a tab stay, because they are the layout of the answer.
     #[must_use]
-    pub fn answer_of_the_run(&self) -> Option<&str> {
-        (self.source == Source::Plan).then(|| self.text.trim_end())
+    pub fn answer_of_the_run(&self) -> Option<String> {
+        if self.source != Source::Plan {
+            return None;
+        }
+        let mut answer = String::with_capacity(self.text.len());
+        for character in self.text.trim_end().chars() {
+            if character.is_control() && !matches!(character, '\n' | '\t') {
+                answer.extend(character.escape_default());
+            } else {
+                answer.push(character);
+            }
+        }
+        Some(answer)
     }
 
     /// Refuse a plan on the clipboard that is for a repository other than the
@@ -1266,7 +1282,7 @@ stream \"S1 ic\": \"an\" is not an issue number.\n\n"
         // already has, so none of the three is an answer.
         assert_eq!(
             built_chain("I read the backlog.\n\nIt is empty.\n").answer_of_the_run(),
-            Some("I read the backlog.\n\nIt is empty.")
+            Some("I read the backlog.\n\nIt is empty.".to_string())
         );
         let secret = "correct-horse-battery-staple";
         let argument = arguments(&[secret]);
