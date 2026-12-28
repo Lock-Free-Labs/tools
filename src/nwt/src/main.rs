@@ -2411,10 +2411,11 @@ enum AddLeftover {
 /// them name a configuration file, and four name how git authenticates to a
 /// remote, which `show-ref` never reaches.
 ///
-/// [`make_new_branch`] asks after its `git branch` does not succeed, and
-/// [`try_create_worktree`] asks before the sparse cleanup of a `-c` run. They
-/// take the same entrance, so each command and this question read one
-/// environment. Two answers from one environment do not disagree.
+/// [`make_new_branch`] asks after its `git branch` does not succeed.
+/// [`try_create_worktree`] asks after a failed add of an orphan worktree, and
+/// before the sparse cleanup of a `-c` run. They take the same entrance, so
+/// each command and this question read one environment. Two answers from one
+/// environment do not disagree.
 fn branch_exists(repo_root: &Path, branch: &str) -> bool {
     let mut command = childenv::command("git");
 
@@ -2478,8 +2479,9 @@ fn production_git_command(dir: &Path) -> Command {
 
 /// True when `HEAD` of the repository at `repo_root` names a commit.
 ///
-/// A repository with no commit has no such `HEAD`, and `git branch` cannot start
-/// a branch there.
+/// `git branch` cannot start a branch at a `HEAD` that names no commit. A
+/// repository with no commit has such a `HEAD`. A repository with branches can
+/// have one too, for example after `git checkout --orphan`.
 fn head_names_a_commit(repo_root: &Path) -> bool {
     let mut rev_parse = production_git_command(repo_root);
     rev_parse
@@ -3030,10 +3032,13 @@ fn had_checked_out(repo_root: &Path, worktree: &Path, branch: &str) -> bool {
 /// does not try a new name. `made_branch` of a failed add is empty when git
 /// answers that the branch is not there any more.
 ///
-/// A repository with no commit has no commit where a branch can start. There the
-/// run makes no branch of its own, and `git worktree add <path> -b <branch_name>`
-/// makes an orphan worktree. Git runs no `post-checkout` hook for it, so an exit
-/// code of that add is never a failed hook.
+/// When `HEAD` names no commit, a new branch has no commit where it can start.
+/// The run then makes no branch of its own, and
+/// `git worktree add <path> -b <branch_name>` runs. In a repository with no
+/// branch, that add makes an orphan worktree. Git runs no `post-checkout` hook
+/// for it, so an exit code of that add is never a failed hook. In a repository
+/// with branches, git refuses that add because of `HEAD`. When `branch_name` is
+/// one of those branches, the result is [`WorktreeResult::BranchExists`].
 ///
 /// A failed add with no exit code means that a signal stopped git, and the
 /// result is [`WorktreeResult::AddStoppedBySignal`]. A plain add runs the
@@ -3108,7 +3113,7 @@ fn try_create_worktree(
     // there, so a branch that the user had stays.
     let checkout_branch_absent = !sparse_excludes.is_empty()
         && checkout_ref.is_some_and(|name| branch_known_absent(repo_root, name));
-    // A new branch in a repository with no commit. Git makes it in the add.
+    // A new branch with no commit at `HEAD`. Only the add can make it.
     let orphan =
         matches!(source, WorktreeSource::NewBranchAtHead) && !head_names_a_commit(repo_root);
     // The branch that this run makes before the add.
@@ -3222,6 +3227,12 @@ fn try_create_worktree(
             )
         {
             return WorktreeResult::PostCheckoutHookFailed(failed);
+        }
+
+        // An orphan add makes no ref, so a branch that is there is not of this
+        // add. Git gives `HEAD` as its reason then, and not the branch.
+        if orphan && branch_exists(repo_root, branch_name) {
+            return WorktreeResult::BranchExists(branch_name.to_string());
         }
 
         // Before each read of the stderr: a run that made its branch does not
