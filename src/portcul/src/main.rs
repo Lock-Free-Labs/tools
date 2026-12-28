@@ -438,6 +438,11 @@ mod tests {
                 .collect()
         }
 
+        /// The port of the selected row.
+        fn selected_port(&self) -> Option<u16> {
+            self.state.selected_listener().map(|listener| listener.port)
+        }
+
         /// The port of each row that the table shows, from top to bottom.
         fn shown_ports(&mut self) -> Vec<u16> {
             self.screen()
@@ -670,6 +675,66 @@ mod tests {
         keyboard.listeners = vec![process(60, "nginx", 443), process(70, "node", 4000)];
         keyboard.type_text("r");
         assert_eq!(keyboard.shown_ports(), [4000]);
+    }
+
+    #[test]
+    fn test_the_selection_stays_on_its_row_while_the_filter_shows_it() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        let _ = keyboard.press(KeyCode::Up); // wraps to the last row
+        assert_eq!(keyboard.selected_port(), Some(8080));
+        for c in "/node".chars() {
+            keyboard.type_text(&c.to_string());
+            assert_eq!(keyboard.selected_port(), Some(8080), "after {c:?}");
+        }
+        let _ = keyboard.press(KeyCode::Esc);
+        assert_eq!(keyboard.selected_port(), Some(8080), "after Esc");
+    }
+
+    #[test]
+    fn test_the_selection_moves_to_the_first_row_when_the_filter_hides_its_row() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        keyboard.type_text("jj");
+        assert_eq!(keyboard.selected_port(), Some(5432));
+        keyboard.type_text("/node");
+        assert_eq!(keyboard.selected_port(), Some(3000));
+
+        keyboard.type_text("x");
+        assert_eq!(keyboard.selected_port(), None);
+        let _ = keyboard.press(KeyCode::Backspace);
+        assert_eq!(keyboard.selected_port(), Some(3000));
+    }
+
+    #[test]
+    fn test_the_arrow_keys_move_the_selection_in_the_filter_mode() {
+        let mut keyboard = Keyboard::with_list(four_processes());
+        keyboard.type_text("/node");
+        assert_eq!(keyboard.selected_port(), Some(3000));
+        for key in [KeyCode::Down, KeyCode::Up] {
+            let _ = keyboard.press(key);
+            assert_eq!(keyboard.selected_port(), Some(8080), "{key:?}");
+            let _ = keyboard.press(key);
+            assert_eq!(keyboard.selected_port(), Some(3000), "{key:?}");
+        }
+        assert_eq!(keyboard.shown_ports(), [3000, 8080]);
+    }
+
+    #[test]
+    fn test_a_filter_shows_each_matching_row_of_a_table_that_scrolled() {
+        // More rows than the screen has, with a match at each end.
+        let mut listeners = vec![process(1, "match", 1000)];
+        listeners.extend((2..40).map(|n| process(n, "server", 2000 + u16::try_from(n).unwrap())));
+        listeners.push(process(40, "match", 3000));
+
+        let mut keyboard = Keyboard::with_list(listeners);
+        let _ = keyboard.press(KeyCode::Up); // wraps to the last row
+        assert!(
+            !keyboard.shown_ports().contains(&1000),
+            "the table scrolled"
+        );
+
+        keyboard.type_text("/match");
+        assert_eq!(keyboard.shown_ports(), [1000, 3000]);
+        assert_eq!(keyboard.selected_port(), Some(3000));
     }
 
     /// Each key that opens the usual kill dialog.
