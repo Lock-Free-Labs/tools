@@ -1,5 +1,5 @@
-//! The generated `start.sh` and `restart.sh` start the tunnel through
-//! `vpn-tunnel`.
+//! The generated scripts. Each one works on the tunnel of its own directory,
+//! and `start.sh` and `restart.sh` start that tunnel through `vpn-tunnel`.
 
 use crate::support::{Fixture, KEY_1, KEY_2};
 
@@ -32,21 +32,45 @@ fn restart_sh_restarts_the_tunnel_with_a_selected_key() {
 }
 
 #[test]
-fn start_sh_finds_its_tunnel_through_a_symlink() {
+fn each_script_finds_its_tunnel_through_a_symlink() {
     let fixture = Fixture::new();
     fixture.install_vpn_tunnel();
     let tunnel = fixture.generate("a");
-    let link = fixture.home().join("start-a");
-    std::os::unix::fs::symlink(tunnel.join("start.sh"), &link).expect("a link to the script");
+    let other = fixture.generate("b");
+    fixture.run(&["up", "--dir", "b"]).success();
+    // The list comes from the directory, thus it holds each new script.
+    let mut scripts: Vec<_> = std::fs::read_dir(&tunnel)
+        .expect("the tunnel directory")
+        .map(|entry| entry.expect("a directory entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "sh"))
+        .collect();
+    scripts.sort();
+    assert!(!scripts.is_empty(), "no script in {}", tunnel.display());
+    let expected = tunnel.canonicalize().expect("the tunnel directory");
 
-    fixture.run_script(&link).success();
+    for script in &scripts {
+        let name = script.file_name().expect("a file name").to_string_lossy();
+        // The link is in the directory of a different tunnel.
+        let link = other.join(format!("a-{name}"));
+        std::os::unix::fs::symlink(script, &link).expect("a link to the script");
+        let calls_before = fixture.docker_calls().len();
 
-    let ups = fixture.compose_calls("up");
-    let directories: Vec<_> = ups.iter().map(|call| call.cwd.clone()).collect();
-    assert_eq!(
-        directories,
-        [tunnel.canonicalize().expect("the tunnel directory")]
-    );
+        fixture.run_script(&link).success();
+
+        let directories: Vec<_> = fixture
+            .docker_calls()
+            .into_iter()
+            .skip(calls_before)
+            .filter(|call| call.args.first().is_some_and(|first| first == "compose"))
+            .map(|call| call.cwd)
+            .collect();
+        assert!(!directories.is_empty(), "{name}: no docker compose call");
+        assert!(
+            directories.iter().all(|directory| *directory == expected),
+            "{name}: {directories:?}"
+        );
+    }
+    assert!(fixture.key_of_running("b-gluetun").is_some());
 }
 
 #[test]
@@ -57,7 +81,13 @@ fn a_script_that_cannot_find_its_directory_does_nothing() {
     let other = fixture.generate("b");
     fixture.realpath_fails();
 
-    for (script, command) in [("start.sh", "up"), ("restart.sh", "restart")] {
+    for (script, command) in [
+        ("start.sh", "up"),
+        ("restart.sh", "restart"),
+        ("stop.sh", "down"),
+        ("logs.sh", "logs"),
+        ("status.sh", "status"),
+    ] {
         // The working directory holds a different tunnel.
         let run = fixture
             .run_script_in(&other, &tunnel.join(script))
