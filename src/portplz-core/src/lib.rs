@@ -208,6 +208,15 @@ impl PortSource {
     }
 }
 
+/// Open the repository that contains `path`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "a port comes from the name of the root and from the branch, and GIT_INDEX_FILE and GIT_WORK_TREE change neither one"
+)]
+fn discover(path: &Path) -> gix::Result<gix::Repository> {
+    gix::discover(path)
+}
+
 /// Returns the repo root directory basename, consistent across worktrees.
 ///
 /// Uses `common_dir()` which points to the shared `.git` directory,
@@ -325,7 +334,7 @@ pub fn derive(
     let source = if no_git {
         PortSource::Directory { dirname: basename }
     } else {
-        match gix::discover(path) {
+        match discover(path) {
             Ok(repo) => {
                 let repo_name = get_repo_root_name(&repo).unwrap_or(basename);
                 match get_git_branch(&repo) {
@@ -813,7 +822,7 @@ mod tests {
     #[test]
     fn test_get_repo_root_name_returns_valid_basename() {
         let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let repo = gix::discover(path).expect("Should find git repo");
+        let repo = discover(path).expect("Should find git repo");
         let name = get_repo_root_name(&repo);
         assert!(
             name.is_some(),
@@ -829,13 +838,13 @@ mod tests {
     fn test_worktree_and_main_repo_share_root_name() {
         // Discover repo from the current path (may be a worktree)
         let worktree_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-        let worktree_repo = gix::discover(worktree_path).expect("Should find repo");
+        let worktree_repo = discover(worktree_path).expect("Should find repo");
         let worktree_name = get_repo_root_name(&worktree_repo).expect("Should get repo root name");
 
         // Discover repo from the main repo root (parent of common_dir)
         let common = std::fs::canonicalize(worktree_repo.common_dir()).unwrap();
         let main_repo_root = common.parent().unwrap();
-        let main_repo = gix::discover(main_repo_root).expect("Should find main repo");
+        let main_repo = discover(main_repo_root).expect("Should find main repo");
         let main_name = get_repo_root_name(&main_repo).expect("Should get main repo root name");
 
         assert_eq!(
