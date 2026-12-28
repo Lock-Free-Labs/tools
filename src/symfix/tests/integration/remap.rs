@@ -1083,6 +1083,24 @@ fn a_dry_run_sees_the_link_that_an_earlier_repair_makes_work() {
 }
 
 #[test]
+fn a_dry_run_sees_a_chain_of_relative_targets_below_an_alias_of_the_root() {
+    let tree = Moved::with_files(&["real.txt"]);
+    let old = Path::new("../..").join(OLD);
+    let links = tree.walked_in_order(&old.join("real.txt"), &old.join("hop.txt"));
+    let first = links.first.strip_prefix(tree.base.path()).unwrap();
+    link_at(&tree.new, "hop.txt", Path::new("..").join(first));
+    // The walk gives each link its path through the alias, and not its place.
+    let root = link_at(tree.base.path(), "alias", &links.dir);
+
+    let run = run_that_was_planned(&Options {
+        root,
+        ..tree.options()
+    });
+
+    assert_eq!(run.summary.fixed, 2, "{}", run.out);
+}
+
+#[test]
 fn a_dry_run_goes_through_a_planned_link_that_is_a_directory_on_the_way() {
     let tree = Moved::with_files(&["dir/inner.txt"]);
     let links = tree.walked_in_order(&tree.old.join("dir"), &tree.old.join("hop/inner.txt"));
