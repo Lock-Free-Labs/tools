@@ -11406,7 +11406,7 @@ mod push_loop_tests {
             branch: "main".to_string(),
             rebase: Ok(gitscratch::Conflicts::nothing_replayed()),
             merge: Ok(gitscratch::Conflicts::nothing_replayed()),
-            dirty: false,
+            uncommitted: gitscratch::Uncommitted::new(0),
         }
     }
 
@@ -11421,7 +11421,7 @@ mod push_loop_tests {
                 gitscratch::Stops::new(2),
             )),
             merge: Ok(gitscratch::Conflicts::nothing_replayed()),
-            dirty: true,
+            uncommitted: gitscratch::Uncommitted::new(2),
         }
     }
 
@@ -12210,7 +12210,7 @@ mod push_loop_tests {
                             branch: OVERLAPPED_BASE.to_string(),
                             rebase: Ok(gitscratch::Conflicts::nothing_replayed()),
                             merge: Ok(gitscratch::Conflicts::nothing_replayed()),
-                            dirty: false,
+                            uncommitted: gitscratch::Uncommitted::new(0),
                         }),
                     ]
                 };
@@ -15115,7 +15115,7 @@ mod push_loop_tests {
                     branch: OVERLAPPED_BASE.to_string(),
                     rebase: Ok(gitscratch::Conflicts::nothing_replayed()),
                     merge: Ok(gitscratch::Conflicts::nothing_replayed()),
-                    dirty: false,
+                    uncommitted: gitscratch::Uncommitted::new(0),
                 }),
             ],
             vec![Event::ReturnFinished(PushOutcome {

@@ -93,9 +93,9 @@ pub(crate) enum ConflictsOutcome {
         rebase: Result<Conflicts, String>,
         /// The merge of `branch` into HEAD, or why it failed.
         merge: Result<Conflicts, String>,
-        /// Whether the work tree held uncommitted work. A replay starts from
-        /// HEAD, so that work is not part of either result.
-        dirty: bool,
+        /// How many files were uncommitted. A replay starts from HEAD, so that
+        /// work is not part of either result.
+        uncommitted: Uncommitted,
     },
 }
 
@@ -117,13 +117,13 @@ impl ConflictsOutcome {
                 branch,
                 rebase,
                 merge,
-                dirty,
+                uncommitted,
             } => {
                 let mut parts = vec![
                     half("rebase", rebase, StopWords::Named),
                     half("merge", merge, StopWords::Omitted),
                 ];
-                if *dirty {
+                if *uncommitted != Uncommitted::new(0) {
                     parts.push(DIRTY_NOTE.to_owned());
                 }
                 format!("{branch}: {}", parts.join(SEPARATOR))
@@ -196,7 +196,7 @@ fn measure_probed(
     // puts the scratch worktree inside it, and `git status` then counts the
     // scratch worktree as uncommitted work of the user. A count that cannot be
     // read costs the note and not the answer, as it does in `grind`.
-    let dirty = repo.uncommitted_files().unwrap_or_default() != Uncommitted::new(0);
+    let uncommitted = repo.uncommitted_files().unwrap_or_default();
 
     if stop.load(Ordering::SeqCst) {
         return None;
@@ -220,7 +220,7 @@ fn measure_probed(
         branch,
         rebase,
         merge,
-        dirty,
+        uncommitted,
     })
 }
 
@@ -460,7 +460,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use gitscratch::testing::{default_branch_choice_repo, not_a_repository, TestRepo};
-    use gitscratch::{Conflicts, Stops};
+    use gitscratch::{Conflicts, Stops, Uncommitted};
 
     use super::{
         measure, running_notice, ConflictsOutcome, ConflictsWorker, Replay, WAITING_NOTICE,
@@ -517,24 +517,25 @@ mod tests {
         )
     }
 
-    /// An outcome of both replays against `main`.
+    /// An outcome of both replays against `main`, with `uncommitted` files that
+    /// no replay includes.
     fn measured(
         rebase: Result<Conflicts, String>,
         merge: Result<Conflicts, String>,
-        dirty: bool,
+        uncommitted: usize,
     ) -> ConflictsOutcome {
         ConflictsOutcome::Measured {
             branch: "main".to_owned(),
             rebase,
             merge,
-            dirty,
+            uncommitted: Uncommitted::new(uncommitted),
         }
     }
 
     #[test]
     fn two_clean_replays_say_clean_twice() {
         assert_eq!(
-            measured(Ok(clean()), Ok(clean()), false).line(),
+            measured(Ok(clean()), Ok(clean()), 0).line(),
             "main: rebase clean · merge clean",
         );
     }
@@ -544,7 +545,7 @@ mod tests {
         let rebase = conflicted(&[("a.txt", 2), ("b.txt", 1)], 2);
         let merge = conflicted(&[("a.txt", 1)], 1);
         assert_eq!(
-            measured(Ok(rebase), Ok(merge), false).line(),
+            measured(Ok(rebase), Ok(merge), 0).line(),
             "main: rebase 3 hunks in 2 files, 2 stops · merge 1 hunk in 1 file",
         );
     }
@@ -553,7 +554,7 @@ mod tests {
     fn a_count_of_one_takes_the_singular() {
         let rebase = conflicted(&[("a.txt", 1)], 1);
         assert_eq!(
-            measured(Ok(rebase), Ok(clean()), false).line(),
+            measured(Ok(rebase), Ok(clean()), 0).line(),
             "main: rebase 1 hunk in 1 file, 1 stop · merge clean",
         );
     }
@@ -565,7 +566,7 @@ mod tests {
     #[test]
     fn the_merge_half_never_names_its_stops() {
         let merge = conflicted(&[("a.txt", 2), ("b.txt", 2)], 2);
-        let line = measured(Ok(clean()), Ok(merge), false).line();
+        let line = measured(Ok(clean()), Ok(merge), 0).line();
         assert_eq!(line, "main: rebase clean · merge 4 hunks in 2 files");
         assert!(
             !line.contains("stop"),
@@ -576,26 +577,33 @@ mod tests {
     #[test]
     fn a_failed_half_shows_its_reason_and_the_other_half_shows_its_result() {
         assert_eq!(
-            measured(Ok(clean()), Err("the merge failed".to_owned()), false).line(),
+            measured(Ok(clean()), Err("the merge failed".to_owned()), 0).line(),
             "main: rebase clean · merge failed: the merge failed",
         );
         assert_eq!(
             measured(
                 Err("the rebase failed".to_owned()),
                 Ok(conflicted(&[("a.txt", 1)], 1)),
-                false,
+                0,
             )
             .line(),
             "main: rebase failed: the rebase failed · merge 1 hunk in 1 file",
         );
     }
 
+    /// The count says how much work the result leaves out. The words for it come
+    /// from `gitscratch`, so the note of `grind` and this note name one count in
+    /// one way.
     #[test]
-    fn a_dirty_tree_adds_that_uncommitted_work_is_not_included() {
+    fn a_dirty_tree_adds_how_many_files_are_not_included() {
         let rebase = conflicted(&[("a.txt", 2), ("b.txt", 1)], 2);
         assert_eq!(
-            measured(Ok(rebase), Ok(clean()), true).line(),
-            "main: rebase 3 hunks in 2 files, 2 stops · merge clean · uncommitted work not included",
+            measured(Ok(rebase), Ok(clean()), 2).line(),
+            "main: rebase 3 hunks in 2 files, 2 stops · merge clean · 2 uncommitted files not included",
+        );
+        assert_eq!(
+            measured(Ok(clean()), Ok(clean()), 1).line(),
+            "main: rebase clean · merge clean · 1 uncommitted file not included",
         );
     }
 
@@ -634,7 +642,7 @@ mod tests {
         let failed_half = measured(
             Ok(clean()),
             Err("the merge failed and left nothing to resolve:\n\nfatal: refusing\n".to_owned()),
-            false,
+            0,
         )
         .line();
         assert_eq!(
@@ -719,7 +727,7 @@ mod tests {
             branch: "master".to_owned(),
             rebase: Ok(one_hunk.clone()),
             merge: Ok(one_hunk),
-            dirty: false,
+            uncommitted: Uncommitted::new(0),
         };
         assert_eq!(outcome.as_ref(), Some(&expected));
         assert_eq!(
@@ -750,7 +758,7 @@ mod tests {
                 branch: "main".to_owned(),
                 rebase: Ok(clean()),
                 merge: Ok(clean()),
-                dirty: false,
+                uncommitted: Uncommitted::new(0),
             }),
         );
         assert_eq!(started, ["main"]);
@@ -794,7 +802,7 @@ mod tests {
                 branch: "main".to_owned(),
                 rebase: Ok(clean()),
                 merge: Ok(clean()),
-                dirty: false,
+                uncommitted: Uncommitted::new(0),
             }),
         );
         assert_eq!(started, ["main"]);
@@ -840,18 +848,17 @@ mod tests {
     }
 
     #[test]
-    fn uncommitted_work_marks_the_run_dirty() {
+    fn a_run_counts_the_uncommitted_files() {
         let repo = default_branch_choice_repo(&["main"]);
-        repo.write_file("new.txt", "work nobody committed\n");
+        repo.write_file("one.txt", "work nobody committed\n");
+        repo.write_file("two.txt", "work nobody committed\n");
 
         let (outcome, _) = measure_collecting(repo.path());
 
-        match outcome {
-            Some(ConflictsOutcome::Measured { dirty, .. }) => {
-                assert!(dirty, "the uncommitted file did not mark the run dirty");
-            }
-            other => panic!("expected a measured run, got {other:?}"),
-        }
+        assert_eq!(
+            outcome.map(|outcome| outcome.line()).as_deref(),
+            Some("main: rebase clean · merge clean · 2 uncommitted files not included"),
+        );
     }
 
     /// gsw sets the flag when it quits. A replay that starts after that holds
