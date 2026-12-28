@@ -49,6 +49,10 @@ const PROGRESS_BAR: (&str, &str) = ("\x1b[24;1H\x1b[2K", "]");
 /// One part of the output of a video.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Part {
+    /// The mark that starts a synchronized update.
+    UpdateStart,
+    /// The mark that ends a synchronized update.
+    UpdateEnd,
     /// The iTerm2 code that clears the scrollback.
     ClearScrollback,
     /// The erase of the whole screen, which also moves the cursor home.
@@ -62,7 +66,9 @@ enum Part {
 }
 
 /// The parts that are one fixed sequence.
-const FIXED_PARTS: [(&str, Part); 3] = [
+const FIXED_PARTS: [(&str, Part); 5] = [
+    ("\x1b[?2026h", Part::UpdateStart),
+    ("\x1b[?2026l", Part::UpdateEnd),
     ("\x1b]1337;ClearScrollback\x07", Part::ClearScrollback),
     ("\x1b[2J\x1b[H", Part::ClearScreen),
     ("\x1b[1;1H", Part::Home),
@@ -143,16 +149,21 @@ fn play(test: &str) -> String {
     frames.to_owned()
 }
 
-/// Each frame clears its place, draws its picture, and draws the progress bar.
+/// Each frame clears its place, draws its picture, and draws the progress bar
+/// inside one synchronized update. No byte of a frame is outside the two marks,
+/// thus a terminal or a multiplexer never shows a part of a frame.
+///
 /// Only the first frame erases the whole screen.
 #[test]
-fn a_video_draws_each_frame_and_its_progress_bar() {
+fn each_frame_of_a_video_is_one_synchronized_update() {
     let frame = |place: Part| {
         [
+            Part::UpdateStart,
             Part::ClearScrollback,
             place,
             Part::Picture,
             Part::ProgressBar,
+            Part::UpdateEnd,
         ]
     };
     let expected = [
