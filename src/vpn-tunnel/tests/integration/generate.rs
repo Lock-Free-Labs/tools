@@ -1,5 +1,6 @@
 //! `vpn-tunnel generate` writes a tunnel directory that holds no key.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use crate::support::{files_that_hold, Fixture, Run, ITEM, KEY_1, KEY_2};
@@ -25,6 +26,11 @@ fn no_file_that_generate_writes_holds_a_key() {
     let tunnel = fixture.work().join("a");
     assert!(tunnel.join("docker-compose.yml").is_file());
     assert_no_key_in(&tunnel);
+    let mode = std::fs::metadata(tunnel.join(".env"))
+        .expect("the record")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "a user can add a secret to the file");
     for key in [KEY_1, KEY_2] {
         assert!(!run.stdout.contains(key), "{run:?}");
     }

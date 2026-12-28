@@ -10,7 +10,6 @@ use anyhow::{anyhow, bail, Context, Result};
 use op_cache::OpPath;
 use std::fs;
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 /// The file of the record.
@@ -207,7 +206,8 @@ fn assigned<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.strip_prefix(name)?.strip_prefix('=')
 }
 
-/// Puts `text` into the `.env` file of `dir` in one step, with mode 600.
+/// Puts `text` into the `.env` file of `dir` in one step, with mode 600, which is
+/// the mode of each file that `tempfile` makes.
 ///
 /// A stop of the process leaves the complete old file or the complete new one.
 fn replace_file(dir: &Path, text: &str) -> Result<()> {
@@ -215,8 +215,6 @@ fn replace_file(dir: &Path, text: &str) -> Result<()> {
     let write = || -> std::io::Result<()> {
         let mut file = tempfile::NamedTempFile::new_in(dir)?;
         file.write_all(text.as_bytes())?;
-        file.as_file()
-            .set_permissions(fs::Permissions::from_mode(0o600))?;
         file.persist(&path)?;
         Ok(())
     };
