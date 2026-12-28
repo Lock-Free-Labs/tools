@@ -731,6 +731,22 @@ mod tests {
     }
 
     #[test]
+    fn a_device_that_opened_directly_after_a_stop_counts_as_open() {
+        let (_sender, events) = events(
+            None,
+            [
+                Event::Signal(libc::SIGINT),
+                Event::Signal(libc::SIGHUP),
+                Event::Opened(Ok(DEVICE_NAME.to_owned())),
+            ],
+        );
+
+        assert_eq!(events.wait_for_the_device(), Ok(DEVICE_NAME.to_owned()));
+        // The first stop is the reason.
+        assert_eq!(events.wait_for_stop(), Ok(StopReason::Signal(libc::SIGINT)));
+    }
+
+    #[test]
     fn a_limit_that_the_clock_cannot_hold_is_no_limit() {
         assert_eq!(deadline_after(Some(Duration::MAX)), None);
         assert_eq!(deadline_after(None), None);
