@@ -562,3 +562,17 @@ fn the_search_for_a_name_needs_the_two_roots() {
 
     assert_refused_before_the_walk(&base, &output, INCOMPLETE);
 }
+
+#[test]
+fn the_search_for_a_name_and_a_text_edit_cannot_be_given_together() {
+    // A text edit searches for no name, so a run that took both flags ignores
+    // one of them.
+    let base = moved_tree();
+
+    for edit in [PREPEND, REMOVE] {
+        let output = run_in(base.path(), &[MATCH_BASENAME, edit, PARENT]);
+
+        assert_refused_before_the_walk(&base, &output, CONFLICT);
+        assert!(stderr(&output).contains(edit), "{}", stderr(&output));
+    }
+}
