@@ -1915,7 +1915,7 @@ POST-CHECKOUT HOOK:
 
     A run that made no branch ends this line with 'Run the same command again.'
 
-    In these cases, nwt does not know if the new worktree stays:
+    If something is at the path, nwt does not know in these cases if it is the new worktree:
 
     - Git gives no answer, for example when it cannot list the worktrees.
     - A different run made a worktree at the same path at the same time.
