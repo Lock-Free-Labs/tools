@@ -109,7 +109,7 @@ Each step does nothing when its work is already done. A second `sidecar add` of 
 
 The tool cannot do these three steps. It prints them at the end of each run:
 
-1. Give the CI token read access to the new repository at `https://github.com/settings/personal-access-tokens`, or at the same page of the Enterprise host. GitHub has no API that adds a repository to a fine-grained personal access token.
+1. Give CI read access to the new repository. For an `origin` on `github.com`, give the CI token read access at `https://github.com/settings/personal-access-tokens`. GitHub has no API that adds a repository to a fine-grained personal access token. For an `origin` on an Enterprise host, give CI its own credential, for example an SSH key or a git credential helper, because `sidecar` sends the token to `github.com` only.
 2. Name the sidecar in the README of the project.
 3. Commit `sidecar.toml` and `.gitignore`, and merge them through a pull request.
 
@@ -224,6 +224,8 @@ Run the setup from the install script, because a new worktree can start without 
 2. Make a fine-grained personal access token with read access to the contents of each sidecar.
 3. Store the token as a secret. Put the secret in the variable that `token_env` names.
 4. Run `sidecar setup`. It exits with `1` when a sidecar is not linked.
+
+For sidecars on a GitHub Enterprise host, this token has no effect, thus give CI its own credential for that host.
 
 A GitHub Actions step:
 

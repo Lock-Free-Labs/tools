@@ -8,7 +8,7 @@ use ghrest::{GithubRepo, NotGithub};
 
 use crate::clone::{inspect_clone, CloneState};
 use crate::gh;
-use crate::git::MAIN_BRANCH;
+use crate::git::{MAIN_BRANCH, TOKEN_HOST};
 use crate::host::{Host, RegistryPolicy};
 use crate::link::{inspect_link, LinkState};
 use crate::name::SidecarName;
@@ -30,9 +30,9 @@ pub enum Confirmation {
     Declined,
 }
 
-/// The page of a GitHub host where a person gives the CI token read access to a
+/// The page of github.com where a person gives the CI token read access to a
 /// repository.
-const PAT_SETTINGS_PATH: &str = "settings/personal-access-tokens";
+const PAT_SETTINGS_URL: &str = "https://github.com/settings/personal-access-tokens";
 
 /// One step of the plan. The plan holds only the steps that are not done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,11 +315,18 @@ fn do_steps(host: &Host, name: &SidecarName, facts: &Facts) -> anyhow::Result<bo
 /// Prints the steps that a person does by hand.
 fn print_manual_steps(origin: &GithubRepo, repo: &str, name: &SidecarName) {
     println!("Do these steps by hand:");
-    println!(
-        "  1. Give the CI token read access to {}/{repo}: https://{}/{PAT_SETTINGS_PATH}",
-        origin.owner(),
-        origin.host()
-    );
+    if origin.host() == TOKEN_HOST {
+        println!(
+            "  1. Give the CI token read access to {}/{repo}: {PAT_SETTINGS_URL}",
+            origin.owner()
+        );
+    } else {
+        println!(
+            "  1. Give CI its own credential that reads {}/{}/{repo}, for example an SSH key or a git credential helper. sidecar sends the CI token to github.com only.",
+            origin.host(),
+            origin.owner()
+        );
+    }
     println!("  2. Name the sidecar {name} in the README of the project.");
     println!(
         "  3. Commit {REGISTRY_FILE} and {IGNORE_FILE}, and merge them through a pull request."

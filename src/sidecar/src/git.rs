@@ -17,6 +17,9 @@ const GIT: &str = "git";
 /// The name of the main branch of a sidecar.
 pub const MAIN_BRANCH: &str = "main";
 
+/// The one host that gets the CI token.
+pub const TOKEN_HOST: &str = "github.com";
+
 /// The git configuration key that holds the authorization header for GitHub over HTTPS.
 pub const TOKEN_HEADER_KEY: &str = "http.https://github.com/.extraheader";
 
@@ -247,6 +250,10 @@ mod tests {
     fn constants_have_the_design_values() {
         assert_eq!(MAIN_BRANCH, "main");
         assert_eq!(TOKEN_HEADER_KEY, "http.https://github.com/.extraheader");
+        assert_eq!(
+            TOKEN_HEADER_KEY,
+            format!("http.https://{TOKEN_HOST}/.extraheader")
+        );
         assert_eq!(TOKEN_USER, "x-access-token");
     }
 
