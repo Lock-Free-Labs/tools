@@ -365,10 +365,24 @@ impl Fixture {
         .expect("a link to vpn-tunnel");
     }
 
+    /// Puts a `realpath` that fails on `PATH`. Its status is the status that
+    /// bash gives for a command that it does not find.
+    pub fn realpath_fails(&self) {
+        self.install(
+            "realpath",
+            "#!/bin/sh\necho 'fake realpath: this call fails' >&2\nexit 127\n",
+        );
+    }
+
     /// Runs the generated script at `path` from the home directory.
     pub fn run_script(&self, path: &Path) -> Run {
+        self.run_script_in(&self.home(), path)
+    }
+
+    /// Runs the generated script at `path` from `cwd`.
+    pub fn run_script_in(&self, cwd: &Path, path: &Path) -> Run {
         let output = self
-            .command(path, &self.home(), &[])
+            .command(path, cwd, &[])
             .output()
             .expect("the script starts");
         Run::new(&output)

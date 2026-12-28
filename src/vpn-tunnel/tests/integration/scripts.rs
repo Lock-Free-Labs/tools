@@ -50,6 +50,28 @@ fn start_sh_finds_its_tunnel_through_a_symlink() {
 }
 
 #[test]
+fn a_script_that_cannot_find_its_directory_does_nothing() {
+    let fixture = Fixture::new();
+    fixture.install_vpn_tunnel();
+    let tunnel = fixture.generate("a");
+    let other = fixture.generate("b");
+    fixture.realpath_fails();
+
+    for (script, command) in [("start.sh", "up"), ("restart.sh", "restart")] {
+        // The working directory holds a different tunnel.
+        let run = fixture
+            .run_script_in(&other, &tunnel.join(script))
+            .failure();
+        assert!(
+            run.stderr
+                .contains(&format!("vpn-tunnel {command} --dir .")),
+            "{script}: {run:?}"
+        );
+    }
+    assert_eq!(fixture.docker_calls(), []);
+}
+
+#[test]
 fn start_sh_names_the_install_command_when_vpn_tunnel_is_not_installed() {
     let fixture = Fixture::new();
     let tunnel = fixture.generate("a");
