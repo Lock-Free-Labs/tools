@@ -66,6 +66,22 @@ fn compose_reads_the_file_with_no_key_and_prints_no_warning() {
 }
 
 #[test]
+fn the_start_command_in_the_compose_file_works_in_the_tunnel_directory() {
+    let fixture = Fixture::new();
+    let tunnel = fixture.generate("a");
+    let text = std::fs::read_to_string(tunnel.join("docker-compose.yml")).expect("the file");
+    let command = text
+        .split('"')
+        .find_map(|quoted| quoted.strip_prefix("vpn-tunnel "))
+        .expect("the file names a command of vpn-tunnel");
+
+    let args: Vec<&str> = command.split_whitespace().collect();
+    fixture.run_in(&tunnel, &args).success();
+
+    assert_eq!(fixture.starts_and_stops(), ["up"]);
+}
+
+#[test]
 fn the_override_file_that_generate_prints_puts_a_service_behind_the_tunnel() {
     let fixture = Fixture::new();
     let printed = fixture
