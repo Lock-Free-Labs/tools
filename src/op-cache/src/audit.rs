@@ -1,6 +1,7 @@
 //! The audit trail: a JSON Lines file that records each run of `op`.
 
 use crate::caller::{Ancestor, ClaudeSession};
+use crate::xdg;
 use serde::Serialize;
 use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
@@ -13,14 +14,8 @@ use std::path::{Path, PathBuf};
 /// Otherwise `$HOME/.local/state` is the state home, when `HOME` is set and
 /// not empty. This function is pure: it never reads the process environment.
 pub(crate) fn audit_path(xdg_state_home: Option<&OsStr>, home: Option<&OsStr>) -> Option<PathBuf> {
-    let state_home = match xdg_state_home.map(Path::new) {
-        Some(xdg) if xdg.is_absolute() => xdg.to_path_buf(),
-        _ => {
-            let home = home.filter(|value| !value.is_empty())?;
-            Path::new(home).join(".local").join("state")
-        }
-    };
-    Some(state_home.join("op-cache").join("audit.jsonl"))
+    xdg::base_directory(xdg_state_home, home, ".local/state")
+        .map(|state| state.join("op-cache").join("audit.jsonl"))
 }
 
 /// The trail file, opened for appending.

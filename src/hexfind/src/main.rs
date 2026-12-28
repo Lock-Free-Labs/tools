@@ -273,6 +273,32 @@ fn display_hex_dump(
     Ok(())
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::find_pattern;
+
+    /// The largest haystack and the largest pattern, in bytes.
+    const MAX_BYTES: usize = 8;
+
+    /// No search panics: each haystack and each pattern of 0 to 8 bytes, each
+    /// context, and one match or all of them.
+    ///
+    /// The longest loop compares or copies 8 bytes, so the bound is 9.
+    ///
+    /// The harness forgets the matches. The drop of a `Vec` is code of the
+    /// standard library, and its proof takes more time than the full search.
+    #[kani::proof]
+    #[kani::unwind(9)]
+    fn find_pattern_does_not_panic() {
+        let haystack: [u8; MAX_BYTES] = kani::any();
+        let pattern: [u8; MAX_BYTES] = kani::any();
+        let haystack = &haystack[..kani::any_where(|len| *len <= MAX_BYTES)];
+        let pattern = &pattern[..kani::any_where(|len| *len <= MAX_BYTES)];
+        let matches = find_pattern(haystack, pattern, kani::any(), kani::any());
+        std::mem::forget(matches);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

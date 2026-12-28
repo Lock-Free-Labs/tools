@@ -4,6 +4,8 @@ use std::net::Ipv4Addr;
 
 use anyhow::{bail, Context, Result};
 
+use prefix::PrefixLength;
+
 /// Number of address bits in an IPv4 address.
 const ADDRESS_BITS: u32 = 32;
 
@@ -24,7 +26,8 @@ const MAX_BLOCK_ADDRESSES: u64 = 1 << 16;
 /// Returns an error if `cidr` is not `A.B.C.D/bits` with `bits` in `0..=32`,
 /// or if the block spans more than [`MAX_BLOCK_ADDRESSES`] addresses.
 pub fn hosts_in(cidr: &str) -> Result<Vec<Ipv4Addr>> {
-    let (network, broadcast) = bounds_of(cidr)?;
+    let (base, prefix) = parse_cidr(cidr)?;
+    let (network, broadcast) = bounds_of(base, prefix);
 
     let span = u64::from(broadcast - network) + 1;
     if span > MAX_BLOCK_ADDRESSES {
@@ -41,8 +44,31 @@ pub fn hosts_in(cidr: &str) -> Result<Vec<Ipv4Addr>> {
     Ok((first..=last).map(Ipv4Addr::from).collect())
 }
 
-/// The network and broadcast addresses of `cidr`, as host-order integers.
-fn bounds_of(cidr: &str) -> Result<(u32, u32)> {
+mod prefix {
+    use super::ADDRESS_BITS;
+
+    /// The prefix length of a CIDR block. It is never more than 32.
+    ///
+    /// The type has a module of its own, so that only [`PrefixLength::new`]
+    /// makes one, and [`super::bounds_of`] can shift by its host bits.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct PrefixLength(u32);
+
+    impl PrefixLength {
+        /// The prefix length of `bits`, or `None` when `bits` is more than 32.
+        pub fn new(bits: u32) -> Option<Self> {
+            (bits <= ADDRESS_BITS).then_some(Self(bits))
+        }
+
+        /// The number of bits after the prefix, from 0 to 32.
+        pub fn host_bits(self) -> u32 {
+            ADDRESS_BITS - self.0
+        }
+    }
+}
+
+/// The base address and the prefix length that `cidr` names.
+fn parse_cidr(cidr: &str) -> Result<(Ipv4Addr, PrefixLength)> {
     let (base, prefix) = cidr
         .split_once('/')
         .with_context(|| format!("expected a CIDR of the form A.B.C.D/bits, got `{cidr}`"))?;
@@ -50,23 +76,27 @@ fn bounds_of(cidr: &str) -> Result<(u32, u32)> {
     let base: Ipv4Addr = base
         .parse()
         .with_context(|| format!("`{base}` is not an IPv4 address"))?;
-    let prefix: u32 = prefix
+    let bits: u32 = prefix
         .parse()
         .with_context(|| format!("`{prefix}` is not a prefix length"))?;
-    if prefix > ADDRESS_BITS {
-        bail!("prefix length /{prefix} exceeds /{ADDRESS_BITS}");
-    }
+    let prefix = PrefixLength::new(bits)
+        .with_context(|| format!("prefix length /{bits} exceeds /{ADDRESS_BITS}"))?;
 
-    // A /0 would shift by the full width, which overflows rather than yielding 0.
-    let host_bits = ADDRESS_BITS - prefix;
-    let mask = if host_bits == ADDRESS_BITS {
-        0
-    } else {
-        u32::MAX << host_bits
-    };
+    Ok((base, prefix))
+}
+
+/// The network and broadcast addresses of the block of `prefix` that holds
+/// `base`, as host-order integers.
+///
+/// `base` is never below the network address and never above the broadcast
+/// address. The Kani harness `proofs::the_base_is_between_the_bounds` holds
+/// this for each address and each prefix.
+fn bounds_of(base: Ipv4Addr, prefix: PrefixLength) -> (u32, u32) {
+    // A /0 shifts by the full width, which has no result, and its mask is 0.
+    let mask = u32::MAX.checked_shl(prefix.host_bits()).unwrap_or(0);
 
     let network = u32::from(base) & mask;
-    Ok((network, network | !mask))
+    (network, network | !mask)
 }
 
 /// Render the CIDR that `address` sits in, given its `netmask`.
@@ -157,6 +187,31 @@ pub fn local_subnet() -> Result<String> {
     let interfaces = get_if_addrs::get_if_addrs().context("could not enumerate interfaces")?;
 
     subnet_of(&interfaces).with_context(|| no_subnet_reason(&interfaces))
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// No block makes the bounds panic, and the base is between the two bounds:
+    /// each address, and each prefix length that the constructor accepts.
+    #[kani::proof]
+    fn the_base_is_between_the_bounds() {
+        let base: u32 = kani::any();
+        if let Some(prefix) = PrefixLength::new(kani::any()) {
+            let (network, broadcast) = bounds_of(Ipv4Addr::from(base), prefix);
+            assert!(network <= base);
+            assert!(base <= broadcast);
+        }
+    }
+
+    /// The constructor accepts each length from 0 to 32, so the harness above
+    /// covers all of them.
+    #[kani::proof]
+    fn the_constructor_accepts_0_to_32() {
+        let bits: u32 = kani::any();
+        assert_eq!(PrefixLength::new(bits).is_some(), bits <= 32);
+    }
 }
 
 #[cfg(test)]

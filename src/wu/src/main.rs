@@ -3,9 +3,16 @@ use buildinfo::version_string;
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
+use termbar::TerminalWidth;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use walkdir::WalkDir;
+
+mod table;
+
+/// The text in place of a value that the system did not give.
+const UNKNOWN: &str = "unknown";
 
 #[derive(Parser)]
 #[command(
@@ -82,6 +89,19 @@ fn main() -> Result<()> {
     Ok(())
 }
 
+/// Gives the width that limits the table, or `None` when nothing limits it.
+///
+/// A terminal limits the table, and so does a width that `COLUMNS` states, as a
+/// wrapper such as `viddy` does. A pipe with no stated width keeps each process
+/// on one line, thus `wu file | grep name` finds the whole line.
+fn table_width() -> Option<u16> {
+    if std::io::stdout().is_terminal() {
+        TerminalWidth::get()
+    } else {
+        TerminalWidth::stated()
+    }
+}
+
 fn print_human_readable(processes: &[ProcessInfo], verbose: bool) {
     println!("Processes using the specified paths:");
     println!();
@@ -106,7 +126,7 @@ fn print_human_readable(processes: &[ProcessInfo], verbose: bool) {
                     println!(
                         "  - {} ({})",
                         path.display(),
-                        proc.access_mode.as_deref().unwrap_or("unknown")
+                        proc.access_mode.as_deref().unwrap_or(UNKNOWN)
                     );
                     if let Some(fd) = &proc.file_descriptor {
                         println!("    File Descriptor: {}", fd);
@@ -116,41 +136,7 @@ fn print_human_readable(processes: &[ProcessInfo], verbose: bool) {
             println!();
         }
     } else {
-        println!(
-            "{:<8} {:<20} {:<15} {:<10} FILE",
-            "PID", "NAME", "USER", "ACCESS"
-        );
-        println!("{}", "-".repeat(80));
-
-        for process in processes {
-            let file_str = process
-                .file_path
-                .as_ref()
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|| "unknown".to_string());
-
-            println!(
-                "{:<8} {:<20} {:<15} {:<10} {}",
-                process.pid,
-                truncate_string(&process.name, 20),
-                process.user.as_deref().unwrap_or("unknown"),
-                process.access_mode.as_deref().unwrap_or("unknown"),
-                truncate_string(&file_str, 40)
-            );
-        }
-    }
-}
-
-fn truncate_string(s: &str, max_len: usize) -> String {
-    // Compare on character counts (not bytes) and truncate via chars().take so
-    // we never slice in the middle of a multi-byte UTF-8 codepoint.
-    let char_count = s.chars().count();
-    if char_count <= max_len {
-        s.to_string()
-    } else {
-        let keep = max_len.saturating_sub(3);
-        let prefix: String = s.chars().take(keep).collect();
-        format!("{prefix}...")
+        println!("{}", table::render(processes, table_width()));
     }
 }
 

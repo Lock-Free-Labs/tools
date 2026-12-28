@@ -29,8 +29,9 @@
 //!
 //! # Why the children have their own session
 //!
-//! [`crate::child`] starts each child with `setsid`. The child leads a new
-//! session and a new process group. A Ctrl-C from the terminal goes to the
+//! [`crate::child`] starts each child through
+//! [`ttydetach::detach_from_terminal`]. The child leads a new session and a new
+//! process group. A Ctrl-C from the terminal goes to the
 //! foreground process group, and the child is in another session. So the
 //! child never dies before the flag is set, and the main thread always sees
 //! the flag before it reads the status of the child. A Ctrl-C therefore never

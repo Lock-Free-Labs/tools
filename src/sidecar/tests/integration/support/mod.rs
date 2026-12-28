@@ -6,9 +6,14 @@
 //!
 //! A fixture makes one directory under the temporary directory. The directory holds a
 //! host repository, its bare remote, one bare remote for each sidecar, a fake `gh`,
-//! and a `.gitconfig`. Every remote is a local path, thus no test touches the network.
-//! The name of the directory holds the process number, the time, and a counter, thus
-//! two runs at the same time never share a fixture.
+//! a fake `ssh`, and a `.gitconfig`. The name of the directory holds the process
+//! number, the time, and a counter, thus two runs at the same time never share a
+//! fixture.
+//!
+//! The URL of each remote is an SSH URL, for example
+//! `git@github.com:fixture-owner/megarepo.git`, and `GIT_SSH_COMMAND` names the fake
+//! `ssh`. The fake `ssh` runs the git command of the connection on the bare remotes
+//! below `remotes/<GitHub host>`, thus no test touches the network.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -18,6 +23,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gitscratch::testing::executable::write_executable;
 
+/// The GitHub host of each remote that [`Fixture::new`] makes.
+pub const GITHUB: &str = "github.com";
+
 /// The owner in the path of each remote.
 pub const OWNER: &str = "fixture-owner";
 
@@ -25,8 +33,9 @@ pub const OWNER: &str = "fixture-owner";
 pub const HOST: &str = "megarepo";
 
 /// The variables that the fixture removes from each run of the binary.
-const SCRUBBED_VARIABLES: [&str; 6] = [
+const SCRUBBED_VARIABLES: [&str; 7] = [
     "CI",
+    "GH_HOST",
     "SIDECAR_TOKEN",
     "CARGO_TERM_COLOR",
     "FORCE_COLOR",
@@ -37,17 +46,20 @@ const SCRUBBED_VARIABLES: [&str; 6] = [
 /// The number of fixtures that this process made.
 static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-/// The fake `gh`. The marker `@ROOT@` stands for the quoted fixture root.
+/// The fake `gh`. The marker `@ROOT@` stands for the quoted fixture root. Like the real
+/// `gh`, it asks the host of `--hostname`, else the host of `GH_HOST`, else `github.com`.
 const FAKE_GH: &str = r#"#!/bin/sh
 # The fake gh of the sidecar tests. It records each call and answers from the fixture.
 root=@ROOT@
 printf '%s\n' "$*" >> "$root/gh-calls.log"
+host=${GH_HOST:-github.com}
 method=GET
 path=
 name=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     api) ;;
+    --hostname) shift; host=$1 ;;
     -X) shift; method=$1 ;;
     -f|-F) shift; case "$1" in name=*) name=${1#name=} ;; esac ;;
     --jq) shift ;;
@@ -55,7 +67,7 @@ while [ "$#" -gt 0 ]; do
   esac
   shift
 done
-remotes="$root/remotes"
+remotes="$root/remotes/$host"
 case "$method $path" in
   "GET user")
     cat "$root/gh-user"; exit 0 ;;
@@ -79,6 +91,17 @@ echo "fake gh: unexpected call: $*" >&2
 exit 2
 "#;
 
+/// The fake `ssh`. The marker `@ROOT@` stands for the quoted fixture root. The last two
+/// arguments of git are `<user>@<host>` and the command for the remote machine.
+const FAKE_SSH: &str = r#"#!/bin/sh
+# The fake ssh of the sidecar tests. It runs the command of git on the local remotes.
+root=@ROOT@
+printf '%s\n' "$*" >> "$root/ssh-calls.log"
+while [ "$#" -gt 2 ]; do shift; done
+cd "$root/remotes/${1#*@}" || exit 255
+exec sh -c "$2"
+"#;
+
 /// The result of one run of the `sidecar` binary.
 #[derive(Debug)]
 pub struct Run {
@@ -93,13 +116,20 @@ pub struct Run {
 /// One fixture. `Drop` removes its directory.
 pub struct Fixture {
     root: PathBuf,
+    /// The host in the URL of each remote.
+    github: String,
 }
 
 impl Fixture {
     /// Makes a host whose committed `sidecar.toml` names `names` and whose committed
     /// `.gitignore` is `/data/`, a main checkout at `code/megarepo`, and a seeded bare
-    /// sidecar remote for each name.
+    /// sidecar remote for each name. Each remote is on `github.com`.
     pub fn new(names: &[&str]) -> Fixture {
+        Fixture::on_host(GITHUB, names)
+    }
+
+    /// Makes the fixture of [`Fixture::new`] with each remote on the host `github`.
+    pub fn on_host(github: &str, names: &[&str]) -> Fixture {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("the clock is after the epoch")
@@ -111,7 +141,10 @@ impl Fixture {
         ));
         fs::create_dir_all(&root).expect("make the fixture root");
         let root = fs::canonicalize(&root).expect("canonicalize the fixture root");
-        let fixture = Fixture { root };
+        let fixture = Fixture {
+            root,
+            github: github.to_string(),
+        };
         fixture.write(
             &fixture.gitconfig(),
             "[user]\n\tname = Fixture User\n\temail = fixture@example.com\n\
@@ -120,7 +153,8 @@ impl Fixture {
              [core]\n\tautocrlf = input\n",
         );
         fixture.write(&fixture.root.join("gh-user"), OWNER);
-        fixture.write_fake_gh();
+        fixture.write_script("gh", FAKE_GH);
+        fixture.write_script("ssh", FAKE_SSH);
         fixture.make_host_remote(names);
         fs::create_dir_all(fixture.root.join("code")).expect("make the code directory");
         fixture.git(
@@ -128,7 +162,7 @@ impl Fixture {
             &[
                 "clone",
                 "--quiet",
-                &fixture.remote(HOST).to_string_lossy(),
+                &fixture.url(HOST),
                 &fixture.main_checkout().to_string_lossy(),
             ],
         );
@@ -174,17 +208,29 @@ impl Fixture {
         path
     }
 
+    /// The directory of the bare remotes of the owner.
+    fn remotes_dir(&self) -> PathBuf {
+        self.root.join("remotes").join(&self.github).join(OWNER)
+    }
+
     /// The bare remote of the repository `repository`.
     pub fn remote(&self, repository: &str) -> PathBuf {
-        self.root
-            .join("remotes")
-            .join(OWNER)
-            .join(format!("{repository}.git"))
+        self.remotes_dir().join(format!("{repository}.git"))
+    }
+
+    /// The URL of the repository `repository`, which git reads through the fake `ssh`.
+    pub fn url(&self, repository: &str) -> String {
+        format!("git@{}:{OWNER}/{repository}.git", self.github)
     }
 
     /// The bare remote of the sidecar `name`.
     pub fn sidecar_remote(&self, name: &str) -> PathBuf {
         self.remote(&format!("{HOST}-data-{name}"))
+    }
+
+    /// The URL of the sidecar `name`.
+    pub fn sidecar_url(&self, name: &str) -> String {
+        self.url(&format!("{HOST}-data-{name}"))
     }
 
     /// Makes a bare sidecar remote with one commit on `main`. The commit holds
@@ -268,14 +314,25 @@ impl Fixture {
     /// Runs git in `cwd` and returns the whole output.
     pub fn try_git(&self, cwd: &Path, args: &[&str]) -> Output {
         let mut command = childenv::fixture_command("git");
+        command.current_dir(cwd).args(args).stdin(Stdio::null());
+        self.isolate(&mut command);
+        command.output().expect("git starts")
+    }
+
+    /// Gives `command` the home directory, the git configuration, and the fake `ssh` of
+    /// the fixture.
+    fn isolate(&self, command: &mut Command) {
         command
-            .current_dir(cwd)
-            .args(args)
+            .env("HOME", self.root.join("home"))
             .env("GIT_CONFIG_GLOBAL", self.gitconfig())
             .env("GIT_CONFIG_SYSTEM", "/dev/null")
-            .env("HOME", self.root.join("home"))
-            .stdin(Stdio::null());
-        command.output().expect("git starts")
+            .env("GIT_SSH_COMMAND", self.ssh_command());
+    }
+
+    /// The value of `GIT_SSH_COMMAND`: the quoted path of the fake `ssh`. Git reads the
+    /// name `ssh` and thus knows the options that the program takes.
+    pub fn ssh_command(&self) -> String {
+        shellquote::shell_quote(&self.root.join("bin").join("ssh").to_string_lossy())
     }
 
     /// Makes the command that runs the `sidecar` binary in `cwd`, with a prepared
@@ -293,10 +350,8 @@ impl Fixture {
             .current_dir(cwd)
             .args(args)
             .env("PATH", std::env::join_paths(paths).expect("join PATH"))
-            .env("HOME", self.root.join("home"))
-            .env("GIT_CONFIG_GLOBAL", self.gitconfig())
-            .env("GIT_CONFIG_SYSTEM", "/dev/null")
             .stdin(Stdio::null());
+        self.isolate(&mut command);
         command
     }
 
@@ -321,7 +376,17 @@ impl Fixture {
 
     /// The lines of `gh-calls.log`. The list is empty when the fake `gh` never ran.
     pub fn gh_calls(&self) -> Vec<String> {
-        fs::read_to_string(self.root.join("gh-calls.log"))
+        self.calls("gh-calls.log")
+    }
+
+    /// The lines of `ssh-calls.log`. The list is empty when the fake `ssh` never ran.
+    pub fn ssh_calls(&self) -> Vec<String> {
+        self.calls("ssh-calls.log")
+    }
+
+    /// The lines of the log `file` of a fake program.
+    fn calls(&self, file: &str) -> Vec<String> {
+        fs::read_to_string(self.root.join(file))
             .map(|text| text.lines().map(str::to_string).collect())
             .unwrap_or_default()
     }
@@ -334,29 +399,25 @@ impl Fixture {
     /// Sets the visibility that the fake `gh` gives for `repository`.
     pub fn set_visibility(&self, repository: &str, visibility: &str) {
         self.write(
-            &self
-                .root
-                .join("remotes")
-                .join(OWNER)
-                .join(format!("{repository}.visibility")),
+            &self.remotes_dir().join(format!("{repository}.visibility")),
             visibility,
         );
     }
 
-    /// Writes the fake `gh` and makes it executable.
+    /// Writes the fake program `name` and makes it executable.
     ///
     /// The script is written with `write_executable` and not with
     /// [`Self::write`], because the tests run it. On Linux, a script that
     /// this process held open for writing gives `ETXTBSY` at its run.
-    fn write_fake_gh(&self) {
-        let script = FAKE_GH.replace(
+    fn write_script(&self, name: &str, text: &str) {
+        let script = text.replace(
             "@ROOT@",
             &shellquote::shell_quote(&self.root.to_string_lossy()),
         );
-        let path = self.root.join("bin").join("gh");
+        let path = self.root.join("bin").join(name);
         fs::create_dir_all(path.parent().expect("a path has a parent"))
-            .expect("make the directory of the fake gh");
-        write_executable(&path, script).expect("write the fake gh");
+            .expect("make the directory of the fake programs");
+        write_executable(&path, script).expect("write the fake program");
     }
 
     /// Makes the bare remote of the host from a scratch repository.
