@@ -170,6 +170,13 @@ impl Run {
         assert_eq!(self.code, Some(0), "the run failed: {self:?}");
         self
     }
+
+    /// Asserts that the run exited with status 1, and gives the run back.
+    #[track_caller]
+    pub fn failure(self) -> Self {
+        assert_eq!(self.code, Some(1), "the run did not fail: {self:?}");
+        self
+    }
 }
 
 /// A private world: the fakes, a home directory, and a working directory.
@@ -200,6 +207,16 @@ impl Fixture {
             script.replace(DIRECTORY_MARK, &quoted),
         )
         .expect("a fake program");
+    }
+
+    /// Writes an answer file of a fake.
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.root.path().join(name), text).expect("a fixture file");
+    }
+
+    /// Makes `docker ps` fail with `message` on stderr.
+    pub fn docker_is_down(&self, message: &str) {
+        self.write("docker-down", message);
     }
 
     /// The working directory of each run, unless the run names another one.

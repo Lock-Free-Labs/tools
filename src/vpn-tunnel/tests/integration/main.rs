@@ -6,4 +6,5 @@
 //! CLAUDE.md.
 
 mod cache;
+mod generate;
 mod support;
