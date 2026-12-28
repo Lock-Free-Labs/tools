@@ -1,6 +1,7 @@
 mod cities;
 mod credential;
 mod generator;
+mod user_dir;
 
 use anyhow::{bail, Context, Result};
 use buildinfo::version_string;
@@ -9,6 +10,7 @@ use colored::Colorize;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use user_dir::UserDirectory;
 
 const DEFAULT_OP_PATH: &str = "op://Private/ProtonVPN WireGuard key";
 const DEFAULT_GLUETUN_VERSION: &str = "v3.40";
@@ -144,7 +146,7 @@ fn run(cli: Cli) -> Result<()> {
             // Fetch available WireGuard credentials via op-cache
             let op_path_validated =
                 op_cache::OpPath::new(&op_path).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let cache = op_cache::OpCache::new().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let cache = UserDirectory::find()?.op_cache();
 
             let available_fields = cache
                 .read_item_fields(&op_path_validated, CREDENTIAL_FIELD_PREFIX)

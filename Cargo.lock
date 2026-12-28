@@ -14142,6 +14142,7 @@ dependencies = [
  "childenv",
  "clap",
  "colored",
+ "dirs",
  "gitscratch",
  "op-cache",
  "serde_json",
