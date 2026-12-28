@@ -420,7 +420,7 @@ fn a_token_file_that_the_group_or_others_can_use_is_refused() {
 }
 
 #[test]
-fn a_token_file_that_holds_no_token_is_refused() {
+fn a_token_file_whose_content_is_not_one_token_is_refused() {
     let secret = unique_token("content");
     let not_utf_8 = [b"ops_", secret.as_bytes(), b"\xff"].concat();
     let not_one_token = "holds white space or a control character";
