@@ -1527,6 +1527,24 @@ fn add_stopped_without_worktree_message(status: ExitStatus) -> String {
     )
 }
 
+/// The one stderr line after a run whose `git worktree add` a signal stops,
+/// with `status`, when something is at `worktree` and git did not confirm that
+/// it is the new worktree.
+///
+/// The line cannot say that a worktree stays, or that none stays. It gives the
+/// command that removes a worktree there, for the case that git lists one.
+/// `--help` and the README of this crate show this line as a sample. `main`
+/// prints it for [`WorktreeResult::AddStoppedBySignal`].
+fn add_stopped_unconfirmed_message(status: ExitStatus, worktree: &Path) -> String {
+    let path = worktree.display().to_string();
+    format!(
+        "Error: a signal stopped 'git worktree add' ({status}). Something is at '{path}', and \
+         git did not confirm that it is the new worktree. If 'git worktree list' shows it, \
+         remove it with: git worktree remove --force --force {}",
+        shellquote::shell_quote(&path)
+    )
+}
+
 /// The one stderr line after a sparse run whose `git hook run` a signal stops,
 /// with `status`. It names the worktree at `worktree`, which stays, and gives
 /// the command that removes it.
@@ -1872,6 +1890,11 @@ POST-CHECKOUT HOOK:
     prints this line:
 
         Error: a signal stopped 'git worktree add' (signal: 15 (SIGTERM)), and no worktree stays. Run the same command again.
+
+    Git can give no answer about the worktree, for example when it cannot list the
+    worktrees. nwt then does not know what stays, and it prints this line:
+
+        Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
 
     When the run made the branch, nwt also prints this line. It prints the same line
     each time the run made the branch and git then made no worktree:
@@ -4078,9 +4101,10 @@ fn main() {
                 // A worktree that stays is as after a failed hook.
                 let line = match left {
                     AddLeftover::Worktree => add_stopped_by_signal_message(status, &worktree_path),
-                    AddLeftover::Nothing | AddLeftover::Unconfirmed => {
-                        add_stopped_without_worktree_message(status)
+                    AddLeftover::Unconfirmed => {
+                        add_stopped_unconfirmed_message(status, &worktree_path)
                     }
+                    AddLeftover::Nothing => add_stopped_without_worktree_message(status),
                 };
                 error!(config.quiet, "{}", line);
                 if let Some(branch) = made_branch {
@@ -6121,15 +6145,16 @@ mod tests {
         (help_section, readme_section)
     }
 
-    /// The error line of a failed `post-checkout` hook, the two error lines of
-    /// an add that a signal stops, and the line about a branch that the run made
+    /// The error line of a failed `post-checkout` hook, the three error lines
+    /// of an add that a signal stops, and the line about a branch that the run made
     /// show as samples in two documents. The POST-CHECKOUT HOOK section of `--help`
     /// holds them, and so does the `## Post-Checkout Hook` section of the README.
     ///
     /// The samples are copies, and only the functions run. So this test builds
     /// the lines with [`post_checkout_hook_failed_message`],
     /// [`add_stopped_by_signal_message`],
-    /// [`add_stopped_without_worktree_message`], and
+    /// [`add_stopped_without_worktree_message`],
+    /// [`add_stopped_unconfirmed_message`], and
     /// [`made_branch_stays_message`], and each document must hold each line as a
     /// line of its own. Change the wording in the code alone, and this test fails
     /// and names the document that did not change.
@@ -6148,6 +6173,7 @@ mod tests {
             ),
             add_stopped_by_signal_message(ExitStatus::from_raw(9), worktree),
             add_stopped_without_worktree_message(ExitStatus::from_raw(15)),
+            add_stopped_unconfirmed_message(ExitStatus::from_raw(9), worktree),
             made_branch_stays_message("issue-42"),
         ];
 

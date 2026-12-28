@@ -17,8 +17,9 @@
 //!
 //! When a signal stops git, `nwt` names the signal and not the hook. The
 //! worktree stays after some signals, for example SIGKILL. Git removes it after
-//! others, for example SIGTERM. A signal that stops the `git hook run` of a
-//! sparse run keeps the worktree.
+//! others, for example SIGTERM. When git does not confirm what stays, `nwt`
+//! says that it does not know, and gives the command that removes a worktree.
+//! A signal that stops the `git hook run` of a sparse run keeps the worktree.
 //!
 //! The last tests hold the other side: a failed add that kept no worktree is
 //! not a failed hook, also when the repository has a hook that fails.
