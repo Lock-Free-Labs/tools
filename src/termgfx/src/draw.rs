@@ -38,6 +38,9 @@ use image::codecs::png::{PngDecoder, PngEncoder};
 use image::imageops::FilterType;
 use image::metadata::Orientation;
 use image::{DynamicImage, ExtendedColorType, ImageDecoder, ImageEncoder, ImageFormat};
+#[cfg(test)]
+use proven::kitty::KITTY_CHUNK_FRAMING;
+use proven::kitty::{kitty_payload_budget, KITTY_CHUNK_SIZE};
 
 use crate::cursor::{write_image_with_cursor_contract, CursorContract};
 use crate::detect::{Capabilities, DisplayRoutine};
@@ -47,31 +50,6 @@ use crate::geometry::{
     image_rows_in_cells, sixel_pixel_budget, window_pixels, CellPixels,
 };
 use crate::probe::{ask_for_a_refusal, Refusal, QUERY_BUDGET};
-
-/// The number of base64 characters that one Kitty graphics command carries.
-///
-/// The protocol limits the size of one command, and the documentation of Kitty
-/// names 4096 as the size that a client sends. A larger chunk risks a renderer
-/// that drops the command, and a smaller chunk only adds escape sequences
-/// around the same pixels.
-const KITTY_CHUNK_SIZE: usize = 4096;
-
-/// The characters that one Kitty command puts around one chunk of the payload.
-///
-/// A command after the first one carries `ESC _ G m = 1 ;` in front of its
-/// chunk and `ESC \` behind it. The first part is seven characters and the
-/// second is two, which makes nine. The last command of a transmission carries
-/// `m=0` in place of `m=1`, and that is the same nine characters.
-///
-/// [`kitty_budget_under_chunk_framing`] counts nine for every chunk, the
-/// first one included. The first command carries the header where a later
-/// command carries `ESC _ G`. Beyond that header the first command carries
-/// `, m = 1 ;` and the terminator, which is seven characters.
-/// [`PayloadBudget::CONTROL_BLOCK_ROOM`] covers the header, so the nine
-/// characters counted for the first chunk cover those seven. The overcount
-/// is two characters. Two base64 characters carry under one pixel of the
-/// picture, and one rule for every chunk is worth that.
-const KITTY_CHUNK_FRAMING: usize = 9;
 
 /// The Kitty graphics command that takes every image off the screen.
 ///
@@ -1795,9 +1773,8 @@ fn shrink_towards(
 /// already, so a budget at or under that size comes back unchanged. A larger
 /// budget gives the largest payload `P` that holds
 /// `P + KITTY_CHUNK_FRAMING * chunks` inside it, where `chunks` is `P` divided
-/// by [`KITTY_CHUNK_SIZE`] and rounded up. A whole chunk costs its own
-/// characters and its framing together, so the whole chunks divide out, and
-/// what is left holds one more chunk that pays its framing first.
+/// by [`KITTY_CHUNK_SIZE`] and rounded up. [`kitty_payload_budget`] does that
+/// arithmetic, and Verus proves the rule for each budget.
 ///
 /// # Arguments
 /// * `budget` - The characters that the cap of the transport left, which is
@@ -1809,17 +1786,7 @@ fn shrink_towards(
 /// still a number that no picture reaches, and the arithmetic neither
 /// overflows nor panics there.
 const fn kitty_budget_under_chunk_framing(budget: PayloadBudget) -> PayloadBudget {
-    let characters = budget.characters();
-
-    if characters <= KITTY_CHUNK_SIZE {
-        return budget;
-    }
-
-    let chunk_and_framing = KITTY_CHUNK_SIZE + KITTY_CHUNK_FRAMING;
-    let whole_chunks = characters / chunk_and_framing;
-    let rest = characters - whole_chunks * chunk_and_framing;
-
-    PayloadBudget::of(whole_chunks * KITTY_CHUNK_SIZE + rest.saturating_sub(KITTY_CHUNK_FRAMING))
+    PayloadBudget::of(kitty_payload_budget(budget.characters()))
 }
 
 /// Write an image with the Kitty graphics protocol.

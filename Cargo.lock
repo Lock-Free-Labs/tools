@@ -12873,6 +12873,7 @@ dependencies = [
  "image",
  "libc",
  "png 0.18.1",
+ "proven",
  "termsize",
  "testwait",
  "thiserror 2.0.21",
