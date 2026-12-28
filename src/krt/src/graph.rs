@@ -208,16 +208,19 @@ pub(crate) fn plot(history: &[Sample], width: u32, height: u32) -> RgbaImage {
 /// samples each fit in 32 bits and their product does not.
 ///
 /// # Arguments
-/// * `x` - The column of pixels, which stands below `width`.
+/// * `x` - The column of pixels. A column at `width` or past it draws the last
+///   sample.
 /// * `width` - The width of the image in pixels.
 /// * `count` - The number of samples of the history.
 ///
 /// # Returns
-/// The place in the history, which stands below `count`.
+/// The place in the history, which stands below `count`. The Kani harness
+/// `proofs::sample_index_is_below_the_count` holds this for each argument.
 fn sample_index(x: u32, width: NonZeroU32, count: NonZeroUsize) -> usize {
     let samples = u64::try_from(count.get()).unwrap_or(u64::MAX);
     let index = u64::from(x).saturating_mul(samples) / u64::from(width.get());
-    usize::try_from(index).unwrap_or(usize::MAX)
+    let last = count.get() - 1;
+    usize::try_from(index).map_or(last, |index| index.min(last))
 }
 
 /// The height of one bar in pixels, at its part of the span of the history.
@@ -260,6 +263,20 @@ fn finite_time(sample: &Sample) -> Option<f64> {
     match *sample {
         Sample::Time(time) if time.is_finite() => Some(time),
         Sample::Time(_) | Sample::Lost => None,
+    }
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::sample_index;
+    use std::num::NonZeroUsize;
+
+    /// The place is always an index of the history: each column, each width,
+    /// and each count of samples.
+    #[kani::proof]
+    fn sample_index_is_below_the_count() {
+        let count: NonZeroUsize = kani::any();
+        assert!(sample_index(kani::any(), kani::any(), count) < count.get());
     }
 }
 
