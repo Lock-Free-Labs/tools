@@ -30,13 +30,23 @@
 //! normal dependency and a build dependency make a user. A library that takes
 //! itself as a dev-dependency is not its own user.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use thiserror::Error;
 
-use crate::cargo::MetadataError;
+use crate::cargo::{array_field, optional_str, str_field, workspace_members, MetadataError};
+use crate::tool_index::{line_at, README};
+
+/// The words of a heading of `CLAUDE.md` before the name of the library.
+const CURRENTLY_USING: &str = "Currently Using";
+
+/// The kind that cargo gives to a dev-dependency.
+const DEV_KIND: &str = "dev";
 
 /// A document that holds lists of the users of the shared libraries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -53,8 +63,23 @@ impl Document {
     pub fn file(self) -> &'static str {
         match self {
             Self::Claude => "CLAUDE.md",
-            Self::Readme => "README.md",
+            Self::Readme => README,
         }
+    }
+
+    /// True when a dependency of `kind` makes a user for a list of this
+    /// document. Cargo gives no kind to a normal dependency.
+    fn counts(self, kind: Option<&str>) -> bool {
+        match self {
+            Self::Claude => true,
+            Self::Readme => kind != Some(DEV_KIND),
+        }
+    }
+
+    /// The text of this document in the workspace at `repo_root`.
+    fn read(self, repo_root: &Path) -> Result<String, LibraryUsersError> {
+        let path = repo_root.join(self.file());
+        fs::read_to_string(&path).map_err(|source| LibraryUsersError::ReadDocument { path, source })
     }
 }
 
@@ -147,9 +172,197 @@ impl Report {
 ///
 /// Returns [`LibraryUsersError`], and never a clean [`Report`], when the audit
 /// cannot read the workspace members or a document.
-pub fn audit(_repo_root: &Path) -> Result<Report, LibraryUsersError> {
-    Ok(Report {
+pub fn audit(repo_root: &Path) -> Result<Report, LibraryUsersError> {
+    let users = Users::read(repo_root)?;
+    let mut report = Report {
         lists: Vec::new(),
         violations: Vec::new(),
-    })
+    };
+    for list in claude_lists(&Document::Claude.read(repo_root)?) {
+        list.compare(&users, &mut report.violations);
+        report.lists.push((list.document, list.library));
+    }
+    Ok(report)
+}
+
+/// The users of each workspace member, for the lists of each document.
+#[derive(Default)]
+struct Users(BTreeMap<(Document, String), BTreeSet<String>>);
+
+impl Users {
+    /// Read the direct dependencies between the members of the workspace at
+    /// `repo_root`.
+    ///
+    /// Cargo reports the package of a renamed dependency as its `name`, and it
+    /// reports each target table. A dependency with no `path` is a package of a
+    /// registry, which can have the name of a member.
+    fn read(repo_root: &Path) -> Result<Self, MetadataError> {
+        const DEPENDENCY: &str = "packages[].dependencies[]";
+        let mut users = Self::default();
+        for package in workspace_members(repo_root)? {
+            let user = str_field(&package, "name", "packages[]")?;
+            for dependency in array_field(&package, "dependencies", "packages[]")? {
+                let library = str_field(dependency, "name", DEPENDENCY)?;
+                let kind = optional_str(dependency, "kind", DEPENDENCY)?;
+                if library == user || optional_str(dependency, "path", DEPENDENCY)?.is_none() {
+                    continue;
+                }
+                for document in [Document::Claude, Document::Readme] {
+                    if document.counts(kind.as_deref()) {
+                        users
+                            .0
+                            .entry((document, library.to_owned()))
+                            .or_default()
+                            .insert(user.to_owned());
+                    }
+                }
+            }
+        }
+        Ok(users)
+    }
+}
+
+/// One list of the users of a library.
+struct UserList {
+    /// The document that holds the list.
+    document: Document,
+    /// The line of the heading of the list.
+    line: usize,
+    /// The library.
+    library: String,
+    /// Each name in the list.
+    names: Vec<Name>,
+}
+
+/// One name in a list.
+struct Name {
+    /// The line of the name.
+    line: usize,
+    /// The text of the code span.
+    text: String,
+}
+
+impl UserList {
+    /// Push each disagreement between this list and `users` onto `found`.
+    fn compare(&self, users: &Users, found: &mut Vec<Violation>) {
+        let none = BTreeSet::new();
+        let actual = users
+            .0
+            .get(&(self.document, self.library.clone()))
+            .unwrap_or(&none);
+        let listed: BTreeSet<&str> = self.names.iter().map(|name| name.text.as_str()).collect();
+        for user in actual {
+            if !listed.contains(user.as_str()) {
+                found.push(Violation::Missing {
+                    document: self.document,
+                    line: self.line,
+                    library: self.library.clone(),
+                    user: user.clone(),
+                });
+            }
+        }
+        for name in &self.names {
+            if !actual.contains(&name.text) {
+                found.push(Violation::Stale {
+                    document: self.document,
+                    line: name.line,
+                    library: self.library.clone(),
+                    name: name.text.clone(),
+                });
+            }
+        }
+    }
+}
+
+/// Each list of `markdown`, the text of `CLAUDE.md`.
+fn claude_lists(markdown: &str) -> Vec<UserList> {
+    let mut lists = Vec::new();
+    for section in sections(markdown) {
+        let Some((_, library)) = section.heading.split_once(CURRENTLY_USING) else {
+            continue;
+        };
+        lists.push(UserList {
+            document: Document::Claude,
+            line: section.line,
+            library: library.trim().to_owned(),
+            names: section.items.into_iter().flatten().collect(),
+        });
+    }
+    lists
+}
+
+/// A heading, with what the guard reads up to the next heading of any level.
+struct Section {
+    /// The line of the heading.
+    line: usize,
+    /// The text of the heading, without its markup.
+    heading: String,
+    /// Each item of a top-level list. The name is the code span that the item
+    /// starts with, and `None` means that the item does not start with one.
+    items: Vec<Option<Name>>,
+}
+
+/// The part of a [`Section`] that the scan reads at this moment.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// Nothing that the guard reads.
+    Nothing,
+    /// The text of the heading.
+    Heading,
+    /// The start of an item of a top-level list, before its first text.
+    ItemStart,
+}
+
+/// The sections of `markdown`. The text before the first heading has no section.
+fn sections(markdown: &str) -> Vec<Section> {
+    let mut sections: Vec<Section> = Vec::new();
+    let mut reading = Reading::Nothing;
+    // The number of tags that are open.
+    let mut depth = 0_usize;
+    for (event, range) in Parser::new(markdown).into_offset_iter() {
+        let line = || line_at(markdown, range.start);
+        if let Event::Start(Tag::Heading { .. }) = event {
+            if depth == 0 {
+                reading = Reading::Heading;
+                sections.push(Section {
+                    line: line(),
+                    heading: String::new(),
+                    items: Vec::new(),
+                });
+            }
+        }
+        match &event {
+            Event::Start(_) => depth += 1,
+            Event::End(_) => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        let Some(section) = sections.last_mut() else {
+            continue;
+        };
+        match event {
+            // The list is open at depth 1, thus its items are open at depth 2.
+            Event::Start(Tag::Item) if depth == 2 => {
+                section.items.push(None);
+                reading = Reading::ItemStart;
+            }
+            Event::Start(Tag::Item) | Event::End(TagEnd::Heading(_) | TagEnd::Item) => {
+                reading = Reading::Nothing;
+            }
+            Event::Text(text) | Event::Code(text) if reading == Reading::Heading => {
+                section.heading.push_str(&text);
+            }
+            Event::Code(text) if reading == Reading::ItemStart => {
+                reading = Reading::Nothing;
+                if let Some(item) = section.items.last_mut() {
+                    *item = Some(Name {
+                        line: line(),
+                        text: text.into_string(),
+                    });
+                }
+            }
+            Event::Text(_) if reading == Reading::ItemStart => reading = Reading::Nothing,
+            _ => {}
+        }
+    }
+    sections
 }

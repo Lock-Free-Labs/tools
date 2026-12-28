@@ -176,3 +176,57 @@ fn a_mention_of_a_user_is_not_an_entry() {
         );
     }
 }
+
+#[test]
+fn a_list_that_names_each_user_is_compliant() {
+    let crates = [
+        ("lamp", dev(WIRE)),
+        ("moss", build(WIRE)),
+        ("plum", format!("{}{}", normal(WIRE), dev(WIRE))),
+    ];
+    let crates: Vec<(&str, &str)> = crates.iter().map(|(name, t)| (*name, t.as_str())).collect();
+    for list in [
+        "- `kite` - the string\n- `lamp` - its tests\n- `moss`\n- `plum`, through `open`",
+        // A loose list, a different marker, markup around the name, and text
+        // before the list.
+        "Some text.\n\n* `plum`\n\n* **`moss`** - a build\n\n* `lamp`\n\n* `kite`\n\nMore text.",
+        // Two lists below one heading.
+        "- `kite`\n- `lamp`\n\nThe others:\n\n1. `moss`\n2. `plum`",
+    ] {
+        assert_eq!(claude_violations(&crates, list), [], "{list}");
+    }
+}
+
+#[test]
+fn cargo_decides_which_dependency_is_a_use_of_the_library() {
+    for table in [
+        "[dependencies]\nlocal = { package = \"wire\", path = \"../wire\" }\n",
+        "[target.'cfg(windows)'.dependencies]\nwire = { path = \"../wire\" }\n",
+        "[dependencies]\nwire = { path = \"../wire\", optional = true }\n",
+    ] {
+        assert_eq!(
+            claude_violations(&[("lamp", table)], KITE_ITEM),
+            [missing_in_claude("lamp")],
+            "{table}"
+        );
+    }
+    // A package of the registry with the name of the library.
+    let registry = "[dependencies]\nwire = \"3\"\n";
+    assert_eq!(claude_violations(&[("lamp", registry)], KITE_ITEM), []);
+    // A different library under the local name `wire`.
+    let rope = "[dependencies]\nwire = { package = \"rope\", path = \"../rope\" }\n";
+    assert_eq!(
+        violations(
+            &[("lamp", rope)],
+            &format!("{CLAUDE_PREFIX}{KITE_ITEM}\n"),
+            &format!("{README_PREFIX}Used by `kite` and `lamp`.\n"),
+        ),
+        []
+    );
+}
+
+#[test]
+fn a_library_that_tests_itself_is_not_its_own_user() {
+    let itself = "[dev-dependencies]\nwire = { path = \".\" }\n";
+    assert_eq!(claude_violations(&[(WIRE, itself)], KITE_ITEM), []);
+}
