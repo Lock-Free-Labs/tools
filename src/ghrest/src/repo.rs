@@ -337,7 +337,14 @@ mod tests {
 
     #[test]
     fn the_reason_for_a_url_with_no_host_is_no_host() {
-        for url in ["/srv/owner/repo.git", "../repo", "file:///srv/x.git", ""] {
+        for url in [
+            "/srv/owner/repo.git",
+            "../repo",
+            "file:///srv/x.git",
+            "git@:org/repo.git",
+            "https:///org/repo",
+            "",
+        ] {
             assert_eq!(reason(url), NotGithub::NoHost, "{url}");
         }
     }
