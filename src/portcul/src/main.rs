@@ -271,7 +271,11 @@ fn handle_key(
         KeyCode::Char('q') | KeyCode::Esc => return ControlFlow::Break(()),
         KeyCode::Up | KeyCode::Char('k') => state.select_previous(),
         KeyCode::Down | KeyCode::Char('j') => state.select_next(),
-        KeyCode::Enter | KeyCode::Char('d') | KeyCode::Delete => state.ask_to_kill(),
+        KeyCode::Enter | KeyCode::Char('d') | KeyCode::Delete => {
+            state.ask_to_kill(KillSignal::Term);
+        }
+        // The only key that asks to send SIGKILL.
+        KeyCode::Char('D') => state.ask_to_kill(KillSignal::Kill),
         KeyCode::Char('r') => refresh_listeners(state, read_listeners),
         _ => {}
     }

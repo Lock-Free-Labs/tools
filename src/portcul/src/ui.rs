@@ -14,8 +14,13 @@ use crate::process::{format_not_listening, still_listening, KillSignal, Listenin
 pub enum KillConfirm {
     /// No confirmation dialog shown.
     None,
-    /// Asking user to confirm killing a process.
-    Pending { pid: Pid, name: String, port: u16 },
+    /// Asking user to confirm killing a process with `signal`.
+    Pending {
+        pid: Pid,
+        name: String,
+        port: u16,
+        signal: KillSignal,
+    },
     /// Kill was attempted, showing result.
     Result { message: String, is_error: bool },
 }
@@ -90,21 +95,23 @@ impl AppState {
         self.table_state.select(Some(i));
     }
 
-    /// Opens the confirmation dialog for the selected process.
+    /// Opens the dialog that asks to send `signal` to the selected process.
     ///
     /// An empty list has no selected process, and no dialog opens.
-    pub fn ask_to_kill(&mut self) {
+    pub fn ask_to_kill(&mut self, signal: KillSignal) {
         if let Some(listener) = self.selected_listener() {
             self.kill_confirm = KillConfirm::Pending {
                 pid: listener.pid,
                 name: listener.name.clone(),
                 port: listener.port,
+                signal,
             };
         }
     }
 
     /// Sends the kill that the confirmation dialog asked for.
     ///
+    /// `kill` gets the PID and the signal of the dialog.
     /// `fresh` is the list of listeners, read after the user confirmed. The
     /// signal goes out through `kill` only when `fresh` still has a row with
     /// the PID, the name, and the port of the dialog. Else the process exited,
@@ -117,10 +124,16 @@ impl AppState {
         fresh: Vec<ListeningProcess>,
         kill: impl FnOnce(Pid, KillSignal) -> anyhow::Result<()>,
     ) -> bool {
-        let KillConfirm::Pending { pid, name, port } = &self.kill_confirm else {
+        let KillConfirm::Pending {
+            pid,
+            name,
+            port,
+            signal,
+        } = &self.kill_confirm
+        else {
             return false;
         };
-        let (pid, name, port) = (*pid, name.clone(), *port);
+        let (pid, name, port, signal) = (*pid, name.clone(), *port, *signal);
         let listens = still_listening(&fresh, pid, &name, port);
         self.refresh(fresh);
         if !listens {
@@ -130,7 +143,7 @@ impl AppState {
             };
             return false;
         }
-        match kill(pid, KillSignal::Term) {
+        match kill(pid, signal) {
             Ok(()) => {
                 self.kill_confirm = KillConfirm::Result {
                     message: format!("Sent SIGTERM to {name} (PID {pid})"),
@@ -280,7 +293,9 @@ fn render_status_bar(frame: &mut Frame, area: Rect, state: &AppState) {
                 Line::from("")
             }
         }
-        KillConfirm::Pending { pid, name, port } => Line::from(vec![
+        KillConfirm::Pending {
+            pid, name, port, ..
+        } => Line::from(vec![
             Span::styled(" Kill ", Style::default().fg(Color::Yellow)),
             Span::styled(
                 format!("{name} (PID {pid}, port {port})"),
@@ -666,6 +681,7 @@ mod tests {
             pid: target.pid,
             name: target.name,
             port: target.port,
+            signal: KillSignal::Term,
         };
         state
     }
