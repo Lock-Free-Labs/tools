@@ -38,3 +38,65 @@ pub fn write_synchronized_update<W: Write>(
         .and_then(|()| out.flush())
         .context("Failed to end the update of the screen")
 }
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::io;
+
+    use super::*;
+
+    /// The content of the update in these tests.
+    const CONTENT: &[u8] = b"the picture and the progress bar";
+
+    /// A terminal whose bytes a test can read during an update.
+    #[derive(Default)]
+    struct Screen(RefCell<Vec<u8>>);
+
+    impl Write for &Screen {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.borrow_mut().write(bytes)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Zellij ends an update by itself 150 ms after the start mark, and then it
+    /// shows a part of the frame. The resize and the encode of a large picture
+    /// can take longer, thus they must end before the start mark goes out.
+    #[test]
+    fn the_terminal_gets_no_byte_before_the_content_is_complete() {
+        let screen = Screen::default();
+
+        write_synchronized_update(&mut &screen, |update| {
+            update.write_all(CONTENT)?;
+            assert_eq!(
+                String::from_utf8_lossy(&screen.0.borrow()),
+                "",
+                "the update started before its content was complete"
+            );
+            Ok(())
+        })
+        .expect("the update must go out");
+
+        assert_eq!(*screen.0.borrow(), [BEGIN, CONTENT, END].concat());
+    }
+
+    /// An update with no end mark holds the render of the terminal, and the user
+    /// then does not see the error message.
+    #[test]
+    fn content_that_fails_writes_nothing() {
+        let screen = Screen::default();
+
+        let error = write_synchronized_update(&mut &screen, |update| {
+            update.write_all(CONTENT)?;
+            anyhow::bail!("the picture does not encode")
+        })
+        .expect_err("the error of the content must reach the caller");
+
+        assert_eq!(error.to_string(), "the picture does not encode");
+        assert_eq!(String::from_utf8_lossy(&screen.0.borrow()), "");
+    }
+}
