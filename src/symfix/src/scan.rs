@@ -189,7 +189,7 @@ fn report_broken(
         Some(Ok(plan)) => plan,
         Some(Err(refusal)) => {
             report_refusal(out, path, &target, &refusal);
-            if refusal == Refusal::Outside {
+            if matches!(refusal, Refusal::Outside) {
                 summary.outside += 1;
             } else {
                 summary.unfixable += 1;
@@ -240,6 +240,14 @@ fn report_refusal(out: &mut dyn Write, link: &Path, target: &Path, refusal: &Ref
         ),
         Refusal::Missing(new_target) => (
             "Cannot fix, the new target does not exist".into(),
+            Path::new(new_target),
+            &[],
+        ),
+        Refusal::Unreadable(new_target, error) => (
+            format!(
+                "Cannot fix, symfix cannot read the new target ({error}). Remove the cause, then \
+                 run symfix again"
+            ),
             Path::new(new_target),
             &[],
         ),

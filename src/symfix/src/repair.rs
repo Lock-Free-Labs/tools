@@ -20,6 +20,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::files::{Files, Named};
 use crate::remap::{place_of, Roots};
+use crate::scan::{classify, LinkState};
 use crate::{line, Fix, Options};
 
 /// How many names the replacement tries before it gives the collision back.
@@ -107,7 +108,7 @@ pub struct Repair {
 }
 
 /// Why a run that had to repair a link did not repair it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum Refusal {
     /// The target of the link is not under the old root of the run.
     Outside,
@@ -115,6 +116,10 @@ pub enum Refusal {
     NoEdit,
     /// The new target, which this holds, does not exist.
     Missing(OsString),
+    /// The operating system gave no answer about the new target, which this
+    /// holds first. It holds the reason second. The target can be there, so no
+    /// other file takes its place.
+    Unreadable(OsString, io::Error),
     /// The new target, which this holds, is there, and it is a broken link
     /// itself. It is the right target as soon as that link works.
     AlsoBroken(OsString),
@@ -127,6 +132,24 @@ pub enum Refusal {
     /// This file has the name of the target, and the run did not read the whole
     /// tree below the new root, so it does not know that there is only one.
     Unproven(PathBuf),
+}
+
+/// Why the check of a [`Proposal`] failed. Each variant holds the target.
+#[derive(Debug)]
+enum Rejected {
+    /// Nothing is at the target, or the target names nothing.
+    Absent(OsString),
+    /// The operating system gave no answer about the target, for this reason.
+    Unreadable(OsString, io::Error),
+}
+
+impl From<Rejected> for Refusal {
+    fn from(rejected: Rejected) -> Self {
+        match rejected {
+            Rejected::Absent(target) => Self::Missing(target),
+            Rejected::Unreadable(target, error) => Self::Unreadable(target, error),
+        }
+    }
 }
 
 /// Finds the repairs of one run.
@@ -186,7 +209,8 @@ impl<'a> Planner<'a> {
     ///
     /// The same path below the new root always comes first. The name of the
     /// target is a weaker clue, so the run looks for it only when the caller
-    /// asked, and only when there is nothing at that path.
+    /// asked, and only when there is nothing at that path. A path that the
+    /// operating system cannot read can hold the target, so it ends the search.
     fn remap(
         &self,
         roots: &Roots,
@@ -199,7 +223,8 @@ impl<'a> Planner<'a> {
 
         let missing = match Repair::check(self.options, link, target, stale.moved(), err) {
             Ok(repair) => return Ok(repair),
-            Err(missing) => missing,
+            Err(Rejected::Absent(missing)) => missing,
+            Err(unreadable) => return Err(unreadable.into()),
         };
 
         // `symlink_metadata` does not follow a link, so it finds a link that is
@@ -222,7 +247,7 @@ impl<'a> Planner<'a> {
         match files.named(name) {
             Named::Nothing => Err(Refusal::NoSuchName(missing)),
             Named::One(file) => Repair::check(self.options, link, target, stale.matched(file), err)
-                .map_err(Refusal::Missing),
+                .map_err(Refusal::from),
             Named::Unproven(file) => Err(Refusal::Unproven(new_root.join(file))),
             Named::Many(files) => Err(Refusal::Tie(
                 files.iter().map(|file| new_root.join(file)).collect(),
@@ -233,10 +258,11 @@ impl<'a> Planner<'a> {
 
 impl Repair {
     /// Checks `proposal` for the link at `link`, which holds `old` today, and
-    /// gives the target back when the check fails.
+    /// gives the target back, with the reason, when the check fails.
     ///
     /// The check asks the operating system about the path that the new link
-    /// will resolve to, as [`resolved`] names it.
+    /// will resolve to, as [`resolved`] names it. [`classify`] reads the answer,
+    /// so the walk and the repair have one rule for a target that is absent.
     ///
     /// A target with no bytes in it is refused before that question, because the
     /// question cannot answer for it. The directory that holds the link, joined
@@ -254,10 +280,10 @@ impl Repair {
         old: &OsStr,
         proposal: Proposal,
         err: &mut dyn Write,
-    ) -> Result<Self, OsString> {
+    ) -> Result<Self, Rejected> {
         let Proposal { target, strategy } = proposal;
         let Some(link_dir) = link.parent() else {
-            return Err(target);
+            return Err(Rejected::Absent(target));
         };
         let mut debug = |message: fmt::Arguments<'_>| {
             if options.verbose {
@@ -279,24 +305,34 @@ impl Repair {
                 strategy.candidate(),
                 link.display()
             ));
-            return Err(target);
+            return Err(Rejected::Absent(target));
         }
 
-        if fs::metadata(resolved(link_dir, &target)).is_err() {
-            debug(format_args!(
-                "{} does not exist: {} -> {}",
-                strategy.candidate(),
-                link.display(),
-                Path::new(&target).display()
-            ));
-            return Err(target);
+        match classify(&resolved(link_dir, &target)) {
+            LinkState::Intact => Ok(Self {
+                link: link.to_path_buf(),
+                target,
+                strategy,
+            }),
+            LinkState::Broken => {
+                debug(format_args!(
+                    "{} does not exist: {} -> {}",
+                    strategy.candidate(),
+                    link.display(),
+                    Path::new(&target).display()
+                ));
+                Err(Rejected::Absent(target))
+            }
+            LinkState::Unresolvable(error) => {
+                debug(format_args!(
+                    "{} cannot be read: {} -> {}: {error}",
+                    strategy.candidate(),
+                    link.display(),
+                    Path::new(&target).display()
+                ));
+                Err(Rejected::Unreadable(target, error))
+            }
         }
-
-        Ok(Self {
-            link: link.to_path_buf(),
-            target,
-            strategy,
-        })
     }
 
     /// The broken link that this repair is for.

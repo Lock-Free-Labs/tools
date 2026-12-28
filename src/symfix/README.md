@@ -120,6 +120,8 @@ comes after `--from`, and puts it below `--to`:
 - **A target that is not under `--from` is reported and left alone.** The check is on whole names, so `/srv/older` is
   not under `/srv/old`. It also knows each spelling of one directory, for example `/tmp` and `/private/tmp` on macOS.
 - **A new target that does not exist leaves the link alone.** The report names the target that `symfix` looked for.
+- **A new target that `symfix` cannot read leaves the link alone too**, for example because of a closed directory. The
+  report gives the error, and `--match-basename` does not look for a different file.
 - **A link to a link that is broken too can need a second run.** `symfix` cannot repair the first link until the
   second one works. The report says so, and `--match-basename` does not look for a different file.
 - `--from`, `--to`, and `--match-basename` cannot be used with `--prepend-to-fix` or `--remove-to-fix`.
