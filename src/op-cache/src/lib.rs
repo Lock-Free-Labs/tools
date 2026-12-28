@@ -382,21 +382,14 @@ impl OpCache {
         }
 
         // 2. Check file cache
-        let mut cache = self.read_cache();
+        let cache = self.read_cache();
         if let Some(entry) = cache.get(op_path.as_ref()) {
             return Ok(entry.value.clone());
         }
 
         // 3. Fetch from 1Password and cache
         let value = fetch_from_1password(op_path, &self.cache_path)?;
-        cache.insert(
-            op_path.as_ref().to_string(),
-            CacheEntry {
-                value: value.clone(),
-                fetched_at: Utc::now().to_rfc3339(),
-            },
-        );
-        self.write_cache(&cache)?;
+        self.store(op_path.as_ref().to_string(), value.clone())?;
 
         Ok(value)
     }
@@ -424,7 +417,7 @@ impl OpCache {
             .join(output_path.file_name().unwrap_or_default());
 
         // If output file exists and is cached, skip fetching
-        let mut cache = self.read_cache();
+        let cache = self.read_cache();
         if let Some(entry) = cache.get(op_path.as_ref()) {
             if entry.value == resolved.to_string_lossy() && resolved.exists() {
                 return Ok(resolved);
@@ -435,14 +428,10 @@ impl OpCache {
         fetch_binary_from_1password(op_path, &resolved, &self.cache_path)?;
 
         // Cache the output path
-        cache.insert(
+        self.store(
             op_path.as_ref().to_string(),
-            CacheEntry {
-                value: resolved.to_string_lossy().to_string(),
-                fetched_at: Utc::now().to_rfc3339(),
-            },
-        );
-        self.write_cache(&cache)?;
+            resolved.to_string_lossy().to_string(),
+        )?;
 
         Ok(resolved)
     }
@@ -467,7 +456,7 @@ impl OpCache {
         let cache_key = item_fields_cache_key(op_path, field_prefix);
 
         // Check cache first
-        let mut cache = self.read_cache();
+        let cache = self.read_cache();
         if let Some(entry) = cache.get(&cache_key) {
             match serde_json::from_str::<Vec<(String, String)>>(&entry.value) {
                 Ok(pairs) => {
@@ -494,14 +483,7 @@ impl OpCache {
             .collect();
         let serialized = serde_json::to_string(&pairs)
             .map_err(|e| Error::ItemJsonParse(format!("failed to serialize fields: {e}")))?;
-        cache.insert(
-            cache_key,
-            CacheEntry {
-                value: serialized,
-                fetched_at: Utc::now().to_rfc3339(),
-            },
-        );
-        self.write_cache(&cache)?;
+        self.store(cache_key, serialized)?;
 
         Ok(fields)
     }
@@ -560,20 +542,42 @@ impl OpCache {
         &self.cache_path
     }
 
-    fn read_cache(&self) -> CacheFile {
+    /// The entries of the cache file. A file that cannot be read gives no
+    /// entries. A file that does not parse gives the parse error.
+    fn load_cache(&self) -> serde_json::Result<CacheFile> {
         match fs::read_to_string(&self.cache_path) {
-            Ok(raw) => match serde_json::from_str(&raw) {
-                Ok(cache) => cache,
-                Err(e) => {
-                    eprintln!(
-                        "warning: op-cache file is corrupted ({}), re-fetching credentials",
-                        describe_json_error(&e)
-                    );
-                    CacheFile::new()
-                }
-            },
-            Err(_) => CacheFile::new(),
+            Ok(raw) => serde_json::from_str(&raw),
+            Err(_) => Ok(CacheFile::new()),
         }
+    }
+
+    /// The entries of the cache file, with a warning for a file that does not
+    /// parse.
+    fn read_cache(&self) -> CacheFile {
+        self.load_cache().unwrap_or_else(|e| {
+            eprintln!(
+                "warning: op-cache file is corrupted ({}), re-fetching credentials",
+                describe_json_error(&e)
+            );
+            CacheFile::new()
+        })
+    }
+
+    /// Adds one fetched entry to the cache file.
+    ///
+    /// It reads the file again, because the wait for `op` can be long and a
+    /// different process can change the file during that wait. It gives no
+    /// warning, because the read before the fetch gave it.
+    fn store(&self, key: String, value: String) -> Result<()> {
+        let mut cache = self.load_cache().unwrap_or_default();
+        cache.insert(
+            key,
+            CacheEntry {
+                value,
+                fetched_at: Utc::now().to_rfc3339(),
+            },
+        );
+        self.write_cache(&cache)
     }
 
     fn write_cache(&self, cache: &CacheFile) -> Result<()> {

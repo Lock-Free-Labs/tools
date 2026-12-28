@@ -9,6 +9,7 @@ and with cloud-hosted consoles via the UniFi Site Manager API.
 - **Device Operations**: List devices, get details, view statistics (one device or all of them), restart devices, power cycle ports
 - **Client Management**: List clients, get details, authorize/unauthorize guest access
 - **Voucher Management**: Create, list, view, and delete hotspot vouchers with full filtering support
+- **Sorting**: Sort each list by one or more of its columns, in the table and in the JSON document
 - **Cloud Consoles**: List the consoles on your Ubiquiti account and look one up by ID
 - **Application Info**: Get UniFi application version and details
 - **Interactive Setup**: Find your controller on the network or in 1Password and write a config file
@@ -48,11 +49,12 @@ One thing trips people up, so it is worth stating before the examples:
   [Choosing a site and a device](#choosing-a-site-and-a-device).
 
 ```
-ufa [--url URL] [--api-key KEY] [--insecure BOOL] [--output json|table] <COMMAND>
+ufa [--url URL] [--api-key KEY] [--insecure BOOL] [--output json|table]
+    [--sort COLUMNS] [--reverse] <COMMAND>
 ```
 
-`--url`, `--api-key`, `--insecure` and `--output` are global, so they may appear anywhere on the
-line — before the subcommand or after it. `ufa devices list --output json` and
+`--url`, `--api-key`, `--insecure`, `--output`, `--sort` and `--reverse` are global, so they may
+appear anywhere on the line — before the subcommand or after it. `ufa devices list --output json` and
 `ufa --output json devices list` are the same command, and every subcommand's `--help` lists them.
 
 ## Getting API keys
@@ -253,6 +255,71 @@ The note goes to standard error, and it goes there in both output formats. So
 `--output json` stays a document a program reads, a redirected table stays a
 table, and a listing that is complete and holds items carries no note at all.
 
+### Sorting a list
+
+`--sort` sorts a list by its columns, and `--reverse` reverses that order. Without `--sort`, a list
+keeps the order of the API.
+
+```bash
+# The busiest device first
+ufa devices stats --all --sort "cpu %" --reverse
+
+# The latest connection first, in the first page of clients
+ufa clients list --sort "connected at" --reverse
+
+# The latest connection first, in the whole collection
+ufa clients list --all --sort "connected at" --reverse
+
+# By state, and by name in each state
+ufa devices list --all --sort "state,name"
+
+# The highest CPU use first, and by name for equal values
+ufa devices stats --all --sort "-cpu %,name"
+```
+
+These commands sort: `ufa sites`, `ufa devices list`, `ufa devices stats --all`,
+`ufa clients list`, `ufa vouchers list` and `ufa cloud hosts`. Each other command refuses the two
+flags with an error that names these six. `ufa devices stats` without `--all` shows one device, so
+it refuses them too.
+
+**Column names.** Use the header that the table shows. Only the letters and the digits of a name
+count, and case does not. So `"IP Address"`, `ip-address` and `ipaddress` name the same column, and
+`cpu` names `CPU %`. For a name that the list does not have, the error gives each column of that
+list. A `-` before a name reverses that one column.
+
+**`--reverse`** changes the direction of each column in `--sort`, so
+`--sort "-state,name" --reverse` sorts the states in ascending order and the names in descending
+order. It needs `--sort`.
+
+**Values, not text.** Each column sorts by the value that the API gave, not by the text in the cell:
+
+| Column                                           | Order                                                           |
+| ------------------------------------------------ | --------------------------------------------------------------- |
+| `Uptime`, `TX Rate`, `RX Rate`                   | By seconds, and by bits per second                              |
+| `CPU %`, `Memory %`, `Load Avg (1m)`             | By number: `9.5%` before `12.0%`                                |
+| `Time Limit (min)`, `Guest Limit`, `Guest Count` | By number                                                       |
+| `IP Address`                                     | By address: `10.0.0.9` before `10.0.0.10`, and IPv4 before IPv6 |
+| `Connected At`, `Created At`, `Last Seen`        | By time, whatever the offset from UTC is                        |
+| `Firmware`                                       | By version: `4.0.6` before `4.0.10`                             |
+| `Expired`, `Owner`                               | `false` before `true`                                           |
+| Each other column                                | By text, with no regard to case                                 |
+
+**Blanks are last, with and without `--reverse`.** A blank is a value that the API did not give: an
+empty cell, `N/A`, `Unknown`, the `ERROR` of a failed statistics request, or a `Guest Limit` of
+`unlimited`. An address, a time or a firmware version that `ufa` cannot read comes after the
+readable values and before the blanks. Items that are equal in each column keep the order of the
+API.
+
+**`--output json` has the same order as the table.**
+
+**A sort orders only the items that `ufa` fetched.** The UniFi API has no parameter for an order, so
+`--limit` and `--offset` still count in the order of the API. `ufa clients list --sort name` thus
+gives the first 25 clients of the API, sorted by name. It does not give the first 25 names of the
+site. Add `--all` to sort the whole collection. `ufa devices stats --all` and `ufa cloud hosts`
+always read the whole collection.
+
+The table of choices that asks for a site or a device keeps the order of the API.
+
 ### Sites
 
 ```bash
@@ -281,6 +348,9 @@ ufa devices --site-id <SITE_ID> list --limit 100
 # ...or every device, all pages
 ufa devices list --all
 
+# ...sorted by address
+ufa devices list --all --sort "ip address"
+
 # Device details
 ufa devices get <DEVICE_ID>
 
@@ -293,6 +363,9 @@ ufa devices stats
 # Statistics for every device on the site
 ufa devices stats --all
 
+# ...with the busiest device first
+ufa devices stats --all --sort "cpu %" --reverse
+
 # Restart a device
 ufa devices restart <DEVICE_ID>
 
@@ -302,7 +375,8 @@ ufa devices power-cycle-port <DEVICE_ID> <PORT_IDX>
 
 `ufa devices stats --all` walks every page of the site's device list, so it covers all of them and
 not just the first page. The statistics requests run concurrently (at most 8 in flight, because the
-controller answering them is often a home router) and the rows still come back in device order.
+controller answering them is often a home router) and the rows still come back in device order,
+or in the order that `--sort` gives.
 
 `--all` and a device ID are mutually exclusive and the contradiction is rejected before any request
 is sent:
@@ -320,8 +394,8 @@ Two different blanks appear in an `--all` table, and they mean different things:
 | `ERROR` | Its statistics could not be fetched at all. A note on stderr, after the table, gives the reason. |
 
 One unreachable device therefore never hides the rest of the site. `--output json` is honoured for
-`--all` as well as for a single device. Under `--all` it prints one object per device, in device
-order: `{"id", "name", "model", "statistics"}`, or `{"id", "name", "model", "error"}` when the fetch
+`--all` as well as for a single device. Under `--all` it prints one object per device, in the order
+of the table: `{"id", "name", "model", "statistics"}`, or `{"id", "name", "model", "error"}` when the fetch
 failed. `statistics` is the document that `ufa devices stats <DEVICE_ID> --output json` prints, with
 the same field names and units, so one parser reads both. `error` is the reason that stderr gives.
 
@@ -333,6 +407,9 @@ ufa clients list
 
 # ...every client, all pages
 ufa clients list --all
+
+# ...with the latest connection first
+ufa clients list --all --sort "connected at" --reverse
 
 # Only guests
 ufa clients list --filter "access.type.eq('GUEST')"
@@ -359,6 +436,9 @@ ufa vouchers list
 
 # ...every voucher, all pages
 ufa vouchers list --all
+
+# ...with the oldest voucher first
+ufa vouchers list --all --sort "created at"
 
 # Create vouchers
 ufa vouchers create --count 10 --name "Conference 2024" --time-limit-minutes 1440
@@ -459,6 +539,9 @@ the controller key. It works without a controller URL.
 ```bash
 # List every console on your Ubiquiti account
 ufa cloud hosts
+
+# The oldest firmware first
+ufa cloud hosts --sort firmware
 
 # JSON
 ufa cloud hosts --output json
@@ -714,6 +797,9 @@ ufa devices --site-id 12345678-1234-5678-9abc-123456789012 list
 
 # Health of every device on the site, at a glance
 ufa devices stats --all
+
+# Which device is the busiest?
+ufa devices stats --all --sort "cpu %" --reverse
 
 # Create guest vouchers for an event
 ufa vouchers create \

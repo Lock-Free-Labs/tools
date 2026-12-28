@@ -9,6 +9,7 @@ use crate::{
     models::{Client, ClientAction},
     output::{print_output, OutputFormat, Report},
     site_helper::get_site_id_or_prompt,
+    sorting::{Column, SortArgs, SortKey, SortPlan, Sortable},
 };
 
 /// Shown in place of a value the client kind does not have at all, such as
@@ -72,7 +73,7 @@ pub enum ClientsCommand {
 }
 
 #[derive(Tabled, serde::Serialize)]
-struct ClientRow {
+pub struct ClientRow {
     #[tabled(rename = "ID")]
     id: String,
     #[tabled(rename = "Name")]
@@ -87,80 +88,58 @@ struct ClientRow {
     connected_at: String,
 }
 
-/// Render an address a client may not have at all.
-///
-/// # Arguments
-///
-/// * `address` - The address the controller reported, if it reported one.
-///
-/// # Returns
-///
-/// The address as the controller spelled it, or an empty cell.
-fn address_or_blank<A: std::fmt::Display>(address: Option<&A>) -> String {
-    address.map(ToString::to_string).unwrap_or_default()
-}
-
 impl From<&Client> for ClientRow {
     /// Describe one client as a row of the listing.
+    ///
+    /// A client kind this build does not know still belongs in the listing,
+    /// described with whatever the controller did say about it.
     ///
     /// # Arguments
     ///
     /// * `client` - The client the controller reported.
     fn from(client: &Client) -> Self {
-        match client {
-            Client::Wired(c) => ClientRow {
-                id: c.id.to_string(),
-                name: c.name.clone(),
-                client_type: "WIRED".to_string(),
-                ip_address: address_or_blank(c.ip_address.as_ref()),
-                mac_address: c.mac_address.to_string(),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
-            },
-            Client::Wireless(c) => ClientRow {
-                id: c.id.to_string(),
-                name: c.name.clone(),
-                client_type: "WIRELESS".to_string(),
-                ip_address: address_or_blank(c.ip_address.as_ref()),
-                mac_address: c.mac_address.to_string(),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
-            },
-            Client::Vpn(c) => ClientRow {
-                id: c.id.to_string(),
-                name: c.name.clone(),
-                client_type: "VPN".to_string(),
-                ip_address: address_or_blank(c.ip_address.as_ref()),
-                mac_address: NOT_APPLICABLE.to_string(),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
-            },
-            Client::Teleport(c) => ClientRow {
-                id: c.id.to_string(),
-                name: c.name.clone(),
-                client_type: "TELEPORT".to_string(),
-                ip_address: address_or_blank(c.ip_address.as_ref()),
-                mac_address: NOT_APPLICABLE.to_string(),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
-            },
-            // A client kind this build does not know still belongs in the
-            // listing, described with whatever the controller did say about it.
-            Client::Unknown(c) => ClientRow {
-                id: c.id.map(|id| id.to_string()).unwrap_or_default(),
-                name: c.name.clone().unwrap_or_default(),
-                client_type: c.client_type.clone(),
-                ip_address: address_or_blank(c.ip_address.as_ref()),
-                mac_address: c
-                    .mac_address
-                    .as_ref()
-                    .map_or_else(|| NOT_APPLICABLE.to_string(), ToString::to_string),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
-            },
+        Self {
+            id: client.id().map(|id| id.to_string()).unwrap_or_default(),
+            name: client.name().unwrap_or_default().to_string(),
+            client_type: client.kind().to_string(),
+            ip_address: client
+                .ip_address()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            mac_address: client
+                .mac_address()
+                .map_or_else(|| NOT_APPLICABLE.to_string(), ToString::to_string),
+            connected_at: client.connected_at().unwrap_or_default().to_string(),
         }
     }
+}
+
+impl Sortable for Client {
+    type Row = ClientRow;
+
+    const COLUMNS: &'static [Column<Self>] = &[
+        Column::new("ID", |client| {
+            SortKey::text(client.id().map(|id| id.to_string()).as_deref())
+        }),
+        Column::new("Name", |client| SortKey::text(client.name())),
+        Column::new("Type", |client| SortKey::text(client.kind())),
+        Column::new("IP Address", |client| {
+            SortKey::address(client.ip_address().map(ToString::to_string).as_deref())
+        }),
+        Column::new("MAC Address", |client| {
+            SortKey::text(client.mac_address().map(ToString::to_string).as_deref())
+        }),
+        Column::new("Connected At", |client| {
+            SortKey::time(client.connected_at())
+        }),
+    ];
 }
 
 pub async fn handle_clients_command(
     command: ClientsCommand,
     site_id: Option<Uuid>,
     client: &UnifiClient,
+    sort: &SortArgs,
     output_format: OutputFormat,
 ) -> Result<()> {
     match command {
@@ -174,6 +153,7 @@ pub async fn handle_clients_command(
             site_id,
             Selection::from_flags(limit, offset, all),
             filter,
+            &sort.plan()?,
             output_format,
         )
         .await
@@ -214,6 +194,7 @@ pub async fn handle_clients_command(
 /// * `site_id` - The site the user named, if any.
 /// * `selection` - One page, or every client.
 /// * `filter` - The API's filter expression, if the user gave one.
+/// * `sort` - The order of the clients.
 /// * `output_format` - The output format the user asked for.
 ///
 /// # Returns
@@ -229,17 +210,19 @@ async fn list_clients(
     site_id: Option<Uuid>,
     selection: Selection,
     filter: Option<String>,
+    sort: &SortPlan<Client>,
     output_format: OutputFormat,
 ) -> Result<Report> {
     let site_id = get_site_id_or_prompt(client, site_id).await?;
     let path = format!("sites/{}/clients", site_id);
 
-    list_collection::<Client, ClientRow>(
+    list_collection(
         client,
         &path,
         filter.as_deref(),
         "clients",
         selection,
+        sort,
         output_format,
     )
     .await
@@ -521,6 +504,7 @@ mod row_tests {
         let row = ClientRow::from(&vpn());
 
         assert_eq!(row.id, VPN_ID.to_string());
+        assert_eq!(row.name, A_NAME);
         assert_eq!(row.client_type, "VPN");
         assert_eq!(row.ip_address, AN_IP);
         assert_eq!(row.mac_address, NO_ADDRESS);
@@ -534,6 +518,7 @@ mod row_tests {
         let row = ClientRow::from(&teleport());
 
         assert_eq!(row.id, TELEPORT_ID.to_string());
+        assert_eq!(row.name, A_NAME);
         assert_eq!(row.client_type, "TELEPORT");
         assert_eq!(row.ip_address, AN_IP);
         assert_eq!(row.mac_address, NO_ADDRESS);
@@ -604,6 +589,54 @@ mod row_tests {
 }
 
 #[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use crate::sorting::testing::{assert_each_column_orders, column};
+
+    /// Four clients, in an order that no column gives. Client 0 is of a kind
+    /// that this build does not know, and it gave no id and no name. Client 2
+    /// is a VPN client, which has no hardware address. Client 3 gave no
+    /// network address and no time.
+    fn clients() -> Vec<Client> {
+        serde_json::from_str(
+            r#"[
+                {"type":"WIRELESS","id":"00000000-0000-0000-0000-000000000003","name":"phone",
+                 "macAddress":"00:11:22:33:44:10",
+                 "uplinkDeviceId":"00000000-0000-0000-0000-0000000000aa",
+                 "access":{"type":"DEFAULT"}},
+                {"type":"VPN","id":"00000000-0000-0000-0000-000000000002","name":"Laptop",
+                 "ipAddress":"192.168.1.9","connectedAt":"2026-01-01T23:00:00-05:00",
+                 "access":{"type":"DEFAULT"}},
+                {"type":"FUTURE_KIND","ipAddress":"10.0.0.1",
+                 "connectedAt":"2026-01-01T00:00:00Z"},
+                {"type":"WIRED","id":"00000000-0000-0000-0000-000000000001","name":"nas",
+                 "ipAddress":"192.168.1.10","macAddress":"00:11:22:33:44:20",
+                 "connectedAt":"2026-01-02T00:00:00Z",
+                 "uplinkDeviceId":"00000000-0000-0000-0000-0000000000aa",
+                 "access":{"type":"DEFAULT"}}
+            ]"#,
+        )
+        .expect("the clients are valid")
+    }
+
+    #[test]
+    fn each_column_of_the_clients_sorts_by_its_value() {
+        assert_each_column_orders(
+            clients,
+            |client| client.id().map_or('0', |id| id.to_string().pop().unwrap()),
+            &[
+                column("ID", "1230", "3210"),
+                column("Name", "2130", "3120"),
+                column("Type", "0213", "3120"),
+                column("IP Address", "0213", "1203"),
+                column("MAC Address", "3120", "1320"),
+                column("Connected At", "0123", "2103"),
+            ],
+        );
+    }
+}
+
+#[cfg(test)]
 mod listing_tests {
     use super::*;
     use crate::test_server::{json_response, TestServer};
@@ -648,6 +681,7 @@ mod listing_tests {
                 offset: 0,
             },
             None,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -682,6 +716,7 @@ mod listing_tests {
             Some(Uuid::new_v4()),
             Selection::All,
             None,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -703,6 +738,7 @@ mod listing_tests {
             Some(Uuid::new_v4()),
             Selection::All,
             Some("name.eq('x')".to_string()),
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -809,6 +845,7 @@ mod action_tests {
             command(client_id),
             Some(site_id),
             &client_for(controller),
+            &SortArgs::default(),
             OutputFormat::Table,
         )
         .await
