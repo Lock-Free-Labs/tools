@@ -273,7 +273,7 @@ fn stale_in_readme(index: usize, name: &str) -> Violation {
 
 /// Each form of the entry of a library, with the users that its sentence names.
 /// The line of each name is the 0-based line of the entry.
-const SENTENCES: [(&str, &[(usize, &str)]); 9] = [
+const SENTENCES: [(&str, &[(usize, &str)]); 10] = [
     // One name.
     ("Used by `kite`.", &[(0, "kite")]),
     // Two names.
@@ -296,6 +296,11 @@ const SENTENCES: [(&str, &[(usize, &str)]); 9] = [
     (
         "Used by `kite`, which flies on it, and `lamp`, which hangs on it, and\nby `moss`.",
         &[(0, "kite"), (0, "lamp"), (1, "moss")],
+    ),
+    // A line break before the sentence, and one between its first two words.
+    (
+        "A library.\nUsed\nby `kite` and `lamp`.",
+        &[(2, "kite"), (2, "lamp")],
     ),
     // A sentence between two others, whose code spans are not names.
     (
@@ -437,6 +442,8 @@ fn an_entry_with_no_sentence_is_a_refusal() {
         "Used by all tools.",
         // A sentence that does not start with the two words.
         "It is used by `kite`.",
+        "A library that is Used by `kite`.",
+        "`rope` Used by `kite`.",
         // A sentence in a list item, and one in a code span.
         "It gives:\n- Used by `kite`",
         "`Used by` `kite`.",
