@@ -292,6 +292,9 @@ fn a_token_file_that_holds_no_token_is_refused() {
     }
 }
 
+/// Puts a thing at the path of the token file.
+type MakeThing = fn(&Path);
+
 /// Makes a FIFO at `path`. No process writes to it.
 fn make_fifo(path: &Path) {
     let status = childenv::fixture_command("mkfifo")
@@ -307,7 +310,7 @@ fn make_fifo(path: &Path) {
 /// person. No case uses the mode of a file, because root can read each file.
 #[test]
 fn a_token_file_that_op_cache_cannot_read_is_refused() {
-    let cases: [(&str, fn(&Path), &str); 4] = [
+    let cases: [(&str, MakeThing, &str); 4] = [
         (
             "a directory",
             |path| fs::create_dir(path).expect("create the directory"),

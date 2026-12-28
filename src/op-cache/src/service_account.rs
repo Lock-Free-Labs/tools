@@ -4,8 +4,8 @@
 use crate::xdg;
 use shellquote::shell_quote;
 use std::ffi::{OsStr, OsString};
-use std::fs::File;
-use std::io::Read;
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -33,6 +33,20 @@ pub enum TokenFileError {
         path: PathBuf,
         /// The permission bits of the file.
         mode: u32,
+    },
+
+    /// op-cache cannot read the file, or the path holds a thing that is not a
+    /// regular file.
+    #[error(
+        "cannot read the service account token file {}: {cause} — correct the file or remove it",
+        .path.display()
+    )]
+    Unreadable {
+        /// The token file.
+        path: PathBuf,
+        /// The cause from the operating system.
+        #[source]
+        cause: io::Error,
     },
 
     /// The file holds nothing, or only blank space.
@@ -86,15 +100,24 @@ pub(crate) struct ServiceAccountToken(String);
 
 impl ServiceAccountToken {
     /// Reads the token file at `path`, or gives `None` when no file is there.
+    ///
+    /// The type, the mode, and the content all come from one open file, thus
+    /// nobody can put a different file at the path between two checks.
     fn read(path: &Path) -> Result<Option<Self>, TokenFileError> {
-        let Ok(mut file) = File::open(path) else {
+        let unreadable = |cause| TokenFileError::Unreadable {
+            path: path.to_path_buf(),
+            cause,
+        };
+        let Some(mut file) = open(path).map_err(unreadable)? else {
             return Ok(None);
         };
-        refuse_other_users(path, &file)?;
-        let mut content = Vec::new();
-        if file.read_to_end(&mut content).is_err() {
-            return Ok(None);
+        let metadata = file.metadata().map_err(unreadable)?;
+        if !metadata.is_file() {
+            return Err(unreadable(io::Error::other("it is not a regular file")));
         }
+        refuse_other_users(path, &metadata)?;
+        let mut content = Vec::new();
+        file.read_to_end(&mut content).map_err(unreadable)?;
         Self::parse(path, content).map(Some)
     }
 
@@ -115,14 +138,37 @@ impl ServiceAccountToken {
     }
 }
 
+/// Opens the token file at `path`, or gives `None` when nothing is there.
+///
+/// A symbolic link to a missing file is a thing at the path, thus it is an
+/// error. A person made that link, and expects that op-cache uses it.
+fn open(path: &Path) -> io::Result<Option<File>> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // Without this flag, the open of a FIFO waits for a writer with no
+        // end. The flag does not change the read of a regular file.
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    match options.open(path) {
+        Ok(file) => Ok(Some(file)),
+        Err(error)
+            if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                && path.symlink_metadata().is_err() =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 /// Refuses a file on which the group or other users have a permission.
 #[cfg(unix)]
-fn refuse_other_users(path: &Path, file: &File) -> Result<(), TokenFileError> {
+fn refuse_other_users(path: &Path, metadata: &Metadata) -> Result<(), TokenFileError> {
     use std::os::unix::fs::PermissionsExt;
 
-    let Ok(metadata) = file.metadata() else {
-        return Ok(());
-    };
     let mode = metadata.permissions().mode() & 0o7777;
     if mode & 0o077 == 0 {
         Ok(())
@@ -136,7 +182,7 @@ fn refuse_other_users(path: &Path, file: &File) -> Result<(), TokenFileError> {
 
 /// This platform has no permission bits.
 #[cfg(not(unix))]
-fn refuse_other_users(_path: &Path, _file: &File) -> Result<(), TokenFileError> {
+fn refuse_other_users(_path: &Path, _metadata: &Metadata) -> Result<(), TokenFileError> {
     Ok(())
 }
 
