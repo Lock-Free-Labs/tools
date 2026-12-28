@@ -17,8 +17,9 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::support::repository_root;
 use repo_guards::tool_index::{self, Block, Violation, MAX_ENTRY_CHARS};
 use tempfile::TempDir;
 
@@ -119,18 +120,9 @@ fn violations(section: &str) -> Vec<Violation> {
     violations_of(&workspace(&TOOLS, &readme(section)))
 }
 
-/// Absolute, canonical path to this repository's root, derived from the crate
-/// being compiled rather than the working directory (which `cargo test` does
-/// not pin).
-fn repo_root() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    fs::canonicalize(&root)
-        .unwrap_or_else(|e| panic!("cannot canonicalize {}: {e}", root.display()))
-}
-
 #[test]
 fn every_binary_of_this_repository_has_one_entry_in_the_index() {
-    let report = tool_index::audit(&repo_root()).expect("the audit reaches a verdict");
+    let report = tool_index::audit(&repository_root()).expect("the audit reaches a verdict");
 
     assert!(
         report.binaries_examined() > 50,
@@ -703,7 +695,7 @@ fn a_manifest_that_moves_binary_discovery_refuses() {
 
 #[test]
 fn the_guard_enumerates_exactly_the_binaries_cargo_builds() {
-    let root = repo_root();
+    let root = repository_root();
 
     let guard: BTreeSet<String> = tool_index::binaries(&root).expect("the binaries are enumerable");
     let cargo = cargo_binary_names(&root);

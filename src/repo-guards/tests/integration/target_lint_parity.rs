@@ -34,6 +34,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::support::repository_root;
 use repo_guards::target_lints::{self, Report, TargetLintsError};
 use tempfile::TempDir;
 
@@ -61,20 +62,12 @@ const CARGO_AUTO_DISCOVERY_KEYS: [&str; 5] = [
     "autotests",
 ];
 
-/// Absolute, canonical path to this repository's root, derived from the crate
-/// being compiled rather than the working directory (which `cargo test` does
-/// not pin).
-fn repo_root() -> PathBuf {
-    canonical(&Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))
-}
-
 /// Resolve a path to its one true spelling, failing loudly when it cannot be.
 ///
 /// Both sides of the cargo-parity comparison go through this. This repository
-/// is reachable as both `/Users/...` and `/Volumes/...`, and `repo_root()`
-/// arrives with a `../..` in it, so two names for one file would otherwise read
-/// as two files and colour the comparison in whichever direction the spellings
-/// happened to fall.
+/// is reachable as both `/Users/...` and `/Volumes/...`, so two names for one
+/// file would otherwise read as two files and colour the comparison in whichever
+/// direction the spellings happened to fall.
 fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|e| panic!("cannot canonicalize {}: {e}", path.display()))
 }
@@ -175,7 +168,7 @@ fn assert_offenders(report: &Report, expected: &[&str]) {
 /// that false green is the failure mode this whole file exists to prevent.
 #[test]
 fn every_target_root_declares_a_position_on_its_crate_lints() {
-    let report = target_lints::audit(&repo_root()).expect("audit the workspace");
+    let report = target_lints::audit(&repository_root()).expect("audit the workspace");
 
     assert!(
         report.roots_examined() > 0,
@@ -228,7 +221,7 @@ fn every_target_root_declares_a_position_on_its_crate_lints() {
 /// first run after it lands, with no one needing to notice.
 #[test]
 fn the_guard_resolves_exactly_the_roots_cargo_builds() {
-    let repo_root = repo_root();
+    let repo_root = repository_root();
     let report = target_lints::audit(&repo_root).expect("audit the workspace");
 
     let guard: BTreeSet<PathBuf> = report

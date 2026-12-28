@@ -23,6 +23,7 @@
 //! the text it wrote and never from the number the binary printed. No test
 //! touches the network.
 
+use crate::support::fixture;
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -43,10 +44,7 @@ const EXIT_SUCCESS: i32 = 0;
 /// The exit code of a failure.
 const EXIT_FAILURE: i32 = 1;
 
-/// The recorded file the repository holds, which carries two runs.
-const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/fixtures/two-runs.jsonl");
-
-/// The name of that file, without its directory.
+/// The name of the file of [`fixture`], without its directory.
 const FIXTURE_NAME: &str = "two-runs.jsonl";
 
 /// The size of that file, in bytes.
@@ -556,7 +554,7 @@ fn share_of(line: &str) -> f64 {
 /// otherwise fail inside a frame that misses by one character.
 #[test]
 fn the_fixture_holds_the_size_that_the_header_line_names() {
-    let bytes = fs::metadata(FIXTURE)
+    let bytes = fs::metadata(fixture())
         .expect("the fixture must stand beside the tests")
         .len();
     assert_eq!(
@@ -571,7 +569,7 @@ fn the_fixture_holds_the_size_that_the_header_line_names() {
 
 #[test]
 fn a_replay_prints_the_frame_of_the_last_run() {
-    let result = success(&[REPLAY, FIXTURE]);
+    let result = success(&[REPLAY, &fixture()]);
     assert_eq!(
         result.stdout,
         frame(FIXTURE_LAST_HEADER, &FIXTURE_LAST_ROWS)
@@ -580,7 +578,7 @@ fn a_replay_prints_the_frame_of_the_last_run() {
 
 #[test]
 fn a_replay_exits_with_success() {
-    let result = run(&[REPLAY, FIXTURE]);
+    let result = run(&[REPLAY, &fixture()]);
     assert_eq!(
         result.code,
         Some(EXIT_SUCCESS),
@@ -591,7 +589,7 @@ fn a_replay_exits_with_success() {
 
 #[test]
 fn a_named_run_prints_the_frame_of_that_run() {
-    let result = success(&[REPLAY, FIXTURE, RUN_FLAG, FIRST_RUN]);
+    let result = success(&[REPLAY, &fixture(), RUN_FLAG, FIRST_RUN]);
     assert_eq!(
         result.stdout,
         frame(FIXTURE_FIRST_HEADER, &FIXTURE_FIRST_ROWS)
@@ -605,16 +603,16 @@ fn a_named_run_prints_the_frame_of_that_run() {
 /// gets a table and nothing else.
 #[test]
 fn a_file_of_more_than_one_run_names_the_folded_run_on_standard_error() {
-    let result = success(&[REPLAY, FIXTURE]);
+    let result = success(&[REPLAY, &fixture()]);
     assert_eq!(
         result.stderr,
-        folded_run_note(FIXTURE, FIXTURE_RUNS, SECOND_RUN),
+        folded_run_note(&fixture(), FIXTURE_RUNS, SECOND_RUN),
         "the note names the run that the frame folded"
     );
-    let named = success(&[REPLAY, FIXTURE, RUN_FLAG, FIRST_RUN]);
+    let named = success(&[REPLAY, &fixture(), RUN_FLAG, FIRST_RUN]);
     assert_eq!(
         named.stderr,
-        folded_run_note(FIXTURE, FIXTURE_RUNS, FIRST_RUN),
+        folded_run_note(&fixture(), FIXTURE_RUNS, FIRST_RUN),
         "the note names the run that `--run` picked"
     );
 }
@@ -729,7 +727,7 @@ fn a_ttl_that_two_routers_answer_at_prints_one_row_for_each_of_them() {
 
 #[test]
 fn a_run_that_the_file_does_not_hold_fails_and_names_every_run_of_the_file() {
-    let stderr = failure(&[REPLAY, FIXTURE, RUN_FLAG, ABSENT_RUN]);
+    let stderr = failure(&[REPLAY, &fixture(), RUN_FLAG, ABSENT_RUN]);
     for id in [ABSENT_RUN, FIRST_RUN, SECOND_RUN] {
         assert!(stderr.contains(id), "the message names `{id}`: {stderr}");
     }

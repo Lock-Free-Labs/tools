@@ -4,6 +4,7 @@
 //! them were measured against `cloc` 2.x rather than reasoned about, and each
 //! says so where it stands.
 
+use crate::support::repository_root;
 use cdva::{
     classify, count, ends_unterminated, walk, Counts, Language, LineIndex, LineKind, WalkOptions,
 };
@@ -389,21 +390,6 @@ fn ends_unterminated_reads_the_state_the_scan_ended_in() {
 // ---------------------------------------------------------------------------
 // Every source of this repository, under the language of its own path.
 // ---------------------------------------------------------------------------
-
-/// The root of this repository, found from the manifest directory of this
-/// crate.
-///
-/// `CARGO_MANIFEST_DIR` is `<repository>/src/cdva`, so the root is two levels
-/// above it. An absolute path written here would name one checkout, and this
-/// repository is worked in worktrees.
-fn repository_root() -> PathBuf {
-    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-    manifest
-        .ancestors()
-        .nth(2)
-        .expect("the manifest of this crate lies two levels below the repository root")
-        .to_path_buf()
-}
 
 /// The directories that hold no source anybody wrote.
 ///

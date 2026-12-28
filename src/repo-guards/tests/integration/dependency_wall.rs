@@ -9,8 +9,9 @@
 //! names again, thus a wrong name in a wall fails the tests.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
+use crate::support::repository_root;
 use repo_guards::dependency_wall::{DependencyWallError, Offender, Wall, CLIPBOARD, VIDEO_FRAME};
 use tempfile::TempDir;
 
@@ -231,18 +232,12 @@ fn the_report_names_the_member_the_package_and_the_owner() {
     }
 }
 
-fn repo_root() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    fs::canonicalize(&root)
-        .unwrap_or_else(|e| panic!("cannot canonicalize {}: {e}", root.display()))
-}
-
 #[test]
 fn each_package_of_a_wall_has_only_its_owner_in_this_workspace() {
     for guarded in &GUARDED {
         let report = guarded
             .wall
-            .audit(&repo_root())
+            .audit(&repository_root())
             .expect("the audit reaches a verdict");
         assert!(report.is_compliant(), "{report}");
         assert!(

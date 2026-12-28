@@ -6,3 +6,4 @@
 
 mod bundle_icons;
 mod dev_script;
+mod support;

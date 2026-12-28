@@ -13007,6 +13007,7 @@ dependencies = [
  "colored",
  "core-foundation",
  "core-foundation-sys",
+ "gitscratch",
  "io-kit-sys",
  "libc",
  "serde",

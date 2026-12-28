@@ -777,28 +777,32 @@ fn is_rust(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension == RS)
 }
 
-/// The `GIT_` variables `path` removes by name, sorted and deduplicated.
-fn named_removals(path: &Path) -> Result<Vec<String>, GitEnvSweepError> {
+/// The tokens of the source file at `path`, also those of each macro body.
+///
+/// # Errors
+///
+/// Returns [`GitEnvSweepError`] when the file cannot be read, or is not valid
+/// Rust. The parse is the fail-closed half: `syn` errors rather than recovering
+/// silently, so no guard takes a verdict from a partial read.
+pub(crate) fn tokens_of(path: &Path) -> Result<TokenStream, GitEnvSweepError> {
     let source = fs::read_to_string(path).map_err(|source| GitEnvSweepError::ReadSource {
         path: path.to_path_buf(),
         source,
     })?;
-
-    // The fail-closed half. A file that is not valid Rust is refused rather
-    // than read as clean, and `syn` errors rather than recovering silently, so
-    // no verdict is taken from a partial read.
     syn::parse_file(&source).map_err(|source| GitEnvSweepError::ParseSource {
         path: path.to_path_buf(),
         source,
     })?;
-
-    let tokens = TokenStream::from_str(&source).map_err(|error| GitEnvSweepError::ParseSource {
+    TokenStream::from_str(&source).map_err(|error| GitEnvSweepError::ParseSource {
         path: path.to_path_buf(),
         source: syn::Error::new(proc_macro2::Span::call_site(), error),
-    })?;
+    })
+}
 
+/// The `GIT_` variables `path` removes by name, sorted and deduplicated.
+fn named_removals(path: &Path) -> Result<Vec<String>, GitEnvSweepError> {
     let mut found = BTreeSet::new();
-    collect_named_removals(tokens, &mut found);
+    collect_named_removals(tokens_of(path)?, &mut found);
     Ok(found.into_iter().collect())
 }
 

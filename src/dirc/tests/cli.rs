@@ -420,7 +420,11 @@ fn with_built_binary(idiom: &str) -> String {
 /// fails stops the test, because a test that found no file must not report that
 /// the file agrees with the help.
 fn readme() -> String {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(README);
+    let path = PathBuf::from(
+        std::env::var_os("CARGO_MANIFEST_DIR")
+            .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`"),
+    )
+    .join(README);
     std::fs::read_to_string(&path)
         .unwrap_or_else(|failure| panic!("{README} is read from {path:?}: {failure}"))
 }

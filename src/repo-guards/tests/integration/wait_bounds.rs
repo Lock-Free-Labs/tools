@@ -12,6 +12,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use crate::support::repository_root;
 use repo_guards::wait_bounds::{self, Offender, Report, WaitBoundsError};
 use tempfile::TempDir;
 
@@ -714,14 +715,6 @@ fn the_shared_limit_is_not_below_the_minimum_of_the_guard() {
     assert!(testwait::EVENT_BOUND >= wait_bounds::MINIMUM);
 }
 
-/// The root of this repository.
-fn repo_root() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .canonicalize()
-        .expect("resolve the repository root")
-}
-
 /// The files of the repository at `root` that `pattern` names, relative to it.
 fn rust_files(root: &Path, pattern: &str) -> Vec<PathBuf> {
     glob::glob(root.join(pattern).to_str().expect("a UTF-8 path"))
@@ -745,7 +738,7 @@ fn holds_a_test(path: &Path) -> bool {
 
 #[test]
 fn no_wait_of_this_workspace_is_too_short() {
-    let root = repo_root();
+    let root = repository_root();
     let report = wait_bounds::audit(&root).expect("the audit reaches a verdict");
 
     // A clean report proves nothing when the audit did not read a test file.

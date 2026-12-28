@@ -7,23 +7,15 @@
 //! cannot pass it.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use crate::support::repository_root;
 use repo_guards::doc_placement;
 use tempfile::TempDir;
 
 /// A misplaced file that each "not flagged" fixture also holds. The walk must
 /// find it, so a walk that reads nothing fails the fixture.
 const CONTROL: &str = "a/specs/control.md";
-
-/// Absolute, canonical path to this repository's root, derived from the crate
-/// being compiled rather than the working directory (which `cargo test` does
-/// not pin).
-fn repo_root() -> PathBuf {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    fs::canonicalize(&root)
-        .unwrap_or_else(|e| panic!("cannot canonicalize {}: {e}", root.display()))
-}
 
 /// Build a tree that holds one empty file at each path in `files`.
 fn tree(files: &[&str]) -> TempDir {
@@ -51,7 +43,7 @@ fn paths(relative: &[&str]) -> Vec<PathBuf> {
 
 #[test]
 fn no_spec_or_plan_of_this_repository_is_below_the_root() {
-    let root = repo_root();
+    let root = repository_root();
     assert!(
         root.join("Cargo.toml").is_file() && root.join("specs").is_dir(),
         "{} holds no Cargo.toml or no specs/ directory, so it is not the workspace root \

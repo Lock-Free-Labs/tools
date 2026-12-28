@@ -26,7 +26,8 @@ use std::process::{Command, Stdio};
 
 use crate::common::pty::take_the_terminal_away;
 use crate::common::{
-    find, scan_cursor_movement, unreachable_path_dir, SIXEL_START, TERM_XTERM_256COLOR, TEST_IMAGE,
+    find, scan_cursor_movement, test_image_path, unreachable_path_dir, SIXEL_START,
+    TERM_XTERM_256COLOR, TEST_IMAGE,
 };
 
 /// The name that this module puts in the unreachable `PATH` of its children.
@@ -58,12 +59,6 @@ const SAVE_CURSOR: &[u8] = b"\x1b7";
 
 /// DECRC. It restores the saved position of the cursor.
 const RESTORE_CURSOR: &[u8] = b"\x1b8";
-
-/// The path of the image that the tests give to `ic` as an argument.
-///
-/// The file is in the repository and no test writes to it, so two concurrent
-/// runs of this file cannot disturb each other.
-const TEST_IMAGE_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/test_image.png");
 
 /// The number of rows of the terminal that `ic` sees in these tests.
 ///
@@ -560,7 +555,7 @@ fn sixel_reserves_the_rows_before_it_draws() {
 /// screen gives to the header. The prompt then takes one more row.
 #[test]
 fn auto_fit_leaves_room_for_the_file_name_and_the_prompt() {
-    let stdout = run_ic_sixel_auto_fit(TEST_IMAGE_PATH);
+    let stdout = run_ic_sixel_auto_fit(&test_image_path());
 
     let rows = scan_cursor_movement(&stdout).net();
     assert!(
