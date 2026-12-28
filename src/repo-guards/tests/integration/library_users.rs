@@ -230,3 +230,154 @@ fn a_library_that_tests_itself_is_not_its_own_user() {
     let itself = "[dev-dependencies]\nwire = { path = \".\" }\n";
     assert_eq!(claude_violations(&[(WIRE, itself)], KITE_ITEM), []);
 }
+
+// ---------------------------------------------------------------------------
+// The `Used by` sentences of `README.md`.
+// ---------------------------------------------------------------------------
+
+/// The violations of a workspace whose `README.md` holds `entry` below the
+/// heading of `rope`.
+fn readme_violations(crates: &[(&str, &str)], entry: &str) -> Vec<Violation> {
+    violations(
+        crates,
+        &format!("{CLAUDE_PREFIX}{KITE_ITEM}\n"),
+        &format!("{README_PREFIX}{entry}\n"),
+    )
+}
+
+/// The line of `README.md` that holds the heading of `rope`.
+fn readme_heading() -> usize {
+    README_PREFIX.lines().count()
+}
+
+/// The violation of a `README.md` whose sentence does not name `user`.
+fn missing_in_readme(user: &str) -> Violation {
+    Violation::Missing {
+        document: Document::Readme,
+        line: readme_heading(),
+        library: ROPE.to_owned(),
+        user: user.to_owned(),
+    }
+}
+
+/// The violation of a `README.md` whose sentence names `name` on the 0-based
+/// line `index` of the entry.
+fn stale_in_readme(index: usize, name: &str) -> Violation {
+    Violation::Stale {
+        document: Document::Readme,
+        line: readme_heading() + 1 + index,
+        library: ROPE.to_owned(),
+        name: name.to_owned(),
+    }
+}
+
+/// Each form of the entry of a library, with the users that its sentence names.
+/// The line of each name is the 0-based line of the entry.
+const SENTENCES: [(&str, &[(usize, &str)]); 9] = [
+    // One name.
+    ("Used by `kite`.", &[(0, "kite")]),
+    // Two names.
+    ("Used by `kite` and `lamp`.", &[(0, "kite"), (0, "lamp")]),
+    // Three names, with and without an Oxford comma.
+    (
+        "Used by `kite`, `lamp`, and `moss`.",
+        &[(0, "kite"), (0, "lamp"), (0, "moss")],
+    ),
+    (
+        "Used by `kite`, `lamp` and `moss`.",
+        &[(0, "kite"), (0, "lamp"), (0, "moss")],
+    ),
+    // Four names.
+    (
+        "Used by `kite`, `lamp`, `moss`, and `plum`.",
+        &[(0, "kite"), (0, "lamp"), (0, "moss"), (0, "plum")],
+    ),
+    // Clauses between the names, and a sentence on two lines.
+    (
+        "Used by `kite`, which flies on it, and `lamp`, which hangs on it, and\nby `moss`.",
+        &[(0, "kite"), (0, "lamp"), (1, "moss")],
+    ),
+    // A sentence between two others, whose code spans are not names.
+    (
+        "The type `Rope.` is long. Used by `kite` and `lamp` to climb. See `Knot` too.",
+        &[(0, "kite"), (0, "lamp")],
+    ),
+    // A sentence with no full stop, before a list.
+    (
+        "A library. Used by `kite` and `lamp` to give:\n- The type `Knot`",
+        &[(0, "kite"), (0, "lamp")],
+    ),
+    // The last paragraph of the entry, with markup, before a different one.
+    (
+        "It gives:\n- The type `Knot`\n\nUsed by [`kite`](src/kite/README.md) and **`lamp`**!\n\nSee `Knot`.",
+        &[(3, "kite"), (3, "lamp")],
+    ),
+];
+
+#[test]
+fn a_new_user_that_no_sentence_names_is_missing() {
+    let rope = normal(ROPE);
+    for (entry, names) in SENTENCES {
+        let mut crates: Vec<(&str, &str)> = names
+            .iter()
+            .filter(|(_, name)| *name != KITE)
+            .map(|(_, name)| (*name, rope.as_str()))
+            .collect();
+        assert_eq!(readme_violations(&crates, entry), [], "{entry}");
+
+        crates.push(("tent", &rope));
+        assert_eq!(
+            readme_violations(&crates, entry),
+            [missing_in_readme("tent")],
+            "{entry}"
+        );
+    }
+}
+
+#[test]
+fn a_sentence_that_names_no_user_is_stale() {
+    let rope = normal(ROPE);
+    for (entry, names) in SENTENCES {
+        for (line, gone) in names.iter().filter(|(_, name)| *name != KITE) {
+            let crates: Vec<(&str, &str)> = names
+                .iter()
+                .filter(|(_, name)| *name != KITE && name != gone)
+                .map(|(_, name)| (*name, rope.as_str()))
+                .collect();
+            assert_eq!(
+                readme_violations(&crates, entry),
+                [stale_in_readme(*line, gone)],
+                "{entry}"
+            );
+        }
+    }
+}
+
+#[test]
+fn only_a_normal_or_a_build_dependency_makes_a_user_for_the_readme() {
+    let crates = [("lamp", dev(ROPE)), ("moss", build(ROPE))];
+    let crates: Vec<(&str, &str)> = crates.iter().map(|(name, t)| (*name, t.as_str())).collect();
+    assert_eq!(readme_violations(&crates, "Used by `kite` and `moss`."), []);
+    assert_eq!(
+        readme_violations(&crates, "Used by `kite` and `lamp`."),
+        [missing_in_readme("moss"), stale_in_readme(0, "lamp")]
+    );
+}
+
+#[test]
+fn a_heading_outside_the_shared_libraries_is_no_library() {
+    let readme = format!(
+        "# Tools\n\n### Before\n\n## Shared Libraries\n\n### rope\n{KITE_SENTENCE}\n\n\
+         ## The tools\n\n### After\n"
+    );
+    let claude = format!("{CLAUDE_PREFIX}{KITE_ITEM}\n");
+    let workspace = workspace(&[], &claude, &readme);
+    let report = library_users::audit(workspace.path()).expect("the audit reaches a verdict");
+    assert_eq!(
+        report.lists(),
+        [
+            (Document::Claude, WIRE.to_owned()),
+            (Document::Readme, ROPE.to_owned())
+        ]
+    );
+}
