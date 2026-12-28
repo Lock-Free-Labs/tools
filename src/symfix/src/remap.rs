@@ -12,6 +12,7 @@
 use std::ffi::OsStr;
 use std::fmt;
 use std::fs;
+use std::io;
 use std::path::{is_separator, Component, Path, PathBuf};
 
 use crate::repair::{Proposal, Strategy};
@@ -28,6 +29,62 @@ impl fmt::Display for RootError {
 }
 
 impl std::error::Error for RootError {}
+
+/// One of the two flags that name a root, for the message of a [`RootError`].
+struct RootFlag {
+    /// The flag as the caller writes it.
+    name: &'static str,
+    /// What the caller has to give.
+    advice: &'static str,
+}
+
+/// The flag that names the directory that held the tree.
+const OLD_ROOT: RootFlag = RootFlag {
+    name: "--from",
+    advice: "Give the directory that held the tree before it moved. It can be gone.",
+};
+
+/// The flag that names the directory that holds the tree now.
+const NEW_ROOT: RootFlag = RootFlag {
+    name: "--to",
+    advice: "Give the directory that holds the tree now.",
+};
+
+impl RootFlag {
+    /// The value of the flag as an absolute path.
+    fn absolute(&self, path: &Path) -> Result<PathBuf, RootError> {
+        std::path::absolute(path).map_err(|error| self.unreadable(path, &error))
+    }
+
+    /// Refuses a path that is not a directory. `found` is what the operating
+    /// system said about it.
+    fn expect_directory(
+        &self,
+        path: &Path,
+        found: io::Result<fs::Metadata>,
+    ) -> Result<(), RootError> {
+        match found {
+            Ok(metadata) if metadata.is_dir() => Ok(()),
+            Ok(_) => Err(RootError(format!(
+                "{} is not a directory: {}. {}",
+                self.name,
+                path.display(),
+                self.advice
+            ))),
+            Err(error) => Err(self.unreadable(path, &error)),
+        }
+    }
+
+    /// The refusal of a path that the operating system gave no answer about.
+    fn unreadable(&self, path: &Path, error: &io::Error) -> RootError {
+        RootError(format!(
+            "Cannot read {}: {}: {error}. {}",
+            self.name,
+            path.display(),
+            self.advice
+        ))
+    }
+}
 
 /// The two roots of a tree that moved.
 #[derive(Debug, Clone)]
@@ -48,11 +105,34 @@ impl Roots {
     /// # Errors
     ///
     /// Refuses a pair that no remapping can use, and says which flag to change.
+    /// The new root must be a directory. The old root can be missing, because a
+    /// tree that moved leaves none behind, but a file there says that the caller
+    /// named the wrong path.
     pub fn check(from: &Path, to: &Path) -> Result<Self, RootError> {
+        let from = OLD_ROOT.absolute(from)?;
+        match fs::metadata(&from) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            found => OLD_ROOT.expect_directory(&from, found)?,
+        }
+
+        let to = NEW_ROOT.absolute(to)?;
+        NEW_ROOT.expect_directory(&to, fs::metadata(&to))?;
+        let real_to = fs::canonicalize(&to).map_err(|error| NEW_ROOT.unreadable(&to, &error))?;
+
+        // A `..` in the value belongs to the working directory of the run, and
+        // each new link would hold it. A collect of the components drops the
+        // separator at the end, which each new link would hold too.
+        let climbs = to.components().any(|part| part == Component::ParentDir);
+        let to = if climbs {
+            real_to.clone()
+        } else {
+            to.components().collect()
+        };
+
         Ok(Self {
-            from: place_of(from),
-            to: to.to_path_buf(),
-            real_to: place_of(to),
+            from: place_of(&from),
+            to,
+            real_to,
         })
     }
 
