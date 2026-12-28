@@ -680,6 +680,33 @@ mod tests {
         state
     }
 
+    /// Draws `state` on a screen of 80 columns, and returns the status bar and
+    /// the help footer, which are the last two lines.
+    fn bottom_lines(state: &mut AppState) -> [String; 2] {
+        const COLUMNS: u16 = 80;
+        const ROWS: u16 = 10;
+        let backend = ratatui::backend::TestBackend::new(COLUMNS, ROWS);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(frame, state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        [ROWS - 2, ROWS - 1].map(|y| {
+            let line: String = (0..COLUMNS).map(|x| buffer[(x, y)].symbol()).collect();
+            line.trim_end().to_string()
+        })
+    }
+
+    #[test]
+    fn test_the_dialog_of_a_force_kill_says_that_it_is_one() {
+        let [term, _] = bottom_lines(&mut pending(KillSignal::Term));
+        assert_eq!(term, " Kill proc-100 (PID 100, port 8080)? [y/n]");
+
+        let [kill, _] = bottom_lines(&mut pending(KillSignal::Kill));
+        assert_eq!(
+            kill,
+            " Force kill (SIGKILL) proc-100 (PID 100, port 8080)? [y/n]"
+        );
+    }
+
     fn result_of(state: &AppState) -> (String, bool) {
         match &state.kill_confirm {
             KillConfirm::Result { message, is_error } => (message.clone(), *is_error),
