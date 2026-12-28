@@ -16,7 +16,6 @@ use user_dir::UserDirectory;
 const DEFAULT_OP_PATH: &str = "op://Private/ProtonVPN WireGuard key";
 const DEFAULT_GLUETUN_VERSION: &str = "v3.40";
 const DEFAULT_CONTAINER_PREFIX: &str = "vpn";
-const CREDENTIAL_FIELD_PREFIX: &str = "credential";
 
 #[derive(Parser)]
 #[command(
@@ -151,10 +150,8 @@ fn run(cli: Cli) -> Result<()> {
             // Read the item now, so that a bad `--op-path` stops this command
             // and not the first start of the tunnel. The keys go nowhere.
             let item = op_cache::OpPath::new(op_path.trim()).map_err(|e| anyhow::anyhow!("{e}"))?;
-            let credentials = UserDirectory::find()?
-                .op_cache()
-                .read_item_fields(&item, CREDENTIAL_FIELD_PREFIX)
-                .map_err(|e| anyhow::anyhow!("{e}"))?;
+            let cache = UserDirectory::find()?.op_cache();
+            let credentials = credential::read_credentials(&cache, &item)?;
 
             let gluetun_name = generator::gluetun_container_name(&container_prefix);
             let record = TunnelRecord {

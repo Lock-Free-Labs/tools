@@ -1,6 +1,29 @@
-use op_cache::ItemField;
+use anyhow::{anyhow, Result as AnyResult};
+use op_cache::{ItemField, OpCache, OpPath};
 use std::io;
 use std::process::Output;
+
+/// The label of the first credential field of an item. Each other credential
+/// field has this label, a hyphen, and more text, for example `credential-2`.
+const FIELD_PREFIX: &str = "credential";
+
+/// Reads the WireGuard credentials of a 1Password item through `cache`.
+///
+/// # Errors
+///
+/// Returns an error when `item` is not the path of an item, when 1Password
+/// gives no item, and when the item has no credential field.
+pub fn read_credentials(cache: &OpCache, item: &OpPath) -> AnyResult<Vec<ItemField>> {
+    cache
+        .read_item_fields(item, FIELD_PREFIX)
+        .map_err(|error| match error {
+            op_cache::Error::NoMatchingFields { .. } => anyhow!(
+                "{error}\nAdd a field with the name {FIELD_PREFIX} to that item, and put a \
+                 WireGuard private key into it. Or name a different item with --op-path."
+            ),
+            other => anyhow!("{other}"),
+        })
+}
 
 /// A running container and the WireGuard key in its environment.
 ///
