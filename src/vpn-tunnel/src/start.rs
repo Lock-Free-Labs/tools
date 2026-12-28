@@ -1,7 +1,8 @@
 //! The start of a tunnel: `vpn-tunnel up` and `vpn-tunnel restart`.
 //!
 //! A start selects the WireGuard key, and gives it to `docker compose up`
-//! through the environment of that process. No file and no argument holds it.
+//! through the environment of that process. No argument and no file of the
+//! tunnel directory holds the key.
 
 use crate::compose::{self, Key};
 use crate::credential;

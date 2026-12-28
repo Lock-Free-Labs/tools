@@ -60,7 +60,7 @@ pub fn read_item_fields(
 
 `generate` does these steps:
 
-1. **Read the item.** Read the credential fields of `--op-path` through op-cache. A path that names no item, or an item with no `credential` field, stops `generate` before it writes a file. The keys go nowhere.
+1. **Read the item.** Read the credential fields of `--op-path` through op-cache. A path that names no item, or an item with no `credential` field, stops `generate` before it writes a file. This read fills the op-cache file of the user. No file of the tunnel directory gets a key.
 2. **Write the files.** Write the compose file, the scripts, and the record. `generate` does not run Docker.
 
 **The record** is in the `.env` file of the directory, with mode 600. No line of it is a secret:
@@ -112,7 +112,7 @@ CREDENTIAL_FIELD=credential-2
    Or stop an existing tunnel with: vpn-tunnel down --dir <path>
    ```
 8. **Record the label** of the credential.
-9. **Start.** `restart` runs `docker compose down` first. The selection comes before the stop, so a restart that finds no key leaves the tunnel in operation. Then run `docker compose up -d` with the key in the environment of that process. No file and no argument holds the key.
+9. **Start.** `restart` runs `docker compose down` first. The selection comes before the stop, so a restart that finds no key leaves the tunnel in operation. Then run `docker compose up -d` with the key in the environment of that process. No argument and no file of the tunnel directory holds the key.
 
 The output names the credential, and the next line gives the reason when a rule other than the last one applied:
 
@@ -171,7 +171,7 @@ The selection logic (available keys and in-use keys -> selection) is a pure func
 
 Each test in `src/vpn-tunnel/tests/integration/` starts the real binary in an empty environment, with a fake `op` and a fake `docker` first on `PATH`. The fake `docker` records the arguments, the working directory, and the key of each call.
 
-- No file that `generate` writes holds a key, also in a directory of an older version
+- No file that `generate` writes into the tunnel directory holds a key, also in a directory of an older version
 - `generate` runs on a computer with no docker
 - The key reaches `compose up` through the environment only, and no argument of a docker call holds it
 - Two directories that were generated before a start get different keys

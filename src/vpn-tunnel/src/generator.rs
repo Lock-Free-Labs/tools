@@ -39,7 +39,7 @@ pub fn override_example(gluetun_name: &str) -> String {
 
 /// Generate docker-compose.yml, .env, and helper scripts in the output directory.
 ///
-/// No file holds a WireGuard key. `record` names what the next start needs to
+/// None of these files holds a WireGuard key. `record` names what the next start needs to
 /// select one, and the generated files take the name of the container from it.
 ///
 /// # Errors

@@ -153,7 +153,8 @@ fn run(cli: Cli) -> Result<()> {
             }
 
             // Read the item now, so that a bad `--op-path` stops this command
-            // and not the first start of the tunnel. The keys go nowhere.
+            // and not the first start of the tunnel. This read fills the op-cache
+            // file of the user. No file of the tunnel directory gets a key.
             let item = item_path(&op_path)?;
             let cache = UserDirectory::find()?.op_cache();
             let credentials = credential::read_credentials(
@@ -192,7 +193,14 @@ fn run(cli: Cli) -> Result<()> {
                 record.op_path.to_string().cyan(),
                 credentials.len()
             );
-            println!("No file holds a key. The tunnel gets a free one when it starts.");
+            println!(
+                "No file in {} holds a key. The tunnel gets a free one when it starts.",
+                output_dir.display()
+            );
+            println!(
+                "The cache of vpn-tunnel holds the keys, and only you can read it: {}",
+                cache.cache_path().display()
+            );
             println!("\nNext steps:");
             let quoted_dir = shellquote::shell_quote(&output_dir.display().to_string());
             println!("  cd {quoted_dir} && ./start.sh");
