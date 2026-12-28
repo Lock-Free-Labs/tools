@@ -66,7 +66,7 @@ interface renderer {
         recent-input: list<event>,
     }
 
-    /// The renderer. It draws on `frame`, which holds the terminal, the
+    /// The renderer. It draws on `frame`, which holds the terminal, the zoom, the
     /// annotations, and what each renderer before it drew.
     ///
     /// The editor calls it one time for each frame, in the order of their time,
