@@ -40,6 +40,15 @@ const LOCK_QUERY: [&str; 2] = ["rev-parse", "--git-common-dir"];
 /// slow machine can only hide such a run, and it cannot fail a correct one.
 const QUIET_WHILE_LOCKED: Duration = Duration::from_secs(1);
 
+/// Status a run that SIGTERM ended must report: 128 + 15.
+const SIGTERM_STATUS: i32 = 143;
+
+/// Where the worktree lock must be for a fixture repository. The path comes from
+/// the layout of the fixture and not from `swt`, so the tests pin it.
+fn worktree_lock(repo: &TestRepo) -> PathBuf {
+    repo.path().join(".git/swt-worktrees.lock")
+}
+
 /// A shim that holds a `git worktree add` in the window: its entry exists, and
 /// the `commondir` of the entry is empty. The release removes the entry again,
 /// and the real git then makes its own.
@@ -275,5 +284,134 @@ fn the_removal_at_the_end_of_a_merge_waits_for_the_worktree_add_of_a_create() {
         Some(0),
         "the create failed:\n{}",
         first.stderr_text()
+    );
+}
+
+// The lock covers the add and not the check. A check is a full build and test, so
+// a lock over it makes the parallel runs of `swt` serial. The first run stays in
+// its check here, and the second run must complete in that time.
+#[test]
+fn a_create_does_not_wait_for_the_check_of_a_concurrent_create() {
+    let repo = TestRepo::new();
+    let first_parent = repo.add_worktree("first-parent");
+    let scratch = scratch();
+    let started = scratch.path().join("check-started");
+    write_swt_check(
+        &first_parent.path,
+        &format!(
+            "#!/bin/sh\n: > {}\nsleep {}\n",
+            shell_quote(&started.to_string_lossy()),
+            testwait::PARTNER_LIFE.as_secs()
+        ),
+    );
+    write_swt_check(repo.path(), &exiting_check(0));
+
+    let mut first = RunningSwt::spawn(&first_parent.path, &["create", &unique("first")], None);
+    first.wait_for(&started, "the check of the first run to start");
+    let mut second = RunningSwt::spawn(repo.path(), &["create", &unique("second")], None);
+    let status = second.wait();
+
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "the second create failed:\n{}",
+        second.stderr_text()
+    );
+    assert!(
+        !first.has_ended(),
+        "the first run left its check too early, so the test shows nothing:\n{}",
+        first.stderr_text()
+    );
+}
+
+// The two locks are two files. A merge holds the merge lock for the check that
+// follows a rebase, and a create must not wait for that check.
+#[test]
+fn a_create_does_not_wait_for_the_merge_lock() {
+    let repo = TestRepo::new();
+    write_swt_check(repo.path(), &exiting_check(0));
+    let merge_lock = repo.path().join(".git/swt.lock");
+    fs::write(&merge_lock, "a merge in progress").expect("the lock of a merge");
+
+    let mut run = RunningSwt::spawn(repo.path(), &["create", &unique("beside-a-merge")], None);
+    let status = run.wait();
+
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "the create failed:\n{}",
+        run.stderr_text()
+    );
+    assert!(
+        merge_lock.exists(),
+        "the create removed the lock of a merge"
+    );
+}
+
+// A lock that a stopped run leaves behind delays each later create of the
+// repository until the reap. The shim holds the add, so the signal arrives while
+// the run has the lock.
+#[test]
+fn a_signal_during_the_worktree_add_releases_the_worktree_lock() {
+    let repo = TestRepo::new();
+    write_swt_check(repo.path(), &exiting_check(0));
+    let scratch = scratch();
+    let held = add_held_in_its_window(&repo, scratch.path());
+    let lock = worktree_lock(&repo);
+
+    let mut run = RunningSwt::spawn(
+        repo.path(),
+        &["create", &unique("stopped")],
+        Some(&held.dir),
+    );
+    run.wait_for(&held.sentinel, "the worktree add to start");
+    assert!(
+        lock.exists(),
+        "precondition: the add must run under the lock at {}",
+        lock.display()
+    );
+    run.signal(libc::SIGTERM);
+    let status = run.wait();
+
+    assert_eq!(
+        status.code(),
+        Some(SIGTERM_STATUS),
+        "a run that holds a lock must exit 128 + the signal: {status:?}\n{}",
+        run.stderr_text()
+    );
+    assert!(
+        !lock.exists(),
+        "the signal left the lock at {} behind",
+        lock.display()
+    );
+}
+
+// An add that git refuses must release the lock too, and the user must see the
+// reason that git gives. A branch named `swt` is such a case: git then cannot
+// make a branch below `swt/`.
+#[test]
+fn a_worktree_add_that_git_refuses_reports_the_reason_and_releases_the_lock() {
+    let repo = TestRepo::new();
+    write_swt_check(repo.path(), &exiting_check(0));
+    repo.git(&["branch", "swt"]);
+
+    let mut run = RunningSwt::spawn(repo.path(), &["create", &unique("refused")], None);
+    let status = run.wait();
+    let stderr = run.stderr_text();
+
+    assert_eq!(
+        status.code(),
+        Some(1),
+        "a refused add must fail the command:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("fatal:") && stderr.contains("refs/heads/swt"),
+        "the reason that git gives must reach the user:\n{stderr}"
+    );
+    let lock = worktree_lock(&repo);
+    assert!(
+        !lock.exists(),
+        "the refused add left the lock at {} behind",
+        lock.display()
     );
 }
