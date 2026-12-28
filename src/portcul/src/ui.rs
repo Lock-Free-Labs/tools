@@ -377,6 +377,13 @@ fn render_help_footer(frame: &mut Frame, area: Rect, state: &AppState) {
             ),
             Span::styled(" kill  ", Style::default().fg(Color::DarkGray)),
             Span::styled(
+                "D",
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" force kill  ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
                 "r",
                 Style::default()
                     .fg(Color::White)
