@@ -177,9 +177,7 @@ impl Roots {
     /// The places are the places after the repairs in `planned`, because a
     /// repaired link on the way along `path` can lead to the old root.
     fn rest_of(&self, path: &Path, planned: &Planned) -> Option<PathBuf> {
-        let mut starts: Vec<&Path> = path.ancestors().collect();
-        starts.reverse();
-        starts.into_iter().find_map(|start| {
+        starts_of(path).find_map(|start| {
             let rest = path.strip_prefix(start).ok()?;
             (stays_below(rest) && planned.place_of(start) == self.from).then(|| rest.to_path_buf())
         })
@@ -276,6 +274,13 @@ pub(crate) fn place_with(path: &Path, real: &dyn Fn(&Path) -> io::Result<PathBuf
         (Some(parent), Some(name)) => place_with(parent, real).join(name),
         _ => path.to_path_buf(),
     }
+}
+
+/// Each start of `path`, the shortest first. The last one is `path` itself.
+pub(crate) fn starts_of(path: &Path) -> impl Iterator<Item = &Path> {
+    let mut starts: Vec<&Path> = path.ancestors().collect();
+    starts.reverse();
+    starts.into_iter()
 }
 
 /// Whether a path that starts in a directory never climbs out of it.

@@ -12,7 +12,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::remap::{ends_with_separator, place_of, place_with};
+use crate::remap::{ends_with_separator, place_of, place_with, starts_of};
 use crate::repair::Repair;
 use crate::scan::{classify, LinkState};
 
@@ -42,9 +42,26 @@ impl Planned {
         }
     }
 
+    /// The place of the first broken link on the way along `path`, after the
+    /// planned repairs. The link can be the last entry of `path`.
+    ///
+    /// A broken link is an entry that is there and does not work. The question
+    /// is about the entry, and not about its place, because the place of a path
+    /// such as `gone/..` is a directory that works. The answer is the place,
+    /// because a dry run and a real run spell the entry in different ways.
+    pub(crate) fn first_broken_link(&self, path: &Path) -> Option<PathBuf> {
+        starts_of(path)
+            .find(|start| {
+                let entry = self.entry(start);
+                fs::symlink_metadata(&entry).is_ok()
+                    && !matches!(self.classify(&entry), LinkState::Intact)
+            })
+            .map(|start| self.place_of(start))
+    }
+
     /// The path of the entry at `path` after the planned repairs. The entry can
     /// be a link itself, so only the directory that holds it is resolved.
-    pub(crate) fn entry(&self, path: &Path) -> PathBuf {
+    fn entry(&self, path: &Path) -> PathBuf {
         match (path.parent(), path.file_name()) {
             (Some(parent), Some(name)) => self
                 .today(parent)
@@ -84,11 +101,7 @@ impl Planned {
     /// A broken link that no plan names can lead to a link that a plan does
     /// name, so this goes through it too.
     fn past_broken_link(&self, path: &Path) -> Option<PathBuf> {
-        let mut starts: Vec<&Path> = path.ancestors().collect();
-        starts.reverse();
-        let broken = starts
-            .into_iter()
-            .find(|start| matches!(classify(start), LinkState::Broken))?;
+        let broken = starts_of(path).find(|start| matches!(classify(start), LinkState::Broken))?;
         let link = place_of(broken);
         let target = match self.targets.get(&link) {
             Some(target) => PathBuf::from(target),

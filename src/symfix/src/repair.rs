@@ -121,9 +121,11 @@ pub enum Refusal {
     /// holds first. It holds the reason second. The target can be there, so no
     /// other file takes its place.
     Unreadable(OsString, io::Error),
-    /// The new target, which this holds, is there, and it is a broken link
-    /// itself. It is the right target as soon as that link works.
-    AlsoBroken(OsString),
+    /// The new target, which this holds first, goes through the broken link
+    /// that this holds second. The new target can be that link itself. It can
+    /// be the right target as soon as that link works, so no other file takes
+    /// its place.
+    ThroughBrokenLink(OsString, PathBuf),
     /// The new target, which this holds, does not exist, and no file below the
     /// new root has its name.
     NoSuchName(OsString),
@@ -239,8 +241,9 @@ impl<'a> Planner<'a> {
     ///
     /// The same path below the new root always comes first. The name of the
     /// target is a weaker clue, so the run looks for it only when the caller
-    /// asked, and only when there is nothing at that path. A path that the
-    /// operating system cannot read can hold the target, so it ends the search.
+    /// asked, and only when there is nothing at that path and no broken link is
+    /// on the way to it. A path that the operating system cannot read can hold
+    /// the target, so it ends the search.
     fn remap(
         &self,
         roots: &Roots,
@@ -259,19 +262,14 @@ impl<'a> Planner<'a> {
             Err(unreadable) => return Err(unreadable.into()),
         };
 
-        // A link can be at the right path and not work yet. A search for a name
-        // then finds a different file. `symlink_metadata` does not follow a
-        // link, so it finds that link. An entry that works is no such link: a
-        // target that ends in a separator can be absent while its entry is a
-        // file. The link of this repair is not such a target.
-        let new_path = self
-            .planned
-            .entry(&resolved(link.parent().unwrap_or(link), &missing));
-        if fs::symlink_metadata(&new_path).is_ok()
-            && !matches!(self.classify(&new_path), LinkState::Intact)
-            && place_of(&new_path) != place_of(link)
-        {
-            return Err(Refusal::AlsoBroken(missing));
+        // The right path can go through a link that does not work yet. A search
+        // for a name then finds a different file. A path through the link of
+        // this repair can never work, so that link does not stop the search.
+        let new_path = resolved(link.parent().unwrap_or(link), &missing);
+        if let Some(broken) = self.planned.first_broken_link(&new_path) {
+            if broken != place_of(link) {
+                return Err(Refusal::ThroughBrokenLink(missing, broken));
+            }
         }
         if !match_basename {
             return Err(Refusal::Missing(missing));

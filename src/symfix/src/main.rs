@@ -73,8 +73,9 @@ that comes after the old root goes below the new root. A target that is not unde
 the old root is reported and left alone. The old root can be gone.
 
 --match-basename also searches --to for a file with the name of the target, when
-there is nothing at the same path. It repairs the link only when exactly one file
-has the name. If more files have it, symfix lists them and changes nothing.
+there is nothing at the same path and no broken link is on the way to it. It
+repairs the link only when exactly one file has the name. If more files have it,
+symfix lists them and changes nothing.
 
 --prepend-to-fix and --remove-to-fix edit the text of a target. The prepend is
 tried first, and the remove is tried only when the prepend did not repair the

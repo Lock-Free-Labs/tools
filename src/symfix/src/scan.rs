@@ -249,10 +249,12 @@ fn report_refusal(out: &mut dyn Write, link: &Path, target: &Path, refusal: &Ref
             Path::new(new_target),
             &[],
         ),
-        Refusal::AlsoBroken(new_target) => (
-            "Cannot fix, the new target is a broken link too. Repair that link, then run symfix \
-             again"
-                .into(),
+        Refusal::ThroughBrokenLink(new_target, broken) => (
+            format!(
+                "Cannot fix, the new target goes through the broken link {}. Repair that link, \
+                 then run symfix again",
+                broken.display()
+            ),
             Path::new(new_target),
             &[],
         ),

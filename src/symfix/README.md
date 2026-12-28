@@ -122,15 +122,16 @@ comes after `--from`, and puts it below `--to`:
 - **A new target that does not exist leaves the link alone.** The report names the target that `symfix` looked for.
 - **A new target that `symfix` cannot read leaves the link alone too**, for example because of a closed directory. The
   report gives the error, and `--match-basename` does not look for a different file.
-- **A link to a link that is broken too can need a second run.** `symfix` cannot repair the first link until the
-  second one works. The report says so, and `--match-basename` does not look for a different file.
+- **A link to a link that is broken too can need a second run.** The broken link can be the new target itself, or a
+  directory on the way to it. `symfix` cannot repair the first link until the second one works. The report names the
+  second link, and `--match-basename` does not look for a different file.
 - `--from`, `--to`, and `--match-basename` cannot be used with `--prepend-to-fix` or `--remove-to-fix`.
 
 ### A tree that also got a new layout: `--match-basename`
 
 With `--match-basename`, `symfix` searches `--to` for a file that has the name of the target. It does this only when
-there is nothing at the same path under `--to`. A path below a file also counts as nothing, for example when a directory
-of the old tree is a file in the new one.
+there is nothing at the same path under `--to` and no broken link is on the way to it. A path below a file also counts
+as nothing, for example when a directory of the old tree is a file in the new one.
 
 **It repairs the link only when exactly one file has the name.** Names such as `index.ts` and `README.md` occur many
 times in one tree, so a name alone does not say which file is the correct one. If two or more files have the name, the
