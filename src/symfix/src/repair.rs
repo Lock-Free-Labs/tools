@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::files::Files;
+use crate::files::{Files, Named};
 use crate::remap::Roots;
 use crate::{line, Fix, Options};
 
@@ -115,6 +115,15 @@ pub enum Refusal {
     NoEdit,
     /// The new target, which this holds, does not exist.
     Missing(OsString),
+    /// The new target, which this holds, does not exist, and no file below the
+    /// new root has its name.
+    NoSuchName(OsString),
+    /// These files below the new root all have the name of the target. A name is
+    /// not an identity, so the run does not choose between them.
+    Tie(Vec<PathBuf>),
+    /// This file has the name of the target, and the run did not read the whole
+    /// tree below the new root, so it does not know that there is only one.
+    Unproven(PathBuf),
 }
 
 /// Finds the repairs of one run.
@@ -190,17 +199,24 @@ impl<'a> Planner<'a> {
             Err(missing) => missing,
         };
 
-        let files = match stale.name() {
-            Some(name) if match_basename => self
-                .files
-                .get_or_init(|| Files::below(roots.new_root(), self.options, err))
-                .named(name),
-            _ => &[],
+        if !match_basename {
+            return Err(Refusal::Missing(missing));
+        }
+        let Some(name) = stale.name() else {
+            return Err(Refusal::NoSuchName(missing));
         };
-        match files {
-            [file] => Repair::check(self.options, link, target, stale.matched(file), err)
+        let new_root = roots.new_root();
+        let files = self
+            .files
+            .get_or_init(|| Files::below(new_root, self.options, err));
+        match files.named(name) {
+            Named::Nothing => Err(Refusal::NoSuchName(missing)),
+            Named::One(file) => Repair::check(self.options, link, target, stale.matched(file), err)
                 .map_err(Refusal::Missing),
-            _ => Err(Refusal::Missing(missing)),
+            Named::Unproven(file) => Err(Refusal::Unproven(new_root.join(file))),
+            Named::Many(files) => Err(Refusal::Tie(
+                files.iter().map(|file| new_root.join(file)).collect(),
+            )),
         }
     }
 }

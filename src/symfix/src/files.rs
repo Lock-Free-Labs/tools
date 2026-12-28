@@ -17,6 +17,22 @@ use crate::{scan, Options};
 pub(crate) struct Files {
     /// The path of each file relative to the directory, sorted for each name.
     by_name: HashMap<OsString, Vec<PathBuf>>,
+    /// Whether the walk read each directory that it had to enter.
+    complete: bool,
+}
+
+/// What the index knows about one name.
+#[derive(Debug)]
+pub(crate) enum Named<'a> {
+    /// No file has the name.
+    Nothing,
+    /// One file has the name, and the walk read the whole tree.
+    One(&'a Path),
+    /// One file has the name, and a directory that the walk did not read can
+    /// hold a second one.
+    Unproven(&'a Path),
+    /// More than one file has the name.
+    Many(&'a [PathBuf]),
 }
 
 impl Files {
@@ -25,11 +41,13 @@ impl Files {
     /// The walk does not enter a directory that [`Options::skip`] names.
     pub(crate) fn below(root: &Path, options: &Options, err: &mut dyn Write) -> Self {
         let mut by_name: HashMap<OsString, Vec<PathBuf>> = HashMap::new();
+        let mut complete = true;
         for entry in scan::walk(root, options) {
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(error) => {
                     scan::report_walk_error(err, &error);
+                    complete = false;
                     continue;
                 }
             };
@@ -44,11 +62,16 @@ impl Files {
             }
         }
         by_name.values_mut().for_each(|paths| paths.sort());
-        Self { by_name }
+        Self { by_name, complete }
     }
 
-    /// The path of each file with the name `name`, relative to the directory.
-    pub(crate) fn named(&self, name: &OsStr) -> &[PathBuf] {
-        self.by_name.get(name).map_or(&[], Vec::as_slice)
+    /// What the index knows about `name`. Each path is relative to the directory.
+    pub(crate) fn named(&self, name: &OsStr) -> Named<'_> {
+        match self.by_name.get(name).map(Vec::as_slice) {
+            None | Some([]) => Named::Nothing,
+            Some([file]) if self.complete => Named::One(file),
+            Some([file]) => Named::Unproven(file),
+            Some(files) => Named::Many(files),
+        }
     }
 }

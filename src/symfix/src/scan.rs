@@ -3,6 +3,7 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::slice;
 
 use walkdir::{DirEntry, WalkDir};
 
@@ -188,9 +189,10 @@ fn report_broken(
         Some(Ok(plan)) => plan,
         Some(Err(refusal)) => {
             report_refusal(out, path, &target, &refusal);
-            match refusal {
-                Refusal::Outside => summary.outside += 1,
-                Refusal::NoEdit | Refusal::Missing(_) => summary.unfixable += 1,
+            if refusal == Refusal::Outside {
+                summary.outside += 1;
+            } else {
+                summary.unfixable += 1;
             }
             return;
         }
@@ -229,24 +231,46 @@ fn report_broken(
 /// A text edit gives no such line. Its debug lines name each target that it
 /// built, and the closing lines hold the count.
 fn report_refusal(out: &mut dyn Write, link: &Path, target: &Path, refusal: &Refusal) {
-    match refusal {
-        Refusal::NoEdit => {}
-        Refusal::Outside => line(
-            out,
-            format_args!(
-                "Left alone, the target is not under --from: {} -> {}",
-                link.display(),
-                target.display()
-            ),
+    let (reason, shown, candidates): (String, &Path, &[PathBuf]) = match refusal {
+        Refusal::NoEdit => return,
+        Refusal::Outside => (
+            "Left alone, the target is not under --from".into(),
+            target,
+            &[],
         ),
-        Refusal::Missing(new_target) => line(
-            out,
-            format_args!(
-                "Cannot fix, the new target does not exist: {} -> {}",
-                link.display(),
-                Path::new(new_target).display()
-            ),
+        Refusal::Missing(new_target) => (
+            "Cannot fix, the new target does not exist".into(),
+            Path::new(new_target),
+            &[],
         ),
+        Refusal::NoSuchName(new_target) => (
+            "Cannot fix, the new target does not exist, and no file under --to has its name".into(),
+            Path::new(new_target),
+            &[],
+        ),
+        Refusal::Tie(files) => (
+            format!(
+                "Cannot fix, {} files under --to have this name. Choose one by hand",
+                files.len()
+            ),
+            target,
+            files,
+        ),
+        Refusal::Unproven(file) => (
+            "Cannot fix, a directory under --to was not read, and it can hold a second file with \
+             this name. Make it readable, or leave it out with --skip"
+                .into(),
+            target,
+            slice::from_ref(file),
+        ),
+    };
+
+    line(
+        out,
+        format_args!("{reason}: {} -> {}", link.display(), shown.display()),
+    );
+    for candidate in candidates {
+        line(out, format_args!("  Candidate: {}", candidate.display()));
     }
 }
 
