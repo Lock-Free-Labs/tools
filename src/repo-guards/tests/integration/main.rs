@@ -31,3 +31,4 @@ mod tool_index_coverage;
 mod trippy_wall;
 mod wait_bounds;
 mod workspace_lint_inheritance;
+mod zellij_install;
