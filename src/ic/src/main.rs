@@ -1446,20 +1446,20 @@ fn process_frame_display(
 
     // Everything that this frame changes on the screen goes into one update, so
     // the terminal shows no part of it.
-    write_synchronized_update(&mut io::stdout(), |out| {
+    write_synchronized_update(&mut io::stdout(), |frame| {
         if should_clear_scrollback {
-            clear_scrollback(out)?;
+            clear_scrollback(frame)?;
         }
         if should_clear_screen {
-            clear_screen(out)?;
+            clear_screen(frame)?;
         } else {
-            move_cursor_home(out)?;
+            move_cursor_home(frame)?;
         }
 
         // A video frame gets no header, so the image can use the whole terminal
         // less the row of the prompt.
         draw_image(
-            out,
+            frame,
             &img,
             // A frame of a video comes out of the decoder of the video and out
             // of no file at all, so there are no bytes for the writer to pass on.
@@ -1472,7 +1472,7 @@ fn process_frame_display(
         )?;
 
         let (term_width, term_height) = current_terminal_size;
-        draw_progress_bar(out, current_time, duration, fps, term_width, term_height)?;
+        draw_progress_bar(frame, current_time, duration, fps, term_width, term_height)?;
         Ok(())
     })?;
 

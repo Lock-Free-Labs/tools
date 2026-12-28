@@ -21,22 +21,32 @@ const END: &[u8] = b"\x1b[?2026l";
 
 /// Write what `compose` gives as one synchronized update.
 ///
+/// The content goes into memory first, and the terminal gets no byte until the
+/// content is complete. There are two reasons:
+///
+/// - A terminal limits the time of an update, so that a program that stops
+///   cannot freeze the screen. Zellij 0.46 ends an update after 150 ms. The
+///   resize and the encode of a large picture can take longer, and the terminal
+///   then shows a part of the frame.
+/// - Content that fails writes nothing, thus no update stays open.
+///
 /// # Arguments
 /// * `out` - The terminal.
-/// * `compose` - Writes the content of the update.
+/// * `compose` - Puts the content of the update into the buffer.
 ///
 /// # Errors
 /// The error of `compose`, or the error of the write.
-pub fn write_synchronized_update<W: Write>(
-    out: &mut W,
-    compose: impl FnOnce(&mut W) -> Result<()>,
+pub fn write_synchronized_update(
+    out: &mut impl Write,
+    compose: impl FnOnce(&mut Vec<u8>) -> Result<()>,
 ) -> Result<()> {
-    out.write_all(BEGIN)
-        .context("Failed to start the update of the screen")?;
-    compose(out)?;
-    out.write_all(END)
+    let mut update = BEGIN.to_vec();
+    compose(&mut update)?;
+    update.extend_from_slice(END);
+
+    out.write_all(&update)
         .and_then(|()| out.flush())
-        .context("Failed to end the update of the screen")
+        .context("Failed to write the update to the terminal")
 }
 
 #[cfg(test)]
