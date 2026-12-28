@@ -245,6 +245,14 @@ const PIPE_GRACE: Duration = Duration::from_secs(2);
 /// The size of one read from a pipe.
 const READ_CHUNK: usize = 64 * 1024;
 
+/// The text of the two lines that `bash` writes first when it has no terminal.
+/// In a different language, `bash` writes a different text, and the lines stay in
+/// the error.
+const NO_TERMINAL_LINES: [&str; 2] = [
+    "cannot set terminal process group",
+    "no job control in this shell",
+];
+
 /// The default bound on the shell start.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -600,7 +608,8 @@ pub enum ShellError {
     Failed {
         /// The text of the exit status.
         status: String,
-        /// The standard error of the shell, trimmed.
+        /// The standard error of the shell, trimmed. It does not start with the
+        /// lines in which `bash` tells that it has no terminal.
         stderr: String,
     },
     /// The output has no start marker or no end marker.
@@ -1114,6 +1123,19 @@ fn wrap_zsh(command: &mut Command) -> Result<tempfile::TempDir, ShellError> {
     Ok(directory)
 }
 
+/// Gives `stderr` with no [`NO_TERMINAL_LINES`] at its start, trimmed. `read`
+/// takes the terminal away from the shell, thus these lines are not the cause of a
+/// failure.
+fn cause_of_failure(stderr: &str) -> &str {
+    NO_TERMINAL_LINES
+        .iter()
+        .fold(stderr, |rest, text| match rest.split_once('\n') {
+            Some((line, after)) if line.contains(text) => after,
+            _ => rest,
+        })
+        .trim()
+}
+
 /// Runs `command -ic <script>` and parses the output.
 ///
 /// The caller makes the `Command`, thus a test can set `HOME` and `ZDOTDIR`.
@@ -1178,7 +1200,7 @@ pub fn read(
     if !status.success() {
         return Err(ShellError::Failed {
             status: status.to_string(),
-            stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+            stderr: cause_of_failure(&String::from_utf8_lossy(&stderr)).to_owned(),
         });
     }
     parse_output(&String::from_utf8_lossy(&stdout), &marker)
