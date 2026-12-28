@@ -33,6 +33,9 @@ failed to spawn
 
 const INSTALL_PATH = "/Users/tim/.local/bin/zellij";
 
+/** Catches a hang and nothing else. A run of `--help` takes less than 1 s. */
+const HANG_LIMIT_MS = 120_000;
+
 describe("shellsOutToPs", () => {
   it("flags a binary that still embeds the ps argument vector", () => {
     assert.equal(shellsOutToPs(PRE_FIX_STRINGS), true);
@@ -102,8 +105,13 @@ describe("entrypoint detection", () => {
     try {
       const link = join(dir, "zellij-install");
       symlinkSync(modulePath, link);
-      const result = spawnSync("npx", ["tsx", link, "--help"], { encoding: "utf8" });
-      assert.match(result.stdout, /--dry-run/);
+      // node and not the `npx tsx` of the shebang, because npx can download tsx.
+      const { status, stdout, stderr } = spawnSync(process.execPath, [link, "--help"], {
+        encoding: "utf8",
+        timeout: HANG_LIMIT_MS,
+      });
+      assert.equal(status, 0, stderr);
+      assert.match(stdout, /--dry-run/, stderr);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
