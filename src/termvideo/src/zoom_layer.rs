@@ -7,6 +7,7 @@ use image::{Rgb, RgbImage};
 
 use super::highlight_layer::{cover, with_opacity, DIM_COLOR};
 use super::layout::{to_pixels, FrameLayout};
+use super::video::Grid;
 use crate::annotation::to_channel;
 use crate::zoom::View;
 
@@ -24,6 +25,19 @@ pub fn dim(frame: &mut RgbImage, layout: &FrameLayout, view: &View) {
     }
 }
 
+/// The place of the terminal of `layout` in `view`. A cell can be outside the area
+/// of the terminal, and the view then cuts it.
+pub fn grid(layout: &FrameLayout, view: &View) -> Grid {
+    let grid = layout.grid();
+    Grid {
+        left: grid.left + view.left * grid.cell_width,
+        top: grid.top + view.top * grid.cell_height,
+        cell_width: grid.cell_width * view.scale,
+        cell_height: grid.cell_height * view.scale,
+        text_size: grid.text_size * view.scale,
+    }
+}
+
 /// The picture of `frame` with its terminal in `view`. The view has the area of
 /// the terminal, and it cuts each part outside that area. `background` fills the
 /// other pixels, thus a mark that goes into the margin of `frame` does not show.
@@ -36,11 +50,10 @@ pub fn scaled(
     view: &View,
     (red, green, blue): (u8, u8, u8),
 ) -> RgbImage {
-    let (area, grid) = (layout.terminal(), layout.grid());
-    let left = view.left * grid.cell_width;
-    let top = view.top * grid.cell_height;
-    let columns = samples(area.left..area.right, (grid.left, left), view.scale);
-    let rows = samples(area.top..area.bottom, (grid.top, top), view.scale);
+    let area = layout.terminal();
+    let (from, to) = (layout.grid(), grid(layout, view));
+    let columns = samples(area.left..area.right, (from.left, to.left), view.scale);
+    let rows = samples(area.top..area.bottom, (from.top, to.top), view.scale);
 
     let (width, height) = frame.dimensions();
     let mut shown = RgbImage::from_pixel(width, height, Rgb([red, green, blue]));
@@ -74,16 +87,16 @@ struct Sample {
     part: f64,
 }
 
-/// The sample of each place of `area` in one axis. The screen starts at `origin`,
-/// and it moves by `shift` pixels. A place outside `area` gives its nearest place
-/// inside, thus no color comes from the margin.
-fn samples(area: Range<u32>, (origin, shift): (f64, f64), scale: f64) -> Vec<Sample> {
+/// The sample of each place of `area` in one axis. The screen starts at `from`
+/// before the scale, and at `to` after it. A place outside `area` gives its nearest
+/// place inside, thus no color comes from the margin.
+fn samples(area: Range<u32>, (from, to): (f64, f64), scale: f64) -> Vec<Sample> {
     let start = area.start;
     let last = area.end.saturating_sub(1).max(start);
     area.map(|place| {
         // The color of a pixel is the color at its middle.
         let middle = f64::from(place) + 0.5;
-        let source = (middle - origin - shift) / scale + origin - 0.5;
+        let source = (middle - to) / scale + from - 0.5;
         let source = source.clamp(start.into(), last.into());
         let first = to_pixels(source.floor());
         Sample {

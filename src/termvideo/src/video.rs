@@ -237,8 +237,11 @@ pub enum Progress {
     },
 }
 
-/// Where the terminal is in a frame, in pixels. Each frame of a video has the
-/// same grid.
+/// Where the terminal is in a frame, in pixels. The grid moves with a zoom: each
+/// value is that of the zoomed view. Without a zoom, each frame has the same grid.
+///
+/// During a zoom, `left` and `top` can be below 0, and a cell can be outside the
+/// part of the terminal that the frame shows.
 ///
 /// The cell at `column` and `row` has its top-left corner at
 /// `left + column * cell_width` and `top + row * cell_height`. A small resolution
@@ -260,8 +263,8 @@ pub struct Grid {
 
 /// One frame of a video, after its draw and before FFmpeg gets it.
 pub struct Frame<'a> {
-    /// The pixels, with the terminal and the annotations. The hook gives the
-    /// canvas back.
+    /// The pixels, with the terminal, the zoom, and the annotations. The hook
+    /// gives the canvas back.
     pub canvas: Canvas,
     /// The place of the terminal on the canvas.
     pub grid: Grid,
@@ -394,14 +397,15 @@ impl FramePainter {
     }
 
     /// Draws the frame at `time`, with the cursor of `terminal` when `with_cursor`
-    /// is true. Give the times in ascending order.
+    /// is true. It also gives the place of the terminal in that frame. Give the
+    /// times in ascending order.
     fn draw(
         &mut self,
         terminal: &TerminalState,
         fonts: &mut FontManager,
         time: f64,
         with_cursor: bool,
-    ) -> Result<RgbImage> {
+    ) -> Result<(RgbImage, Grid)> {
         let mut image = render_terminal_to_image(terminal, &self.picture, fonts, with_cursor)?;
         let view = self.zooms.view_at(time);
         zoom_layer::dim(&mut image, &self.picture, &view);
@@ -417,7 +421,7 @@ impl FramePainter {
         if image.dimensions() != (width, height) {
             image = crop_imm(&image, 0, 0, width, height).to_image();
         }
-        Ok(image)
+        Ok((image, zoom_layer::grid(&self.layout, &view)))
     }
 }
 
@@ -480,7 +484,7 @@ fn generate_and_encode_video(
 
         // Render frame
         let with_cursor = shows_cursor(&terminal_state, current_time - last_output);
-        let mut frame = painter.draw(
+        let (mut frame, grid) = painter.draw(
             &terminal_state,
             &mut font_manager,
             current_time,
@@ -493,7 +497,7 @@ fn generate_and_encode_video(
                     image: frame,
                     fonts: font_manager,
                 },
-                grid: painter.layout.grid(),
+                grid,
                 terminal: &terminal_state,
                 time: current_time,
             })?;
