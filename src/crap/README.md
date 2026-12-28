@@ -211,7 +211,7 @@ Error: session 'b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75' has no transcript to resum
 
 `--here`, `--expand`, and `--status` give the same message, and the exit code is `1`, as for an unknown id. A transcript in a different account or in a backup comes before the directory. If the search skipped a folder that it cannot read, the message says "no *readable* transcript", because [that folder](#when-a-project-directory-is-owner-only) can hold the transcript. The message then gives the guidance for that folder in place of the last two lines.
 
-`--forks` names the directory too, but it keeps its own first line, and it gives no commands for an owner-only folder.
+`--forks` has a different first line: `no Claude session and no fork log line has id`. After a skipped folder, that line says "no *readable* Claude session". All of the other lines are the same.
 
 ## When a project directory is owner-only
 

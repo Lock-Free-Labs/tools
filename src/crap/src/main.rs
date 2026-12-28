@@ -2444,11 +2444,32 @@ fn format_no_transcript_next_step(metadata_dir: Option<&Path>, skipped: &[Skippe
     )
 }
 
+/// The lookup that missed. It selects the words of the headline.
+#[derive(Clone, Copy)]
+enum MissedLookup {
+    /// A resume, `--here`, `--expand`, or `--status`: the transcript only.
+    Transcript,
+    /// `--forks`: the transcript and the fork log.
+    TranscriptAndForkLog,
+}
+
+/// The word that limits a claim of absence to what `crap` could read.
+///
+/// Returns `"readable "` when the search skipped a folder, because that folder
+/// can hold the transcript. Else it returns an empty string.
+fn readable_qualifier(skipped: &[SkippedDir]) -> &'static str {
+    if skipped.is_empty() {
+        ""
+    } else {
+        "readable "
+    }
+}
+
 /// Reports a session id that was not found under any searched root, and exits
 /// with [`exit_codes::SESSION_NOT_FOUND`].
 ///
-/// Each not-found path but the one of `--forks` goes through here, so that the
-/// message is assembled in one place. [`run_forks`] has a headline of its own.
+/// Each not-found path goes through here, so that the message is assembled in
+/// one place. `lookup` selects only the words of the headline.
 /// The headline, the "where I looked" summary, the owner-only guidance, the
 /// list of unreadable backup directories, and the next step for an id with no
 /// transcript are facets of one answer, and splitting them across call sites is
@@ -2471,15 +2492,26 @@ fn format_no_transcript_next_step(metadata_dir: Option<&Path>, skipped: &[Skippe
 /// harmless: it costs the `mkdir` line its destination, while the count lines,
 /// the account name, and the `sudo -u <user> find` that actually locates the
 /// transcript are all still there.
-fn exit_session_not_found(session_id: &str, roots: &[UserProjects], skipped: &[SkippedDir]) -> ! {
+fn exit_session_not_found(
+    lookup: MissedLookup,
+    session_id: &str,
+    roots: &[UserProjects],
+    skipped: &[SkippedDir],
+) -> ! {
     let pwd = std::env::current_dir().unwrap_or_default();
-    let qualifier = if skipped.is_empty() { "" } else { "readable " };
+    let qualifier = readable_qualifier(skipped);
     let prefix = "Error:".red().bold();
     let metadata_dir = find_metadata_across(roots, session_id);
-    if metadata_dir.is_some() {
-        eprintln!("{prefix} session '{session_id}' has no {qualifier}transcript to resume");
-    } else {
-        eprintln!("{prefix} no {qualifier}Claude session found with id '{session_id}'");
+    match lookup {
+        MissedLookup::Transcript if metadata_dir.is_some() => {
+            eprintln!("{prefix} session '{session_id}' has no {qualifier}transcript to resume");
+        }
+        MissedLookup::Transcript => {
+            eprintln!("{prefix} no {qualifier}Claude session found with id '{session_id}'");
+        }
+        MissedLookup::TranscriptAndForkLog => eprintln!(
+            "{prefix} no {qualifier}Claude session and no fork log line has id '{session_id}'"
+        ),
     }
     eprint!(
         "{}",
@@ -2586,7 +2618,7 @@ fn exit_for_here_error(err: &HereResolveError, session_id: &str, roots: &[UserPr
             exit(exit_codes::INVALID_SESSION_ID);
         }
         HereResolveError::SessionNotFound { skipped } => {
-            exit_session_not_found(session_id, roots, skipped);
+            exit_session_not_found(MissedLookup::Transcript, session_id, roots, skipped);
         }
         HereResolveError::Io(err) => {
             eprintln!(
@@ -2776,16 +2808,17 @@ fn log_fork(log: Option<&Path>, record: &fork_log::ForkRecord) {
 /// log file that does not exist is an empty log and gives no warning. The
 /// report uses the records that could be read. When the log does not know the
 /// id (no fork and no source) and no transcript has the id, the function exits
-/// with [`exit_codes::SESSION_NOT_FOUND`]. The miss names the metadata
-/// directory of the id (see [`find_metadata_dir`]) and each backup directory
-/// that could not be read. When the log knows the id, the
-/// report prints and the exit code is 0, also when no transcript has the id.
+/// with [`exit_codes::SESSION_NOT_FOUND`]. [`exit_session_not_found`] writes
+/// that miss. When the log knows the id, the report prints and the exit code is
+/// 0, also when no transcript has the id.
 ///
 /// With `scan`, the function then reads the transcripts of `projects_dir`, the
 /// own projects tree of the user, and prints each one that shares a `uuid`
 /// value with the transcript of the id (see [`fork_scan`]). It finds forks that
-/// the log does not hold. When no transcript has the id, it says so. When the
-/// transcript of the id cannot be read, or the search for its `uuid` values
+/// the log does not hold. When no transcript has the id, it says so, and
+/// [`readable_qualifier`] limits that claim.
+///
+/// When the transcript of the id cannot be read, or the search for its `uuid` values
 /// cannot be made, the scan stops with a warning on stderr. Each other
 /// transcript or folder that cannot be read adds to a count line of the report
 /// on stdout. The exit code stays 0 in both cases.
@@ -2854,22 +2887,12 @@ fn run_forks(
     let log_knows_id = !forks.is_empty() || !chain.links.is_empty();
     if !log_knows_id {
         if let FoundSession::NotFound { skipped } = &transcript {
-            eprintln!(
-                "{} no Claude session and no fork log line has id '{session_id}'",
-                "Error:".red().bold()
+            exit_session_not_found(
+                MissedLookup::TranscriptAndForkLog,
+                session_id,
+                roots,
+                skipped,
             );
-            let metadata_dir = find_metadata_across(roots, session_id);
-            eprint!(
-                "{}",
-                format_metadata_dir(session_id, metadata_dir.as_deref())
-            );
-            eprint!("{}", format_searched_roots(roots));
-            eprint!("{}", format_unreadable_backups(skipped));
-            eprint!(
-                "{}",
-                format_no_transcript_next_step(metadata_dir.as_deref(), skipped)
-            );
-            exit(exit_codes::SESSION_NOT_FOUND);
         }
     }
     print!(
@@ -2891,8 +2914,11 @@ fn run_forks(
                     )),
                 }
             }
-            FoundSession::NotFound { .. } => {
-                println!("The scan has nothing to compare: no transcript has id {session_id}.");
+            FoundSession::NotFound { skipped } => {
+                let qualifier = readable_qualifier(&skipped);
+                println!(
+                    "The scan has nothing to compare: no {qualifier}transcript has id {session_id}."
+                );
             }
         }
     }
@@ -2935,7 +2961,7 @@ fn run_status(roots: &[UserProjects], session_id: &str, json: bool) -> ! {
             exit(exit_codes::INVALID_SESSION_ID);
         }
         Err(StatusError::SessionNotFound { skipped }) => {
-            exit_session_not_found(session_id, roots, &skipped);
+            exit_session_not_found(MissedLookup::Transcript, session_id, roots, &skipped);
         }
     }
 }
@@ -3180,7 +3206,7 @@ fn run_resume(
     let (path, root) = match find_session_across(roots, session_id) {
         FoundSession::Found { path, root } => (path, root),
         FoundSession::NotFound { skipped } => {
-            exit_session_not_found(session_id, roots, &skipped);
+            exit_session_not_found(MissedLookup::Transcript, session_id, roots, &skipped);
         }
     };
 
