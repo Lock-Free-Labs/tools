@@ -1779,6 +1779,7 @@ dependencies = [
  "tempfile",
  "testwait",
  "textfit",
+ "ttydetach",
  "unicode-width",
  "wait-timeout",
 ]
@@ -14755,6 +14756,7 @@ dependencies = [
  "termsize",
  "testwait",
  "thiserror 2.0.21",
+ "ttydetach",
  "unicode-width",
  "url",
  "wait-timeout",

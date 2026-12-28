@@ -29,6 +29,7 @@ shellquote.workspace = true
 tempfile.workspace = true
 termsize.workspace = true
 thiserror.workspace = true
+ttydetach.workspace = true
 unicode-width.workspace = true
 url.workspace = true
 wait-timeout.workspace = true

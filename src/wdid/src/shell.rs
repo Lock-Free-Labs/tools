@@ -1114,9 +1114,14 @@ fn wrap_zsh(command: &mut Command) -> Result<tempfile::TempDir, ShellError> {
     Ok(directory)
 }
 
-/// Runs `command -i -c <script>` and parses the output.
+/// Runs `command -ic <script>` and parses the output.
 ///
 /// The caller makes the `Command`, thus a test can set `HOME` and `ZDOTDIR`.
+///
+/// The shell has no terminal, because an interactive shell takes the foreground
+/// of its terminal or stops its whole process group. See
+/// [`ttydetach::interactive_shell`]. Thus a Ctrl-C ends `wdid` and not the
+/// shell, which ends when it wrote its definitions.
 ///
 /// For zsh, `read` first makes a temporary `ZDOTDIR` with a unique name, and
 /// its `.zshenv` records the origin of each alias (see [`zshenv`]). The
@@ -1140,9 +1145,7 @@ pub fn read(
     };
     let shell = command.get_program().to_string_lossy().into_owned();
     let marker = Marker::unique();
-    let mut child = command
-        .args(["-i", "-c"])
-        .arg(script(kind, &marker))
+    let mut child = ttydetach::interactive_shell(command, script(kind, &marker))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
