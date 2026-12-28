@@ -1,9 +1,9 @@
 //! The helpers that the end-to-end tests of `wb` share.
 //!
-//! Each test gives its processes a name that no other test uses: a hard link
-//! of the test binary, or of `wb`, in a temporary directory of
-//! `CARGO_TARGET_TMPDIR`. A process gets its name from the file that it runs,
-//! thus the link names the process.
+//! Each test gives its processes a name that no other test uses: a copy of the
+//! test binary, or of `wb`, in a temporary directory of `CARGO_TARGET_TMPDIR`.
+//! A process gets its name from the file that it runs, thus the copy names the
+//! process.
 //!
 //! A busy process is the test binary, run with the ignored test
 //! [`helper_busy`]. A test that measures no CPU use runs [`helper_idle`],
@@ -83,34 +83,62 @@ pub fn test_directory() -> tempfile::TempDir {
         .expect("a temporary directory in CARGO_TARGET_TMPDIR")
 }
 
-/// Puts a hard link of `source` with the file name `name` into `directory`,
-/// or a copy when the link fails.
-pub fn link(directory: &Path, name: &str, source: &Path) -> PathBuf {
+/// The argument that makes a copy of this test binary, and a copy of `wb`,
+/// print its help and exit 0.
+const HELP: &str = "--help";
+
+/// Puts a copy of the program `source` with the file name `name` into
+/// `directory`, and runs the copy one time to its end.
+///
+/// The copy and its first run keep two faults of macOS away from the tests
+/// (issue #903):
+///
+/// - **A hard link in place of the copy.** When processes run one file through
+///   different hard links at the same time, macOS sometimes ends one of them
+///   with `SIGKILL` at its start.
+/// - **No first run.** `syspolicyd` scans a new program file at its first run,
+///   and it holds the process until the scan ends. A test that kills this
+///   process and deletes the file in that time can crash `syspolicyd`. Each
+///   process that then waits for a scan never starts.
+///
+/// Call this function before the start of a `wb` that limits `name`, because
+/// that `wb` also limits the first run. On APFS, the copy shares the blocks of
+/// `source`, thus it writes almost nothing to the disk.
+pub fn copy_program(directory: &Path, name: &str, source: &Path) -> PathBuf {
     let target = directory.join(name);
-    if fs::hard_link(source, &target).is_err() {
-        fs::copy(source, &target).expect("copy the program");
-    }
+    fs::copy(source, &target).expect("copy the program");
+    let mut first_run = childenv::fixture_command(&target);
+    first_run
+        .arg(HELP)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    assert_eq!(
+        Watched::start(first_run).wait_for_end(),
+        Some(0),
+        "the first run of {}",
+        target.display()
+    );
     target
 }
 
-/// Puts a hard link of this test binary with the file name `name` into
+/// Puts a copy of this test binary with the file name `name` into
 /// `directory`.
-pub fn link_this_binary(directory: &Path, name: &str) -> PathBuf {
-    link(
+pub fn copy_this_binary(directory: &Path, name: &str) -> PathBuf {
+    copy_program(
         directory,
         name,
         &env::current_exe().expect("the path of this test binary"),
     )
 }
 
-/// Gives the arguments that make a link of this test binary run the helper
+/// Gives the arguments that make a copy of this test binary run the helper
 /// test `helper`, and no other test.
 pub fn helper_arguments(helper: &str) -> [&str; 5] {
     ["--exact", helper, "--ignored", "--test-threads=1", "-q"]
 }
 
 /// Makes the command that runs the helper test `helper` from `program`, a
-/// link of this test binary.
+/// copy of this test binary.
 pub fn helper_command(program: &Path, helper: &str) -> Command {
     let mut command = childenv::fixture_command(program);
     command
@@ -255,19 +283,19 @@ pub fn time_of(value: libc::timeval) -> Duration {
     Duration::from_secs(seconds) + Duration::from_micros(micros)
 }
 
-/// Starts a busy process from `program`, a link of this test binary, that
+/// Starts a busy process from `program`, a copy of this test binary, that
 /// stops at `deadline` or at the end of its standard input.
 pub fn start_busy(program: &Path, deadline: Duration) -> Running {
     start_helper(program, BUSY_HELPER, deadline)
 }
 
-/// Starts a process from `program`, a link of this test binary, that uses no
+/// Starts a process from `program`, a copy of this test binary, that uses no
 /// CPU and stops at the end of its standard input.
 pub fn start_idle(program: &Path) -> Running {
     start_helper(program, IDLE_HELPER, DEFAULT_HELPER_DEADLINE)
 }
 
-/// Starts the helper test `helper` from `program`, a link of this test
+/// Starts the helper test `helper` from `program`, a copy of this test
 /// binary, with the deadline `deadline`.
 pub fn start_helper(program: &Path, helper: &str, deadline: Duration) -> Running {
     let mut command = helper_command(program, helper);

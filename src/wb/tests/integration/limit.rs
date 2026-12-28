@@ -21,7 +21,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::support::{
-    helper_command, link_this_binary, orphan_the_run, pid_of, run_files, test_directory, time_of,
+    copy_this_binary, helper_command, orphan_the_run, pid_of, run_files, test_directory, time_of,
     unique_name, Event, Watched, BIN, BUSY_HELPER, DEADLINE_VARIABLE, EVENT_TIMEOUT,
     HELPER_VARIABLE, IDLE_HELPER,
 };
@@ -227,7 +227,7 @@ fn a_run_under_a_private_umask_makes_a_readable_run_file_and_readable_directorie
     assert_eq!(wb.wait_for_end(), Some(0));
 }
 
-/// Starts the helper test `helper` from `program`, a link of this test
+/// Starts the helper test `helper` from `program`, a copy of this test
 /// binary.
 fn start_helper(program: &Path, helper: &str) -> Watched {
     let mut command = helper_command(program, helper);
@@ -238,7 +238,7 @@ fn start_helper(program: &Path, helper: &str) -> Watched {
     Watched::start(command)
 }
 
-/// Starts [`helper_measured`] from `program`, a link of this test binary. Its
+/// Starts [`helper_measured`] from `program`, a copy of this test binary. Its
 /// standard error goes to the new file `errors`.
 fn start_measured(program: &Path, errors: PathBuf) -> Watched {
     let mut command = helper_command(program, MEASURED_HELPER);
@@ -269,7 +269,7 @@ fn cores_of(helper: &Watched) -> f64 {
 fn assert_group_use(limit: &[&str], count: usize, most: f64) {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&directory.path().join("state"), &name, limit);
     let helpers: Vec<Watched> = (0..count)
         .map(|index| {
@@ -312,7 +312,7 @@ fn two_busy_processes_under_50_percent_use_at_most_0_65_cores() {
 fn a_member_that_starts_while_the_group_is_stopped_is_stopped_at_once() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let first = start_helper(&program, BUSY_HELPER);
     let wb = start_limit(&directory.path().join("state"), &name, &TINY_LIMIT);
     first.wait_for(Event::Stopped);
@@ -347,7 +347,7 @@ fn a_member_that_starts_while_the_group_is_stopped_is_stopped_at_once() {
 fn assert_signal_resumes(signal: c_int) {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&directory.path().join("state"), &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -392,7 +392,7 @@ fn sigquit_resumes_each_process_that_wb_stopped() {
 fn a_hangup_that_the_parent_ignores_does_not_stop_wb() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit_ignoring(
         &directory.path().join("state"),
         &name,
@@ -419,7 +419,7 @@ fn a_hangup_that_the_parent_ignores_does_not_stop_wb() {
 fn ctrl_z_resumes_the_group_before_wb_stops_and_the_limit_continues_after() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&directory.path().join("state"), &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -448,7 +448,7 @@ fn ctrl_z_resumes_the_group_before_wb_stops_and_the_limit_continues_after() {
 fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&directory.path().join("state"), &name, &["-p", "0.5"]);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -484,7 +484,7 @@ fn a_sigstop_of_wb_from_outside_leaves_no_debt_when_wb_continues() {
 fn wb_never_sends_sigcont_to_a_process_that_something_else_stopped() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&directory.path().join("state"), &name, &["-p", "50"]);
     // An idle member alone never spends the budget, thus the group runs.
     let other = start_helper(&program, IDLE_HELPER);
@@ -583,7 +583,7 @@ fn a_run_keeps_a_run_file_with_each_stopped_process_and_deletes_it_at_a_clean_ex
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&state, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -613,7 +613,7 @@ fn status_shows_a_live_run_with_its_stopped_and_its_skipped_processes() {
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let idle = start_helper(&program, IDLE_HELPER);
     idle.signal(libc::SIGSTOP);
     idle.wait_for(Event::Stopped);
@@ -648,7 +648,7 @@ fn status_after_a_sigkill_of_wb_and_its_guardian_shows_the_orphaned_run_and_the_
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&state, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -678,7 +678,7 @@ fn status_never_reports_a_recorded_pid_whose_start_time_differs() {
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let idle = start_helper(&program, IDLE_HELPER);
     idle.signal(libc::SIGSTOP);
     idle.wait_for(Event::Stopped);
@@ -802,7 +802,7 @@ fn release_stops_a_live_run_that_resumes_its_processes_and_deletes_its_file() {
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&state, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -831,7 +831,7 @@ fn release_resumes_each_stopped_process_of_an_orphaned_run_and_deletes_its_file(
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb = start_limit(&state, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -865,7 +865,7 @@ fn release_never_signals_a_recorded_pid_whose_start_time_differs() {
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let idle = start_helper(&program, IDLE_HELPER);
     idle.signal(libc::SIGSTOP);
     idle.wait_for(Event::Stopped);
@@ -890,8 +890,8 @@ fn release_with_a_name_does_not_touch_the_runs_of_other_names() {
     let state = directory.path().join("state");
     let name_a = unique_name(false);
     let name_b = unique_name(false);
-    let program_a = link_this_binary(directory.path(), &name_a);
-    let program_b = link_this_binary(directory.path(), &name_b);
+    let program_a = copy_this_binary(directory.path(), &name_a);
+    let program_b = copy_this_binary(directory.path(), &name_b);
     let wb_a = start_limit(&state, &name_a, &TINY_LIMIT);
     let wb_b = start_limit(&state, &name_b, &TINY_LIMIT);
     let busy_a = start_helper(&program_a, BUSY_HELPER);
@@ -951,7 +951,7 @@ fn a_second_run_for_a_name_that_a_live_run_limits_exits_2_and_names_the_live_run
     let directory = test_directory();
     let state = directory.path().join("state");
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let wb1 = start_limit(&state, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -984,7 +984,7 @@ fn a_second_run_for_a_name_that_a_live_run_limits_exits_2_and_names_the_live_run
 /// It gives the pid of the dead `wb`, the name, and the stopped helper.
 fn make_orphan(directory: &Path, state_dir: &Path) -> (u32, String, Watched) {
     let name = unique_name(false);
-    let program = link_this_binary(directory, &name);
+    let program = copy_this_binary(directory, &name);
     let wb = start_limit(state_dir, &name, &TINY_LIMIT);
     let busy = start_helper(&program, BUSY_HELPER);
     busy.wait_for(Event::Stopped);
@@ -1029,7 +1029,7 @@ fn a_dry_run_is_never_refused_and_releases_no_orphaned_run() {
     let directory = test_directory();
     let state = directory.path().join("state");
     let name_live = unique_name(false);
-    let program_live = link_this_binary(directory.path(), &name_live);
+    let program_live = copy_this_binary(directory.path(), &name_live);
     let wb_live = start_limit(&state, &name_live, &TINY_LIMIT);
     let busy_live = start_helper(&program_live, BUSY_HELPER);
     busy_live.wait_for(Event::Stopped);
