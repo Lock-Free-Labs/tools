@@ -37,7 +37,7 @@
 //! path, a process that exits from inside the region without unwinding anything.
 //! A process-global registry of the locks *this* process created is what makes
 //! that last one safe — a path that is not in the registry belongs to somebody
-//! else, and removing it would hand two merges the same repository.
+//! else, and removing it would let two runs into one locked region.
 //!
 //! **That a reap only ever removes the file it judged.** A lock older than the
 //! staleness window is presumed abandoned, and deleting it is the one place
@@ -96,7 +96,7 @@ static HELD_LOCKS: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 ///
 /// Refusing to release a lock because some other thread panicked while holding
 /// this mutex for the length of one set operation would leave a stale lock
-/// behind for an hour — precisely the failure this module exists to prevent.
+/// behind until its reap — precisely the failure this module exists to prevent.
 /// There is no half-updated state to protect against either: every mutation is
 /// a single insert, removal or take.
 fn held_locks() -> MutexGuard<'static, BTreeSet<PathBuf>> {
@@ -109,7 +109,7 @@ fn held_locks() -> MutexGuard<'static, BTreeSet<PathBuf>> {
 /// The registry check is the whole safety property. [`release_all_held_locks`]
 /// may already have dropped this lock on the way out of the process, after which
 /// another `swt` is free to create its own file at the same path — removing that
-/// one would hand two merges the same repository.
+/// one would let two runs into one locked region.
 fn release(path: &Path) {
     let was_ours = held_locks().remove(path);
     if was_ours {
@@ -124,7 +124,7 @@ fn release(path: &Path) {
 /// This is the third release path, the one no destructor can cover: a process
 /// that exits from inside a locked region unwinds nothing, so [`LockGuard`]'s
 /// [`Drop`] never runs and the lock outlives its owner — blocking every later
-/// merge in that repository until the staleness reap an hour later.
+/// run that takes the same lock, until [`LockTimings::stale_after`].
 ///
 /// # Contract for the signal handling that calls this
 ///
@@ -155,9 +155,9 @@ pub fn release_all_held_locks() {
 ///
 /// The signal teardown asks before it decides what a signal means: a lock this
 /// process created is one of the two things a signal would orphan, and a lock
-/// left behind blocks every later merge in that repository until the staleness
-/// reap an hour later. The answer is also what keeps `swt` from changing what a
-/// signal means in a window where it owns nothing.
+/// left behind blocks every later run that takes the same lock, until its reap.
+/// The answer is also what keeps `swt` from changing what a signal means in a
+/// window where it owns nothing.
 pub(crate) fn holds_any_lock() -> bool {
     !held_locks().is_empty()
 }
@@ -182,8 +182,8 @@ impl LockGuard {
         // disposition.
         arm_signal_teardown();
         // Past this insert there is something a signal would orphan, and this is
-        // the more expensive of the two: a leaked lock blocks the whole
-        // repository.
+        // the more expensive of the two: a leaked lock blocks each run of the
+        // repository that takes it.
         held_locks().insert(path.clone());
         Self { path }
     }
@@ -196,7 +196,7 @@ impl Drop for LockGuard {
 }
 
 /// The wait after which a run says that it waits for a lock. The usual holder of
-/// a lock is done sooner, so parallel runs stay quiet.
+/// the worktree lock is done sooner, so parallel creates stay quiet.
 const NOTICE_AFTER: Duration = Duration::from_secs(2);
 
 /// The durations that govern the acquisition loop.
@@ -207,7 +207,7 @@ const NOTICE_AFTER: Duration = Duration::from_secs(2);
 #[derive(Debug, Clone, Copy)]
 struct LockTimings {
     /// Age past which an existing lock is presumed abandoned and reaped. Long
-    /// enough that no honest merge is ever mistaken for a corpse.
+    /// enough that no live holder is ever mistaken for a corpse.
     stale_after: Duration,
     /// How long to keep waiting for somebody else's lock before giving up.
     wait_at_most: Duration,
@@ -514,11 +514,11 @@ fn acquire(
             Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
             // Not contention: a missing git directory, a read-only filesystem.
             // Waiting would never help, so this is reported straight away
-            // rather than sat out as if it were somebody else's merge.
+            // rather than sat out as if somebody else held the lock.
             Err(err) => return Err(LockFailure::Unusable(err)),
         }
 
-        // Reap a lock old enough to be a corpse rather than a merge in
+        // Reap a lock old enough to be a corpse rather than a run in
         // progress. A lock that vanishes under the stat is left to the next
         // pass: whoever held it has just let go, and nothing here is a corpse
         // to clear.
@@ -534,7 +534,7 @@ fn acquire(
                 .ok()
                 // An mtime in the future yields no elapsed duration, and is
                 // treated as "not stale" — the conservative answer, since
-                // reaping a live lock hands two merges the same repository.
+                // reaping a live lock lets two runs into one region.
                 .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
                 .is_some_and(|age| age > timings.stale_after);
             // Only a free path skips the backoff, whoever emptied it. A reap
@@ -839,7 +839,7 @@ mod tests {
     // The arming has to come *before* the lock is registered. The other order
     // leaves an instant in which the registry names a lock and no thread is
     // reading the signals that would release it — and a lock left behind blocks
-    // every later merge in that repository for an hour. It is invisible after the
+    // every later run that takes it, until the reap. It is invisible after the
     // fact: both orders end with the handler installed and the lock registered.
     // So the question is asked from inside the arming, where the two orders give
     // different answers.
