@@ -4,7 +4,9 @@
 use crate::support::{audit_text, records, unique_token, Fixture, OP_MUST_NOT_RUN, REFERENCE};
 use gitscratch::testing::{child_ran, run_child_half};
 use shellquote::shell_quote;
+use std::ffi::OsStr;
 use std::fs;
+use std::io::Write;
 use std::os::unix::fs::symlink;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -174,6 +176,15 @@ fn each_operation_gives_op_the_trimmed_token_of_the_file() {
     }
 }
 
+/// Gives `command` the value `configured` as `XDG_CONFIG_HOME`. `None` removes
+/// the variable.
+fn set_config_home(command: &mut Command, configured: Option<impl AsRef<OsStr>>) {
+    match configured {
+        Some(value) => command.env("XDG_CONFIG_HOME", value),
+        None => command.env_remove("XDG_CONFIG_HOME"),
+    };
+}
+
 /// The rule of the audit trail: only an absolute `XDG_CONFIG_HOME` counts.
 #[test]
 fn the_token_file_is_below_home_without_a_usable_xdg_config_home() {
@@ -186,10 +197,7 @@ fn the_token_file_is_below_home_without_a_usable_xdg_config_home() {
         install_recording_op(&fixture, "echo value");
 
         let mut command = fixture.command();
-        match configured {
-            Some(value) => command.env("XDG_CONFIG_HOME", value),
-            None => command.env_remove("XDG_CONFIG_HOME"),
-        };
+        set_config_home(&mut command, configured);
         let output = command
             .args(["read", REFERENCE])
             .output()
@@ -204,6 +212,78 @@ fn the_token_file_is_below_home_without_a_usable_xdg_config_home() {
             variable(&op_environment(&fixture), "OP_SERVICE_ACCOUNT_TOKEN"),
             Some(token.as_str()),
             "XDG_CONFIG_HOME={configured:?} hid the token file below HOME"
+        );
+    }
+}
+
+/// The text of the one fenced code block of the README that writes the token
+/// file. Panics when no block, or more than one block, matches.
+fn readme_command() -> String {
+    let blocks: Vec<&str> = include_str!("../../README.md")
+        .split("```")
+        .skip(1)
+        .step_by(2)
+        .filter(|block| block.contains("service-account-token") && block.contains("cat >"))
+        .collect();
+    let [block] = blocks[..] else {
+        panic!(
+            "the README must have one code block that writes the token file, but it has {}",
+            blocks.len()
+        );
+    };
+    block.strip_prefix("sh").unwrap_or(block).to_owned()
+}
+
+/// A person runs the command of the README in a shell that can have its own
+/// `XDG_CONFIG_HOME`. op-cache must read the file that the command writes.
+#[test]
+fn the_command_of_the_readme_writes_the_token_file_that_op_cache_reads() {
+    let script = readme_command();
+    for case in ["absolute", "unset", "empty", "relative"] {
+        let fixture = Fixture::new();
+        let configured = match case {
+            "absolute" => Some(fixture.path("config").into_os_string()),
+            "unset" => None,
+            "empty" => Some("".into()),
+            _ => Some("relative".into()),
+        };
+        let configured = configured.as_deref();
+        let token = service_account_token("readme");
+        install_recording_op(&fixture, "echo value");
+
+        let mut shell = childenv::fixture_command("sh");
+        shell
+            .args(["-c", &script])
+            .env("HOME", fixture.path("home"))
+            .current_dir(fixture.path("repo"))
+            .stdin(Stdio::piped());
+        set_config_home(&mut shell, configured);
+        let mut child = shell.spawn().expect("start sh");
+        child
+            .stdin
+            .take()
+            .expect("sh has a standard input")
+            .write_all(format!("{token}\n").as_bytes())
+            .expect("give sh the token");
+        let status = child.wait().expect("wait for sh");
+        assert!(status.success(), "{case}: the command of the README failed");
+
+        let mut command = fixture.command();
+        set_config_home(&mut command, configured);
+        let output = command
+            .args(["read", REFERENCE])
+            .output()
+            .expect("run op-cache");
+
+        assert!(
+            output.status.success(),
+            "{case}: op-cache failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            variable(&op_environment(&fixture), "OP_SERVICE_ACCOUNT_TOKEN"),
+            Some(token.as_str()),
+            "{case}: op-cache did not read the file that the command wrote"
         );
     }
 }
