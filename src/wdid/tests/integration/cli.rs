@@ -1882,15 +1882,45 @@ fn wait_for<T>(what: &str, mut ready: impl FnMut() -> Option<T>) -> T {
     }
 }
 
+/// The start of the name of the temporary `ZDOTDIR` that `wdid` makes for zsh.
+const ZDOTDIR_PREFIX: &str = "wdid-zdotdir-";
+
+/// The names of the temporary `ZDOTDIR` directories in `directory`.
+fn zdotdirs(directory: &Path) -> Vec<String> {
+    std::fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(ZDOTDIR_PREFIX))
+        .collect()
+}
+
 #[test]
-fn a_stop_signal_ends_the_shell_and_the_command_that_hangs_in_its_startup_file() {
+fn a_stop_signal_ends_bash_and_the_command_that_hangs_in_its_startup_file() {
+    assert_a_stop_signal_cleans_up(BASH, ".bashrc", 0);
+}
+
+#[test]
+fn a_stop_signal_ends_zsh_and_removes_its_temporary_zdotdir() {
+    if !Path::new(ZSH).exists() {
+        eprintln!("skipped: zsh is not installed");
+        return;
+    }
+    assert_a_stop_signal_cleans_up(ZSH, ".zshrc", 1);
+}
+
+/// Sends each stop signal to a run of `wdid defs` whose `shell` hangs in
+/// `startup_file`. The signal must end the shell and its command, and it must
+/// leave no temporary `ZDOTDIR`. A run of `shell` has `zdotdir_count` of these
+/// directories before the signal.
+fn assert_a_stop_signal_cleans_up(shell: &str, startup_file: &str, zdotdir_count: usize) {
     for signal in stopsignals::STOP_SIGNALS {
         let setup = Setup::new(&Atuin::Rows(&[row(1, "ls")]));
+        let temporary = tempfile::tempdir().unwrap();
         let life = testwait::PARTNER_LIFE.as_secs();
         // The move makes the file in one step, thus its presence says that
         // both ids are in it. The PATH of the run holds only the stubs.
         std::fs::write(
-            setup.home.path().join(".bashrc"),
+            setup.home.path().join(startup_file),
             format!(
                 "/bin/sleep {life} &\n\
                  printf '%s %s\\n' \"$$\" \"$!\" > \"$HOME/{PIDS_FILE}.tmp\"\n\
@@ -1899,10 +1929,10 @@ fn a_stop_signal_ends_the_shell_and_the_command_that_hangs_in_its_startup_file()
             ),
         )
         .unwrap();
-        let mut command = setup.command();
+        let mut command = defs_command(&setup);
         command
-            .arg("defs")
-            .env("SHELL", "/bin/bash")
+            .env("SHELL", shell)
+            .env("TMPDIR", temporary.path())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         stopsignals::testing::start_with_dispositions(&mut command, &[]);
@@ -1919,6 +1949,8 @@ fn a_stop_signal_ends_the_shell_and_the_command_that_hangs_in_its_startup_file()
             .map(|pid| pid.parse().unwrap())
             .collect();
         assert_eq!(run.pids.len(), 2, "{text:?}");
+        let before = zdotdirs(temporary.path());
+        assert_eq!(before.len(), zdotdir_count, "before the signal: {before:?}");
 
         let wdid = libc::pid_t::try_from(run.wdid.id()).unwrap();
         assert!(send(wdid, signal), "signal {signal} did not reach wdid");
@@ -1927,6 +1959,8 @@ fn a_stop_signal_ends_the_shell_and_the_command_that_hangs_in_its_startup_file()
             .wait_timeout(testwait::EVENT_BOUND)
             .unwrap()
             .unwrap_or_else(|| panic!("signal {signal} did not end wdid"));
+        let left = zdotdirs(temporary.path());
+        assert!(left.is_empty(), "signal {signal} left {left:?}");
 
         wait_for(
             &format!("the shell or its command runs after signal {signal} ended wdid"),
