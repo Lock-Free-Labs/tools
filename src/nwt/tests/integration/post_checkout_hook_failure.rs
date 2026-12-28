@@ -33,6 +33,7 @@ use std::process::Output;
 use gitscratch::testing::executable::write_executable;
 use tempfile::TempDir;
 
+use crate::support::fake_git::FakeGit;
 use crate::support::{
     git_stdout, init_repo, install_post_checkout_hook, made_branch_stays_line, nanos, nwt_command,
     repo_with_smudge_filter, run_git, MADE_BRANCH_PREFIX,
@@ -300,6 +301,73 @@ fn a_git_that_a_signal_stops_during_the_checkout_does_not_blame_a_hook() {
     let worktree = worktrees_dir(temp.path()).join(&branch);
     assert_the_signal_stopped_the_add(&repo, &worktree, &output);
     assert_says_the_run_made(&branch, &output);
+}
+
+/// A fake git that refuses `git worktree list --porcelain -z`, and runs the
+/// real git for each other call. Git before 2.36 has no `-z` there.
+///
+/// Other git calls of `nwt` also take `-z`, so the fake refuses only that one
+/// call.
+fn git_that_gives_no_worktree_listing() -> FakeGit {
+    FakeGit::scripted(|real, _dir| {
+        format!(
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+             \x20 'worktree list --porcelain -z') echo 'fake git refuses the listing' >&2; \
+             exit 97 ;;\n\
+             esac\n\
+             exec '{real}' \"$@\"\n"
+        )
+    })
+}
+
+/// A signal stops the add, the worktree stays, and git gives no listing. `nwt`
+/// does not know what stays. It says that something is at the path, and gives
+/// the command that removes a worktree there.
+#[test]
+fn a_git_that_gives_no_listing_after_a_signal_does_not_deny_the_worktree() {
+    let (_filters, temp, repo) = repo_whose_checkout_stops_the_add("KILL");
+    let fake = git_that_gives_no_worktree_listing();
+
+    let branch = unique_branch("no-listing");
+    let output = nwt_command(&repo)
+        .args(["-b", &branch])
+        .args(ONLY_THE_ADD)
+        .env("PATH", fake.path_env())
+        .output()
+        .expect("run the nwt binary");
+
+    assert_the_hook_is_not_blamed(&output);
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    assert!(
+        worktree.is_dir(),
+        "the worktree stays: {}",
+        worktree.display()
+    );
+    let stated = worktree.to_str().expect("a UTF-8 path");
+    let expected = format!(
+        "Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at \
+         '{stated}', and git did not confirm that it is the new worktree. If 'git worktree list' \
+         shows it, remove it with: git worktree remove --force --force {}",
+        shellquote::shell_quote(stated)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let errors: Vec<&str> = stderr
+        .lines()
+        .filter(|line| line.starts_with(NWT_ERROR_PREFIX))
+        .collect();
+    assert_eq!(
+        errors,
+        [expected.as_str()],
+        "the one error line must not deny the worktree. stderr:\n{stderr}"
+    );
+    assert_says_the_run_made(&branch, &output);
+
+    assert!(
+        run_git(&repo, &["worktree", "remove", "--force", "--force", stated]),
+        "the command of the error line must remove the worktree"
+    );
+    assert!(!worktree.exists(), "the worktree is gone: {stated}");
 }
 
 /// The repository of [`repo_with_smudge_filter`], whose smudge filter sends
