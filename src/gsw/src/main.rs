@@ -1539,7 +1539,7 @@ mod tests {
         // comes after the start, and the header must not paint the name red.
         let dir = crate::testrepo::init_repo();
         let walk = |dir: &std::path::Path| {
-            let repo = gix::open(dir).expect("open the repository");
+            let repo = repo::open_work_tree(dir).expect("open the repository");
             collect_snapshot(&repo, &render_config(), 0).expect("walk the repository")
         };
         assert!(!walk(dir.path()).off_start_branch);
