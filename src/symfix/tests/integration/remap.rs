@@ -11,7 +11,9 @@
 
 #![cfg(unix)]
 
+use std::ffi::OsString;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use symfix::remap::Roots;
@@ -558,4 +560,134 @@ fn a_dry_run_plans_the_match_of_a_name_and_changes_nothing() {
         run.out
     );
     assert_eq!(fs::read_link(&link).unwrap(), target);
+}
+
+#[test]
+fn two_files_with_the_name_of_the_target_leave_the_link_alone() {
+    let tree = Moved::with_files(&["b/index.ts", "a/index.ts", "a/other.ts"]);
+    let target = tree.old.join("sub/index.ts");
+    let link = link_at(&tree.links, "link", &target);
+
+    let run = run_with(&tree.options_with_basename());
+
+    assert_eq!(
+        run.summary,
+        Summary {
+            broken: 1,
+            unfixable: 1,
+            ..Summary::default()
+        }
+    );
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    let target = target.display();
+    assert_eq!(
+        run.out,
+        format!(
+            "{}\
+             Cannot fix, 2 files under --to have this name. Choose one by hand: {} -> {target}\n  \
+             Candidate: {}\n  \
+             Candidate: {}\n\
+             Found 1 broken symlink(s).\n{NOTHING_FIXED}",
+            broken_line(&link, &target.to_string()),
+            link.display(),
+            tree.new.join("a/index.ts").display(),
+            tree.new.join("b/index.ts").display(),
+        )
+    );
+}
+
+#[test]
+fn a_name_that_no_file_has_is_reported_as_such() {
+    let tree = Moved::with_files(&["other.txt"]);
+    let target = tree.old.join("sub/foo.txt");
+    let link = link_at(&tree.links, "link", &target);
+
+    let run = run_with(&tree.options_with_basename());
+
+    assert_eq!(run.summary.unfixable, 1, "{}", run.out);
+    assert_eq!(fs::read_link(&link).unwrap(), target);
+    let line = format!(
+        "Cannot fix, the new target does not exist, and no file under --to has its name: \
+         {} -> {}\n",
+        link.display(),
+        tree.new.join("sub/foo.txt").display()
+    );
+    assert!(run.out.contains(&line), "{line:?} is not in {}", run.out);
+}
+
+#[test]
+fn a_link_and_a_directory_with_the_name_are_no_candidates() {
+    // A link often has the name of its own target. Both links here have it, and
+    // the first repair makes one of them work. If links were candidates, the
+    // second link then gets a tie that a dry run does not show.
+    let tree = Moved::with_files(&["real/foo.txt"]);
+    dir_at(&tree.new, "dir/foo.txt");
+    let target = tree.old.join("sub/foo.txt");
+    let links = [
+        link_at(&dir_at(&tree.new, "x"), "foo.txt", &target),
+        link_at(&dir_at(&tree.new, "y"), "foo.txt", &target),
+    ];
+
+    let run = run_with(&tree.options_with_basename());
+
+    assert_eq!(run.summary.fixed, 2, "{}", run.out);
+    for link in links {
+        assert_eq!(fs::read_link(&link).unwrap(), tree.new.join("real/foo.txt"));
+    }
+}
+
+#[test]
+fn one_match_in_a_tree_that_was_not_read_whole_repairs_nothing() {
+    // The closed directory can hold a second file with the name, so one match
+    // does not prove that there is only one.
+    let tree = Moved::with_files(&["open/foo.txt", "closed/foo.txt"]);
+    let target = tree.old.join("sub/foo.txt");
+    let link = link_at(&tree.links, "link", &target);
+    let closed = tree.new.join("closed");
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o000)).unwrap();
+    // A process that runs as root reads such a directory, so the assertions only
+    // run when the mode took effect.
+    let still_readable = fs::read_dir(&closed).is_ok();
+    // The walk of the links does not enter the new tree here, so each warning
+    // below comes from the search.
+    let options = Options {
+        root: tree.links.clone(),
+        ..tree.options_with_basename()
+    };
+
+    let refused = run_with(&options);
+    let after_the_refusal = fs::read_link(&link).unwrap();
+    let skipped = run_with(&Options {
+        skip: vec![OsString::from("closed")],
+        ..options
+    });
+
+    // The mode goes back before any assertion, else a failing assertion would
+    // leave a directory the temporary directory cannot delete.
+    fs::set_permissions(&closed, fs::Permissions::from_mode(0o700)).unwrap();
+
+    if !still_readable {
+        let candidate = tree.new.join("open/foo.txt");
+        assert_eq!(refused.summary.unfixable, 1, "{}", refused.out);
+        assert_eq!(after_the_refusal, target);
+        let warning = format!("Warning: cannot read {}", closed.display());
+        assert!(refused.err.contains(&warning), "{}", refused.err);
+        let line = format!(
+            "Cannot fix, a directory under --to was not read, and it can hold a second file with \
+             this name. Make it readable, or leave it out with --skip: {} -> {}\n  \
+             Candidate: {}\n",
+            link.display(),
+            target.display(),
+            candidate.display()
+        );
+        assert!(
+            refused.out.contains(&line),
+            "{line:?} is not in {}",
+            refused.out
+        );
+
+        // `--skip` says that the caller knows what is in there.
+        assert_eq!(skipped.summary.fixed, 1, "{}", skipped.out);
+        assert_eq!(fs::read_link(&link).unwrap(), candidate);
+    }
 }
