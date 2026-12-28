@@ -9,6 +9,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
+use std::io::PipeReader;
 use std::os::raw::c_int;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -204,7 +205,18 @@ impl RunningSwt {
         Self::start(cwd, args, None, &[], &envs)
     }
 
-    /// The one constructor behind each `spawn` function.
+    /// Spawns `swt` in `cwd` with a pipe as its stderr, and returns the reader
+    /// of the pipe. After a test drops the reader, each write of the run to
+    /// stderr fails, as after a closed terminal. [`Self::stderr_text`] is empty
+    /// for such a run.
+    pub fn spawn_with_stderr_pipe(cwd: &Path, args: &[&str]) -> (Self, PipeReader) {
+        let (reader, writer) = std::io::pipe().expect("stderr pipe");
+        let run = Self::start_with_stderr(cwd, args, None, &[], &[], Some(Stdio::from(writer)));
+        (run, reader)
+    }
+
+    /// The constructor of each `spawn` function that keeps the stderr of the run
+    /// in the log.
     fn start(
         cwd: &Path,
         args: &[&str],
@@ -212,16 +224,29 @@ impl RunningSwt {
         ignored: &[c_int],
         envs: &[(&str, &str)],
     ) -> Self {
+        Self::start_with_stderr(cwd, args, path, ignored, envs, None)
+    }
+
+    /// The one constructor behind each `spawn` function. With no `stderr`, the
+    /// run writes it to the log.
+    fn start_with_stderr(
+        cwd: &Path,
+        args: &[&str],
+        path: Option<&OsStr>,
+        ignored: &[c_int],
+        envs: &[(&str, &str)],
+        stderr: Option<Stdio>,
+    ) -> Self {
         let logs = scratch();
         let log = logs.path().join("stderr");
-        let stderr = File::create(&log).expect("stderr log");
+        let stderr = stderr.unwrap_or_else(|| Stdio::from(File::create(&log).expect("stderr log")));
 
         let mut command = swt_command(cwd);
         command
             .args(args)
             .envs(envs.iter().copied())
             .stdout(Stdio::null())
-            .stderr(Stdio::from(stderr));
+            .stderr(stderr);
         if let Some(path) = path {
             command.env("PATH", path);
         }

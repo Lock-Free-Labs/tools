@@ -10,6 +10,8 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
 
 use crate::support::running::{scratch, RunningSwt};
 use crate::support::{exiting_check, unique, write_swt_check, TestRepo};
@@ -20,6 +22,15 @@ const WORKTREE_NOTICE: &str = "Waiting for the worktree lock";
 
 /// The start of the notice of a run that waits for the merge lock.
 const MERGE_NOTICE: &str = "Waiting for the parent repo lock";
+
+/// Status a run that a hangup ended must report: 128 + 1.
+const SIGHUP_STATUS: i32 = 129;
+
+/// How long the lock stays after the signal in the test with no reader of
+/// stderr. It is longer than the wait before the notice, so the run writes the
+/// notice in this time. A slow machine can only hide the defect, and it cannot
+/// fail a correct run.
+const QUIET_PAST_THE_NOTICE: Duration = Duration::from_secs(4);
 
 /// Status a run that SIGTERM ended must report: 128 + 15.
 const SIGTERM_STATUS: i32 = 143;
@@ -117,4 +128,29 @@ fn a_merge_that_waits_for_the_merge_lock_says_so() {
 
     assert_eq!(status.code(), Some(0), "{stderr}");
     assert_one_notice(&stderr, MERGE_NOTICE, &lock);
+}
+
+// A closed terminal sends SIGHUP, and then each write to stderr fails. The
+// notice must not stop the removal that runs on the signal thread.
+#[test]
+fn a_removal_goes_on_when_nobody_can_read_its_notice() {
+    let repo = TestRepo::new();
+    let scratch = scratch();
+    let started = scratch.path().join("check-started");
+    write_swt_check(repo.path(), &stalling_check(&started));
+    let name = unique("unread");
+
+    let (mut run, reader) = RunningSwt::spawn_with_stderr_pipe(repo.path(), &["create", &name]);
+    run.wait_for(&started, "the green check to start");
+    // Closed only now: the run writes its progress before the check.
+    drop(reader);
+    let lock = held_lock(&repo, "swt-worktrees.lock");
+    run.signal(libc::SIGHUP);
+    thread::sleep(QUIET_PAST_THE_NOTICE);
+    fs::remove_file(&lock).expect("release the lock");
+    let status = run.wait();
+
+    assert_eq!(status.code(), Some(SIGHUP_STATUS), "{status:?}");
+    assert!(repo.created_worktrees(&name).is_empty());
+    assert!(repo.created_branches(&name).is_empty());
 }
