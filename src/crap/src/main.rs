@@ -765,10 +765,13 @@ fn find_session_across(roots: &[UserProjects], id: &str) -> FoundSession {
 }
 
 /// Finds the metadata directory of `session_id` (see [`find_metadata_dir`]) in
-/// the first root that holds one, in the order of the search.
+/// the first root that holds one, in the order of the search. It skips an
+/// [`Owner::UnlistedBackups`] root, because the list of the backups already
+/// failed, and that root is not a projects tree.
 fn find_metadata_across(roots: &[UserProjects], session_id: &str) -> Option<PathBuf> {
     roots
         .iter()
+        .filter(|root| !matches!(root.owner, Owner::UnlistedBackups(_)))
         .find_map(|root| find_metadata_dir(&root.projects_dir, session_id))
 }
 
@@ -4835,7 +4838,7 @@ mod tests {
 
         let roots = with_backups(
             Vec::new(),
-            backups_dir.clone(),
+            backups_dir,
             Err(std::io::Error::other("input/output error")),
         );
 
