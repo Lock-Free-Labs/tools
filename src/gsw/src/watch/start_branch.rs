@@ -118,7 +118,7 @@ impl StartBranch {
     /// ([`childenv::command`]),
     /// because a gsw that a hook started holds a `GIT_DIR` that is not the
     /// repository of the user. Its stdin is closed. It is detached from the
-    /// terminal ([`crate::child::detach_from_terminal`]), because gsw holds the
+    /// terminal ([`ttydetach::detach_from_terminal`]), because gsw holds the
     /// terminal in raw mode and a hook of git, such as `post-checkout`, must
     /// not open `/dev/tty`. The caller pipes the output: see
     /// [`crate::push::run_streamed`].
@@ -129,7 +129,7 @@ impl StartBranch {
             .arg(&self.0)
             .current_dir(workdir)
             .stdin(Stdio::null());
-        crate::child::detach_from_terminal(&mut command);
+        ttydetach::detach_from_terminal(&mut command);
         command
     }
 

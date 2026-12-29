@@ -1362,7 +1362,8 @@ const LOG_FLOOR_ROWS: usize = 5;
 /// never gives up rows to that floor.
 ///
 /// Returns `(file_cap, log_cap)`. Each cap never exceeds the corresponding
-/// demand.
+/// demand, and the two caps together never exceed `available_rows`. The Kani
+/// harness `proofs::plan_section_caps_fits` holds this for each `usize`.
 pub fn plan_section_caps(
     file_demand: usize,
     log_demand: usize,
@@ -1371,7 +1372,11 @@ pub fn plan_section_caps(
     if available_rows == 0 {
         return (0, 0);
     }
-    if file_demand + log_demand <= available_rows {
+    // A sum that does not fit in `usize` is more than the available rows.
+    if file_demand
+        .checked_add(log_demand)
+        .is_some_and(|demand| demand <= available_rows)
+    {
         return (file_demand, log_demand);
     }
     if file_demand == 0 {
@@ -1401,6 +1406,28 @@ pub fn plan_section_caps(
         }
     }
     (file_share, log_share)
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::plan_section_caps;
+
+    /// No plan panics, no cap is more than its demand, and the two caps fit in
+    /// the rows: each `usize` for each demand and for the rows.
+    #[kani::proof]
+    fn plan_section_caps_fits() {
+        let file_demand: usize = kani::any();
+        let log_demand: usize = kani::any();
+        let available_rows: usize = kani::any();
+
+        let (file_cap, log_cap) = plan_section_caps(file_demand, log_demand, available_rows);
+
+        assert!(file_cap <= file_demand);
+        assert!(log_cap <= log_demand);
+        assert!(file_cap
+            .checked_add(log_cap)
+            .is_some_and(|sum| sum <= available_rows));
+    }
 }
 
 #[cfg(test)]
@@ -2956,6 +2983,14 @@ mod tests {
         assert!(f <= 2, "file cap must not exceed demand: got {f}");
         assert!(l <= 20, "log cap must not exceed demand: got {l}");
         assert!(f + l <= 14, "total must fit in available rows: {f}+{l}");
+    }
+
+    #[test]
+    fn plan_section_caps_survives_a_demand_above_usize() {
+        // The sum of the two demands does not fit in `usize`, so it is more
+        // than the rows. The one-row log keeps its row, and the files get the
+        // rest.
+        assert_eq!(plan_section_caps(usize::MAX, 1, 10), (9, 1));
     }
 
     #[test]

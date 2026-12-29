@@ -24,8 +24,10 @@ use unicode_width::UnicodeWidthStr;
 
 mod diff;
 mod emit;
+mod synchronized_update;
 
 use emit::PixelBox;
+use synchronized_update::write_synchronized_update;
 
 /// The row that the shell prompt returns to below an image.
 const PROMPT_ROWS: u32 = 1;
@@ -1236,7 +1238,10 @@ fn display_video_from_file(file_path: &Path, args: &Args) -> Result<()> {
     ensure_ffmpeg_available()?;
 
     // Clear screen initially with function
-    clear_screen()?;
+    let mut stdout = io::stdout();
+    clear_screen(&mut stdout)
+        .and_then(|()| stdout.flush())
+        .context("Failed to clear the screen")?;
 
     loop {
         // Get video info first to determine frame rate and duration
@@ -1419,8 +1424,8 @@ fn process_frame_display(
         args.memory_cleanup_frequency
     };
 
-    if *frames_since_clear >= cleanup_frequency {
-        clear_scrollback()?;
+    let should_clear_scrollback = *frames_since_clear >= cleanup_frequency;
+    if should_clear_scrollback {
         *frames_since_clear = 0;
     }
 
@@ -1439,29 +1444,37 @@ fn process_frame_display(
         false
     };
 
-    if should_clear_screen {
-        clear_screen()?;
-    } else {
-        move_cursor_home()?;
-    }
+    // Everything that this frame changes on the screen goes into one update, so
+    // the terminal shows no part of it.
+    write_synchronized_update(&mut io::stdout(), |frame| {
+        if should_clear_scrollback {
+            clear_scrollback(frame)?;
+        }
+        if should_clear_screen {
+            clear_screen(frame)?;
+        } else {
+            move_cursor_home(frame)?;
+        }
 
-    // A video frame gets no header, so the image can use the whole terminal
-    // less the row of the prompt.
-    display_image(
-        img,
-        // A frame of a video comes out of the decoder of the video and out of
-        // no file at all, so there are no bytes for the writer to pass on.
-        None,
-        args,
-        Picture::Frame {
-            id: HELD_PLACEMENT_ID,
-        },
-        HeaderRows(0),
-    )?;
+        // A video frame gets no header, so the image can use the whole terminal
+        // less the row of the prompt.
+        draw_image(
+            frame,
+            &img,
+            // A frame of a video comes out of the decoder of the video and out
+            // of no file at all, so there are no bytes for the writer to pass on.
+            None,
+            args,
+            Picture::Frame {
+                id: HELD_PLACEMENT_ID,
+            },
+            HeaderRows(0),
+        )?;
 
-    // Draw progress bar
-    let (term_width, term_height) = current_terminal_size;
-    draw_progress_bar(current_time, duration, fps, term_width, term_height)?;
+        let (term_width, term_height) = current_terminal_size;
+        draw_progress_bar(frame, current_time, duration, fps, term_width, term_height)?;
+        Ok(())
+    })?;
 
     // Update previous terminal size for next comparison
     *previous_terminal_size = Some(current_terminal_size);
@@ -2044,38 +2057,32 @@ fn get_video_duration(file_path: &Path) -> Result<f64> {
     Ok(duration_str.parse().unwrap_or(60.0))
 }
 
-fn clear_screen() -> Result<()> {
-    // Use more efficient screen clearing for video playback
-    print!("\x1b[2J\x1b[H"); // Clear screen and move cursor to top-left
-    io::stdout().flush().context("Failed to flush output")?;
-    Ok(())
+/// Erase the whole screen, and move the cursor to the first cell.
+fn clear_screen(out: &mut impl Write) -> io::Result<()> {
+    out.write_all(b"\x1b[2J\x1b[H")
 }
 
-fn clear_scrollback() -> Result<()> {
-    // Clear iTerm2 scrollback buffer to free memory - for video playback
-    print!("\x1b]1337;ClearScrollback\x07");
-    io::stdout()
-        .flush()
-        .context("Failed to flush scrollback clear")?;
-    Ok(())
+/// Clear the scrollback of iTerm2, which frees the memory of the old frames.
+fn clear_scrollback(out: &mut impl Write) -> io::Result<()> {
+    out.write_all(b"\x1b]1337;ClearScrollback\x07")
 }
 
-fn move_cursor_home() -> Result<()> {
-    // Optimized cursor positioning for video frames
-    print!("\x1b[1;1H"); // Move cursor to top-left without clearing
-    io::stdout().flush().context("Failed to flush output")?;
-    Ok(())
+/// Move the cursor to the first cell, with no erase.
+fn move_cursor_home(out: &mut impl Write) -> io::Result<()> {
+    out.write_all(b"\x1b[1;1H")
 }
 
+/// Draw the time and the progress bar on the last row of the terminal.
 fn draw_progress_bar(
+    out: &mut impl Write,
     current_time: f64,
     total_duration: f64,
     fps: f64,
     terminal_width: u32,
     terminal_height: u32,
-) -> Result<()> {
+) -> io::Result<()> {
     // Move cursor to bottom of screen
-    print!("\x1b[{};1H", terminal_height);
+    write!(out, "\x1b[{};1H", terminal_height)?;
 
     // Calculate progress
     let progress = if total_duration > 0.0 {
@@ -2132,23 +2139,20 @@ fn draw_progress_bar(
         let empty_chars = available_width - filled_chars;
 
         // Draw the progress bar
-        print!("\x1b[2K"); // Clear the line
-        print!("{} [", time_str);
+        write!(out, "\x1b[2K")?; // Clear the line
+        write!(out, "{} [", time_str)?;
         for _ in 0..filled_chars {
-            print!("█");
+            write!(out, "█")?;
         }
         for _ in 0..empty_chars {
-            print!("░");
+            write!(out, "░")?;
         }
-        print!("]");
+        write!(out, "]")?;
     } else {
         // Terminal too narrow, just show time
-        print!("\x1b[2K{}", time_str);
+        write!(out, "\x1b[2K{}", time_str)?;
     }
 
-    io::stdout()
-        .flush()
-        .context("Failed to flush progress bar")?;
     Ok(())
 }
 
@@ -2471,7 +2475,6 @@ fn display_image_with_header(
         img,
         source.as_deref(),
         args,
-        Picture::Still,
         header_rows(header, term_width),
     )
 }
@@ -2884,7 +2887,7 @@ fn display_image_from_stdin(args: &Args) -> Result<()> {
     // the row of the prompt. The bytes that arrived travel beside the picture
     // for a terminal that draws the file as it stands, because such a file
     // needs no encode.
-    display_image(img, source.as_deref(), args, Picture::Still, HeaderRows(0))
+    display_image(img, source.as_deref(), args, HeaderRows(0))
 }
 
 /// The code that a Kitty terminal names for an image store with no room left.
@@ -2928,10 +2931,70 @@ fn size_advice_for(code: &str) -> &'static str {
     }
 }
 
-/// Display an image in the terminal.
+/// Display one still picture in the terminal, and report a refusal of the
+/// terminal.
 ///
 /// # Arguments
 /// * `img` - The image to display.
+/// * `source` - The bytes of the file that the image came out of, when this
+///   call has them. See [`draw_image`].
+/// * `args` - The command line arguments.
+/// * `header` - The number of rows that the caller printed above the image. The
+///   auto-fit path subtracts these rows from the height of the terminal.
+///
+/// # Returns
+/// An error when the terminal cannot show graphics, when the display fails, or
+/// when the terminal refuses the picture.
+fn display_image(
+    img: DynamicImage,
+    source: Option<&[u8]>,
+    args: &Args,
+    header: HeaderRows,
+) -> Result<()> {
+    // `ic` owns standard output for the whole of one image, so it hands the
+    // locked stream to the writer and takes the lock once. The lock goes back
+    // before the question below, because that question and its answer travel on
+    // the controlling terminal and not on standard output. A lock held across a
+    // round trip holds every other writer of this process out for the length of
+    // it, and it buys nothing.
+    let mut stdout = io::stdout().lock();
+    draw_image(&mut stdout, &img, source, args, Picture::Still, header)?;
+    drop(stdout);
+
+    // A still picture asks the terminal whether it refused, and this is the
+    // read of that answer. A video does not come here: it holds the terminal in
+    // raw mode for the key presses of the user, so that path asks the terminal
+    // for no answer at all and a read would take a key press out of its hands.
+    //
+    // The flag that holds the cursor names nothing here. A user who types
+    // `ic -n photo.png` draws one still picture, and that picture asks the
+    // terminal for the failures, so this run reads the answer. A report that
+    // nothing reads stays on the descriptor the shell of the user reads next,
+    // and the shell takes the bytes of it for key presses.
+    //
+    // The read gives a refusal of this picture alone. The answer of the run
+    // before this one arrives late, and a second program that draws pictures on
+    // the same terminal answers as well, so a run that reported every refusal
+    // it read would fail for a picture that drew. `termgfx` states how the
+    // image number tells them apart.
+    if let Some(refusal) = drawing_capabilities(args).read_refusal() {
+        anyhow::bail!(
+            "The terminal refused this image and drew nothing: {refusal}\n\
+            \n\
+            The image reached the terminal, and the terminal reported the failure above.{}",
+            size_advice_for(&refusal.code),
+        );
+    }
+
+    Ok(())
+}
+
+/// Write one picture to `out`, at the size that the arguments and the terminal
+/// give.
+///
+/// # Arguments
+/// * `out` - The writer that gets the bytes of the picture.
+/// * `img` - The image to draw.
 /// * `source` - The bytes of the file that the image came out of, when this
 ///   call has them. A file that the terminal draws, that the screen fits and
 ///   that the transport carries reaches the terminal as it stands, so no
@@ -2941,16 +3004,17 @@ fn size_advice_for(code: &str) -> &'static str {
 ///   `termgfx::Request::source`.
 /// * `args` - The command line arguments.
 /// * `picture` - Whether this call draws one still picture or one frame of a
-///   video. It names the shape that the image travels in, the answer that the
-///   terminal gives, and whether this call reads that answer. `--no-newline`
-///   states none of the three: it states who moves the cursor.
+///   video. It names the shape that the image travels in and the answer that
+///   the terminal gives. `--no-newline` states neither: it states who moves the
+///   cursor.
 /// * `header` - The number of rows that the caller printed above the image. The
 ///   auto-fit path subtracts these rows from the height of the terminal.
 ///
 /// # Returns
-/// An error when the terminal cannot show graphics, or when the display fails.
-fn display_image(
-    img: DynamicImage,
+/// An error when the terminal cannot show graphics, or when the write fails.
+fn draw_image(
+    out: &mut impl Write,
+    img: &DynamicImage,
     source: Option<&[u8]>,
     args: &Args,
     picture: Picture,
@@ -3039,44 +3103,7 @@ fn display_image(
         preserve_aspect: args.preserve_aspect,
     };
 
-    // `ic` owns standard output for the whole of one image, so it hands the
-    // locked stream to the writer and takes the lock once. The lock goes back
-    // before the question below, because that question and its answer travel on
-    // the controlling terminal and not on standard output. A lock held across a
-    // round trip holds every other writer of this process out for the length of
-    // it, and it buys nothing.
-    let mut stdout = io::stdout().lock();
-    terminal_caps.draw(&mut stdout, &img, &request)?;
-    drop(stdout);
-
-    // A still picture asks the terminal whether it refused, and this is the
-    // read of that answer. `picture` names the two callers apart: a caller that
-    // draws frame after frame holds the terminal in raw mode for the key
-    // presses of the user, so that path asks the terminal for no answer at all
-    // and a read would take a key press out of its hands.
-    //
-    // The flag that holds the cursor names nothing here. A user who types
-    // `ic -n photo.png` draws one still picture, and that picture asks the
-    // terminal for the failures, so this run reads the answer. A report that
-    // nothing reads stays on the descriptor the shell of the user reads next,
-    // and the shell takes the bytes of it for key presses.
-    //
-    // The read gives a refusal of this picture alone. The answer of the run
-    // before this one arrives late, and a second program that draws pictures on
-    // the same terminal answers as well, so a run that reported every refusal
-    // it read would fail for a picture that drew. `termgfx` states how the
-    // image number tells them apart.
-    if matches!(picture, Picture::Still) {
-        if let Some(refusal) = terminal_caps.read_refusal() {
-            anyhow::bail!(
-                "The terminal refused this image and drew nothing: {refusal}\n\
-                \n\
-                The image reached the terminal, and the terminal reported the failure above.{}",
-                size_advice_for(&refusal.code),
-            );
-        }
-    }
-
+    terminal_caps.draw(out, img, &request)?;
     Ok(())
 }
 
@@ -3260,6 +3287,22 @@ fn classify_transport(
     }
 
     RemoteTransport::None
+}
+
+#[cfg(kani)]
+mod proofs {
+    use super::{rgb_frame_bytes, RGB_BYTES_PER_PIXEL};
+
+    /// The size of a frame is the exact product when the product fits in
+    /// `usize`, and `None` when it does not: each `u32` width and height. The
+    /// product of two `u32` and 3 always fits in `u128`.
+    #[kani::proof]
+    fn rgb_frame_bytes_is_exact_or_none() {
+        let width: u32 = kani::any();
+        let height: u32 = kani::any();
+        let exact = u128::from(width) * u128::from(height) * RGB_BYTES_PER_PIXEL as u128;
+        assert_eq!(rgb_frame_bytes(width, height), usize::try_from(exact).ok());
+    }
 }
 
 #[cfg(test)]

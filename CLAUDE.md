@@ -168,6 +168,14 @@ Benefits of the channel-based shutdown:
 - `ccviz` - the progress bar of the read of the transcripts (batch style)
 - `wb` - the width of the status line of a limit run (`TerminalWidth` and
   `str_display_width_as_u16`)
+- `bibibi` - the width that each progress line fits (`TerminalWidth`)
+- `bm` - the progress bar of each file that it moves (copy style)
+- `gitscratch` - the `Console` that `grind` and `grime` use (feature `progress`)
+- `prgz` - the progress bar of the compression (copy style)
+- `r2-bucket-cleaner` - the progress bar of the deletion (custom template with
+  dynamic width)
+- `whyslow` - the display width of each label (`str_display_width_as_u16`)
+- `zth` - the progress bar of the scan (custom template with dynamic width)
 - `wu` - the width that wraps its table (`TerminalWidth`)
 
 ## Colored Output in Tests
@@ -270,6 +278,7 @@ in a terminal that does not set `COLORTERM`, set it on the command:
   binary and of the generated scripts
 - `wb` - the help and usage-error tests of the binary, and the end-to-end
   tests that read the status line of a limit run on a pseudo-terminal
+- `whyslow` - the end-to-end tests that read the output of the binary
 - `wn` - row, plan, and graph render tests, and the end-to-end tests that read
   the rows through a wrapper and the progress line on a terminal
 
@@ -331,10 +340,13 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `op-cache` - the token file in the `chmod` and `cat` commands that a refusal
   prints
 - `popstop` - the state directory in the stop command that a refusal prints
+- `repo-guards` - the version line that the tests put into the fake `cargo-kani`
 - `sidecar` - the fixture root that the tests put into the fake `gh` and the
   fake `ssh`, and the path of that `ssh` in `GIT_SSH_COMMAND`
 - `swt` - the path of a `.swt-check` override, and the command lines it prints
   for a person to paste
+- `sysclip` - the message in the script of the `pbpaste` that refuses, which
+  `testing::FakeShims` writes
 - `vpn-tunnel` - the `--op-path` value in the `vpn-tunnel invalidate` command
   that the all-in-use error prints, the `--dir` value in the commands that
   `generate` and a failed health check print, and the paths that the tests put
@@ -346,6 +358,7 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `wdid` - the crate directory in the `cargo install --path` command of the
   workspace line, each shared word of a duplicate that needs quotes, and the
   paths and the history rows that the tests put into stub scripts
+- `wn` - the paths that a test puts into the script of the fake `claude`
 - `workit` - the path in the `workit audit` command that an error prints, when
   the directory of the run does not hold the root manifest
 
@@ -805,6 +818,7 @@ nothing is reported, so a stale entry fails too. The list holds eight entries:
 - `ha` - the full-screen view, through the ratatui session
 - `ic` - the video player, with raw mode off, because termion holds raw mode
 - `krt` - the live view
+- `portcul` - the table of the processes, through the ratatui session
 - `runat` - the countdown view, through the ratatui session, with mouse capture
 - `seescc` - the watch view
 
@@ -1185,6 +1199,127 @@ states its exemption in the same way.
 - `prcp` - the final stop on SIGHUP and SIGTERM, and the cancel request on
   SIGINT, through `StopSignals`
 - `subito` - the end of a session, through `first_stop_signal`
+- `portcul` - the tests of its two signals, through
+  `testing::start_with_dispositions`
+- `wdid` - the end of the shell that reads the definitions and the removal of
+  its temporary `ZDOTDIR`, through `read_in_thread`, and the exit status
+
+## Children Without the Terminal
+
+Every child process that must not reach the terminal of the person **must** be
+detached through the `ttydetach` library crate at `src/ttydetach/`. This rule
+includes each interactive shell that a tool or a test starts for a script. A
+direct `setsid` fails the build, and an own `-ic` fails the guard.
+
+### Why
+
+A closed standard input and captured output streams do not keep a child off the
+terminal. `ssh` opens `/dev/tty` to ask for a passphrase, and an interactive
+shell takes the foreground of the terminal for job control.
+
+The tests of `wdid` and of `chf` started such a shell from the pre-commit hook
+(issue #1059). `bash` found that a different process group had the foreground,
+and it sent SIGTTIN to its whole process group. That group also held
+`cargo test`, the hook, and the `git commit` of the person, thus all of them
+stopped. `zsh` takes the foreground from the person in the same condition.
+
+Before `ttydetach`, `gsw`, `bibibi`, `ic` and `prcp` each held a copy of the same
+`setsid`, and the copy of `gsw` ignored its error. A child then keeps the terminal
+with no message.
+
+### Usage
+
+Take the crate with `ttydetach.workspace = true` (a dev-dependency when only the
+tests need it):
+
+- **An interactive shell for a script** takes `interactive_shell`, which adds
+  `-ic` and the script, and detaches the shell:
+
+  ```rust
+  let output = ttydetach::interactive_shell(childenv::command(shell), script).output()?;
+  ```
+
+- **Each other child** takes `detach_from_terminal`:
+
+  ```rust
+  let mut command = childenv::command("git");
+  command.args(["fetch"]);
+  ttydetach::detach_from_terminal(&mut command);
+  ```
+
+The child leads a new session with no terminal. Four results are important:
+
+- **A Ctrl-C does not reach the child.** A caller that must stop the child sends
+  the signal itself. The id of the process group is the process id of the child.
+- **A failed `setsid` is an error of the spawn.** Do not also set
+  `process_group(0)`, because `setsid` fails for the leader of a process group.
+- **`bash` writes two lines about job control to its standard error.** A caller
+  that shows this stream shows these lines too.
+- **On Windows, the child gets no console.**
+
+Do not detach a child that the person talks to. `chf` replaces its own process
+with the shell of the person, and that shell keeps the terminal.
+
+A test proves that a program leaves the terminal alone with
+`gitscratch::testing::background::run_in_background`. The function runs a body in
+a background process group of a pseudo-terminal, and it tells how that body ended
+and if the foreground group changed. `src/wdid/tests/integration/shell_definitions.rs`
+holds such a test.
+
+### The Ban
+
+`clippy.toml` bans `libc::setsid` in `disallowed-methods`. A site that does a
+different job states its exemption with
+`#[expect(clippy::disallowed_methods, reason = "...")]`:
+
+- `glance`, `lg` and `popstop` detach their own process, and not a child.
+- `gitscratch::testing::pty` and the tests of `termgfx::probe` give the child a
+  different terminal after the `setsid`.
+
+### The Guard
+
+Clippy ignores the arguments of a method, thus it cannot see the flags of a
+shell. `repo_guards::interactive_shell` reads the tokens of each `arg` and `args`
+call outside `ttydetach`. It refuses a spawn that gives the interactive flag
+together with the flag of a script: `-ic`, `-lic`, `["-i", "-c"]`, or
+`.arg("-i")` and then `.arg("-c")`, also in two statements. Only flags can be
+between the two. Thus `docker exec -i -t job sh -c …` passes.
+
+`EXEMPTIONS` in that file holds one entry, the `exec` of `chf`. Its key is the
+file, the function and the flags, thus a second such shell in that file fails. An
+entry that matches nothing fails too.
+
+### What the Ban and the Guard Do Not Prove
+
+- The ban names `libc::setsid` only. The `setsid` of `nix` and of `rustix`, and
+  the program `setsid`, stay open.
+- The guard does not see a flag in a constant or in a variable, a flag that code
+  builds, a function that gives its own parameters to a command, a command line
+  in a string, or two flags with the value of a flag between them.
+- The guard does not read the name of the program, thus it also refuses
+  `grep -ic`.
+- Neither one finds a child that must be detached and is not, for example a new
+  `git fetch` that asks for a passphrase.
+
+### Guards Enforcing This
+
+- `clippy.toml` `disallowed-methods` — a direct `libc::setsid` fails the build.
+  `src/repo-guards/tests/integration/setsid_ban.rs` runs clippy on a fixture of
+  each syntactic form, and it reads the real `clippy.toml`.
+- `repo_guards::interactive_shell` (`src/repo-guards/src/interactive_shell.rs`) —
+  no file that cargo compiles starts an interactive shell for a script by itself.
+  `src/repo-guards/tests/integration/interactive_shell.rs` holds one fixture for
+  each form, and one test that audits this workspace.
+
+### Crates Currently Using ttydetach
+
+- `bibibi` - the build and the test of each commit
+- `chf` - the shell that the launch tests start
+- `gsw` - the shell that runs each command of the person, and the `git` children
+  of a push, of an abort, and of a switch of the branch
+- `ic` - the children of the tests, on a pseudo-terminal or with no terminal
+- `prcp` - the tests of the limit of open files and of the stop signals
+- `wdid` - the shell that reads the functions and the aliases of the person
 
 ## Time Limits of Waits in Tests
 
@@ -1292,15 +1427,49 @@ code.
 
 ### Crates Currently Using testwait
 
-`beta`, `bibibi`, `cctop`, `ccviz`, `chf`, `cwt`, `drun`, `faulte`,
-`gitscratch`, `glance`, `gsw`, `ha`, `httpfile`, `ic`, `krt`, `lg`, `msgs`,
-`nle`, `nle-plugins`, `op-cache`, `popstop`, `prcp`, `prgz`, `repo-guards`,
-`runlimit`, `seescc`, `sirn`, `stopsignals`, `subito`, `swt`, `termbar`,
-`termgfx`, `termstate`, `termvideo`, `thermal-watch`, `ufa`, `vpn-tunnel`, `wb`,
-`wdid`, `wn`.
+Each crate but `repo-guards` takes `testwait` as a dev-dependency.
 
-`repo-guards` reads the value of `testwait::EVENT_BOUND` for the guard. Each other
-crate takes `testwait` as a dev-dependency.
+- `beta`
+- `bibibi`
+- `cctop`
+- `ccviz`
+- `chf`
+- `cwt`
+- `drun`
+- `faulte`
+- `gitscratch`
+- `glance`
+- `gsw`
+- `ha`
+- `httpfile`
+- `ic`
+- `krt`
+- `lg`
+- `msgs`
+- `nle`
+- `nle-plugins`
+- `op-cache`
+- `popstop`
+- `prcp`
+- `prgz`
+- `repo-guards` - the value of `testwait::EVENT_BOUND`, for the guard
+- `runlimit`
+- `seescc`
+- `sirn`
+- `stopsignals`
+- `subito`
+- `swt`
+- `termbar`
+- `termgfx`
+- `termstate`
+- `termvideo`
+- `thermal-watch`
+- `ttydetach`
+- `ufa`
+- `vpn-tunnel`
+- `wb`
+- `wdid`
+- `wn`
 
 ## Version Information
 
@@ -1342,7 +1511,8 @@ compares the line with the commit of the checkout.
 
 ### Rust Tools
 
-Use the `buildinfo` library crate located at `src/buildinfo/`:
+All Rust tools use buildinfo for version information. Use the `buildinfo`
+library crate located at `src/buildinfo/`:
 
 ```rust
 use buildinfo::version_string;
@@ -1373,10 +1543,6 @@ fn main() {
     // ...
 }
 ```
-
-### Tools Currently Using buildinfo
-
-All Rust tools use buildinfo for version information.
 
 ## Lint Configuration
 
@@ -1631,6 +1797,10 @@ code (issue #972).
 stamps the commit of a release build only, as
 [Version Information](#version-information) says.
 
+The proofs of [Kani](#kani-proofs) compile each dependency with a second
+compiler, and `mbx` does not keep the result. That cost has
+[its own record](docs/build-cache.md#kani-a-second-compiler-with-a-second-set-of-flags).
+
 One more exception permits an integration test to read `CARGO_BIN_EXE_<name>` and
 `CARGO_TARGET_TMPDIR` with `env!`:
 [the record](docs/build-cache.md#integration-tests-a-compile-time-read-of-a-path-that-cargo-sets).
@@ -1737,10 +1907,13 @@ line break fail the same check as a nested list.
 
 The index is Markdown, thus a commit that changes only `README.md` runs no
 Rust gate. The index block of `.husky/pre-commit` therefore runs
-`cargo test -p repo-guards --test integration tool_index_coverage::` for each
-staged change of `README.md` or of a `src/<crate>/README.md`: an edit, a
-deletion, or a rename. The guard refuses an entry whose README is gone, so a
-commit that only deletes that file must run the guard too.
+`cargo test -p repo-guards --test integration -- tool_index_coverage:: library_users::`
+for each staged change of `README.md`, of `CLAUDE.md`, or of a
+`src/<crate>/README.md`: an edit, a deletion, or a rename. The guard refuses an
+entry whose README is gone, so a commit that only deletes that file must run the
+guard too. The filter `library_users::` runs the guard of the
+[lists of the users of a library](#lists-of-the-users-of-a-library), which
+`README.md` and `CLAUDE.md` hold.
 
 ### Guards Enforcing This
 
@@ -1752,8 +1925,72 @@ commit that only deletes that file must run the guard too.
   binary the guard never learned to discover shows up as a set difference
   instead of a clean report
 - `src/repo-guards/tests/integration/pre_commit_hook.rs` — an edit, a deletion,
-  and a rename of `README.md` or of a crate README each run the index block of
-  the hook
+  and a rename of `README.md`, of `CLAUDE.md`, or of a crate README each run the
+  index block of the hook
+
+## Lists of the Users of a Library
+
+Each list of the users of a shared library **must** agree with `cargo metadata`.
+When a crate starts to use a listed library, or stops, change each list of that
+library in the same commit.
+
+### Why
+
+This file and `README.md` name the users of the shared libraries. A crate that
+starts to use a library is born out of the list. The omission is spelled as an
+*absence*, thus no build step reported it. On 2026-12-28, nine of these lists
+lacked 27 users in total.
+
+### The Two Forms
+
+- **In this file**, a heading `### Tools Currently Using <library>` or
+  `### Crates Currently Using <library>` opens a list. Each top-level list item
+  up to the next heading is one user. The item starts with the name of the crate
+  in a code span:
+
+  ```markdown
+  - `wn` - the paths that a test puts into the script of the fake `claude`
+  ```
+
+- **In `README.md`**, each heading below `## Shared Libraries` is the name of one
+  library. The entry has one paragraph with a sentence that starts with
+  `Used by`. Each code span from `Used by` to the end of the paragraph is the
+  name of a user, thus no other code span can be there:
+
+  ```markdown
+  Used by `portplz`, which prints the port, and `sirn`, which serves on it.
+  ```
+
+### Which Crate Is a User
+
+Tim decided this on 2026-12-28 (issue #562):
+
+- **In this file, each kind of dependency makes a user:** normal, build, and dev.
+  The lists of `testcolor` and `testwait` hold crates that take the library only
+  for their tests.
+- **In `README.md`, only a normal or a build dependency makes a user.**
+
+An optional dependency, a renamed one, and one of a target table count too. A
+library that takes itself as a dev-dependency is not its own user. `buildinfo`
+has no list, because all Rust tools use it.
+
+### What the Guard Does Not Prove
+
+- The text after a name, for example what the crate uses the library for.
+- That a library has a list. A library with no heading is out of its view, for
+  example `childenv`.
+- The lists in the README of a library, for example `src/repowalker/README.md`.
+
+### Guards Enforcing This
+
+- `repo_guards::library_users` (`src/repo-guards/src/library_users.rs`) — a user
+  that a list does not name fails `cargo test`, and so does a name that is not a
+  user. A heading with no list that the guard can read is a refusal, and so are
+  an item that does not start with a code span, a heading that names no workspace
+  member, and a document with no list.
+  `src/repo-guards/tests/integration/library_users.rs` holds one mutation fixture
+  for each form of a list, and one test that audits this workspace. That test
+  also names each list of today, thus a list that leaves its document fails too
 
 ## 1Password Access
 
@@ -2023,6 +2260,123 @@ shellcheck scripts/update-deps.sh
 6. **Provide help text**: Include `-h`/`--help` options
 7. **Avoid emojis**: Use text indicators like `[PASS]`/`[FAIL]` instead of `✓`/`✗`
 
+## Kani Proofs
+
+[Kani](https://model-checking.github.io/kani/) proves that a function does not
+panic for each value of its arguments. A crate with a Kani harness **must** be in
+`KANI_CRATES` of `scripts/rust-checks.sh`, which runs the proofs.
+
+### Why
+
+A test tries some values, and a panic of arithmetic occurs at one value of 2^64.
+The harnesses of issue #733 found four such panics in code that had tests:
+`image_rows_in_cells` of `termgfx`, `scroll` of `ha`, `plan_section_caps` of
+`gsw`, and `percent_u128` of `whyslow`.
+
+### Install It
+
+`scripts/rust-checks.sh --full` installs the version that `KANI_VERSION` in that
+script names. The run stops when `PATH` still gives a different version after
+the install. To install it by hand, give that version:
+
+```bash
+cargo install --locked --version <KANI_VERSION> kani-verifier
+cargo kani setup
+```
+
+`cargo kani setup` downloads the solver and a nightly toolchain into `~/.kani`
+and `~/.rustup`. `rust-toolchain.toml` does not change. To move to a new
+version, change only `KANI_VERSION`, and obey the 7-day cooldown.
+
+### Run It
+
+```bash
+cargo kani -p hexfind
+cargo kani -p tvfind --harness the_base_is_between_the_bounds
+cargo kani -p tvfind -Z concrete-playback --concrete-playback=print
+```
+
+The last command also prints the values that make a proof fail.
+
+`.husky/pre-push` and CI run all of the proofs, through `--full`. The pre-commit
+hook does not run them. A step of issue-fleet runs only the proofs of the crates
+that it touches
+([Checks in an issue-fleet Step](#checks-in-an-issue-fleet-step)).
+
+### Add a Harness
+
+A good candidate is a small function that calculates with a value from outside
+the program: a header, an argument, a size, or a time.
+
+1. **Put the harness in the file of the function**, in a `#[cfg(kani)] mod proofs`
+   above `mod tests`. Kani reaches a private function, also in a binary crate.
+   Never move code into a library only for Kani.
+
+   ```rust
+   #[cfg(kani)]
+   mod proofs {
+       use super::*;
+
+       /// No share is more than the cells: each `u64` and each `usize`.
+       #[kani::proof]
+       fn share_is_at_most_the_cells() {
+           let cells: usize = kani::any();
+           assert!(share(kani::any(), kani::any(), cells) <= cells);
+       }
+   }
+   ```
+
+2. **Give each argument `kani::any()`.** If the function has a loop, limit the
+   length of its input with `kani::any_where`, and add `#[kani::unwind(N)]`. `N`
+   is one more than the largest count of turns.
+3. **Never write a precondition as `kani::assume`.** Give the function a type
+   that cannot hold the bad state, and change its callers. Examples are
+   `NonZeroUsize`, `PrefixLength` in `src/tvfind/src/cidr.rs`, and `Focus` in
+   `src/ha/src/board.rs`.
+4. **Assert the bound of the result too**, if the function has one.
+5. **Add the crate to `KANI_CRATES`.**
+6. **Prove that the harness can fail.** Put a defect into the function, run the
+   harness, and then remove the defect.
+
+If Kani finds a panic, write a unit test with its values first, and then fix the
+function.
+
+### If a Proof Does Not End
+
+The division or the multiplication of two unknown numbers of 64 bits is slow,
+and so is code of the standard library. These changes helped:
+
+- Take the arithmetic out of the code that reads text. `RateLimitWait::until` in
+  `src/ghrest/src/reply.rs` takes a number and not a header.
+- Give the result to `std::mem::forget`, if the drop of a `Vec` is slow.
+- Clamp the result in the function, if the proof of its bound needs the division.
+
+### The Trap: Each Dependency Compiles Under Kani
+
+Kani compiles each dependency of the crate with its own compiler. A dependency
+that does not compile there stops the proofs of each crate above it. `rav1e`,
+the AVIF encoder of `image`, is such a crate. Thus the root `Cargo.toml` names
+the features of `image`, and `avif` is not one of them.
+
+### What the Proofs Do Not Show
+
+- A proof covers only the function that the harness calls, and only the sizes
+  that the harness gives to it.
+- The proofs use the target of the machine, thus a `usize` has 64 bits.
+- The guard does not find a function that needs a harness and has none.
+
+### Guards Enforcing This
+
+- `repo_guards::kani_harnesses` (`src/repo-guards/src/kani_harnesses.rs`) — finds
+  each crate that has a harness. The test
+  `the_full_list_proves_each_crate_with_a_harness` in
+  `src/repo-guards/tests/integration/pre_commit_hook.rs` runs the script with a
+  fake `cargo`, and it compares that set with the crates of the `cargo kani`
+  command. A crate that is only in one of the two sets fails.
+  A harness outside `src/<crate>/src` fails too, because Kani does not run it.
+- The other tests of that file hold the stage: `--full` runs the proofs after the
+  other checks, and the pre-commit hook runs none.
+
 ## Continuous Integration
 
 Every check that CI runs **must** live in `scripts/rust-checks.sh` or in
@@ -2038,11 +2392,12 @@ checks of the Claude Code plugins under `plugins/`. `.husky/pre-commit` and
 `.github/workflows/ci.yml` each start both scripts. The pre-commit hook starts a
 script only when a staged path is one that the script reads.
 
-`.husky/pre-push` runs `scripts/rust-checks.sh` for each push but one that only
-deletes refs, thus the push ends a TDD run. It does not run
+`.husky/pre-push` runs `scripts/rust-checks.sh --full` for each push but one that
+only deletes refs, thus the push ends a TDD run. `--full` adds the
+[Kani proofs](#kani-proofs) to the other checks. The hook does not run
 `scripts/plugin-checks.sh`. If a commit with `--no-verify` changed a plugin, run
 that script by hand. To run the full list by hand, run
-`./scripts/rust-checks.sh`, then `./scripts/plugin-checks.sh`, from the
+`./scripts/rust-checks.sh --full`, then `./scripts/plugin-checks.sh`, from the
 repository root. A `git commit --allow-empty` stages no file, thus the
 pre-commit hook runs no check for it. A step of issue-fleet does not run the
 full list. It obeys
@@ -2080,7 +2435,8 @@ is less than 7 days old.
 ### What CI does
 
 `.github/workflows/ci.yml` runs for each pull request, for each push to `main`,
-and when a person starts it by hand (`workflow_dispatch`). It runs the Rust
+for each merge group (`merge_group`), and when a person starts it by hand
+(`workflow_dispatch`). It runs the Rust
 checks in one job on `ubuntu-latest` and in one job on `macos-latest`. Some
 crates hold code that compiles only on macOS, and a Linux job does not compile,
 lint, or test that code. It runs the plugin checks in one job on
@@ -2103,9 +2459,10 @@ Each job of the Rust checks does these steps:
 4. Install the toolchain, the components, and the target `wasm32-wasip2` that
    `rust-toolchain.toml` names. The tests of `nle` build plugins for that target.
 5. Install `cargo-machete` and `cargo-audit`.
-6. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
-   request reads that cache.
-7. Run `scripts/rust-checks.sh`.
+6. Restore the Cargo cache. Only a run on `main` saves a cache. A pull request
+   and a merge group read that cache.
+7. Run `scripts/rust-checks.sh --full`. The script installs Kani, because the
+   script holds the version.
 
 The job of the plugin checks does these steps:
 
@@ -2122,6 +2479,33 @@ platform is sufficient.
 The workflow sets `CARGO_PROFILE_DEV_DEBUG=0` for each job, because debug
 information is most of the size of the target directory, and the disk of a
 Linux runner is small.
+
+### CI also runs for each merge group
+
+A GitHub merge queue tests each pull request in a `merge_group` event, on a
+merge of the pull request with `main` and with the pull requests before it in
+the queue. A workflow that does not start for that event never reports its
+required checks, and GitHub then removes each pull request from the queue. Thus
+the workflow has the `merge_group` trigger, and each of its jobs runs for that
+event.
+
+The event of a merge group holds no pull request number. Thus its run has a
+concurrency group of its own, and no newer run cancels it.
+
+GitHub gives a merge queue only to a repository that an organization owns.
+Without a merge queue, the trigger starts no run.
+
+`repo_guards::ci_triggers` (`src/repo-guards/src/ci_triggers.rs`) parses the
+workflow as YAML. It fails `cargo test` when the `on:` block lacks
+`merge_group`, `pull_request`, or `push`. The `on:` block can be one name, a
+list, or a mapping, and a comment or the name of a job can name an event, thus
+a text search is not sufficient. A workflow that the guard cannot read is a
+refusal. `src/repo-guards/tests/integration/ci_triggers.rs` holds one fixture
+for each form, a mutant of the real workflow with no `merge_group` line, and
+one test that audits this workspace.
+
+The guard does not read the filter of a trigger, for example `branches`, and it
+does not read the `if:` of a job.
 
 ### To add a check
 
@@ -2194,14 +2578,18 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      88, of 115 members.
    - When the change touches a file that a guard of `repo-guards` reads, run
      `cargo test -p repo-guards`. The guards read each Rust file that cargo
-     compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, the `README.md` of
-     each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
-     `.cargo/audit.toml`, `docs/build-cache.md`, `.husky/pre-commit`,
-     `.husky/pre-push`, the scripts that the hooks start, `test.sh`, each file
-     in `zellij-install/`, and each file in a `specs` or `plans` directory. Thus
-     a change to Rust code also needs the tests of `repo-guards`.
+     compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, `CLAUDE.md`, the
+     `README.md` of each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
+     `.cargo/audit.toml`, `.github/workflows/ci.yml`, `docs/build-cache.md`,
+     `.husky/pre-commit`, `.husky/pre-push`, the scripts that the hooks start,
+     `test.sh`, each file in `zellij-install/`, and each file in a `specs` or
+     `plans` directory. Thus a change to Rust code also needs the tests of
+     `repo-guards`.
    - When the change touches `Cargo.lock` or `.cargo/audit.toml`, run
      `./scripts/rust-checks.sh --only-audit`.
+   - When the change touches a crate of `KANI_CRATES` in `scripts/rust-checks.sh`,
+     run `cargo kani -p <crate>`. If Kani is not installed, or has a different
+     version, [install it](#install-it) first.
    - When the change touches a file under `src/msgs/frontend/` or
      `src/msgs/scripts/`, run the checks of the msgs frontend: `tsc --noEmit`
      on both directories, and `vitest run`. Only the msgs block of
@@ -2212,9 +2600,9 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      pnpm --dir src/msgs/frontend run check
      ```
 3. Commit with `--no-verify`. The pre-commit hook runs each Rust check but the
-   audit, over the whole workspace, for each commit that stages a Rust file, a
-   `Cargo.toml`, a `Cargo.lock`, `scripts/rust-checks.sh`, or the `rustfmt.toml`
-   or the `rust-toolchain.toml` at the root.
+   audit and the Kani proofs, over the whole workspace, for each commit that
+   stages a Rust file, a `Cargo.toml`, a `Cargo.lock`, `scripts/rust-checks.sh`,
+   or the `rustfmt.toml` or the `rust-toolchain.toml` at the root.
 4. Do not end a TDD run with the full list. Make no closing
    `git commit --allow-empty`, and do not run the list by hand in its place.
    The CI run of the pull request ends the TDD run.
