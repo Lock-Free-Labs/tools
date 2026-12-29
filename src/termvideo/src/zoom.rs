@@ -25,7 +25,7 @@ pub struct Zoom {
     /// the full screen. It holds the two transitions.
     pub duration: f64,
     /// The largest scale of the terminal, from 1 to 8. A region that does not fit
-    /// into the view at this scale gets a smaller one.
+    /// into the view at this scale gets a smaller one. `beta play` ignores it.
     pub level: f64,
     /// The cells that stay clear.
     pub region: ZoomRegion,

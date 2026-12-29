@@ -207,7 +207,8 @@ leaves them out.
 
 A recording can hold zooms. During a zoom, the view moves into a region of the
 screen, and the other cells become dim. The HTML player, an MP4, and a GIF show the
-zooms. `beta play` leaves them out.
+zooms by the rules of this section. `beta play` only dims the cells, by the rules of
+[Zooms in `beta play`](#zooms-in-beta-play).
 
 - **Move**: the view moves in after the start, and it is back at the full screen at
   the end. Each move starts and stops slowly, and it lasts at most half the
@@ -346,8 +347,8 @@ The annotations stay correct after a pause, a seek, a change of speed, and a
 change of the size of your terminal. The playback continues after the last event
 until the last annotation ends, but not after the `duration` of the recording.
 
-For a recording that shows a text annotation, `beta play` runs the output through
-the terminal emulator of the video export, and it draws the cells of that
+For a recording that shows a text annotation or a zoom, `beta play` runs the output
+through the terminal emulator of the video export, and it draws the cells of that
 emulator. Thus a sequence that is not in the cells, for example a window title
 or a hyperlink, does not get to your terminal. If your terminal is smaller than
 the recording, it shows only the top-left part, and `beta play` says so before
@@ -355,8 +356,9 @@ the start. Such a recording can have at most 1,000,000 cells. For each other
 recording, also one that has only highlights, `beta play` writes the recorded
 bytes directly.
 
-The emulator does not do all that a real terminal does. Thus one annotation can
-change how the recording looks, and a video has the same limits. For example:
+The emulator does not do all that a real terminal does. Thus one annotation or one
+zoom can change how the recording looks, and a video has the same limits. For
+example:
 
 - Each blank cell that an erase, an insert, a delete, or a scroll makes gets the
   default background, not the current one. A colored bar can thus lose its fill.
@@ -367,6 +369,33 @@ change how the recording looks, and a video has the same limits. For example:
 - Insert mode (`CSI 4 h`) does nothing. New text replaces the text at the cursor
   and does not move it to the right.
 - `CSI b`, which repeats the last character, does nothing.
+
+### Zooms in `beta play`
+
+A terminal cannot draw its cells larger. Thus `beta play` does not move or scale the
+screen during a [zoom](#zooms), and it does not use the `level`. It makes the cells
+outside the region dim at their place, and the cells in the region do not change.
+
+- **Dim**: the two colors of a cell get a mix with black. The dim follows the move of
+  the other players: it starts slowly, gets to the opacity 0.6 at the end of the
+  transition, and goes away in the same way before the end of the zoom.
+- **Two zooms at the same time**: the dim goes from the outside of the first region to
+  the outside of the second one. A cell outside the two regions stays dim.
+- **Colors of your terminal**: `beta play` does not know the RGB values of the default
+  colors and of the 16 base colors of your terminal. For a dim cell, it starts from
+  white text on black and from the 16 colors of the export theme `black`. If your
+  terminal has other colors, such a cell jumps to these colors when the dim starts,
+  and it jumps back when the dim ends. A color that the recording sets does not jump.
+  Each cell that is not dim keeps the colors of your terminal.
+- **Wide characters**: a terminal draws the two cells of a wide character with the same
+  colors. Thus a wide character with one cell in the region does not become dim.
+- **Annotations**: a text annotation goes over the dim cells, and it is not dim.
+
+The dim stays correct after a pause, a seek, a change of speed, and a change of the
+size of your terminal. The playback continues after the last event until the last zoom
+ends, but not after the `duration` of the recording. The emulator then draws the
+recording, thus the limits of [Annotations in `beta play`](#annotations-in-beta-play)
+apply.
 
 ### Playback Controls
 
@@ -479,6 +508,7 @@ of their start.
 - `start` and `duration`: the time in seconds from the start of the recording when
   the view starts to move, and the time until it is back at the full screen.
 - `level`: the largest scale of the terminal. The player limits it to 1 through 8.
+  `beta play` does not use this key.
 - `region`: the rows and the columns that stay clear. Row 0 is the top row, and
   column 0 is the left column. The last row and the last column are in the region.
 - `transition_duration`: the length in seconds of the move in, and of the move
