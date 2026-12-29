@@ -7,7 +7,10 @@
 - The `Proto` column shows the protocol of the port: `TCP` or `UDP`. A TCP socket has a row only while it
   listens. UDP has no state that tells a server from a client, thus each UDP socket with a port other than 0
   has a row, and a client such as a web browser has rows too. A process with TCP port 53 and UDP port 53 has two
-  rows. On a narrow screen, only the address loses its end.
+  rows.
+- On a screen of 45 columns or more, the port, the protocol, and the PID are always whole. A process name keeps
+  at least 15 columns, and the address gets the columns that stay. At 80 columns, each address is whole, and a
+  process name of more than 15 columns loses its end.
 - The color of a port shows its range. A privileged port (1 to 1023), which often needs root, is yellow. A
   registered port (1024 to 49151) has the default color of the terminal. An ephemeral port (49152 to 65535) has
   the default color too, but dimmed. The selected row is white on gray for each range. If `NO_COLOR` is set,

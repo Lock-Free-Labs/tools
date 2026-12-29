@@ -413,8 +413,8 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         })
         .collect();
 
-    // The address is the one column with no lower limit. Thus it alone gets
-    // narrower on a narrow screen, and no port or PID loses a digit.
+    // On a narrow screen, the process name keeps 15 columns, and the address gets
+    // the columns that stay. Thus no port or PID loses a digit.
     let widths = [
         Constraint::Length(5), // Port: 65535
         Constraint::Length(5), // Proto
@@ -1017,12 +1017,15 @@ mod tests {
         assert_eq!(addresses, ["0.0.0.0", LONG_ADDRESS]);
     }
 
-    /// A port with a lost digit is a different port. Thus the address loses its
-    /// end first.
+    /// A port with a lost digit is a different port. Thus only the address and the
+    /// end of a name of more than 15 columns lose text.
     #[test]
-    fn test_only_the_address_loses_text_on_a_narrow_screen() {
-        for columns in 45..COLUMNS {
-            let row = longest_row(columns);
+    fn test_a_narrow_screen_keeps_the_port_the_pid_and_15_columns_of_the_name() {
+        let mut listener = longest_listener(&[LONG_ADDRESS]);
+        listener.name = "systemd-resolve-long".to_string();
+        let row = |columns| table_words(columns, vec![listener.clone()]).swap_remove(1);
+        for columns in 45..=COLUMNS {
+            let row = row(columns);
             assert_eq!(
                 row[..4],
                 ["65535", "UDP", "4194304", "systemd-resolve"],
@@ -1030,6 +1033,8 @@ mod tests {
             );
             assert!(LONG_ADDRESS.starts_with(&row[4]), "{columns}: {}", row[4]);
         }
+        // The name has 20 columns, thus it is whole on a screen with 5 more.
+        assert_eq!(row(COLUMNS + 5)[3..], [&listener.name, LONG_ADDRESS]);
     }
 
     #[test]
