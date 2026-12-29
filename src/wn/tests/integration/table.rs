@@ -13,8 +13,8 @@
 use unicode_width::UnicodeWidthStr;
 
 use crate::cli::{
-    run, run_with_stdin, stderr, stdout, undated, FakeGh, JSON_ISSUES, JSON_PLAN, REPO,
-    WAITS_ISSUES, WAITS_PLAN,
+    run, run_with_stdin, stderr, stdout, undated, FakeGh, JSON_ISSUES, JSON_PLAN, PICTURE,
+    PICTURE_ISSUES, REPO, WAITS_ISSUES, WAITS_PLAN,
 };
 
 /// The flag these tests are about.
@@ -362,6 +362,23 @@ fn a_plan_written_as_json_gives_a_row_for_each_stream_of_the_document() {
 Stream            Next  Title            Waits for  Start
 S0 — daemon leak  #96   The daemon leak             si 96
 S1 — lifecycle    #91   The lifecycle    #96
+"
+    );
+}
+
+#[test]
+fn a_picture_gives_a_row_for_each_step_that_is_ready() {
+    // A picture has no streams, so its rows are the steps somebody can take
+    // now, and no column names a stream.
+    let gh = FakeGh::new(PICTURE_ISSUES);
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", PICTURE);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Next  Title             Start
+#242  Read the picture  si 242
+#246  Read the table    si 246
 "
     );
 }
