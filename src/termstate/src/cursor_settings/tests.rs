@@ -1,0 +1,168 @@
+//! Tests of the private OSC sequence of the cursor settings.
+
+use super::{BlinkRate, Change, CursorSettings, BLINK_RATE, OSC_NUMBER, RESET};
+
+/// The rate of `blinks` for each second.
+fn rate(blinks: f64) -> BlinkRate {
+    BlinkRate::new(blinks).unwrap_or_else(|| panic!("{blinks} is a rate"))
+}
+
+/// The settings after the OSC sequence with `text`, from a start at a rate of 3.
+fn settings_after(text: &str) -> CursorSettings {
+    let mut settings = CursorSettings {
+        blink_rate: rate(3.0),
+    };
+    Change::parse(text)
+        .unwrap_or_else(|| panic!("{text:?} is the private sequence"))
+        .apply_to(&mut settings);
+    settings
+}
+
+/// The text of `sequence` between its introducer and its ST.
+fn text_of(sequence: &str) -> &str {
+    sequence
+        .strip_prefix("\x1b]")
+        .and_then(|rest| rest.strip_suffix("\x1b\\"))
+        .unwrap_or_else(|| panic!("{sequence:?} is one OSC sequence with an ST"))
+}
+
+#[test]
+fn a_blink_rate_is_from_a_tenth_to_ten_blinks_for_each_second() {
+    for blinks in [0.1, 0.5, 1.0, 2.5, 10.0] {
+        assert!(BlinkRate::new(blinks).is_some(), "{blinks}");
+    }
+    for blinks in [
+        0.0,
+        -1.0,
+        0.099,
+        10.001,
+        f64::MIN_POSITIVE,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+    ] {
+        assert_eq!(BlinkRate::new(blinks), None, "{blinks}");
+    }
+}
+
+#[test]
+fn the_period_is_the_time_of_one_blink() {
+    for (blinks, period) in [(1.0, 1.0), (2.0, 0.5), (0.5, 2.0), (4.0, 0.25)] {
+        assert_eq!(rate(blinks).period().to_bits(), f64::to_bits(period));
+    }
+    assert_eq!(BlinkRate::default(), rate(1.0));
+}
+
+#[test]
+fn the_sequence_of_a_rate_gives_that_rate_back() {
+    assert_eq!(rate(2.5).sequence(), "\x1b]7990;blink-rate=2.5\x1b\\");
+    // The default is written too, because it replaces a rate before it.
+    assert_eq!(rate(1.0).sequence(), "\x1b]7990;blink-rate=1\x1b\\");
+    for blinks in [0.1, 1.0 / 3.0, 1.0, 2.5, 9.999_999_999, 10.0] {
+        let sequence = rate(blinks).sequence();
+        assert_eq!(
+            settings_after(text_of(&sequence)).blink_rate,
+            rate(blinks),
+            "{sequence:?}"
+        );
+    }
+}
+
+#[test]
+fn the_sequence_of_the_settings_holds_each_setting_that_is_not_the_default() {
+    assert_eq!(CursorSettings::default().sequence(), "");
+    let settings = CursorSettings {
+        blink_rate: rate(0.5),
+    };
+    assert_eq!(settings.sequence(), "\x1b]7990;blink-rate=0.5\x1b\\");
+}
+
+#[test]
+fn a_sequence_with_no_field_sets_each_setting_back() {
+    for text in [text_of(RESET), OSC_NUMBER, "7990;"] {
+        assert_eq!(settings_after(text), CursorSettings::default(), "{text:?}");
+    }
+}
+
+#[test]
+fn a_different_osc_sequence_is_not_a_change() {
+    for text in [
+        "",
+        "12;#ff0000",
+        "799;blink-rate=2",
+        "79901;blink-rate=2",
+        "7990blink-rate=2",
+        "日本語;blink-rate=2",
+    ] {
+        assert_eq!(Change::parse(text), None, "{text:?}");
+    }
+}
+
+#[test]
+fn a_value_that_is_not_a_rate_changes_nothing() {
+    for value in [
+        "",
+        "0",
+        "0.09",
+        "10.1",
+        "-1",
+        "+2",
+        "1e0",
+        "2.",
+        ".5",
+        "2.5.1",
+        " 2",
+        "2 ",
+        "0x2",
+        "inf",
+        "NaN",
+        "fast",
+        "日本語",
+        "２",
+    ] {
+        assert_eq!(
+            settings_after(&format!("7990;blink-rate={value}")).blink_rate,
+            rate(3.0),
+            "{value:?}"
+        );
+    }
+}
+
+#[test]
+fn a_field_that_the_reader_does_not_know_does_not_stop_the_other_fields() {
+    // The settings of issue #991 fit into the same sequence.
+    for text in [
+        "7990;shape=rounded-block;size=half;opacity=0.5;effect=glow;fill=outline;\
+         blink-rate=2;blink=smooth;animation=pulse",
+        "7990;;blink-rate;blink-rate=2",
+        "7990;blink-rate=2;blink-rate=fast",
+        // The last field of a name counts.
+        "7990;blink-rate=5;blink-rate=2",
+    ] {
+        assert_eq!(settings_after(text).blink_rate, rate(2.0), "{text:?}");
+    }
+    assert_eq!(settings_after("7990;opacity=0.5").blink_rate, rate(3.0));
+}
+
+#[test]
+fn a_removed_field_leaves_the_other_fields_and_never_a_reset() {
+    for (text, expected) in [
+        ("7990;blink-rate=2", Some("")),
+        ("7990;blink-rate=2;blink-rate=fast", Some("")),
+        (
+            "7990;opacity=0.5;blink-rate=2;日本=語",
+            Some("\x1b]7990;opacity=0.5;日本=語\x07"),
+        ),
+        // The change has no such field.
+        ("7990;opacity=0.5", None),
+        ("7990;blink-rate-2=5;blink-rate", None),
+        ("7990", None),
+    ] {
+        let change = Change::parse(text).unwrap_or_else(|| panic!("{text:?} is a change"));
+        assert_eq!(
+            change.without(BLINK_RATE, "\x07").as_deref(),
+            expected,
+            "{text:?}"
+        );
+    }
+}

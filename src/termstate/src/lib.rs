@@ -32,9 +32,11 @@
 //! terminal as escape sequences.
 
 mod color_names;
+pub mod cursor_settings;
 pub mod paint;
 
 use anyhow::Result;
+use cursor_settings::CursorSettings;
 use unicode_width::UnicodeWidthChar;
 use vte::{Parser, Perform};
 
@@ -889,6 +891,9 @@ pub struct CursorLook {
     /// The color that the last OSC 12 set, or `None` when no OSC 12 set one or
     /// an OSC 112 reset it.
     pub color: Option<(u8, u8, u8)>,
+    /// The settings that no standard sequence sets. The private OSC sequence of
+    /// [`cursor_settings`] sets them.
+    pub settings: CursorSettings,
 }
 
 /// The state that DECSC saves in xterm: the cursor position, the pen, and the
