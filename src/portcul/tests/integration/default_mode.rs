@@ -5,6 +5,7 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::thread;
+use std::time::Instant;
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 
@@ -103,19 +104,23 @@ enum End {
     Found,
     /// The terminal closed, because `portcul` ended.
     Closed,
-    /// The terminal showed nothing new in the time limit.
+    /// The time limit passed before the text was complete.
     TimedOut,
 }
 
 /// Adds the output of the terminal to `shown` until `is_complete` accepts the
 /// text.
+///
+/// One time limit covers the whole call, because an idle table writes some bytes
+/// at each refresh.
 fn read_until(
     chunks: &Receiver<Vec<u8>>,
     shown: &mut Vec<u8>,
     is_complete: impl Fn(&str) -> bool,
 ) -> End {
+    let deadline = Instant::now() + testwait::EVENT_BOUND;
     while !is_complete(&String::from_utf8_lossy(shown)) {
-        match chunks.recv_timeout(testwait::EVENT_BOUND) {
+        match chunks.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
             Ok(chunk) => shown.extend(chunk),
             Err(RecvTimeoutError::Disconnected) => return End::Closed,
             Err(RecvTimeoutError::Timeout) => return End::TimedOut,
