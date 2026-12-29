@@ -256,3 +256,60 @@ fn a_number_at_the_limit_and_a_long_fraction_are_read() {
     let start = parse_start("2026-12-01T12:30:00.123456789", sunday_afternoon());
     assert!(start.is_ok(), "the start must be read: {start:?}");
 }
+
+/// The words of the grammar of `chrono-english`, and some texts near its limits.
+const WORDS: [&str; 21] = [
+    "may",
+    "may1",
+    "1 may",
+    "2 days",
+    "1",
+    "999999",
+    "2000000000",
+    "4294967290",
+    "1:30:30",
+    ":",
+    ".",
+    "-",
+    "+",
+    "/",
+    ",",
+    " ",
+    "pm",
+    "dayz",
+    "é",
+    "last ",
+    "Z",
+];
+
+/// The largest count of words in one text.
+const MAX_WORDS: usize = 4;
+
+/// `chrono-english` calculates before it looks at a size, and that calculation
+/// panics. A list of known texts missed such a text two times, thus this test
+/// reads each combination of the words.
+#[test]
+fn no_combination_of_the_words_of_a_date_causes_a_panic() {
+    let now = sunday_afternoon();
+    let mut texts = vec![String::new()];
+    let mut panicked = Vec::new();
+    for _ in 0..MAX_WORDS {
+        texts = texts
+            .iter()
+            .flat_map(|text| WORDS.iter().map(move |word| format!("{text}{word}")))
+            .collect();
+        for text in &texts {
+            let read = std::panic::catch_unwind(|| {
+                let _ = parse_start(text, now);
+                let _ = parse_time_string(text);
+            });
+            if read.is_err() {
+                panicked.push(text.clone());
+            }
+        }
+    }
+    assert!(
+        panicked.is_empty(),
+        "these texts cause a panic: {panicked:?}"
+    );
+}
