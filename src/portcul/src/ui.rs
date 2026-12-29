@@ -390,7 +390,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         return;
     }
 
-    let header = Row::new(vec!["Port", "PID", "Process", "Address"])
+    let header = Row::new(vec!["Port", "Proto", "PID", "Process", "Address"])
         .style(
             Style::default()
                 .fg(Color::White)
@@ -404,6 +404,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
             Row::new(vec![
                 Cell::from(listener.port.number.to_string())
                     .style(port_style(listener.port.number)),
+                Cell::from(listener.port.protocol.to_string()),
                 Cell::from(listener.pid.as_u32().to_string()),
                 Cell::from(truncate_to_width(&listener.name, 30)),
                 Cell::from(format_address_cell(&listener.addresses)),
@@ -414,6 +415,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
 
     let widths = [
         Constraint::Length(7), // Port
+        Constraint::Length(5), // Proto
         Constraint::Length(8), // PID
         Constraint::Min(15),   // Process
         Constraint::Length(ADDRESS_COLUMN_WIDTH),
