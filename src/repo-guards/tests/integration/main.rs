@@ -12,6 +12,7 @@ mod arboard_ban;
 mod audit_ignore_list;
 mod build_scripts;
 mod bundled_c;
+mod ci_triggers;
 mod clippy_superset;
 mod dependency_wall;
 mod dev_profile;
