@@ -18,7 +18,7 @@ use termvideo::annotation::{
     columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines, AnnotationPosition,
     TextAnnotation,
 };
-use termvideo::zoom::ZoomTrack;
+use termvideo::zoom::{View, ZoomTrack};
 use unicode_width::UnicodeWidthChar;
 
 use crate::Recording;
@@ -171,7 +171,7 @@ impl AnnotatedScreen {
         let lines = target.chunks_mut(columns.max(1)).skip(self.layout.top);
         for ((line, cells), row) in lines.zip(self.emulator.get_grid()).zip(0..=u16::MAX) {
             for ((glyph, cell), column) in line.iter_mut().zip(cells).zip(0..=u16::MAX) {
-                *glyph = self.glyph(cell, view.dim(column, row));
+                *glyph = self.glyph(cell, dim_at(&view, cells, (column, row)));
             }
         }
 
@@ -252,6 +252,25 @@ fn emulator(size: Size) -> TerminalState {
 /// The source of a 24-bit color.
 fn rgb((red, green, blue): Color) -> ColorSource {
     ColorSource::Rgb(red, green, blue)
+}
+
+/// The opacity of the black that `view` puts over the cell at `(column, row)`, which
+/// is in the row `cells`.
+///
+/// A terminal gives the two cells of a wide character the look of the first one.
+/// Thus the first cell gets the lower opacity of the two, and a zoom never dims a
+/// cell of its region.
+fn dim_at(view: &View, cells: &[Cell], (column, row): (u16, u16)) -> f64 {
+    let dim = view.dim(column, row);
+    let next = column.saturating_add(1);
+    let is_wide = cells
+        .get(usize::from(next))
+        .is_some_and(Cell::is_wide_continuation);
+    if is_wide {
+        dim.min(view.dim(next, row))
+    } else {
+        dim
+    }
 }
 
 /// The value of the color `source` in `theme`. `default` is the default color of
