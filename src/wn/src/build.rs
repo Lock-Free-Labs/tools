@@ -266,7 +266,9 @@ const MEASURED_SECONDS: u64 = 780;
 /// backlog reads every open issue and every open pull request of the
 /// repository, places each issue in a zone, and finds which streams block
 /// which, which is a much longer run.
-const DEFAULT_TIMEOUT_SECONDS: u64 = MEASURED_SECONDS * 2;
+///
+/// Public, because the long help of `wn` names it.
+pub const DEFAULT_TIMEOUT_SECONDS: u64 = MEASURED_SECONDS * 2;
 
 /// The deadline outlasts the run it was measured against, or the build stops.
 ///

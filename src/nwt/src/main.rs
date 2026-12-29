@@ -15,7 +15,10 @@ use shellsetup::ShellIntegration;
 use walkdir::WalkDir;
 
 mod children;
+mod exit_code_status;
 mod refspec;
+
+use exit_code_status::ExitCodeStatus;
 
 /// Directories to skip when copying .env files.
 ///
@@ -442,7 +445,7 @@ mod exit_codes {
     pub const NAME_COLLISION: i32 = 5;
     /// Git command failed to execute
     pub const GIT_COMMAND_ERROR: i32 = 6;
-    /// Git worktree creation failed
+    /// Git worktree creation failed, or the `post-checkout` hook failed after it
     pub const WORKTREE_FAILED: i32 = 7;
     /// Path contains non-UTF8 characters
     pub const INVALID_PATH_ENCODING: i32 = 8;
@@ -727,8 +730,8 @@ fn parse_sparse_excludes(raw: &[String]) -> Result<Vec<SparseExcludeDir>, Sparse
 /// The ref that a new worktree checks out for
 /// [`WorktreeSource::NewBranchAtHead`].
 ///
-/// `git worktree add <path> -b <branch>` starts the branch at `HEAD` of the
-/// worktree it runs in, and `nwt` runs it in the main worktree.
+/// `git branch <branch> HEAD` starts the branch at `HEAD` of the worktree it runs
+/// in, and `nwt` runs it in the main worktree.
 const SPARSE_DEFAULT_REF: &str = "HEAD";
 
 /// Ask git whether it tracks `dir` as a directory at `tree_ref`.
@@ -1015,7 +1018,7 @@ const REV_PARSE_MISSING_STATUS: i32 = 1;
 /// honors a negative refspec only after an exact refspec. After the default
 /// pattern refspec, it takes a stale `refs/remotes/origin/issue-33` and sets
 /// no upstream. But the tracking setup of git honors the negative refspec,
-/// so `git worktree add --track`, which `-b` runs, refuses that ref as "not a
+/// so `git branch --set-upstream-to`, which `-b` runs, refuses that ref as "not a
 /// branch". Only this rule gives a `-b` that works. For `-c <name>` with
 /// `--sparse-exclude`, the rule has one cost: in such a clone,
 /// [`resolve_checkout_ref`] finds no remote branch, `git ls-tree` then reads
@@ -1314,8 +1317,8 @@ impl NewBranchStartError {
 /// The lookup runs only when git reports that no local branch `name` exists
 /// ([`branch_known_absent`]). When git does not report the branch as absent,
 /// because the branch exists or because git cannot answer, the answer is
-/// `None`. `git worktree add -b` then refuses a branch that exists with the
-/// error that it gave before the lookup existed. That error names the problem
+/// `None`. `git branch` then refuses a branch that exists, with the error that it
+/// gave before the lookup existed. That error names the problem
 /// that the user has, and a refusal of the lookup does not.
 ///
 /// When no local branch `name` exists, the rules are the rules of the checkout
@@ -1465,17 +1468,150 @@ fn tracking_notice(branch: &RemoteTrackingBranch) -> String {
 /// `main` calls this function in each place where a run keeps the new branch:
 ///
 /// - After the path of a run that works.
-/// - After the error line of a sparse run whose `post-checkout` hook fails
-///   ([`WorktreeResult::PostCheckoutHookFailed`]), or whose `git hook run`
-///   cannot start ([`WorktreeResult::PostCheckoutHookNotStarted`]). The
-///   worktree, the branch, and its upstream stay, and the user must hear
-///   which start point they have.
+/// - After the error line of a run whose `post-checkout` hook fails
+///   ([`WorktreeResult::PostCheckoutHookFailed`]), of a run whose
+///   `git worktree add` a signal stops and keeps the worktree
+///   ([`WorktreeResult::AddStoppedBySignal`]), or of a sparse run whose
+///   `git hook run` a signal stops
+///   ([`WorktreeResult::HookRunStoppedBySignal`]) or cannot start
+///   ([`WorktreeResult::PostCheckoutHookNotStarted`]). The worktree, the
+///   branch, and its upstream stay, and the user must hear which start point
+///   they have.
 fn print_tracking_notice(source: WorktreeSource<'_>, quiet: bool) {
     if let WorktreeSource::NewBranchTracking(branch) = source {
         if !quiet {
             eprintln!("{}", tracking_notice(branch));
         }
     }
+}
+
+/// The one stderr line after a run whose `post-checkout` hook fails with
+/// `status`. It names the worktree at `worktree`, which stays.
+///
+/// `--help` and the README of this crate show this line as a sample. `main`
+/// prints it for [`WorktreeResult::PostCheckoutHookFailed`].
+fn post_checkout_hook_failed_message(status: ExitCodeStatus, worktree: &Path) -> String {
+    format!(
+        "Error: the post-checkout hook failed ({status}). The new worktree stays at '{}'.",
+        worktree.display()
+    )
+}
+
+/// The one stderr line after a run whose `git worktree add` a signal stops,
+/// with `status`, when the worktree at `worktree` stays. It names that
+/// worktree, and gives the command that removes it.
+///
+/// Git can keep its lock on such a worktree, so the command has two `--force`
+/// options. `--help` and the README of this crate show this line as a sample.
+/// `main` prints it for [`WorktreeResult::AddStoppedBySignal`].
+fn add_stopped_by_signal_message(status: ExitStatus, worktree: &Path) -> String {
+    let path = worktree.display().to_string();
+    format!(
+        "Error: a signal stopped 'git worktree add' ({status}). The new worktree stays at \
+         '{path}', and it can be incomplete. Remove it with: git worktree remove --force \
+         --force {}",
+        shellquote::shell_quote(&path)
+    )
+}
+
+/// The one stderr line after a run whose `git worktree add` a signal stops,
+/// with `status`, when no worktree stays. `made_branch` is the branch that the
+/// run made, if it stays.
+///
+/// The same command fails while that branch stays, so the line tells the user
+/// to run it again only when `made_branch` is `None`. Else
+/// [`made_branch_stays_message`] gives the next step.
+///
+/// Git writes no reason then, so this line is the one reason. `--help` and the
+/// README of this crate show this line as a sample. `main` prints it for
+/// [`WorktreeResult::AddStoppedBySignal`].
+fn add_stopped_without_worktree_message(status: ExitStatus, made_branch: Option<&str>) -> String {
+    let next_step = match made_branch {
+        Some(_) => "",
+        None => " Run the same command again.",
+    };
+    format!(
+        "Error: a signal stopped 'git worktree add' ({status}), and no worktree stays.{next_step}"
+    )
+}
+
+/// The one stderr line after a run whose `git worktree add` a signal stops,
+/// with `status`, when something is at `worktree` and git did not confirm that
+/// it is the new worktree. It names the signal, and then gives
+/// [`unconfirmed_worktree_message`].
+///
+/// `--help` and the README of this crate show this line as a sample. `main`
+/// prints it for [`WorktreeResult::AddStoppedBySignal`].
+fn add_stopped_unconfirmed_message(status: ExitStatus, worktree: &Path) -> String {
+    format!(
+        "Error: a signal stopped 'git worktree add' ({status}). {}",
+        unconfirmed_worktree_message(worktree)
+    )
+}
+
+/// The words about something at `worktree` that git did not confirm as the new
+/// worktree.
+///
+/// They cannot say that a worktree stays, or that none stays. They give the
+/// command that removes a worktree there, for the case that git lists one that
+/// holds no work of the user. A different run can have made that worktree.
+/// `--help` and the README of this crate show this line as a sample. It is a
+/// line of its own after the reason of git when a failed add has an exit code
+/// and the result is [`AddLeftover::NoListing`]. After a signal, it ends the
+/// line of [`add_stopped_unconfirmed_message`].
+fn unconfirmed_worktree_message(worktree: &Path) -> String {
+    let path = worktree.display().to_string();
+    format!(
+        "Something is at '{path}', and git did not confirm that it is the new worktree. If \
+         'git worktree list' shows it, and it holds no work of yours, remove it with: \
+         git worktree remove --force --force {}",
+        shellquote::shell_quote(&path)
+    )
+}
+
+/// The one stderr line after a sparse run whose `git hook run` a signal stops,
+/// with `status`. It names the worktree at `worktree`, which stays, and gives
+/// the command that removes it.
+///
+/// Git holds no lock at that point, so the command has one `--force` option.
+/// `main` prints it for [`WorktreeResult::HookRunStoppedBySignal`].
+fn hook_run_stopped_by_signal_message(status: ExitStatus, worktree: &Path) -> String {
+    let path = worktree.display().to_string();
+    format!(
+        "Error: a signal stopped 'git hook run' ({status}), so the post-checkout hook can be \
+         incomplete. The new worktree stays at '{path}'. Remove it with: git worktree remove \
+         --force {}",
+        shellquote::shell_quote(&path)
+    )
+}
+
+/// The one stderr line after a failed run that made `branch`, which stays.
+///
+/// The same command fails again while the branch is there, so the line gives the
+/// command that deletes it. `--help` and the README of this crate show this line
+/// as a sample. `main` prints it when `made_branch` of
+/// [`WorktreeResult::GitError`], [`WorktreeResult::AddStoppedBySignal`], or
+/// [`WorktreeResult::CommandError`] has a value.
+fn made_branch_stays_message(branch: &str) -> String {
+    format!(
+        "This run made the branch '{branch}', and the branch stays. Before you run the same \
+         command again, delete the branch with: git branch -D {}",
+        shellquote::shell_quote(branch)
+    )
+}
+
+/// The stderr line after a `git branch` that did not refuse `branch` failed, or
+/// a signal stopped it, and `branch` is there.
+///
+/// This run, a different run, or a person before the run can have made the
+/// branch. So the line does not say who made it. The same command fails while
+/// the branch is there, so the line gives the command that deletes it.
+fn unsure_branch_stays_message(branch: &str) -> String {
+    format!(
+        "The branch '{branch}' is there, and nwt does not know if this run made it. If it holds \
+         no work of yours, delete it before you run the same command again, with: git branch -D {}",
+        shellquote::shell_quote(branch)
+    )
 }
 
 /// The one stderr line that tells the user which directories the new worktree
@@ -1758,6 +1894,69 @@ ENV FILE COPYING:
     Use --no-copy-env to disable this for a single invocation, or set copy_env = false
     in ~/.nwt.toml to disable it by default.
 
+POST-CHECKOUT HOOK:
+    'git worktree add' runs the post-checkout hook of the repository after it writes
+    the files. When that hook fails, git keeps the worktree, and nwt keeps it too. A
+    branch that the run made also stays. nwt prints no path to stdout, so the shell
+    function does not change the directory, and it exits 7. The error names the exit
+    status of the hook and the path of the worktree:
+
+        Error: the post-checkout hook failed (exit status: 3). The new worktree stays at '/Users/me/code/repo-worktrees/issue-42'.
+
+    After this failure, nwt does not link the child repositories, copy the .env files,
+    install the git hooks, or run the --run command. To start again, repair the hook,
+    and then remove the worktree:
+
+        git worktree remove --force /Users/me/code/repo-worktrees/issue-42
+
+    CAUTION: After a run with '-c REF', do not delete the branch. That branch can hold
+    commits that are on no other branch. A run with '-b BRANCH' or with a random name
+    made its branch. Only after such a run, delete the branch too:
+
+        git branch -D issue-42
+
+    A run with --sparse-exclude obeys these rules of a failed hook too.
+
+    A signal can stop 'git worktree add' before it completes, for example when the system
+    has no more memory. nwt then names the signal, and not the hook. It exits 7 and prints
+    no path to stdout:
+
+        Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). The new worktree stays at '/Users/me/code/repo-worktrees/issue-42', and it can be incomplete. Remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
+
+    Git can keep a lock on such a worktree, so the command has two --force options. Some
+    signals, for example SIGTERM, let git remove the worktree before it stops. nwt then
+    prints this line:
+
+        Error: a signal stopped 'git worktree add' (signal: 15 (SIGTERM)), and no worktree stays.
+
+    A run that made no branch ends this line with 'Run the same command again.'
+
+    If something is at the path, nwt does not know in these cases if it is the new worktree:
+
+    - Git gives no answer, for example when it cannot list the worktrees.
+    - A different run made a worktree at the same path at the same time.
+    - The run made no branch before 'git worktree add'. This is each run with '-c REF', and
+      each run that starts a new branch at a 'HEAD' with no commit, for example in a new
+      repository.
+
+    nwt then prints this line:
+
+        Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, and it holds no work of yours, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
+
+    'git worktree add' can also fail with an exit code. If something is at the path then,
+    and git cannot list the worktrees, nwt gives the reason of git and then this line. It
+    does not try a new name:
+
+        Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, and it holds no work of yours, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
+
+    A run that starts a new branch at a 'HEAD' with no commit does not print this line,
+    and it can try a new name, because git runs no hook there.
+
+    When the run made the branch, and the branch is still there, nwt also prints this
+    line. It prints the same line each time such a run makes no worktree:
+
+        This run made the branch 'issue-42', and the branch stays. Before you run the same command again, delete the branch with: git branch -D 'issue-42'
+
 HOOK BOOTSTRAP:
     After creating the worktree, if package.json at the worktree root declares a
     'prepare' script, nwt runs the project's package manager install (pnpm, npm,
@@ -1838,9 +2037,11 @@ SPARSE WORKTREES:
     'git worktree add --no-checkout' runs no hook. So nwt runs the post-checkout hook
     after it writes the files, with the arguments of a plain add. The hook sees the
     sparse tree. It also sees GIT_DIR and GIT_WORK_TREE set, and a plain add sets
-    neither. A hook that fails keeps the worktree and the branch, and nwt exits 7, as
-    after a plain add. When git cannot start the hook step, the worktree stays and
-    nwt exits 6.
+    neither. When the hook fails, the worktree stays, and so does a branch that the
+    run made. nwt exits 7, as after a plain add. When git cannot start the hook step,
+    the worktree stays and nwt exits 6. When a signal stops 'git hook run', the
+    worktree and a branch that the run made stay too, and nwt exits 7. The error names
+    the signal and gives the command that removes the worktree.
 
     --sparse-exclude needs git 2.36.0 or later. nwt runs the post-checkout hook with
     'git hook run', and git 2.36.0 added that command. On an older git, nwt reports
@@ -1888,7 +2089,7 @@ EXIT CODES:
     3  Repository has no parent directory
     5  Could not find available directory name
     6  Git command failed to execute
-    7  Git worktree creation failed
+    7  Git worktree creation failed, or the post-checkout hook failed
     8  Path contains non-UTF8 characters
     9  Command specified with --run failed
     12 Config file error (invalid TOML, validation failed)
@@ -2150,23 +2351,50 @@ enum WorktreeResult {
     Success,
     /// Directory path collision (TOCTOU race or pre-existing) - should retry with new name
     PathCollision,
-    /// Branch already exists - user should use --checkout
+    /// The branch is there, so the run cannot make it - user should use
+    /// --checkout
     BranchExists(String),
     /// Ref is already checked out in another worktree
     RefInUse(String),
-    /// Other git error
-    GitError(String),
-    /// Failed to execute git command
-    CommandError(std::io::Error),
+    /// Other git error. `stderr` holds what git wrote, or the reason of
+    /// [`branch_failure_reason`]. After that reason, it can also hold the line
+    /// of [`unsure_branch_stays_message`], or the line of
+    /// [`unconfirmed_worktree_message`]. `made_branch` names the branch that
+    /// the failed run made and left.
+    GitError {
+        stderr: String,
+        made_branch: Option<String>,
+    },
+    /// A git command did not start or did not finish. `made_branch` names the
+    /// branch that the run made before that.
+    CommandError {
+        error: std::io::Error,
+        made_branch: Option<String>,
+    },
     /// Git made the `--no-checkout` worktree, but a step that writes its files
     /// through the sparse patterns failed. The run removed the worktree and
     /// what else it made. The value names the step and holds what git wrote to
     /// stderr.
     SparseCheckoutFailed(String),
-    /// Git made the sparse worktree, and the `post-checkout` hook that
-    /// [`run_post_checkout_hook`] ran exited with this status. The worktree and
-    /// the branch stay, as a plain add keeps them when its hook fails.
-    PostCheckoutHookFailed(ExitStatus),
+    /// Git made the worktree, and then the `post-checkout` hook failed with this
+    /// status. The worktree and the branch stay. A plain add runs the hook
+    /// itself and exits with the status of the hook, and
+    /// [`run_post_checkout_hook`] runs it for a sparse worktree. A signal that
+    /// stops git is not a failed hook, thus the status has an exit code.
+    PostCheckoutHookFailed(ExitCodeStatus),
+    /// A signal stopped the `git hook run` of [`run_post_checkout_hook`], with
+    /// this status. The hook can be incomplete. The sparse worktree and the
+    /// branch stay.
+    HookRunStoppedBySignal(ExitStatus),
+    /// A signal stopped `git worktree add`, with this status. `left` is the
+    /// answer of [`what_a_failed_add_left`]. A worktree that stays can be
+    /// incomplete or locked. `made_branch` names the branch that the run made
+    /// and left.
+    AddStoppedBySignal {
+        status: ExitStatus,
+        made_branch: Option<String>,
+        left: AddLeftover,
+    },
     /// Git made the sparse worktree, but the `git hook run` of
     /// [`run_post_checkout_hook`] could not start, with this error. The
     /// worktree holds its sparse files, so the worktree and the branch stay,
@@ -2174,10 +2402,30 @@ enum WorktreeResult {
     PostCheckoutHookNotStarted(io::Error),
 }
 
+/// What a failed `git worktree add` left at the path of the new worktree. It is
+/// the answer of [`what_a_failed_add_left`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AddLeftover {
+    /// Nothing is at the path. This is also the answer when a directory above
+    /// the path is a regular file.
+    Nothing,
+    /// Git confirms that the new worktree is at the path.
+    Worktree,
+    /// Something is at the path, and git did not confirm that it is the new
+    /// worktree. Git does not list the path. Or git refused the add or a signal
+    /// stopped it, and the path never had the branch of the run checked out. Or
+    /// a signal stopped the add of a run that made no branch. Or the path cannot
+    /// be read, for example because a directory above it gives no permission.
+    Unconfirmed,
+    /// Something is at the path, and git gave no listing of the worktrees. Thus
+    /// nothing tells if a worktree of this run stays there.
+    NoListing,
+}
+
 /// True when `branch` is already a branch of the repository at `repo_root`.
 ///
-/// `git worktree add -b <branch>` refuses when the branch is already there, and
-/// the user has to hear which of two problems they have: a branch that exists,
+/// Git refuses to make a branch that is already there, and the user has to hear
+/// which of two problems they have: a branch that exists,
 /// which `--checkout` solves, or a directory that exists, which
 /// `--random-directory` solves. Only git can say which.
 ///
@@ -2194,8 +2442,10 @@ enum WorktreeResult {
 /// them name a configuration file, and four name how git authenticates to a
 /// remote, which `show-ref` never reaches.
 ///
-/// [`try_create_worktree`] takes the same entrance, so the add and the question
-/// that classifies its failure read one environment. Two answers from one
+/// [`make_new_branch`] asks after its `git branch` does not succeed.
+/// [`try_create_worktree`] asks after a failed add of an orphan worktree, and
+/// before the sparse cleanup of a `-c` run. They take the same entrance, so
+/// each command and this question read one environment. Two answers from one
 /// environment do not disagree.
 fn branch_exists(repo_root: &Path, branch: &str) -> bool {
     let mut command = childenv::command("git");
@@ -2219,12 +2469,14 @@ const SHOW_REF_MISSING_STATUS: i32 = 1;
 ///
 /// `git show-ref --verify --quiet refs/heads/<branch>` exits
 /// [`SHOW_REF_MISSING_STATUS`] for a branch that is not there. Each other
-/// answer, a git that does not start included, is not a known absence. So a
-/// cleanup that deletes a branch only when it was absent before the run never
-/// deletes a branch that git did not report on.
+/// answer, a git that does not start included, is not a known absence.
 ///
-/// [`branch_exists`] asks the same question for another purpose. It takes each
-/// failure as "not there", and that reading is the safe one for a failed add.
+/// [`try_create_worktree`] asks before the add of a sparse `-c` run. Its
+/// cleanup deletes the branch of the checkout DWIM only after a known absence.
+/// [`new_branch_start`] asks before it looks for a remote branch.
+/// [`had_checked_out`] and [`try_create_worktree`] also ask after a failed add.
+///
+/// [`branch_exists`] takes each failure as "not there".
 fn branch_known_absent(repo_root: &Path, branch: &str) -> bool {
     let mut show_ref = production_git_command(repo_root);
     show_ref
@@ -2240,8 +2492,8 @@ fn branch_known_absent(repo_root: &Path, branch: &str) -> bool {
 
 /// A production `git` command that runs in `dir`.
 ///
-/// Each git child that the sparse checkout adds starts here, so none of them
-/// can forget the shed. The command takes
+/// Each git child that makes a branch or a worktree starts here, and each child
+/// of the sparse checkout, so none of them can forget the shed. The command takes
 /// [`childenv::command`], which
 /// sheds the whole inherited `GIT_` prefix and keeps the six names of
 /// [`childenv::USER_INTENT_GIT_ENVIRONMENT`]. An inherited `GIT_DIR` or
@@ -2254,6 +2506,184 @@ fn production_git_command(dir: &Path) -> Command {
     let mut command = childenv::command("git");
     command.current_dir(dir).stdin(Stdio::null());
     command
+}
+
+/// True when `HEAD` of the repository at `repo_root` names a commit.
+///
+/// `git branch` cannot start a branch at a `HEAD` that names no commit. A
+/// repository with no commit has such a `HEAD`. A repository with branches can
+/// have one too, for example after `git checkout --orphan`.
+fn head_names_a_commit(repo_root: &Path) -> bool {
+    let mut rev_parse = production_git_command(repo_root);
+    rev_parse
+        .args(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+
+    rev_parse.status().is_ok_and(|status| status.success())
+}
+
+/// Run `command` to its end, and show what it writes to stderr while it runs.
+///
+/// The stderr goes to the stderr of `nwt` at once, so the user sees the progress
+/// of git, for example `Updating files: 40%`. A thread reads the stream and
+/// keeps a copy. The stdout of `command` goes to null, because the shell wrapper
+/// reads the worktree path from the stdout of `nwt`.
+///
+/// Returns the exit status and the text that `command` wrote to stderr.
+///
+/// # Errors
+///
+/// Returns the error when `command` cannot start, or when the wait for it fails.
+fn run_showing_stderr(mut command: Command) -> io::Result<(ExitStatus, String)> {
+    let mut child = command
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()?;
+
+    // Take ownership of stderr and spawn a thread to read/display/capture it
+    let stderr = child.stderr.take().expect("stderr was piped");
+    let stderr_thread = thread::spawn(move || {
+        let mut stderr = stderr;
+        let mut captured = Vec::new();
+        let mut buf = [0_u8; 1024];
+
+        loop {
+            match stderr.read(&mut buf) {
+                Ok(0) => break, // EOF
+                Ok(n) => {
+                    // Echo to terminal so user sees progress
+                    eprint!("{}", String::from_utf8_lossy(&buf[..n]));
+                    // Capture for error analysis
+                    captured.extend_from_slice(&buf[..n]);
+                }
+                Err(_) => break,
+            }
+        }
+
+        String::from_utf8_lossy(&captured).into_owned()
+    });
+
+    // Wait for the process to complete
+    let status = child.wait()?;
+
+    // Get the captured stderr. If the thread panicked, we still want meaningful error handling.
+    let stderr = stderr_thread
+        .join()
+        .unwrap_or_else(|_| "Error: Failed to capture stderr output from git command".to_string());
+
+    Ok((status, stderr))
+}
+
+/// The reason for a `git branch` that failed with `status` and wrote `stderr`.
+///
+/// Git writes nothing when a signal stops it, so the reason then names the
+/// signal.
+fn branch_failure_reason(status: ExitStatus, stderr: String) -> String {
+    if status.code().is_none() {
+        format!("a signal stopped 'git branch' ({status})")
+    } else {
+        stderr
+    }
+}
+
+/// Make the branch `branch_name` of a run that makes a new branch, before its
+/// worktree add.
+///
+/// Git makes a ref atomically. So when two runs ask for one name, exactly one
+/// of them gets the branch.
+///
+/// - [`WorktreeSource::NewBranchAtHead`]: `git branch -- <branch_name> HEAD`.
+/// - [`WorktreeSource::NewBranchTracking`]:
+///   `git branch --no-track -- <branch_name> <full ref>`, and then
+///   `git branch --set-upstream-to=<full ref> -- <branch_name>`. The one step
+///   form `--track` can make the branch and then fail, and its failure does not
+///   tell who made the branch. The full ref, and not the short form, makes sure
+///   that a tag or a local branch with the name of the short form cannot shadow
+///   it.
+/// - [`WorktreeSource::Checkout`] makes no new branch, and nothing runs.
+///
+/// # Errors
+///
+/// Returns the result of the whole run when a step fails:
+///
+/// - [`WorktreeResult::BranchExists`] when the step that makes the ref exits
+///   with [`GIT_DIE_EXIT_CODE`], and the branch is there. Git refuses a name
+///   that is taken with that code.
+/// - [`WorktreeResult::GitError`] for each other failure. `made_branch` has a
+///   value only when the step that sets the upstream fails. When the step that
+///   makes the ref ends with a different exit code or a signal, and the branch
+///   is there, `stderr` also says that `nwt` does not know who made it. With
+///   `branch.autoSetupMerge=always`, that step also writes an upstream. It
+///   exits 1 when it made the ref and the config file is locked.
+/// - [`WorktreeResult::CommandError`] when git does not start. `made_branch`
+///   has a value when the step that sets the upstream does not start.
+fn make_new_branch(
+    repo_root: &Path,
+    branch_name: &str,
+    source: WorktreeSource<'_>,
+) -> Result<(), WorktreeResult> {
+    let mut create = production_git_command(repo_root);
+    create.arg("branch");
+    let upstream = match source {
+        WorktreeSource::Checkout(_) => return Ok(()),
+        WorktreeSource::NewBranchAtHead => {
+            create.args(["--", branch_name, "HEAD"]);
+            None
+        }
+        WorktreeSource::NewBranchTracking(remote_branch) => {
+            create.args(["--no-track", "--", branch_name, remote_branch.full_ref()]);
+            Some(remote_branch.full_ref())
+        }
+    };
+
+    let (status, stderr) =
+        run_showing_stderr(create).map_err(|error| WorktreeResult::CommandError {
+            error,
+            made_branch: None,
+        })?;
+    if !status.success() {
+        // Git can write the ref and then fail, for example at the upstream, or
+        // a signal can stop it. So a branch that is there gives the reason of
+        // the failure only when git refused the name.
+        let refused = status.code() == Some(GIT_DIE_EXIT_CODE);
+        let there = branch_exists(repo_root, branch_name);
+        if refused && there {
+            return Err(WorktreeResult::BranchExists(branch_name.to_string()));
+        }
+        let mut reason = branch_failure_reason(status, stderr);
+        if there {
+            reason.truncate(reason.trim_end().len());
+            reason.push('\n');
+            reason.push_str(&unsure_branch_stays_message(branch_name));
+        }
+        return Err(WorktreeResult::GitError {
+            stderr: reason,
+            made_branch: None,
+        });
+    }
+
+    let Some(full_ref) = upstream else {
+        return Ok(());
+    };
+    let mut track = production_git_command(repo_root);
+    track
+        .arg("branch")
+        .arg(format!("--set-upstream-to={full_ref}"))
+        .args(["--", branch_name]);
+    let (status, stderr) =
+        run_showing_stderr(track).map_err(|error| WorktreeResult::CommandError {
+            error,
+            made_branch: Some(branch_name.to_string()),
+        })?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(WorktreeResult::GitError {
+            stderr: branch_failure_reason(status, stderr),
+            made_branch: Some(branch_name.to_string()),
+        })
+    }
 }
 
 /// Run `command` to its end with its output captured, and hand back what it
@@ -2441,8 +2871,8 @@ fn nearest_existing_ancestor(path: &Path) -> Option<PathBuf> {
 ///    directory and its entry in `.git/worktrees`. A `--no-checkout` worktree
 ///    has an empty index, so git sees each file of `HEAD` as deleted, and it
 ///    refuses a removal without `--force`.
-/// 2. `git branch -D <made_branch>` deletes the branch that the add made. Only
-///    the add wrote to that branch, so the delete loses no commit.
+/// 2. `git branch -D <made_branch>` deletes the branch that the run made. Only
+///    the run wrote to that branch, so the delete loses no commit.
 /// 3. [`fs::remove_dir`] removes each parent directory of the worktree, from
 ///    the nearest parent upward. It stops at `existing_ancestor`, which was
 ///    there before the add, and at the first directory that is not empty. It
@@ -2530,6 +2960,103 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
     ))
 }
 
+/// The exit code of `git worktree add` when git itself refuses the add, or
+/// cannot do it, and of `git branch` when git refuses the name. It is the code
+/// of `die` in git.
+const GIT_DIE_EXIT_CODE: i32 = 128;
+
+/// Find what a failed `git worktree add` left at `worktree_path`. `status` is
+/// the exit status of the add.
+///
+/// Git runs the `post-checkout` hook as the last step of a plain add. When an
+/// earlier step fails, git removes the directory of the worktree and its entry
+/// in the listing, or it makes neither. When the hook fails, git keeps both, and
+/// it exits with the status of the hook. A signal that stops git can keep both
+/// too. So the exit status tells the two apart.
+///
+/// The answer comes from the disk and from `git worktree list`, and not from the
+/// stderr of git. That stderr also holds all that the hook wrote.
+///
+/// [`AddLeftover::Worktree`] needs both. A person who removes a worktree with
+/// `rm -rf` leaves its entry in the listing, and git then refuses an add at that
+/// path. A directory that git does not list is not a worktree. The comparison
+/// uses canonical paths, because git lists the resolved path, and
+/// [`WORKTREES_DIR_KEY`] can state a path through a symbolic link.
+///
+/// Git refuses an add with [`GIT_DIE_EXIT_CODE`], and it removes the worktree
+/// when the checkout fails. So only a listed worktree after a different exit
+/// code is of this run with no more questions. A hook can have moved its `HEAD`.
+///
+/// A hook can also exit with that code, and a signal can stop git before git
+/// looks at the path. Two names such as `a/b` and `a_b` give one directory, so
+/// then a worktree at the path can belong to another run. When the run made a
+/// branch, `made_branch` names it, and `HEAD` of the kept worktree must then
+/// have had that branch ([`had_checked_out`]). A run that makes no branch before
+/// the add (`-c <ref>`, or a new branch at a `HEAD` that names no commit) has
+/// only the listing.
+/// That is sufficient after an exit code, but not after a signal. Then the
+/// answer is [`AddLeftover::Unconfirmed`].
+///
+/// A git that does not give one of those facts after that code or a signal makes
+/// the answer [`AddLeftover::Unconfirmed`], and so does a path that cannot be
+/// read. A git that does not give the listing makes the answer
+/// [`AddLeftover::NoListing`] when something is at the path.
+fn what_a_failed_add_left(
+    repo_root: &Path,
+    worktree_path: &Path,
+    made_branch: Option<&str>,
+    status: ExitStatus,
+) -> AddLeftover {
+    let kept = match fs::canonicalize(worktree_path) {
+        Ok(kept) => kept,
+        Err(e) => {
+            return match e.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => AddLeftover::Nothing,
+                _ => AddLeftover::Unconfirmed,
+            }
+        }
+    };
+
+    let Ok(listing) = children::worktree_paths(repo_root) else {
+        return AddLeftover::NoListing;
+    };
+    let listed = listing
+        .iter()
+        .any(|path| children::canonical_or_raw(path) == kept);
+
+    let hook_exited = status.code().is_some_and(|code| code != GIT_DIE_EXIT_CODE);
+    let of_this_run = || match made_branch {
+        Some(branch) => had_checked_out(repo_root, worktree_path, branch),
+        None => status.code().is_some(),
+    };
+
+    if listed && (hook_exited || of_this_run()) {
+        AddLeftover::Worktree
+    } else {
+        AddLeftover::Unconfirmed
+    }
+}
+
+/// True when git answers that `HEAD` of the worktree at `worktree` had the
+/// branch `branch` of the repository at `repo_root`.
+///
+/// One of three facts is sufficient. `HEAD` is the branch. The branch before it,
+/// from the reflog of `HEAD`, was the branch. Or the branch is not there any
+/// more, because a hook renamed it.
+fn had_checked_out(repo_root: &Path, worktree: &Path, branch: &str) -> bool {
+    let branch_ref = format!("refs/heads/{branch}");
+    let names_the_branch = |args: &[&str]| {
+        let mut git = production_git_command(worktree);
+        git.args(args).stderr(Stdio::null());
+        git.output()
+            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).trim_end() == branch_ref)
+    };
+
+    names_the_branch(&["symbolic-ref", "--quiet", "HEAD"])
+        || names_the_branch(&["rev-parse", "--symbolic-full-name", "@{-1}"])
+        || branch_known_absent(repo_root, branch)
+}
+
 /// Attempts to create a git worktree at the given path.
 ///
 /// Returns a `WorktreeResult` indicating success or the type of failure.
@@ -2537,23 +3064,46 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
 /// `source` gives what the add checks out:
 ///
 /// - [`WorktreeSource::Checkout`]: `git worktree add <path> <ref>`.
-/// - [`WorktreeSource::NewBranchAtHead`]:
-///   `git worktree add <path> -b <branch_name>`, which starts the branch at
-///   `HEAD`.
-/// - [`WorktreeSource::NewBranchTracking`]:
-///   `git worktree add --track -b <branch_name> <path> <full ref>`, which
-///   starts the branch at the remote-tracking branch and sets it as the
-///   upstream. The full ref, and not the short form, makes sure that a tag or
-///   a local branch with the name of the short form cannot shadow it.
+/// - [`WorktreeSource::NewBranchAtHead`]: [`make_new_branch`] starts the branch
+///   at `HEAD`, and then `git worktree add <path> <branch_name>` runs.
+/// - [`WorktreeSource::NewBranchTracking`]: [`make_new_branch`] starts the
+///   branch at the remote-tracking branch and sets it as the upstream, and then
+///   `git worktree add <path> <branch_name>` runs.
+///
+/// The run makes its branch before the add, so it knows which branch it made.
+/// A failed add keeps that branch. After such an add that has an exit code and
+/// kept no worktree, the result is [`WorktreeResult::GitError`], and the run
+/// does not try a new name. `made_branch` of a failed add is empty when git
+/// answers that the branch is not there any more.
+///
+/// When `source` is [`WorktreeSource::NewBranchAtHead`] and `HEAD` names no
+/// commit, the new branch has no commit where it can start. The run then makes
+/// no branch of its own, and
+/// `git worktree add <path> -b <branch_name>` runs. In a repository with no
+/// branch, that add makes an orphan worktree. Git runs no `post-checkout` hook
+/// for it, so an exit code of that add is never a failed hook. In a repository
+/// with branches, git refuses that add because of `HEAD`. When `branch_name` is
+/// one of those branches, the result is [`WorktreeResult::BranchExists`].
+///
+/// A failed add with no exit code means that a signal stopped git, and the
+/// result is [`WorktreeResult::AddStoppedBySignal`]. A plain add runs the
+/// `post-checkout` hook itself. When a failed add has an exit code and
+/// [`what_a_failed_add_left`] finds the worktree, the hook failed, and the
+/// result is [`WorktreeResult::PostCheckoutHookFailed`]. When the answer is
+/// [`AddLeftover::NoListing`], the result is [`WorktreeResult::GitError`] with
+/// the line of [`unconfirmed_worktree_message`] after the reason of git, and
+/// the run does not try a new name. After an exit code, a new branch at a `HEAD`
+/// that names no commit does not ask [`what_a_failed_add_left`].
 ///
 /// When `sparse_excludes` is not empty, the add runs with `--no-checkout`, and
 /// [`apply_sparse_checkout`] then writes the files without those directories.
 /// When that step fails, [`remove_broken_sparse_worktree`] removes what the run
 /// made, and the result is [`WorktreeResult::SparseCheckoutFailed`].
 /// [`run_post_checkout_hook`] then runs the hook that the add did not run. A
-/// hook that fails keeps the worktree, and the result is
-/// [`WorktreeResult::PostCheckoutHookFailed`]. A `git hook run` that cannot
-/// start keeps the worktree too, and the result is
+/// hook that fails keeps the worktree, and the result is the same as for a
+/// plain add. A `git hook run` that a signal stops keeps the worktree too, and
+/// the result is [`WorktreeResult::HookRunStoppedBySignal`]. A `git hook run`
+/// that cannot start keeps the worktree too, and the result is
 /// [`WorktreeResult::PostCheckoutHookNotStarted`].
 ///
 /// This function displays git's progress output (e.g., "Updating files: X%") in real-time
@@ -2562,16 +3112,15 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
 ///
 /// # The inherited git environment
 ///
-/// `git worktree add` is the first git child of `nwt` that writes. It makes a
-/// branch ref, a reflog and a whole `worktrees/<name>` directory in the
-/// repository it reaches. The sparse path adds more children that write:
-/// `git sparse-checkout set`, `git read-tree -mu HEAD`, `git hook run`, and the
-/// `git worktree remove --force` and `git branch -D` of the cleanup. Each of
-/// them starts from [`production_git_command`], which takes the same production
-/// entrance as the add. Git obeys the environment before it obeys the
-/// directory a command was pointed at, so an inherited `GIT_DIR` sends all of
-/// that into another repository — the repository being committed to, for a
-/// `nwt` that a git hook started.
+/// `git branch` and `git worktree add` are the first git children of `nwt` that
+/// write. They make a branch ref, a reflog and a whole `worktrees/<name>`
+/// directory in the repository they reach. The sparse path adds more children
+/// that write: `git sparse-checkout set`, `git read-tree -mu HEAD`,
+/// `git hook run`, and the `git worktree remove --force` and `git branch -D` of
+/// the cleanup. Each of them starts from [`production_git_command`]. Git obeys
+/// the environment before it obeys the directory a command was pointed at, so
+/// an inherited `GIT_DIR` sends all of that into another repository. For a `nwt`
+/// that a git hook started, that is the repository being committed to.
 ///
 /// So the command takes the production entrance,
 /// [`childenv::command`], before
@@ -2613,74 +3162,50 @@ fn try_create_worktree(
     // there, so a branch that the user had stays.
     let checkout_branch_absent = !sparse_excludes.is_empty()
         && checkout_ref.is_some_and(|name| branch_known_absent(repo_root, name));
+    // A new branch with no commit at `HEAD`. Only the add can make it.
+    let orphan =
+        matches!(source, WorktreeSource::NewBranchAtHead) && !head_names_a_commit(repo_root);
+    // The branch that this run makes before the add.
+    let made_branch = match source {
+        WorktreeSource::Checkout(_) => None,
+        WorktreeSource::NewBranchAtHead if orphan => None,
+        WorktreeSource::NewBranchAtHead | WorktreeSource::NewBranchTracking(_) => {
+            if let Err(failed) = make_new_branch(repo_root, branch_name, source) {
+                return failed;
+            }
+            Some(branch_name)
+        }
+    };
 
-    let mut cmd = childenv::command("git");
+    let mut cmd = production_git_command(repo_root);
 
     cmd.args(["worktree", "add"]);
     if !sparse_excludes.is_empty() {
         // The files wait until the sparse patterns are in place.
         cmd.arg("--no-checkout");
     }
-    match source {
-        WorktreeSource::Checkout(ref_name) => {
+    match (source, made_branch) {
+        (WorktreeSource::Checkout(ref_name), _) => {
             cmd.args([worktree_path, ref_name]);
         }
-        WorktreeSource::NewBranchAtHead => {
-            cmd.args([worktree_path, "-b", branch_name]);
+        (_, Some(branch)) => {
+            cmd.args([worktree_path, branch]);
         }
-        WorktreeSource::NewBranchTracking(remote_branch) => {
-            cmd.args(["--track", "-b", branch_name, worktree_path])
-                .arg(remote_branch.full_ref());
+        // `HEAD` names no commit, and git infers `--orphan`.
+        (_, None) => {
+            cmd.args([worktree_path, "-b", branch_name]);
         }
     }
 
-    // Spawn the process with piped stderr so we can both display progress and capture errors.
-    // stdin is explicitly closed to prevent hangs if git ever prompts for input.
-    let child = cmd
-        .current_dir(repo_root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn();
-
-    let mut child = match child {
-        Ok(c) => c,
-        Err(e) => return WorktreeResult::CommandError(e),
-    };
-
-    // Take ownership of stderr and spawn a thread to read/display/capture it
-    let stderr = child.stderr.take().expect("stderr was piped");
-    let stderr_thread = thread::spawn(move || {
-        let mut stderr = stderr;
-        let mut captured = Vec::new();
-        let mut buf = [0_u8; 1024];
-
-        loop {
-            match stderr.read(&mut buf) {
-                Ok(0) => break, // EOF
-                Ok(n) => {
-                    // Echo to terminal so user sees progress
-                    eprint!("{}", String::from_utf8_lossy(&buf[..n]));
-                    // Capture for error analysis
-                    captured.extend_from_slice(&buf[..n]);
-                }
-                Err(_) => break,
+    let (status, stderr) = match run_showing_stderr(cmd) {
+        Ok(finished) => finished,
+        Err(error) => {
+            return WorktreeResult::CommandError {
+                error,
+                made_branch: made_branch.map(str::to_owned),
             }
         }
-
-        String::from_utf8_lossy(&captured).into_owned()
-    });
-
-    // Wait for the process to complete
-    let status = match child.wait() {
-        Ok(s) => s,
-        Err(e) => return WorktreeResult::CommandError(e),
     };
-
-    // Get the captured stderr. If the thread panicked, we still want meaningful error handling.
-    let stderr = stderr_thread
-        .join()
-        .unwrap_or_else(|_| "Error: Failed to capture stderr output from git command".to_string());
 
     if status.success() {
         if sparse_excludes.is_empty() {
@@ -2690,16 +3215,14 @@ fn try_create_worktree(
         let head = match apply_sparse_checkout(worktree, sparse_excludes) {
             Ok(head) => head,
             Err(message) => {
-                // `-b <branch>` and a random name make the branch in the add.
-                // `-c <ref>` makes one only through git's checkout DWIM, and
-                // only when no branch of that name was there before the add.
-                let made_branch = match checkout_ref {
-                    None => Some(branch_name),
-                    Some(name) if checkout_branch_absent && branch_exists(repo_root, name) => {
-                        Some(name)
-                    }
-                    Some(_) => None,
-                };
+                // `-b <branch>` and a random name make the branch before the
+                // add. `-c <ref>` makes one only through git's checkout DWIM,
+                // and only when no branch of that name was there before the
+                // add.
+                let made_branch = made_branch.or_else(|| {
+                    checkout_ref
+                        .filter(|name| checkout_branch_absent && branch_exists(repo_root, name))
+                });
                 let left = remove_broken_sparse_worktree(
                     repo_root,
                     worktree,
@@ -2715,32 +3238,69 @@ fn try_create_worktree(
         };
         match run_post_checkout_hook(worktree, &head) {
             Ok(status) if status.success() => WorktreeResult::Success,
-            Ok(status) => WorktreeResult::PostCheckoutHookFailed(status),
+            Ok(status) => match ExitCodeStatus::of(status) {
+                Some(failed) => WorktreeResult::PostCheckoutHookFailed(failed),
+                None => WorktreeResult::HookRunStoppedBySignal(status),
+            },
             Err(e) => WorktreeResult::PostCheckoutHookNotStarted(e),
         }
     } else {
-        // Ask git whether the branch is there. Do not read the reason it gave.
-        //
-        // Git states that reason in prose, and prose is not a contract. The
-        // check here read it for "A branch named" with a capital letter, and
-        // git writes "fatal: a branch named 'x' already exists" in lower case.
-        // The check missed every time. The next check caught the words "already
-        // exists", so every branch collision was reported as a directory
-        // collision, naming a directory that did not exist and advising a new
-        // directory name that could not help. With a random directory name the
-        // miss cost ten attempts against the one branch that could never work.
-        //
-        // `show-ref --verify` answers with its exit status, which git does not
-        // reword. The question is asked only after the add failed, so it costs
-        // nothing on the path that works.
-        //
-        // A checkout run makes a branch only through git's checkout DWIM, and
-        // git does that only when no branch of that name exists. So a checkout
-        // run can have no branch collision. Its `branch_name` is the directory
-        // name, which can name a branch by coincidence, and asking about that
-        // one would report the wrong reason.
-        if checkout_ref.is_none() && branch_exists(repo_root, branch_name) {
+        // The branch that the run made and that stays. A hook can rename it,
+        // and then no line tells the user to delete it.
+        let branch_that_stays = made_branch
+            .filter(|branch| !branch_known_absent(repo_root, branch))
+            .map(str::to_owned);
+
+        // A signal stopped git. Git can write no reason then.
+        let Some(failed) = ExitCodeStatus::of(status) else {
+            return WorktreeResult::AddStoppedBySignal {
+                status,
+                left: what_a_failed_add_left(
+                    repo_root,
+                    Path::new(worktree_path),
+                    made_branch,
+                    status,
+                ),
+                made_branch: branch_that_stays,
+            };
+        };
+
+        // A kept worktree means that the hook failed. This question comes
+        // before each read of the stderr. The stderr of git holds what the hook
+        // wrote, so a hook can write the words that the checks below look for.
+        // An orphan add runs no hook. With no listing, a new name can leave a
+        // second worktree, so the run stops and names the path.
+        if !orphan {
+            let worktree = Path::new(worktree_path);
+            match what_a_failed_add_left(repo_root, worktree, made_branch, status) {
+                AddLeftover::Worktree => return WorktreeResult::PostCheckoutHookFailed(failed),
+                AddLeftover::NoListing => {
+                    return WorktreeResult::GitError {
+                        stderr: format!(
+                            "{}\n{}",
+                            stderr.trim_end(),
+                            unconfirmed_worktree_message(worktree)
+                        ),
+                        made_branch: branch_that_stays,
+                    };
+                }
+                AddLeftover::Nothing | AddLeftover::Unconfirmed => {}
+            }
+        }
+
+        // An orphan add makes no ref, so a branch that is there is not of this
+        // add. Git gives `HEAD` as its reason then, and not the branch.
+        if orphan && branch_exists(repo_root, branch_name) {
             return WorktreeResult::BranchExists(branch_name.to_string());
+        }
+
+        // Before each read of the stderr: a run that made its branch does not
+        // try again.
+        if made_branch.is_some() {
+            return WorktreeResult::GitError {
+                stderr,
+                made_branch: branch_that_stays,
+            };
         }
 
         // Check for path/directory collision (TOCTOU race condition)
@@ -2757,7 +3317,10 @@ fn try_create_worktree(
             return WorktreeResult::RefInUse(ref_name.to_string());
         }
 
-        WorktreeResult::GitError(stderr)
+        WorktreeResult::GitError {
+            stderr,
+            made_branch: None,
+        }
     }
 }
 
@@ -3639,12 +4202,21 @@ fn main() {
                 );
                 exit(exit_codes::WORKTREE_FAILED);
             }
-            WorktreeResult::GitError(stderr) => {
+            WorktreeResult::GitError {
+                stderr,
+                made_branch,
+            } => {
                 error!(config.quiet, "Failed to create worktree: {}", stderr);
+                if let Some(branch) = made_branch {
+                    error!(config.quiet, "{}", made_branch_stays_message(&branch));
+                }
                 exit(exit_codes::WORKTREE_FAILED);
             }
-            WorktreeResult::CommandError(e) => {
-                error!(config.quiet, "Error running git command: {}", e);
+            WorktreeResult::CommandError { error, made_branch } => {
+                error!(config.quiet, "Error running git command: {}", error);
+                if let Some(branch) = made_branch {
+                    error!(config.quiet, "{}", made_branch_stays_message(&branch));
+                }
                 exit(exit_codes::GIT_COMMAND_ERROR);
             }
             WorktreeResult::SparseCheckoutFailed(message) => {
@@ -3652,18 +4224,51 @@ fn main() {
                 exit(exit_codes::WORKTREE_FAILED);
             }
             WorktreeResult::PostCheckoutHookFailed(status) => {
-                // A plain add keeps the worktree when its hook fails, and so
-                // does this path. No path goes to stdout, so the shell wrapper
-                // stays put, and this line tells the user where the worktree is.
-                // The branch and its upstream stay too, so the tracking notice
-                // follows the error line.
+                // Git keeps the worktree of a plain add when its hook fails,
+                // and nwt keeps a sparse one. No path goes to stdout, so the
+                // shell wrapper stays put, and this line tells the user where
+                // the worktree is. The branch and its upstream stay too, so the
+                // tracking notice follows the error line.
                 error!(
                     config.quiet,
-                    "Error: the post-checkout hook failed ({}). The new worktree stays at '{}'.",
-                    status,
-                    worktree_path.display()
+                    "{}",
+                    post_checkout_hook_failed_message(status, &worktree_path)
                 );
                 print_tracking_notice(source, config.quiet);
+                exit(exit_codes::WORKTREE_FAILED);
+            }
+            WorktreeResult::HookRunStoppedBySignal(status) => {
+                // As after a failed hook, but the line names the signal.
+                error!(
+                    config.quiet,
+                    "{}",
+                    hook_run_stopped_by_signal_message(status, &worktree_path)
+                );
+                print_tracking_notice(source, config.quiet);
+                exit(exit_codes::WORKTREE_FAILED);
+            }
+            WorktreeResult::AddStoppedBySignal {
+                status,
+                made_branch,
+                left,
+            } => {
+                // A worktree that stays is as after a failed hook.
+                let line = match left {
+                    AddLeftover::Worktree => add_stopped_by_signal_message(status, &worktree_path),
+                    AddLeftover::Unconfirmed | AddLeftover::NoListing => {
+                        add_stopped_unconfirmed_message(status, &worktree_path)
+                    }
+                    AddLeftover::Nothing => {
+                        add_stopped_without_worktree_message(status, made_branch.as_deref())
+                    }
+                };
+                error!(config.quiet, "{}", line);
+                if let Some(branch) = made_branch {
+                    error!(config.quiet, "{}", made_branch_stays_message(&branch));
+                }
+                if matches!(left, AddLeftover::Worktree) {
+                    print_tracking_notice(source, config.quiet);
+                }
                 exit(exit_codes::WORKTREE_FAILED);
             }
             WorktreeResult::PostCheckoutHookNotStarted(e) => {
@@ -5674,6 +6279,200 @@ mod tests {
                  line: {sample}"
             );
         }
+    }
+
+    /// The two documents of a failed `post-checkout` hook: the POST-CHECKOUT
+    /// HOOK section of `--help`, and the `## Post-Checkout Hook` section of the
+    /// README of this crate.
+    fn post_checkout_doc_sections() -> (String, &'static str) {
+        use clap::CommandFactory;
+
+        let long_about = Cli::command()
+            .get_long_about()
+            .expect("nwt sets long_about")
+            .to_string();
+        let help_section = doc_section(
+            &long_about,
+            "\nPOST-CHECKOUT HOOK:\n",
+            "\nHOOK BOOTSTRAP:\n",
+        )
+        .to_owned();
+        let readme_section = doc_section(NWT_README, "\n## Post-Checkout Hook\n", "\n## ");
+        (help_section, readme_section)
+    }
+
+    /// The error line of a failed `post-checkout` hook, the three error lines
+    /// of an add that a signal stops, the line about something at the path, and
+    /// the line about a branch that the run made show as samples in two
+    /// documents. The POST-CHECKOUT HOOK section of `--help` holds them, and so
+    /// does the `## Post-Checkout Hook` section of the README.
+    ///
+    /// The samples are copies, and only the functions run. So this test builds
+    /// the lines with [`post_checkout_hook_failed_message`],
+    /// [`add_stopped_by_signal_message`],
+    /// [`add_stopped_without_worktree_message`],
+    /// [`add_stopped_unconfirmed_message`],
+    /// [`unconfirmed_worktree_message`], and
+    /// [`made_branch_stays_message`], and each document must hold each line as a
+    /// line of its own. Change the wording in the code alone, and this test fails
+    /// and names the document that did not change.
+    ///
+    /// The sample shows a Unix exit status, so the test runs on Unix only.
+    #[cfg(unix)]
+    #[test]
+    fn test_help_and_readme_samples_match_the_post_checkout_hook_lines() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let worktree = Path::new("/Users/me/code/repo-worktrees/issue-42");
+        let lines = [
+            post_checkout_hook_failed_message(
+                ExitCodeStatus::of(ExitStatus::from_raw(3 << 8)).expect("an exit code"),
+                worktree,
+            ),
+            add_stopped_by_signal_message(ExitStatus::from_raw(9), worktree),
+            add_stopped_without_worktree_message(ExitStatus::from_raw(15), Some("issue-42")),
+            add_stopped_unconfirmed_message(ExitStatus::from_raw(9), worktree),
+            unconfirmed_worktree_message(worktree),
+            made_branch_stays_message("issue-42"),
+        ];
+
+        let (help_section, readme_section) = post_checkout_doc_sections();
+
+        // The words that only a run with no made branch adds to its line.
+        let without_branch = add_stopped_without_worktree_message(ExitStatus::from_raw(15), None);
+        let rerun = without_branch
+            .strip_prefix(&lines[2])
+            .expect("the line of a run with no made branch adds words at its end")
+            .trim_start();
+        for (document, section) in [
+            ("--help", help_section.as_str()),
+            ("src/nwt/README.md", readme_section),
+        ] {
+            assert!(
+                join_lines(section).contains(rerun),
+                "{document} must say which run ends its line with: {rerun}"
+            );
+        }
+
+        for line in lines {
+            assert!(
+                has_sample_line(&help_section, &line),
+                "the POST-CHECKOUT HOOK section of --help must hold the runtime line: {line}"
+            );
+            assert!(
+                has_sample_line(readme_section, &line),
+                "the ## Post-Checkout Hook section of src/nwt/README.md must hold the runtime \
+                 line: {line}"
+            );
+        }
+    }
+
+    /// The sentence about `--sparse-exclude` in the documents of a failed hook
+    /// gives the rules of a failed hook to a sparse run. A sparse run does not
+    /// obey the rules of a signal that follow, so the sentence comes before
+    /// them.
+    #[test]
+    fn test_help_and_readme_give_a_sparse_run_only_the_rules_of_a_failed_hook() {
+        const SPARSE: &str = "--sparse-exclude";
+        const SIGNAL: &str = "A signal can stop";
+
+        let (help_section, readme_section) = post_checkout_doc_sections();
+
+        for (document, section) in [
+            (
+                "the POST-CHECKOUT HOOK section of --help",
+                help_section.as_str(),
+            ),
+            (
+                "the ## Post-Checkout Hook section of src/nwt/README.md",
+                readme_section,
+            ),
+        ] {
+            let text = join_lines(section);
+            let sparse = text.find(SPARSE);
+            let signal = text.find(SIGNAL);
+            assert!(
+                matches!((sparse, signal), (Some(sparse), Some(signal)) if sparse < signal),
+                "{document} must say {SPARSE:?} before the paragraph that holds {SIGNAL:?}"
+            );
+            let paragraph = paragraph_holding(section, SPARSE);
+            assert!(
+                paragraph.contains("failed hook"),
+                "{document} must say that {SPARSE:?} obeys the rules of a failed hook: \
+                 {paragraph:?}"
+            );
+        }
+    }
+
+    /// After a run with `-c <ref>`, the branch is the branch of the user. `-D`
+    /// removes the only ref to commits that are only on that branch. Thus each
+    /// document of a failed hook must give the caution before the delete
+    /// command, and must not put that command next to the remove command.
+    #[test]
+    fn test_help_and_readme_keep_the_branch_of_a_checkout_run() {
+        const CAUTION: &str = "do not delete the branch";
+        const REMOVE: &str = "git worktree remove --force /Users/me/code/repo-worktrees/issue-42";
+        const DELETE: &str = "git branch -D issue-42";
+
+        let (help_section, readme_section) = post_checkout_doc_sections();
+
+        for (document, section) in [
+            (
+                "the POST-CHECKOUT HOOK section of --help",
+                help_section.as_str(),
+            ),
+            (
+                "the ## Post-Checkout Hook section of src/nwt/README.md",
+                readme_section,
+            ),
+        ] {
+            let paragraph = paragraph_holding(section, CAUTION);
+            assert!(
+                paragraph.contains("-c"),
+                "{document} must say {CAUTION:?} about a run with -c: {paragraph:?}"
+            );
+
+            let lines: Vec<&str> = section.lines().map(str::trim).collect();
+            let delete_line = lines.iter().position(|line| *line == DELETE);
+            let caution_line = lines.iter().position(|line| line.contains(CAUTION));
+            assert!(
+                matches!((caution_line, delete_line), (Some(caution), Some(delete)) if caution < delete),
+                "{document} must say {CAUTION:?} before the line {DELETE:?}"
+            );
+
+            let remove_line = lines.iter().position(|line| *line == REMOVE);
+            assert!(
+                remove_line.is_some(),
+                "{document} must hold the line {REMOVE:?}"
+            );
+            assert!(
+                lines
+                    .windows(2)
+                    .all(|pair| pair != [REMOVE, DELETE] && pair != [DELETE, REMOVE]),
+                "{document} must not put {DELETE:?} next to {REMOVE:?}, because one copy then \
+                 takes the two commands"
+            );
+        }
+    }
+
+    /// A failed `post-checkout` hook exits [`exit_codes::WORKTREE_FAILED`] too,
+    /// and the worktree then exists. So that line of `--help` names both causes.
+    #[test]
+    fn test_help_names_the_hook_in_the_exit_code_of_a_failed_worktree() {
+        use clap::CommandFactory;
+
+        let long_about = Cli::command()
+            .get_long_about()
+            .expect("nwt sets long_about")
+            .to_string();
+        let line = format!(
+            "{}  Git worktree creation failed, or the post-checkout hook failed",
+            exit_codes::WORKTREE_FAILED
+        );
+        assert!(
+            has_sample_line(doc_section(&long_about, "\nEXIT CODES:\n", "\n\n"), &line),
+            "the EXIT CODES section of --help must hold the line: {line}"
+        );
     }
 
     // One mutation fixture for each rule of `escape_sparse_pattern`. Remove one

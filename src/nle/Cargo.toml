@@ -15,6 +15,7 @@ test = false
 name = "nle_lib"
 
 [dependencies]
+clocktext.workspace = true
 dioxus = { version = "0.7", features = ["desktop"] }
 serde = { workspace = true, features = ["rc"] }
 serde_json = { workspace = true }

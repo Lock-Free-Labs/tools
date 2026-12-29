@@ -12,13 +12,10 @@ use std::fs;
 
 use gitscratch::testing::{DecoyRepository, TestRepo};
 
-use crate::support::{Fixture, REFERENCE};
+use crate::support::{Fixture, CACHE_FILENAME, REFERENCE};
 
 /// The fake secret that the fake `op` prints. It is not a real credential.
 const FAKE_SECRET: &str = "fake-secret-for-tests-only";
-
-/// The name of the cache file at the root of a repository.
-const CACHE_FILENAME: &str = ".op-cache.json";
 
 #[test]
 fn read_caches_in_the_repository_it_stands_in() {

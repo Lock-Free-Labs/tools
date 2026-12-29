@@ -115,7 +115,7 @@ mod tests {
         let dt = apple_timestamp_to_datetime(ns).unwrap();
         // Convert to UTC for a timezone-independent check
         let dt_utc = dt.with_timezone(&chrono::Utc);
-        assert_eq!(dt_utc.format("%Y-%m-%d").to_string(), "2024-01-15");
+        assert_eq!(dt_utc.date_naive().to_string(), "2024-01-15");
     }
 
     /// The Apple date of the instant that `utc` gives as RFC 3339 text.

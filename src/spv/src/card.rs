@@ -387,7 +387,7 @@ pub(crate) fn format_elapsed(seconds: u64) -> String {
 ///
 /// # Returns
 ///
-/// For example "2026-10-20 13:24:50 (9m 23s ago)". `None` when
+/// For example "2026-10-20 1:24:50 PM (9m 23s ago)". `None` when
 /// `start_epoch_seconds` is 0 (sysinfo gives 0 when it could not read the
 /// start) or out of the range of chrono.
 pub(crate) fn started<Tz: chrono::TimeZone>(
@@ -405,7 +405,7 @@ where
     let time = chrono::DateTime::from_timestamp(seconds, 0)?.with_timezone(zone);
     Some(format!(
         "{} ({} ago)",
-        time.format("%Y-%m-%d %H:%M:%S"),
+        clocktext::date_clock_seconds(&time, zone),
         format_elapsed(run_seconds)
     ))
 }
@@ -484,7 +484,7 @@ mod tests {
                 cpu_usage: 0.0,
                 memory: 41_523_200,
             },
-            started: Fact::Known("2026-10-20 13:24:50 (9m 23s ago)".to_string()),
+            started: Fact::Known("2026-10-20 1:24:50 PM (9m 23s ago)".to_string()),
             exe: Fact::Known("/usr/local/bin/node".to_string()),
             cwd: Fact::Known("/x".to_string()),
             command: Fact::Known("node cli.mjs --flag".to_string()),
@@ -589,7 +589,7 @@ mod tests {
             "status: Run".to_string(),
             "cpu: 0.0%".to_string(),
             format!("memory: {memory}"),
-            "started: 2026-10-20 13:24:50 (9m 23s ago)".to_string(),
+            "started: 2026-10-20 1:24:50 PM (9m 23s ago)".to_string(),
             "exe: /usr/local/bin/node".to_string(),
             "cwd: /x".to_string(),
             "command: node cli.mjs --flag".to_string(),
@@ -771,12 +771,12 @@ mod tests {
     fn started_gives_the_local_time_and_the_elapsed_time() {
         assert_eq!(
             started(1_000_000_000, 563, &chrono::Utc),
-            Some("2001-09-09 01:46:40 (9m 23s ago)".to_string())
+            Some("2001-09-09 1:46:40 AM (9m 23s ago)".to_string())
         );
         let east = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
         assert_eq!(
             started(1_000_000_000, 563, &east),
-            Some("2001-09-09 03:46:40 (9m 23s ago)".to_string())
+            Some("2001-09-09 3:46:40 AM (9m 23s ago)".to_string())
         );
         assert_eq!(started(0, 5, &chrono::Utc), None);
     }

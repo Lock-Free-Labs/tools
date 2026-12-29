@@ -15,6 +15,7 @@ buildinfo.workspace = true
 childenv.workspace = true
 chrono.workspace = true
 clap.workspace = true
+clocktext.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
 ghrest.workspace = true

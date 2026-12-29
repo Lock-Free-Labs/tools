@@ -61,7 +61,7 @@ fn default_worktrees_dir(main_worktree: &Path) -> PathBuf {
     main_worktree.with_file_name(format!("{name}{WORKTREES_SUFFIX}"))
 }
 
-/// A way to make `git worktree add` refuse the request.
+/// A way to make git refuse the request.
 ///
 /// Each one is a different check inside git, so a fix that satisfies one of
 /// them says nothing about the other.

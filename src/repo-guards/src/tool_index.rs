@@ -76,7 +76,7 @@ use crate::workspace_lints::{self, parse_manifest, WorkspaceLintsError, CARGO_TO
 
 /// The tool index, at the repository root. Each crate keeps its long entry in
 /// a file of the same name in its member directory.
-const README: &str = "README.md";
+pub(crate) const README: &str = "README.md";
 
 /// The `README.md` heading that opens the list of tools. Matched on its prefix,
 /// so the heading may carry trailing words without breaking the guard.
@@ -1191,7 +1191,7 @@ fn block_of(tag: &Tag<'_>) -> Block {
 }
 
 /// The 1-based line of `markdown` that holds the byte at `offset`.
-fn line_at(markdown: &str, offset: usize) -> usize {
+pub(crate) fn line_at(markdown: &str, offset: usize) -> usize {
     markdown
         .get(..offset)
         .map_or(0, |before| before.matches('\n').count())

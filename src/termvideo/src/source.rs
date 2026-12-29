@@ -18,9 +18,9 @@ pub struct Source<'a> {
     pub events: &'a [Event],
     /// The chapters, in any order.
     pub chapters: &'a [Chapter],
-    /// The annotations. An overlay goes over an annotation above or below the
-    /// terminal. Else a later one goes over an earlier one. A video does not
-    /// draw a highlight.
+    /// The annotations. [`in_draw_order`](crate::annotation::in_draw_order) and
+    /// [`highlights_in_draw_order`](crate::annotation::highlights_in_draw_order)
+    /// give which one goes over another one.
     pub annotations: &'a [Annotation],
 }
 

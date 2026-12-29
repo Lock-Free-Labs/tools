@@ -11406,7 +11406,7 @@ mod push_loop_tests {
             branch: "main".to_string(),
             rebase: Ok(gitscratch::Conflicts::nothing_replayed()),
             merge: Ok(gitscratch::Conflicts::nothing_replayed()),
-            dirty: false,
+            uncommitted: gitscratch::Uncommitted::new(0),
         }
     }
 
@@ -11421,7 +11421,7 @@ mod push_loop_tests {
                 gitscratch::Stops::new(2),
             )),
             merge: Ok(gitscratch::Conflicts::nothing_replayed()),
-            dirty: true,
+            uncommitted: gitscratch::Uncommitted::new(2),
         }
     }
 
@@ -12210,7 +12210,7 @@ mod push_loop_tests {
                             branch: OVERLAPPED_BASE.to_string(),
                             rebase: Ok(gitscratch::Conflicts::nothing_replayed()),
                             merge: Ok(gitscratch::Conflicts::nothing_replayed()),
-                            dirty: false,
+                            uncommitted: gitscratch::Uncommitted::new(0),
                         }),
                     ]
                 };
@@ -15115,7 +15115,7 @@ mod push_loop_tests {
                     branch: OVERLAPPED_BASE.to_string(),
                     rebase: Ok(gitscratch::Conflicts::nothing_replayed()),
                     merge: Ok(gitscratch::Conflicts::nothing_replayed()),
-                    dirty: false,
+                    uncommitted: gitscratch::Uncommitted::new(0),
                 }),
             ],
             vec![Event::ReturnFinished(PushOutcome {
@@ -16467,27 +16467,47 @@ mod watched_tests {
         );
     }
 
-    /// An index that gix reads and refuses: bytes that are not an index, and
-    /// more of them than the checksum at the end of an index takes. gix checks
-    /// that checksum first, finds it wrong, and gives an error.
-    const SPOILED_INDEX: &[u8] = &[0xAB; 64];
+    /// Indexes that are shorter than the 20 bytes of the checksum at the end of
+    /// an index: an empty file, and a file that ends after the 12 bytes of the
+    /// header. Before release 0.56.0, `gix-index` read the checksum with no
+    /// look at the length of the file, and it panicked on each of the two.
+    const SHORT_INDEXES: [&[u8]; 2] = [&[], &[0xAB; 12]];
+
+    /// An index that is longer than its checksum, and whose bytes are not an
+    /// index. gix finds the checksum wrong, and gives an error.
+    const WRONG_CHECKSUM_INDEX: &[u8] = &[0xAB; 64];
+
+    /// Put `bytes` in the place of the index of the worktree at `worktree`, so
+    /// that its status walk fails. A linked worktree keeps its index in the
+    /// directory of the main repository, thus git gives the path.
+    fn spoil_index(worktree: &Path, bytes: &[u8]) {
+        let index = git_stdout(
+            worktree,
+            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
+        );
+        std::fs::write(index, bytes).expect("spoil the index of the worktree");
+    }
 
     /// A switch whose walk fails leaves the old worktree in place, as a switch
     /// whose open fails does: the switch replaces the old worktree only when
-    /// both work. The new worktree opens, but its index is [`SPOILED_INDEX`],
-    /// so its status walk fails. The reason names the directory.
+    /// both work. The new worktree opens, but its index is one that gix
+    /// refuses, so its status walk fails. The reason names the directory.
     #[test]
     fn a_switch_whose_walk_fails_leaves_the_old_worktree_and_gives_the_reason() {
+        for index in SHORT_INDEXES.into_iter().chain([WRONG_CHECKSUM_INDEX]) {
+            assert_a_spoiled_index_refuses_the_switch(index);
+        }
+    }
+
+    /// Switch from the main worktree of [`siblings`] to the linked one, whose
+    /// index holds `index`, and assert that the switch is refused.
+    fn assert_a_spoiled_index_refuses_the_switch(index: &[u8]) {
         let dir = siblings();
         let main = dir.path().join(MAIN);
         let linked = dir.path().join(LINKED);
         let home = start_at(&main);
         let target = resolved(&linked);
-        let index = git_stdout(
-            &linked,
-            &["rev-parse", "--path-format=absolute", "--git-path", "index"],
-        );
-        std::fs::write(&index, SPOILED_INDEX).expect("spoil the index of the linked worktree");
+        spoil_index(&linked, index);
         let (tx, _rx) = mpsc::channel();
         let watched = RefCell::new(seeded(&main, tx.clone()));
 
@@ -16501,13 +16521,58 @@ mod watched_tests {
             None,
         )
         .err()
-        .expect("a worktree whose walk fails must refuse the switch");
+        .unwrap_or_else(|| panic!("an index of {} bytes must refuse the switch", index.len()));
 
         assert_still_on(&watched, &main, MAIN, &home);
         assert!(
             reason.contains(&target.as_path().display().to_string()),
             "the reason must name the directory: {reason}",
         );
+    }
+
+    /// A program that is not git can leave an index that is too short: it cuts
+    /// the file, or the disk fills during its write. The walk of that worktree
+    /// fails, and the loop does not end. It renders the last good snapshot at
+    /// its true age.
+    ///
+    /// The seed walk reads a good index. Then the test spoils the index, and
+    /// the clock of the loop stands [`SINCE_THE_SEED_WALK`] after the seed
+    /// walk. The assert on the failed walks is necessary: a loop that did not
+    /// walk renders the same frame.
+    #[test]
+    fn a_walk_of_a_short_index_fails_and_the_loop_keeps_the_last_good_frame() {
+        /// How old the last good snapshot is when the loop starts.
+        const SINCE_THE_SEED_WALK: Duration = Duration::from_secs(60);
+
+        for index in SHORT_INDEXES {
+            let dir = init_repo();
+            let start = start_at(dir.path());
+
+            let run = drive_real_after(
+                dir.path(),
+                &start,
+                || spoil_index(dir.path(), index),
+                SINCE_THE_SEED_WALK,
+                vec![vec![Event::FsChanged, Event::Quit]],
+            );
+
+            let length = index.len();
+            assert!(
+                !run.failed_walks.is_empty(),
+                "the walk of an index of {length} bytes must run, and must fail",
+            );
+            assert!(
+                !run.shown.is_empty(),
+                "the loop must render a frame after the walk of an index of {length} bytes",
+            );
+            for shown in &run.shown {
+                assert_eq!(shown.branch, MAIN, "the last good snapshot must stay");
+                assert_eq!(
+                    shown.age, SINCE_THE_SEED_WALK,
+                    "the last good snapshot must show its true age",
+                );
+            }
+        }
     }
 
     /// After a switch, a change to a file in the new worktree wakes the loop,
@@ -16721,7 +16786,8 @@ mod watched_tests {
     const TOPIC: &str = "topic";
 
     /// What the render hook of [`drive_real`] saw in one frame: the parts of
-    /// the snapshot that say where the watch is and whether the name is red.
+    /// the snapshot that say where the watch is and whether the name is red, and
+    /// the age of the snapshot.
     #[derive(Debug, PartialEq, Eq)]
     struct Shown {
         /// The branch in the header.
@@ -16730,6 +16796,18 @@ mod watched_tests {
         off_start_branch: bool,
         /// The badge of the worktree, as the walk put it.
         worktree: Option<WorktreeBadge>,
+        /// How long before this frame the walk of the snapshot ran.
+        age: Duration,
+    }
+
+    /// What one run of [`drive_real_after`] did.
+    struct RealRun {
+        /// Every frame that the loop rendered, in order.
+        shown: Vec<Shown>,
+        /// Every text that the loop painted, in order.
+        painted: Vec<String>,
+        /// The error of each walk that failed in the loop, in order.
+        failed_walks: Vec<String>,
     }
 
     /// A key press, as the reader thread sends it.
@@ -16781,6 +16859,23 @@ mod watched_tests {
         start: &StartPoint,
         bursts: Vec<Vec<Event>>,
     ) -> (Vec<Shown>, Vec<String>) {
+        let run = drive_real_after(home, start, || {}, Duration::ZERO, bursts);
+        (run.shown, run.painted)
+    }
+
+    /// The run of [`drive_real_painted`], with a change between the seed walk
+    /// and the start of the loop.
+    ///
+    /// `change` runs after the seed walk, so the cache of the loop holds the
+    /// repository as it was before the change. The clock of the loop is frozen
+    /// at `seed_age` after the seed walk.
+    fn drive_real_after(
+        home: &Path,
+        start: &StartPoint,
+        change: impl FnOnce(),
+        seed_age: Duration,
+        bursts: Vec<Vec<Event>>,
+    ) -> RealRun {
         let cfg = walk_config();
         let (tx, rx) = mpsc::channel();
         let (watched, registration) = seeded_registering(home, tx.clone());
@@ -16790,6 +16885,7 @@ mod watched_tests {
             .borrow_mut()
             .walk(&cfg, start, WALK_LOG_LIMIT, None)
             .expect("walk the fixture");
+        change();
         let mut bursts = std::collections::VecDeque::from(bursts);
         for event in bursts.pop_front().unwrap_or_default() {
             tx.send(event).expect("queue event");
@@ -16797,6 +16893,7 @@ mod watched_tests {
         let later = RefCell::new(bursts);
         let shown = RefCell::new(Vec::<Shown>::new());
         let painted = RefCell::new(Vec::<String>::new());
+        let mut failed_walks = Vec::<String>::new();
         let mut displayed = String::new();
 
         event_loop(
@@ -16821,14 +16918,18 @@ mod watched_tests {
             },
             LoopHooks {
                 collect: |_current: &WorktreePath, limit: usize| {
-                    watched.borrow_mut().walk(&cfg, start, limit, None)
+                    watched
+                        .borrow_mut()
+                        .walk(&cfg, start, limit, None)
+                        .inspect_err(|error| failed_walks.push(error.to_string()))
                 },
                 fetch_log: no_fetch,
-                render: |snap: &Snapshot, _dims: Dimensions, _timing: FrameTiming| {
+                render: |snap: &Snapshot, _dims: Dimensions, timing: FrameTiming| {
                     shown.borrow_mut().push(Shown {
                         branch: snap.branch.clone(),
                         off_start_branch: snap.off_start_branch,
                         worktree: snap.worktree.clone(),
+                        age: timing.age_offset,
                     });
                     if let Some(burst) = later.borrow_mut().pop_front() {
                         for event in burst {
@@ -16843,7 +16944,7 @@ mod watched_tests {
                     painted.borrow_mut().push(output.to_string());
                     Ok(())
                 },
-                clock: move || base,
+                clock: move || base + seed_age,
                 next_tick: timer_off,
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
                 start_base_update: |_command: crate::update::BaseUpdateCommand,
@@ -16872,7 +16973,11 @@ mod watched_tests {
         )
         .expect("loop");
 
-        (shown.into_inner(), painted.into_inner())
+        RealRun {
+            shown: shown.into_inner(),
+            painted: painted.into_inner(),
+            failed_walks,
+        }
     }
 
     /// The branch that HEAD names in the work tree at `dir`.

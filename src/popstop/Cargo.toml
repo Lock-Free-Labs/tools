@@ -12,6 +12,7 @@ test = false
 [dependencies]
 buildinfo.workspace = true
 childenv.workspace = true
+clocktext.workspace = true
 chrono.workspace = true
 clap.workspace = true
 dirs.workspace = true

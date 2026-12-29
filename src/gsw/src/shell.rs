@@ -30,7 +30,6 @@ use std::time::{Duration, Instant};
 use shellquote::shell_quote;
 use tempfile::NamedTempFile;
 
-use crate::child::detach_from_terminal;
 use crate::lines::LineSplitter;
 
 /// A command that a key of watch mode runs.
@@ -303,10 +302,11 @@ pub(crate) fn user_shell() -> OsString {
 /// makes a shell do.
 ///
 /// Two rules apply to every child this module starts. It is detached from the
-/// terminal, because an interactive shell opens `/dev/tty` and takes the
-/// keyboard that `gsw` is reading. Denied a terminal, both zsh and bash turn
-/// job control off and start anyway. And it carries no `GIT_` variable out of
-/// the environment of `gsw`, except the six that a user states on purpose.
+/// terminal ([`ttydetach::interactive_shell`]), because an interactive shell
+/// opens `/dev/tty` and takes the keyboard that `gsw` is reading. Denied a
+/// terminal, both zsh and bash turn job control off and start anyway. And it
+/// carries no `GIT_` variable out of the environment of `gsw`, except the six
+/// that a user states on purpose.
 ///
 /// **The rule is the `GIT_` prefix, and never a list of names.** The command
 /// the user supplies runs git, or a program that runs git: the command of `G`
@@ -333,10 +333,7 @@ pub(crate) fn user_shell() -> OsString {
 /// and `M` pushes, so a child without them fails to authenticate, or rebases
 /// under the wrong identity.
 pub(crate) fn shell_child(shell: &OsStr, script: String) -> Command {
-    let mut command = childenv::command(shell);
-    command.arg("-ic").arg(script);
-    detach_from_terminal(&mut command);
-    command
+    ttydetach::interactive_shell(childenv::command(shell), script)
 }
 
 /// The child that asks `shell` whether `command` exists.
@@ -376,9 +373,10 @@ fn probe_command(shell: &OsStr, command: &ShellCommand) -> Command {
 /// waiting for — a grandchild of `gsw`, now with no parent — running for the
 /// life of the session. The group holds both.
 ///
-/// [`detach_from_terminal`] made the group. It calls `setsid` between the fork
-/// and the exec, so the child leads a session and a group, and the id of that
-/// group is the child's own process id.
+/// [`ttydetach::interactive_shell`] made the group. The child calls `setsid`
+/// between the fork and the exec, so it leads a session and a group, and the id
+/// of that group is the child's own process id. A `setsid` that fails is an
+/// error of the spawn, so there is no child without that group.
 ///
 /// **Signaling a group by that id is safe, and it can never reach `gsw`.** A
 /// process group id is a process id, and the id of this child is fresh: the
@@ -388,12 +386,8 @@ fn probe_command(shell: &OsStr, command: &ShellCommand) -> Command {
 /// reaches the group `setsid` made, or it reaches nothing at all. `gsw` runs in
 /// a group of its own id, which is a different number.
 ///
-/// Nothing at all is the case the fallback covers. `setsid` fails with `EPERM`
-/// where the caller already leads a process group, and
-/// [`detach_from_terminal`] drops that error on purpose. The child then keeps
-/// the group it was forked into, no group carries the child's id, and
-/// `killpg` answers `ESRCH`. The direct child still has to die, so the
-/// fallback kills it the old way.
+/// The fallback covers a `killpg` that the system refuses. The direct child
+/// still has to die, so the fallback kills it alone.
 #[cfg(unix)]
 fn end_probe_child(child: &mut Child) {
     let group = libc::pid_t::try_from(child.id()).ok();

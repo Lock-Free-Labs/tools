@@ -168,11 +168,10 @@ where
     let Some(started) = zone.timestamp_millis_opt(started_ms).single() else {
         return "?".to_owned();
     };
-    let clock = started.format("%-I:%M:%S %p");
     if started.date_naive() == now.with_timezone(zone).date_naive() {
-        clock.to_string()
+        clocktext::clock_seconds(&started, zone)
     } else {
-        format!("{} {clock}", started.format("%Y-%m-%d"))
+        clocktext::date_clock_seconds(&started, zone)
     }
 }
 

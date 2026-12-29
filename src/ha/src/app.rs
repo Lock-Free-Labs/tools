@@ -1232,7 +1232,7 @@ mod tests {
         channels.updates.send(failed_update()).unwrap();
         let line = status_line_after(&channels, Status::default());
         assert!(
-            line.contains("\u{1F4A4} stale since 12:00 (1 repo)"),
+            line.contains("\u{1F4A4} stale since 12:00 PM (1 repo)"),
             "{line:?}"
         );
     }
@@ -1255,7 +1255,7 @@ mod tests {
         assert_eq!(rows.len(), 2, "{frame:?}");
         assert!(rows.iter().all(|row| row.contains('\u{1F4A4}')), "{rows:?}");
         let line = frame.last().unwrap();
-        assert!(line.contains("stale since 12:00"), "{line:?}");
+        assert!(line.contains("stale since 12:00 PM"), "{line:?}");
     }
 
     #[test]
@@ -1273,7 +1273,7 @@ mod tests {
         let line = status_line_after(&channels, Status::default());
         assert!(!line.contains("updated 0s ago"), "{line:?}");
         assert!(
-            line.contains("\u{1F4A4} stale since 12:00 (1 repo)"),
+            line.contains("\u{1F4A4} stale since 12:00 PM (1 repo)"),
             "{line:?}"
         );
     }
@@ -1293,7 +1293,7 @@ mod tests {
         let line = status_line_after(&channels, status);
         assert!(line.contains("GitHub is cancelling run 1"), "{line:?}");
         assert!(
-            line.contains("\u{1F4A4} stale since 12:00 (1 repo)"),
+            line.contains("\u{1F4A4} stale since 12:00 PM (1 repo)"),
             "{line:?}"
         );
     }
@@ -1328,7 +1328,7 @@ mod tests {
             .unwrap();
         let line = status_line_after(&channels, Status::default());
         assert!(
-            line.contains("\u{1F4A4} stale since 11:42 (1 owner)"),
+            line.contains("\u{1F4A4} stale since 11:42 AM (1 owner)"),
             "{line:?}"
         );
     }
@@ -1357,10 +1357,10 @@ mod tests {
         let channels = channels();
         let (result, before) = run_app(&opener(false), &channels, quit());
         assert!(result.is_ok(), "{result:?}");
-        // The started column starts at column 81 of 120, thus the text gets 80.
-        let recent_before = format!("{:<80} FINISHED", "Last 8h");
+        // The started column starts at column 78 of 120, thus the text gets 77.
+        let recent_before = format!("{:<77} FINISHED", "Last 8h");
         let recent_after = format!(
-            "{:<80} FINISHED",
+            "{:<77} FINISHED",
             "Last 8h · 0 passed · 0 failed · 0 cancelled"
         );
         assert_eq!(
