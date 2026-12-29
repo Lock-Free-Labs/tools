@@ -278,6 +278,16 @@ fn a_commit_with_a_missing_file_is_reported() {
     );
 }
 
+#[test]
+fn a_repository_with_no_commit_is_not_a_failure() {
+    let workspace = Workspace::new();
+    workspace.repository("new");
+
+    for options in [options(), with_lines(options())] {
+        assert_failures(&workspace.search(&options), &[]);
+    }
+}
+
 /// Git gives the same error code for a lost commit and for a missing name, but
 /// only a branch with no commit is not a failure.
 #[test]
