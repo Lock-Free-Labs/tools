@@ -238,10 +238,16 @@ fn a_line_cursor_shows_in_a_frame_that_scales_the_terminal_down() {
 const BLINKING_BAR: &str = "\u{1b}[5 q";
 
 /// For each frame of a video of 2 s with 4 frames each second, `#` when it
+/// shows a cursor and `.` when it shows none, as [`cursor_at_fps`] tells.
+fn cursor_in_each_frame(events: &[(f64, &str, &str)]) -> String {
+    cursor_at_fps("4", events)
+}
+
+/// For each frame of a video of 2 s with `fps` frames each second, `#` when it
 /// shows a cursor and `.` when it shows none. Each of `events` is its time, its
 /// type (`o` for output, `i` for input), and its data. The events print no
 /// character.
-fn cursor_in_each_frame(events: &[(f64, &str, &str)]) -> String {
+fn cursor_at_fps(fps: &str, events: &[(f64, &str, &str)]) -> String {
     let events: Vec<_> = events
         .iter()
         .map(|(time, kind, data)| json!({"time": time, "type": kind, "data": data}))
@@ -250,7 +256,7 @@ fn cursor_in_each_frame(events: &[(f64, &str, &str)]) -> String {
         "version": 2, "width": 12, "height": 4, "timestamp": 0.0, "duration": 2.0,
         "command": "sh", "title": "video", "env": {}, "events": events,
     });
-    export_frames(&recording, "out.mp4", &["--fps", "4"])
+    export_frames(&recording, "out.mp4", &["--fps", fps])
         .iter()
         .map(|frame| {
             if frame.pixels().any(|pixel| *pixel != BACKGROUND) {
@@ -289,6 +295,34 @@ fn a_blinking_cursor_blinks_at_the_rate_of_the_private_sequence() {
     ] {
         let frames = cursor_in_each_frame(&[(0.0, "o", &output)]);
         assert_eq!(frames, expected, "{output:?}");
+    }
+}
+
+#[test]
+fn a_blink_has_the_same_number_of_frames_each_time() {
+    // The times of these frames have a rounding error, and it must not move a
+    // frame to the other half of its blink.
+    let output = format!("{BLINKING_BAR}\u{1b}]7990;blink-rate=10\u{7}");
+    for (fps, blink) in [("20", "#."), ("60", "###...")] {
+        let frames = cursor_at_fps(fps, &[(0.0, "o", &output)]);
+        assert_eq!(frames, blink.repeat(20), "{fps} frames each second");
+    }
+}
+
+#[test]
+fn a_cursor_that_blinks_too_fast_for_the_frame_rate_stays_on() {
+    // With less than 2 frames for each blink, each frame can read the off half,
+    // and the cursor then does not show until the next output event. Each event
+    // here is at a time that puts a frame into the off half.
+    for (fps, blinks, time) in [
+        ("1", "1", 0.25),
+        ("4", "4", 0.0625),
+        ("4", "2.1", 0.0),
+        ("10", "10", 0.025),
+    ] {
+        let output = format!("{BLINKING_BAR}\u{1b}]7990;blink-rate={blinks}\u{7}");
+        let frames = cursor_at_fps(fps, &[(time, "o", &output)]);
+        assert!(!frames.contains('.'), "{blinks} blinks at {fps}: {frames}");
     }
 }
 
