@@ -9602,7 +9602,7 @@ mod tests {
     }
 
     #[test]
-    fn should_repaint_suppresses_byte_identical_output() {
+    fn the_painter_suppresses_byte_identical_output() {
         // The suppression backstop: an unchanged snapshot must not trigger a
         // repaint, no matter how many accepted events drove the recompute.
         let mut painter = painter_showing("branch • 0 commits");

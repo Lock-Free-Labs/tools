@@ -1360,7 +1360,7 @@ mod tests {
     }
 
     #[test]
-    fn is_quit_event_only_quits_on_a_press_of_q_esc_or_ctrl_c() {
+    fn only_a_press_of_q_esc_or_ctrl_c_quits() {
         // The three conventional quit keys, all as presses.
         assert!(
             quits(KeyCode::Char('q'), KeyModifiers::NONE, KeyEventKind::Press),
@@ -1490,7 +1490,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_width_under_a_wrapper_uses_columns_minus_the_margin() {
+    fn effective_terminal_width_under_a_wrapper_uses_columns_minus_the_margin() {
         // A watch-like wrapper (stdout not a TTY) that exported COLUMNS=120: trust
         // it, minus the one-cell safety margin → 119. `terminal_size` can't see
         // through the pipe, so the leaked tty_width here would be wrong; COLUMNS
@@ -1504,7 +1504,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_width_on_a_tty_ignores_leaked_columns() {
+    fn effective_terminal_width_on_a_tty_ignores_leaked_columns() {
         // A direct TTY: `terminal_size` is authoritative, so a COLUMNS that leaked
         // from the parent shell must be ignored and the queried width used (minus
         // the margin) → 100-1 = 99.
@@ -1516,7 +1516,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_width_with_no_signal_falls_back_to_eighty_minus_margin() {
+    fn effective_terminal_width_with_no_signal_falls_back_to_eighty_minus_margin() {
         // No TTY width reported and no COLUMNS (a plain pipe, or a TTY whose size
         // query failed): fall back to DEFAULT_TERMINAL_WIDTH, still minus the
         // margin → 79. Both the TTY-with-no-size branch and the plain-pipe branch
@@ -1534,7 +1534,7 @@ mod tests {
     }
 
     #[test]
-    fn effective_width_saturates_to_at_least_one_on_a_tiny_terminal() {
+    fn effective_terminal_width_saturates_to_at_least_one_on_a_tiny_terminal() {
         // A 1-column terminal (or wrapper) must never collapse the frame to zero
         // width: the margin subtraction saturates and the result floors at 1.
         assert_eq!(
