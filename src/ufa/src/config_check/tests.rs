@@ -922,7 +922,7 @@ async fn an_answer_that_is_not_from_the_api_is_a_problem() {
         (
             json_response("\"a web page\""),
             "200 OK",
-            "could not read the document",
+            "could not use the document",
         ),
     ] {
         let server = TestServer::replying(&answer).await;
@@ -966,7 +966,11 @@ async fn a_page_token_that_comes_back_is_an_answer_and_not_a_problem_of_the_key(
         SITE_MANAGER.connection,
         Outcome::Problem,
         &[SITE_MANAGER.flag],
-        &[SITE_MANAGER.name, "answered (HTTP 200 OK)"],
+        &[
+            SITE_MANAGER.name,
+            "answered (HTTP 200 OK)",
+            "could not use the document",
+        ],
         &[SITE_MANAGER.command],
     );
     let found = format!("{:?}", entry(&entries, SITE_MANAGER.connection));
