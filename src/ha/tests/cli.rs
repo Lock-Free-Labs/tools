@@ -129,6 +129,34 @@ fn a_bad_window_is_a_usage_error_that_quotes_the_value() {
 }
 
 #[test]
+fn an_interval_below_one_second_is_a_usage_error_that_quotes_the_value() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let run = run_ha(&home, &["--interval", "999ms", "owner"]);
+    assert_eq!(run.code, Some(2), "{}", run.stderr);
+    for needle in ["--interval", "999ms", "at least `1s`"] {
+        assert!(
+            run.stderr.contains(needle),
+            "missing {needle:?} in:\n{}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
+fn an_interval_of_one_second_or_more_passes_the_parser() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    for interval in ["1s", "1500ms"] {
+        let run = run_ha(&home, &["--interval", interval, "owner"]);
+        assert_eq!(run.code, Some(2), "{interval}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("standard output is not a terminal"),
+            "{interval}: {}",
+            run.stderr
+        );
+    }
+}
+
+#[test]
 fn standard_output_that_is_not_a_terminal_is_refused_before_any_drawing() {
     let home = tempfile::tempdir().expect("a temporary directory");
     let run = run_ha(&home, &["timmattison/tools"]);

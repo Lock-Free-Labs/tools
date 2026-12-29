@@ -603,6 +603,37 @@ mod tests {
     }
 
     #[test]
+    fn an_interval_below_one_second_in_the_file_is_refused() {
+        let text = "owners = [\"a\"]\ninterval = \"999ms\"";
+        let needles = ["interval", "999ms", CONFIG_PATH, "at least `1s`"];
+        let error = resolve_file(&CommandLine::default(), text)
+            .expect_err("an interval below 1 s must be refused");
+        assert_names(&error, &needles);
+        let cli = CommandLine {
+            interval: Some(Duration::from_secs(30)),
+            ..CommandLine::default()
+        };
+        let error = resolve_file(&cli, text)
+            .expect_err("the command line does not hide a short interval of the file");
+        assert_names(&error, &needles);
+    }
+
+    #[test]
+    fn an_interval_of_one_second_or_more_and_a_short_window_are_accepted() {
+        for (value, expected) in [("1s", 1_000), ("1500ms", 1_500)] {
+            let text = format!("owners = [\"a\"]\ninterval = \"{value}\"");
+            let settings = resolve_file(&CommandLine::default(), &text).unwrap();
+            assert_eq!(settings.interval, Duration::from_millis(expected));
+        }
+        let settings = resolve_file(
+            &CommandLine::default(),
+            "owners = [\"a\"]\nwindow = \"1ms\"",
+        )
+        .unwrap();
+        assert_eq!(settings.window, Duration::from_millis(1));
+    }
+
+    #[test]
     fn a_bad_command_line_target_is_quoted() {
         let cli = CommandLine {
             targets: vec!["timmattison".to_owned(), "a/b/c".to_owned()],
@@ -719,6 +750,7 @@ mod tests {
             "window = \"8h\"",
             "interval = \"60s\"",
             "--config",
+            "The shortest interval is 1s.",
         ] {
             assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
         }
