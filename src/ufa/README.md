@@ -13,6 +13,7 @@ and with cloud-hosted consoles via the UniFi Site Manager API.
 - **Cloud Consoles**: List the consoles on your Ubiquiti account and look one up by ID
 - **Application Info**: Get UniFi application version and details
 - **Interactive Setup**: Find your controller on the network or in 1Password and write a config file
+- **Configuration Check**: Report each problem of the configuration, with the step that repairs it
 - **1Password-backed Secrets**: Keep API keys in 1Password instead of in the config file
 
 ## Installation
@@ -79,7 +80,7 @@ appear anywhere on the line — before the subcommand or after it. `ufa devices 
 Every setting is resolved in the same order, first match wins:
 
 1. **Command-line flag** — `--url`, `--api-key`, `--insecure`, and `--site-manager-api-key` on the
-   `cloud` group.
+   `cloud` group and on `ufa config check`.
 2. **Environment variable** — `UNIFI_URL`, `UNIFI_API_KEY`, `UNIFI_INSECURE`,
    `UNIFI_SITE_MANAGER_API_KEY`. A `.env` file **beside the config file** is loaded before the
    arguments are parsed, so its values count as environment variables. That one path is the only
@@ -191,6 +192,64 @@ the test. When the test fails — the controller refuses the connection or does 
 certificate does not verify, or the controller rejects the key — setup shows the error and asks
 `Save configuration anyway?`. A no saves nothing. A 403 also gets a hint, because a key with limited
 permissions gets that answer.
+
+### `ufa config check`
+
+Does a check of the configuration that a command uses now, and tells you each problem and its next
+step. It asks no question, and it does not change the config file. It takes each setting from the
+source that a command takes it from: the flag, then the environment, then the config file.
+
+```text
+$ ufa config check
+[warning] config file
+  source: /home/you/.config/ufa/config.toml
+  ufa does not know these keys, and it ignores them: `op_pth`. The keys that ufa knows are `url`, `api_key`, `insecure`, `site_manager_api_key`, `op_path`, `sm_op_path`.
+  Next step: Correct the name of each key, or remove the key.
+
+[ok] controller URL
+  source: `url` in /home/you/.config/ufa/config.toml
+
+[problem] controller key
+  The configuration has a URL for the controller, but no key.
+  Next step: Run `ufa config setup`, or set `op_path` in /home/you/.config/ufa/config.toml.
+
+[skipped] controller connection
+  ufa did not do this check, because it needs a value from a check that found a problem: controller key.
+
+[not configured] Site Manager key
+
+[not configured] Site Manager connection
+```
+
+| Check                     | What it does                                                                                             |
+| ------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `config file`             | Reads and parses the file. A key that `ufa` does not know is a warning, because each command ignores it   |
+| `controller URL`          | Makes sure that the URL is an `http` or `https` URL with a host, and not the URL of a cloud console       |
+| `controller key`          | Gets the key, from 1Password when `op_path` names it                                                      |
+| `controller connection`   | Sends the key to the controller, in one request for its `info`                                            |
+| `Site Manager key`        | Gets the key, from 1Password when `sm_op_path` names it                                                   |
+| `Site Manager connection` | Sends the key to the Site Manager API, in the request of `ufa cloud hosts`                                |
+
+- **The controller and the Site Manager are each optional**, so a part with no setting is
+  `not configured`. If neither part is configured, one more entry, `configuration`, is a problem.
+- **The exit status** is 0 when there is no problem, and 1 when there is one problem or more. A
+  warning does not change it.
+- **`--output json`** gives the same entries as one list on standard output. Each entry has the keys
+  `check`, `result`, `source`, `fact` and `nextStep`. A part that an entry does not have is `null`.
+  The names are `config-file`, `controller-url`, `controller-key`, `controller-connection`,
+  `site-manager-key`, `site-manager-connection` and `configuration`, and the results are `ok`,
+  `warning`, `problem`, `skipped` and `not-configured`.
+- **The report never shows a key.** It also does not show the URL, because a URL can hold a password,
+  and it does not show the text of a reference in a wrong form, because that text can be a key. An
+  entry gives the status of a refused request and not its text. `ufa info` and `ufa cloud hosts` show
+  the whole error.
+- **A `.env` file that cannot be parsed, and an `UNIFI_INSECURE` that is not a boolean,** stop each
+  command before it starts, so they stop this one too. Each error names the problem.
+
+The check has one limit. It reads a key as each command does, so
+[`op-cache`](#1password-storage-recommended) can answer from its copy. If you delete or rename the
+item in 1Password and the key in the copy still works, the check passes. To make 1Password answer,
+remove `.op-cache.json` beside the config file, and run the check again.
 
 ### `ufa config cloud`
 
@@ -787,6 +846,9 @@ explicitly and points you at the local address of your controller.
 
 ## Error handling
 
+[`ufa config check`](#ufa-config-check) reports each problem of the configuration at the same time. A
+different command stops at the first one.
+
 The tool provides detailed error messages for:
 
 - Network connectivity issues, including a specific hint when the failure is a TLS trust problem
@@ -832,6 +894,9 @@ ufa vouchers delete-filtered --filter "expired.eq(true)"
 ### Troubleshooting
 
 ```bash
+# Is the configuration correct, and does each API take its key?
+ufa config check
+
 # Find offline devices
 ufa devices list --output json | jq '.data[] | select(.state == "OFFLINE")'
 

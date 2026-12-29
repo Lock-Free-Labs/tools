@@ -2378,8 +2378,8 @@ mod redaction_tests {
     /// The walk reads clap's own metadata rather than a list beside it, so a
     /// flag added tomorrow is covered without anybody remembering to write it
     /// down twice. The recursion is not decoration either:
-    /// `UNIFI_SITE_MANAGER_API_KEY` is declared on `ufa cloud` rather than on
-    /// the top-level command.
+    /// `UNIFI_SITE_MANAGER_API_KEY` is declared on `ufa cloud` and on `ufa
+    /// config check`, and not on the top-level command.
     fn credential_flags_that_show_their_value(command: &Command) -> Vec<String> {
         let mut found = Vec::new();
         collect_exposed_credential_flags(command, &mut found);

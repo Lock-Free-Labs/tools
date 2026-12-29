@@ -65,6 +65,18 @@ site_manager_api_key = "your-site-manager-api-key"
 set but cannot be read, `ufa` reports that failure instead of silently falling
 back to the plaintext key.
 
+## Do a Check of the Site Manager Key
+
+```bash
+ufa config check
+```
+
+The command gets the key from the source that `ufa cloud` uses, sends it to the Site Manager API,
+and reports the result as `Site Manager key` and `Site Manager connection`. If there is a problem,
+the report gives the next step, and the exit status is 1. The report never shows the key. It also
+does a check of the controller, when one is configured — see
+[README.md](./README.md#ufa-config-check).
+
 ## Getting Your Site Manager API Key
 
 1. Go to [unifi.ui.com](https://unifi.ui.com)
