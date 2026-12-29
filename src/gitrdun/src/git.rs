@@ -6,6 +6,7 @@ use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio_util::sync::CancellationToken;
 use walkdir::WalkDir;
 
 use crate::lines::{LineCounter, RepositoryLines};
@@ -240,10 +241,12 @@ pub fn search(
     user_email: &str,
     options: &ScanOptions,
     on_progress: &ProgressCallback<'_>,
+    cancel: &CancellationToken,
 ) -> SearchResult {
     let scan = Scan {
         options,
         on_progress,
+        cancel,
         stats: GitStats::new(),
         dirs_checked: AtomicUsize::new(0),
         repositories: Mutex::default(),
@@ -271,7 +274,13 @@ pub fn search(
             let mut commits = scan.read_commits(&repo, &path, heads, &result, user_email)?;
             if let Some(counter) = &counter {
                 let path = path.clone();
-                lines.push(counter.count_repository(&repo, path, commits, options.claude_only)?);
+                lines.push(counter.count_repository(
+                    &repo,
+                    path,
+                    commits,
+                    options.claude_only,
+                    scan.cancel,
+                )?);
                 return Ok(());
             }
             if options.claude_only {
@@ -297,6 +306,7 @@ pub fn search(
 struct Scan<'a> {
     options: &'a ScanOptions,
     on_progress: &'a ProgressCallback<'a>,
+    cancel: &'a CancellationToken,
     stats: GitStats,
     dirs_checked: AtomicUsize,
     /// Each repository by its common directory.

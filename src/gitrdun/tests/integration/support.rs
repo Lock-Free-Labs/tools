@@ -10,6 +10,7 @@ use git2::{build::TreeUpdateBuilder, FileMode, Oid, Repository, Signature, Time}
 use gitrdun::git::{self, ScanOptions, SearchResult};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
+use tokio_util::sync::CancellationToken;
 
 /// The identity whose commits a search keeps.
 pub const USER: &str = "fixture@example.com";
@@ -75,7 +76,15 @@ impl Workspace {
 
 /// Searches `paths` from Monday, January 5, at 12:00 AM.
 pub fn search(paths: &[PathBuf], options: &ScanOptions) -> SearchResult {
-    git::search(paths, january(5, 0), None, USER, options, &|_, _, _| {})
+    git::search(
+        paths,
+        january(5, 0),
+        None,
+        USER,
+        options,
+        &|_, _, _| {},
+        &CancellationToken::new(),
+    )
 }
 
 /// The options of a run with no flag.

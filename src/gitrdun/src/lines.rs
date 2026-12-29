@@ -16,6 +16,7 @@ use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::AddAssign;
 use std::path::PathBuf;
+use tokio_util::sync::CancellationToken;
 use unicode_width::UnicodeWidthStr;
 
 /// The languages of `cdva` that hold text or data, and not code. The lock files
@@ -395,7 +396,9 @@ impl LineCounter {
         path: PathBuf,
         commits: Vec<CommitInfo>,
         claude_only: bool,
+        cancel: &CancellationToken,
     ) -> Result<RepositoryLines, git2::Error> {
+        let _ = cancel;
         let branches = git::branch_names(repo)?;
         let mut lines = RepositoryLines {
             path,

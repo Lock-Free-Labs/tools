@@ -105,6 +105,7 @@ async fn main() -> Result<()> {
         &user_email,
         &scan_options,
         &|dirs, repos, path| progress.update_progress(dirs, repos, path.to_string()),
+        &progress.cancellation_token(),
     );
 
     // Signal that scanning is complete

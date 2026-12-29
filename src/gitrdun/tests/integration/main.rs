@@ -4,6 +4,7 @@
 //! the environment or the directory of that process. See "Test Targets" in
 //! CLAUDE.md.
 
+mod cancel;
 mod commit_set;
 mod current_branch;
 mod filters;
