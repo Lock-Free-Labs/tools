@@ -353,3 +353,85 @@ fn an_outline_of_a_thin_line_is_the_line() {
         assert!(frame(&look) == frame(style), "{look:?}");
     }
 }
+
+/// Asserts that `frame` is a mix of `below` and `above`, with `part` of `above`.
+#[track_caller]
+fn assert_mix_of_frames(frame: &RgbImage, below: &RgbImage, above: &RgbImage, part: f64) {
+    for (x, y, pixel) in frame.enumerate_pixels() {
+        assert_mix(*pixel, *below.get_pixel(x, y), *above.get_pixel(x, y), part);
+    }
+}
+
+#[test]
+fn an_opacity_mixes_the_cursor_with_the_cell_and_its_character() {
+    let plain = plain('g');
+    for look in [
+        "\x1b[2 q|",
+        "\x1b[4 q|",
+        "\x1b[6 q|size=half;",
+        "\x1b[2 q|shape=circle;",
+        "\x1b[2 q|fill=outline;",
+    ] {
+        let full = frame_at(look, 'g', 0.0, FPS);
+        for opacity in [0.0, 0.25, 0.5, 1.0] {
+            let look = format!("{look}opacity={opacity}");
+            let frame = frame_at(&look, 'g', 0.0, FPS);
+            assert_mix_of_frames(&frame, &plain, &full, opacity);
+        }
+    }
+}
+
+/// The DECSCUSR sequence that gives a blinking block.
+const BLINKING_BLOCK: &str = "\x1b[1 q";
+
+/// Asserts that the cursor of `look`, a blinking block, has the opacity `expected`
+/// in the frame `since_output` seconds after the last output, at `fps` frames each
+/// second.
+#[track_caller]
+fn assert_opacity(look: &str, since_output: f64, fps: u32, expected: f64) {
+    let frame = frame_at(look, 'g', since_output, fps);
+    let block = frame_at(BLOCK, 'g', 0.0, FPS);
+    assert_mix_of_frames(&frame, &plain('g'), &block, expected);
+}
+
+#[test]
+fn a_smooth_blink_fades_out_and_in_again_in_each_blink() {
+    for (time, opacity) in [
+        (0.0, 1.0),
+        (0.25, 0.5),
+        (0.5, 0.0),
+        (0.75, 0.5),
+        (1.0, 1.0),
+        // 1/6 of a blink is 60 degrees of a cosine.
+        (2.0 + 1.0 / 6.0, 0.75),
+    ] {
+        let look = format!("{BLINKING_BLOCK}|blink-style=smooth");
+        assert_opacity(&look, time, FPS, opacity);
+        // The rate sets the length of the fade too.
+        let fast = format!("{BLINKING_BLOCK}|blink-style=smooth;blink-rate=2");
+        assert_opacity(&fast, time / 2.0, FPS, opacity);
+        // The opacity of the cursor is the most that the fade gives.
+        let light = format!("{BLINKING_BLOCK}|blink-style=smooth;opacity=0.5");
+        assert_opacity(&light, time, FPS, opacity / 2.0);
+    }
+}
+
+#[test]
+fn a_hard_blink_is_on_and_then_off() {
+    for (time, opacity) in [(0.0, 1.0), (0.49, 1.0), (0.5, 0.0), (0.99, 0.0), (1.0, 1.0)] {
+        let look = format!("{BLINKING_BLOCK}|blink-style=hard");
+        assert_opacity(&look, time, FPS, opacity);
+    }
+}
+
+#[test]
+fn a_smooth_blink_needs_a_cursor_that_blinks_and_two_frames_for_each_blink() {
+    let steady = format!("{BLOCK}|blink-style=smooth");
+    let fast = format!("{BLINKING_BLOCK}|blink-style=smooth;blink-rate=4");
+    for (look, fps) in [(&steady, FPS), (&fast, 7)] {
+        for time in [0.0, 0.125, 0.5] {
+            assert_opacity(look, time, fps, 1.0);
+        }
+    }
+    assert_opacity(&fast, 0.125, 8, 0.0);
+}
