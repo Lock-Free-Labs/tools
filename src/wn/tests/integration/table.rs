@@ -382,3 +382,25 @@ Next  Title             Start
 "
     );
 }
+
+#[test]
+fn a_table_with_no_row_is_the_sentence_that_says_why() {
+    // A header over nothing answers nothing. The blocks have a sentence for
+    // each of these plans, so the table writes the same one.
+    let closed = answer_of(&[242, 246, 247, 248, 249].map(|number| issue(number, "Done", false)));
+    let no_streams = r#"{"version": 1, "streams": []}"#;
+    let no_steps = r#"{"version": 1, "streams": [{"id": "S1", "name": "wn", "order": []}]}"#;
+    for (plan, answer) in [
+        (
+            PICTURE,
+            "Every issue in the graph is closed. Nothing to start.\n",
+        ),
+        (no_streams, "The plan holds no work. Nothing to start.\n"),
+        (no_steps, "The plan holds no work. Nothing to start.\n"),
+    ] {
+        let gh = FakeGh::new(&closed);
+        let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", plan);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        assert_eq!(stdout(&output), answer, "for {plan}");
+    }
+}
