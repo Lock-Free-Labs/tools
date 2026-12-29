@@ -905,10 +905,15 @@ async fn a_403_is_a_problem_that_names_the_permissions_of_the_key() {
 /// document that is not the document of the API.
 #[tokio::test]
 async fn an_answer_that_is_not_from_the_api_is_a_problem() {
-    for (answer, status) in [
-        (refusal("404 Not Found"), "404 Not Found"),
-        (refusal("500 Internal Server Error"), "500"),
-        (json_response("\"a web page\""), "200 OK"),
+    let error = "answered with an error";
+    for (answer, status, fact) in [
+        (refusal("404 Not Found"), "404 Not Found", error),
+        (refusal("500 Internal Server Error"), "500", error),
+        (
+            json_response("\"a web page\""),
+            "200 OK",
+            "could not read the document",
+        ),
     ] {
         let server = TestServer::replying(&answer).await;
 
@@ -920,7 +925,7 @@ async fn an_answer_that_is_not_from_the_api_is_a_problem() {
                 api.connection,
                 Outcome::Problem,
                 &[api.flag],
-                &[api.name, status],
+                &[api.name, status, fact],
                 &[api.command],
             );
         }
