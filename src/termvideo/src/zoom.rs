@@ -134,6 +134,15 @@ impl ZoomTrack {
             .any(|item| !is_full_screen(item.target.scale, item.target.left, item.target.top))
     }
 
+    /// The time when the last zoom ends, in seconds from the start of the recording,
+    /// or `None` when no zoom shows.
+    pub fn end(&self) -> Option<f64> {
+        self.items
+            .iter()
+            .map(|item| item.time.0 + item.time.1)
+            .reduce(f64::max)
+    }
+
     /// The view at `time`, in seconds from the start of the recording.
     ///
     /// A zoom goes over each zoom that starts before it: it gets its progress, and

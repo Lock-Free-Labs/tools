@@ -67,6 +67,8 @@ pub struct AnnotatedScreen {
     notes: Vec<TextAnnotation>,
     /// The zooms, for the size of the recording.
     zooms: ZoomTrack,
+    /// The time when the last annotation or the last zoom ends.
+    end: f64,
     layout: Layout,
     /// The model of the terminal of the viewer, or `None` before the first
     /// paint and after a resize.
@@ -77,17 +79,19 @@ pub struct AnnotatedScreen {
 
 impl AnnotatedScreen {
     /// The screen of `recording` on a terminal of `viewer` columns and rows, or
-    /// `None` when the recording has no annotation that shows and no zoom.
+    /// `None` when the recording has no annotation and no zoom that shows.
     ///
     /// # Errors
     ///
     /// Returns an error when the recording has more than [`MAX_CELLS`] cells.
     pub fn new(recording: &Recording, viewer: (u16, u16)) -> Result<Option<Self>> {
         let notes = in_draw_order(&recording.annotations);
-        if notes.is_empty() && recording.zooms.is_empty() {
-            return Ok(None);
-        }
         let (width, height) = (recording.width, recording.height);
+        let zooms = ZoomTrack::new(&recording.zooms, width, height);
+        let ends = notes.iter().map(|note| note.start + note.duration);
+        let Some(end) = ends.chain(zooms.end()).reduce(f64::max) else {
+            return Ok(None);
+        };
         anyhow::ensure!(
             usize::from(width) * usize::from(height) <= MAX_CELLS,
             "The recording is {width}x{height} cells, and beta play draws a recording that has \
@@ -102,7 +106,8 @@ impl AnnotatedScreen {
             viewer,
             layout: Layout::new(&notes, size, viewer),
             notes,
-            zooms: ZoomTrack::new(&recording.zooms, width, height),
+            zooms,
+            end,
             writer: None,
             painted: None,
         }))
@@ -113,12 +118,9 @@ impl AnnotatedScreen {
         self.viewer.columns < self.recording.columns || self.viewer.rows < self.recording.rows
     }
 
-    /// The time when the last annotation ends.
-    pub fn annotations_end(&self) -> f64 {
-        self.notes
-            .iter()
-            .map(|note| note.start + note.duration)
-            .fold(0.0, f64::max)
+    /// The time when the last annotation or the last zoom ends.
+    pub fn end(&self) -> f64 {
+        self.end
     }
 
     /// Goes back to the empty screen before the first output.

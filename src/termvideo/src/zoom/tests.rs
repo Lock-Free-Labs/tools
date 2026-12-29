@@ -248,7 +248,21 @@ fn a_zoom_with_no_time_does_not_show() {
         let full_screen = ZoomTrack::new(&[], COLUMNS, ROWS).view_at(3.0);
         assert_eq!(track.view_at(3.0), full_screen, "{start} s, {duration} s");
         assert!(!track.moves());
+        assert_eq!(track.end(), None);
     }
+}
+
+#[test]
+fn a_track_ends_with_the_zoom_that_ends_last() {
+    // The zoom that starts last ends first.
+    let short = Zoom {
+        start: 2.0,
+        duration: 0.5,
+        ..zoom()
+    };
+    let end = |zooms: &[Zoom]| ZoomTrack::new(zooms, COLUMNS, ROWS).end();
+    assert_eq!(end(&[short.clone(), zoom()]), Some(5.0));
+    assert_eq!(end(&[short]), Some(2.5));
 }
 
 #[test]
