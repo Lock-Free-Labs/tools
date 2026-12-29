@@ -255,7 +255,8 @@
     road. A file has no such end to wait for.
 - `m` measures, in gsw's own process, what `grind` and `grime` measure: a rebase of HEAD onto
   the default branch and a merge of that branch into HEAD. The default branch is `main`, else
-  `master`, chosen by the same call both tools make. gsw does not need either tool on the `PATH`.
+  `master`, chosen by the same call both tools make: `gitscratch::Measurement` owns the whole
+  sequence for the three of them. gsw does not need either tool on the `PATH`.
   - While the run is in flight, the bottom row says `Running grind and grime against main…`.
     That notice does not fade, and a key does not remove it, because it tells you that `m` does
     nothing now. One run at a time is the rule, so ten presses start one run. A question or a
@@ -265,10 +266,10 @@
     `main: rebase 3 hunks in 2 files, 2 stops · merge 1 hunk in 1 file`. The counts are conflict
     hunks, the number both tools report. The words for them come from `gitscratch`, so gsw,
     `grind`, and `grime` never name one number in two ways. The merge half names no stops,
-    because a merge stops once or never. A dirty work tree adds `· uncommitted work not
-    included`. A half that fails shows its reason and no number — `merge failed: <reason>` —
-    and the other half still shows its result. The line is cut to the pane width and never
-    wraps.
+    because a merge stops once or never. A dirty work tree adds the count of the files that no
+    replay includes: `· 2 uncommitted files not included`. A half that fails shows its reason
+    and no number — `merge failed: <reason>` — and the other half still shows its result. The
+    line is cut to the pane width and never wraps.
   - On the default branch itself, `m` runs no replay and says `on main — nothing to compare`. A
     repository with no default branch, or with no commit at HEAD, gets the reason as a fading
     line, and `m` works again at once. A detached HEAD is measured, as `grind` measures one.
@@ -279,7 +280,7 @@
     overlaps shows no line. A quit during a run shows
     `Waiting for grind and grime to finish…` and waits for the replay in flight to remove its
     scratch worktree. The second replay does not start. A scratch worktree that a quit abandoned
-    would stay registered in your repository and point at a deleted directory.
+    would stay registered, with its folder, until the next replay in your repository removes it.
 - `R` rebases the branch onto the base and pushes it, and `M` merges the base into the branch
   and pushes it. They are the two answers to the behind count the header already shows. Neither
   act is gsw's own: each key runs one command that you supply, in your own interactive shell,
