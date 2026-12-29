@@ -589,27 +589,33 @@ fn no_combination_of_the_words_of_a_date_causes_a_panic() {
     );
 }
 
-/// The variable that tells a test that it runs as the child in New York.
+/// The variable that tells a test that it runs as the child in a stated time zone.
 #[cfg(unix)]
-const NEW_YORK_CHILD: &str = "GITRDUN_NEW_YORK_CHILD";
+const ZONE_CHILD: &str = "GITRDUN_ZONE_CHILD";
 
-/// Runs `body` with New York as the local time zone.
+/// Runs `body` with `zone` as the local time zone.
 ///
 /// The time zone belongs to the process, thus the body runs in a child. `test` is
 /// the full path of the test that calls this function.
 #[cfg(unix)]
-fn in_new_york(test: &str, body: impl FnOnce()) {
-    if std::env::var_os(NEW_YORK_CHILD).is_some() {
+fn in_zone(zone: &str, test: &str, body: impl FnOnce()) {
+    if std::env::var_os(ZONE_CHILD).is_some() {
         body();
         child_ran();
         return;
     }
     let outcome = run_child_half(test, |child| {
-        child.env(NEW_YORK_CHILD, "1").env("TZ", "America/New_York");
+        child.env(ZONE_CHILD, "1").env("TZ", zone);
     });
     if let Err(report) = outcome {
         panic!("{report}");
     }
+}
+
+/// Runs `body` with New York as the local time zone, as [`in_zone`] does.
+#[cfg(unix)]
+fn in_new_york(test: &str, body: impl FnOnce()) {
+    in_zone("America/New_York", test, body);
 }
 
 /// On March 8, 2026, the clocks of New York go from 2:00 AM to 3:00 AM, and on
@@ -649,6 +655,59 @@ fn a_clock_time_that_comes_two_times_or_never_is_not_now() {
                 parse_end("2026-03-08T02:30:00", now).is_err(),
                 "the clocks of New York never showed this time"
             );
+        },
+    );
+}
+
+/// `--start` took the second 1:30 AM, thus the report lost the commits of one hour.
+#[test]
+#[cfg(unix)]
+fn a_start_that_comes_two_times_is_the_first_one() {
+    in_new_york(
+        "start::a_start_that_comes_two_times_is_the_first_one",
+        || {
+            let now = local(2026, 12, 20, 17, 39);
+            let first = local(2026, 11, 1, 0, 30) + Duration::hours(1);
+            let second = first + Duration::hours(1);
+            let texts = ["2026-11-01T01:30:00", "2026-11-01 1:30am", "1 nov 1.30"];
+            assert_start(&texts, now, first);
+            assert_end(&texts, now, second);
+
+            // The clocks show 2:00 AM one time, one hour after the second 1:00 AM.
+            let two = second + Duration::minutes(30);
+            assert_start(&["2026-11-01T02:00:00"], now, two);
+            assert_end(&["2026-11-01T02:00:00"], now, two);
+
+            // The offset names one of the two.
+            for (texts, instant) in [
+                (["2026-11-01T01:30:00-04:00", "2026-11-01 05:30Z"], first),
+                (["2026-11-01T01:30:00-05:00", "2026-11-01 06:30Z"], second),
+            ] {
+                assert_start(&texts, now, instant);
+                assert_end(&texts, now, instant);
+            }
+            assert_end(&["-30m"], second, second - Duration::minutes(30));
+        },
+    );
+}
+
+/// The clocks of the Azores change at midnight. On October 25, 2026, 12:00 AM comes
+/// two times, and March 29 starts at 1:00 AM.
+#[test]
+#[cfg(unix)]
+fn a_date_with_no_time_is_the_first_moment_of_its_day() {
+    in_zone(
+        "Atlantic/Azores",
+        "start::a_date_with_no_time_is_the_first_moment_of_its_day",
+        || {
+            let first_midnight = local(2026, 10, 24, 23, 0) + Duration::hours(1);
+            let now = local(2026, 10, 25, 12, 0);
+            assert_start(&["2026-10-25", "today", "sunday"], now, first_midnight);
+            assert_end(&["2026-10-25", "25 october"], now, first_midnight);
+
+            let march = local(2026, 3, 29, 1, 0);
+            assert_start(&["2026-03-29", "29 march"], now, march);
+            assert_end(&["2026-03-29"], now, march);
         },
     );
 }
