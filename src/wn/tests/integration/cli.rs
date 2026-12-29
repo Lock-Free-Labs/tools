@@ -180,14 +180,14 @@ const PLAN_ANSWER: &str = concat!(
 ///
 /// The same file the reader of the plan reads in its own tests, so the paste
 /// this test drives the binary with is the paste that reader was written for.
-const BOX_TABLE: &str = include_str!("../../fixtures/plan-parallel-work.txt");
+pub(crate) const BOX_TABLE: &str = include_str!("../../fixtures/plan-parallel-work.txt");
 
 /// What GitHub says about every number of [`BOX_TABLE`].
 ///
 /// Three of the ten are done, so each of the four streams has one step
 /// somebody can take now and none of them is the first step of its stream in
 /// every case. The step of stream A is the open pull request `#15`.
-const BOX_ISSUES: &str = r#"{"data":{"repository":{
+pub(crate) const BOX_ISSUES: &str = r#"{"data":{"repository":{
 "i15":{"__typename":"PullRequest","number":15,"title":"The visualizer branch","state":"OPEN"},
 "i4":{"__typename":"Issue","number":4,"title":"The visualizers","state":"OPEN","stateReason":null},
 "i7":{"__typename":"Issue","number":7,"title":"Keep or delete","state":"OPEN","stateReason":null},
@@ -352,7 +352,7 @@ const WAITS_BLOCK_ANSWER: &str = concat!(
 ///
 /// The one step of `S0` is finished, so `S1` is free. `S2` waits for `S1` as
 /// well, so it is not.
-const WAITS_ISSUES_ONE_DONE: &str = r#"{"data":{"repository":{
+pub(crate) const WAITS_ISSUES_ONE_DONE: &str = r#"{"data":{"repository":{
 "i96":{"__typename":"Issue","number":96,"title":"The daemon leak","state":"CLOSED","stateReason":"COMPLETED"},
 "i91":{"__typename":"Issue","number":91,"title":"The lifecycle","state":"OPEN","stateReason":null},
 "i89":{"__typename":"Issue","number":89,"title":"The install","state":"OPEN","stateReason":null},

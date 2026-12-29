@@ -13,8 +13,9 @@
 use unicode_width::UnicodeWidthStr;
 
 use crate::cli::{
-    run, run_with_stdin, stderr, stdout, undated, FakeGh, JSON_ISSUES, JSON_PLAN, PICTURE,
-    PICTURE_ISSUES, REPO, WAITS_ISSUES, WAITS_PLAN,
+    run, run_with_stdin, stderr, stdout, undated, FakeGh, BOX_ISSUES, BOX_TABLE, JSON_ISSUES,
+    JSON_PLAN, PICTURE, PICTURE_ISSUES, REPO, WAITS_ISSUES, WAITS_ISSUES_ONE_DONE,
+    WAITS_ISSUES_WITH_A_TYPO, WAITS_PLAN, WAITS_PLAN_WITH_A_TYPO, WAVE_ISSUES, WAVE_PLAN_APART,
 };
 
 /// The flag these tests are about.
@@ -403,4 +404,158 @@ fn a_table_with_no_row_is_the_sentence_that_says_why() {
         assert!(output.status.success(), "stderr: {}", stderr(&output));
         assert_eq!(stdout(&output), answer, "for {plan}");
     }
+}
+
+#[test]
+fn a_finished_blocker_frees_the_stream_that_waited_for_it() {
+    let gh = FakeGh::new(WAITS_ISSUES_ONE_DONE);
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", WAITS_PLAN);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream            Next  Title               Waits for  Start
+S0 — daemon leak        every issue closed
+S1 — lifecycle    #91   The lifecycle                  si 91
+S2 — install      #89   The install         #91
+S3 — keymap       #86   The keymap                     si 86
+"
+    );
+}
+
+#[test]
+fn an_open_pull_request_is_work_to_finish_and_not_to_start() {
+    // The work of stream A exists already, so its last cell tells the reader to
+    // finish it, as the summary of the blocks does.
+    let gh = FakeGh::new(BOX_ISSUES);
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "100", BOX_TABLE);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream            Next                Title                  Start
+A — visualizers   PR #15 (closes #4)  The visualizer branch  review it and merge it
+B — audio engine  #5                  The Scaled mapping     si 5
+C — MIDI array    #12                 Listen to it           si 12
+D — manifest      #6                  The manifest           si 6
+"
+    );
+}
+
+#[test]
+fn a_blocker_that_no_stream_holds_earns_its_note_under_the_stream_that_waits() {
+    // #999 stands in a `Waits for` cell and in no `Order` cell, so it has no
+    // row. The run exits 1 for it, so a note must say which number it is.
+    let gh = FakeGh::with_status(WAITS_ISSUES_WITH_A_TYPO, 1);
+    let args = ["--repo", REPO, TABLE];
+    let output = run_with_stdin(&gh, &args, "80", WAITS_PLAN_WITH_A_TYPO);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream            Next  Title            Waits for  Start
+S0 — daemon leak  #96   The daemon leak             si 96
+S1 — lifecycle    #91   The lifecycle    #96, #999
+
+S1: #999 is not in timmattison/tools.
+"
+    );
+}
+
+#[test]
+fn a_note_about_a_step_of_a_stream_stands_under_that_stream_alone() {
+    // S1 waits for #96, and #96 waits for #999. Both of those stand in S0, and
+    // S0 has a row and a note of its own.
+    let gh = FakeGh::with_status(WAITS_ISSUES_WITH_A_TYPO, 1);
+    let plan = "| Stream | Order | Waits for |\n| --- | --- | --- |\n\
+| S0 | #999 → #96 | |\n| S1 | #91 | #96 |\n";
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", plan);
+    assert_eq!(output.status.code(), Some(1), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream  Next  Title            Waits for  Start
+S0      #96   The daemon leak  #999
+S1      #91   The lifecycle    #96
+
+S0: #999 is not in timmattison/tools.
+"
+    );
+}
+
+#[test]
+fn a_blocker_the_plan_left_out_joins_the_row_of_the_stream_that_waits() {
+    // The plan says nothing about the wait, and the body of #170 does. The note
+    // says where the wait came from.
+    let gh = FakeGh::new(WAVE_ISSUES);
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", WAVE_PLAN_APART);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream       Next  Title            Waits for  Start
+S2 — slope   #168  The slope                   si 168
+S3 — slider  #170  The cell slider  #168
+
+S3: #170 waits for #168: the issue says so, and the order does not.
+"
+    );
+}
+
+/// The issue `number`, open, whose body says that `blocker` comes first.
+fn blocked_issue(number: u64, title: &str, blocker: u64) -> String {
+    let open = issue(number, title, true);
+    let fields = open.trim_end_matches('}');
+    format!(r###"{fields},"body":"## Blocked by\n\n- #{blocker}\n"}}"###)
+}
+
+#[test]
+fn a_blocker_the_chain_left_out_stands_in_its_one_row_and_in_the_notes() {
+    // The chain names #1 alone. #1 waits for #2, and #2 waits for #3. The chain
+    // is one stream, so it has one row, and the notes carry the rest.
+    let gh = FakeGh::new(&answer_of(&[
+        blocked_issue(1, "The first", 2),
+        blocked_issue(2, "The second", 3),
+        issue(3, "The third", true),
+    ]));
+    let output = run(&gh, &["--repo", REPO, TABLE, "#1"], "80", false);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Next  Title      Waits for  Start
+#1    The first  #2
+
+#1 waits for #2: the issue says so, and the order does not.
+#2 waits for #3: the issue says so, and the order does not.
+"
+    );
+}
+
+#[test]
+fn a_note_writes_the_whole_label_when_no_id_names_the_stream() {
+    // Two streams share the id S1, and the label of the third one opens with a
+    // word. Neither the id nor that word names one stream.
+    let gh = FakeGh::new(&answer_of(&[
+        issue(1, "One", true),
+        issue(2, "Two", false),
+        issue(3, "Three", true),
+        issue(4, "Four", false),
+        issue(5, "Five", true),
+        issue(6, "Six", false),
+    ]));
+    let plan = "| Stream | Order |\n| --- | --- |\n\
+| S1 — wn | #1 → #2 |\n| S1 — gsw | #3 → #4 |\n| The leak | #5 → #6 |\n";
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", plan);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let table = stdout(&output);
+    let (_, notes) = table.split_once("\n\n").expect("notes under the table");
+    assert_eq!(
+        notes,
+        "\
+S1 — wn: #2 is already closed, out of order.
+S1 — gsw: #4 is already closed, out of order.
+The leak: #6 is already closed, out of order.
+"
+    );
 }
