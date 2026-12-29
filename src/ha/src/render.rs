@@ -50,7 +50,7 @@ const TIME_WIDTH: usize = 7;
 const JOB_SUM_HEADER: &str = "JOB SUM";
 /// The width of the job-sum column. It is the width of the time column. The
 /// cell holds a `format_remaining` text on a job row. A run row holds the same
-/// text when it has an estimate, and a `format_elapsed` text of its job sum
+/// text when it has an estimate, and a `durations::elapsed` text of its job sum
 /// when it has none. Neither text is wider than 7 columns. The header word
 /// fills the cell.
 const JOB_SUM_WIDTH: usize = TIME_WIDTH;
@@ -607,7 +607,7 @@ fn run_line<Tz: TimeZone>(
 where
     Tz::Offset: Display,
 {
-    let time = format_elapsed(span(run.started_at, ended.unwrap_or(now)));
+    let time = durations::elapsed(span(run.started_at, ended.unwrap_or(now)));
     let clock_instant = ended.unwrap_or(run.started_at);
     cells(
         widths,
@@ -625,7 +625,7 @@ where
             time: &time,
             job_sum: &remaining
                 .map(format_remaining)
-                .or_else(|| job_sum.map(format_elapsed))
+                .or_else(|| job_sum.map(durations::elapsed))
                 .unwrap_or_default(),
             cost: &cost.map(|cost| cost.to_string()).unwrap_or_default(),
         },
@@ -657,7 +657,7 @@ where
         &pull_text(entry.pull),
         EndCells {
             started: &format_clock(entry.enqueued_at, now, tz),
-            time: &format_elapsed(span(entry.enqueued_at, now)),
+            time: &durations::elapsed(span(entry.enqueued_at, now)),
             job_sum: "",
             cost: "",
         },
@@ -685,7 +685,7 @@ where
     let started = format_clock(departure.left_at, now, tz);
     let time = departure
         .enqueued_at
-        .map(|at| format_elapsed(span(at, departure.left_at)))
+        .map(|at| durations::elapsed(span(at, departure.left_at)))
         .unwrap_or_default();
     cells(
         widths,
@@ -757,10 +757,12 @@ where
     let time = if job.state == RunState::Queued {
         // The time of a job that waits is the wait, from its creation.
         job.created_at
-            .map(|created| format_elapsed(span(created, now)))
+            .map(|created| durations::elapsed(span(created, now)))
             .unwrap_or_default()
     } else {
-        job.runner_time(now).map(format_elapsed).unwrap_or_default()
+        job.runner_time(now)
+            .map(durations::elapsed)
+            .unwrap_or_default()
     };
     let glyph = if last { TREE_LAST } else { TREE_MIDDLE };
     job_cells(
@@ -837,7 +839,7 @@ impl Spans {
         match self.history_reach {
             Some(reach) => format!(
                 "{} of {}",
-                format_elapsed(reach),
+                durations::elapsed(reach),
                 durations::write(self.window)
             ),
             None => durations::write(self.window),
@@ -848,7 +850,7 @@ impl Spans {
     /// reach of a cut history, or else the window.
     fn history_reach_text(self) -> String {
         self.history_reach
-            .map_or_else(|| durations::write(self.window), format_elapsed)
+            .map_or_else(|| durations::write(self.window), durations::elapsed)
     }
 }
 
@@ -1173,12 +1175,12 @@ const REFRESH_AGE_WIDTH: usize = REFRESH_AGE_PREFIX.len() + TIME_WIDTH + REFRESH
 /// The refresh part of the status line: how long ago the last refresh cycle
 /// ended, for example `updated 1m 05s ago`.
 ///
-/// The age has the units of the time column ([`format_elapsed`]). A last
+/// The age has the units of the time column ([`durations::elapsed`]). A last
 /// refresh in the future of `now` is `0s` ago. The part is padded to
 /// [`REFRESH_AGE_WIDTH`], thus the parts after it keep their columns when the
 /// age grows from `9s` to `10s` or from `59s` to `1m 00s`.
 fn refresh_age(last_refresh: DateTime<Utc>, now: DateTime<Utc>) -> String {
-    let age = format_elapsed(span(last_refresh, now));
+    let age = durations::elapsed(span(last_refresh, now));
     pad_right(
         &format!("{REFRESH_AGE_PREFIX}{age}{REFRESH_AGE_SUFFIX}"),
         REFRESH_AGE_WIDTH,
@@ -2090,27 +2092,6 @@ fn draw_prompt(buffer: &mut Buffer, area: Rect, prompt: &Confirm) {
     }
 }
 
-/// Writes how long a run took, in at most 7 columns.
-///
-/// Examples are `45s`, `12m 03s`, `2h 14m`, and `3d 04h`. A duration of 100
-/// days or more gives `>99d`.
-#[must_use]
-pub fn format_elapsed(d: Duration) -> String {
-    let total = d.as_secs();
-    let (minute, hour, day) = (60, 3_600, 86_400);
-    if total < minute {
-        format!("{total}s")
-    } else if total < hour {
-        format!("{}m {:02}s", total / minute, total % minute)
-    } else if total < day {
-        format!("{}h {:02}m", total / hour, total % hour / minute)
-    } else if total < 100 * day {
-        format!("{}d {:02}h", total / day, total % day / hour)
-    } else {
-        ">99d".to_owned()
-    }
-}
-
 /// Writes the time that a running job or an active run has left, in at most 7
 /// columns.
 ///
@@ -2847,40 +2828,6 @@ mod tests {
     }
 
     #[test]
-    fn format_elapsed_writes_two_units_and_a_cap() {
-        let cases: [(u64, &str); 13] = [
-            (0, "0s"),
-            (45, "45s"),
-            (59, "59s"),
-            (60, "1m 00s"),
-            (723, "12m 03s"),
-            (3_599, "59m 59s"),
-            (3_600, "1h 00m"),
-            (8_040, "2h 14m"),
-            (86_399, "23h 59m"),
-            (86_400, "1d 00h"),
-            (3 * 86_400 + 4 * 3_600, "3d 04h"),
-            (99 * 86_400 + 23 * 3_600 + 3_599, "99d 23h"),
-            (100 * 86_400, ">99d"),
-        ];
-        for (seconds, expected) in cases {
-            assert_eq!(format_elapsed(Duration::from_secs(seconds)), expected);
-        }
-    }
-
-    #[test]
-    fn format_elapsed_is_never_wider_than_seven_columns() {
-        let mut seconds: u64 = 0;
-        while seconds < 200 * 86_400 {
-            let text = format_elapsed(Duration::from_secs(seconds));
-            assert!(text.chars().count() <= 7, "{seconds}s gave {text:?}");
-            seconds += 997;
-        }
-        let text = format_elapsed(Duration::from_secs(u64::MAX));
-        assert_eq!(text, ">99d");
-    }
-
-    #[test]
     fn format_remaining_holds_each_band_edge() {
         let cases: [(u64, &str); 13] = [
             (0, "0s"),
@@ -3444,7 +3391,7 @@ mod tests {
             let elapsed = (now() - at(started))
                 .to_std()
                 .expect("the run started before now");
-            let time = format_elapsed(elapsed);
+            let time = durations::elapsed(elapsed);
             let (before, _) = text[row].split_once(time.as_str()).unwrap_or_else(|| {
                 panic!("the row of {expected:?} holds {time:?}: {:?}", text[row])
             });
