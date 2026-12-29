@@ -17,6 +17,7 @@ use termstate::TerminalTheme;
 use termvideo::annotation::{
     Annotation, AnnotationPosition, AnnotationStyle, AnnotationTransition, TextAnnotation,
 };
+use termvideo::zoom::{Zoom, ZoomRegion};
 use termvideo::{
     export_video, Area, Canvas, Color, Event, EventType, Frame, FrameHook, Resolution, Settings,
     Source,
@@ -115,28 +116,34 @@ fn note(position: AnnotationPosition) -> Annotation {
 fn export(dir: &Path, script: &str, hook: Option<&mut FrameHook<'_>>) -> anyhow::Result<usize> {
     let events = [output(0.0, "a"), output(0.5, "b")];
     let annotations = [note(AnnotationPosition::Overlay { row: 0, column: 0 })];
-    export_with(dir, script, (&events, &annotations), None, hook)
+    let source = source(&events, &annotations);
+    export_with(dir, script, &source, None, hook)
 }
 
-/// Does what [`export`] does, with a recording of `events` and `annotations`,
-/// and with frames of the size `resolution`.
-fn export_with(
-    dir: &Path,
-    script: &str,
-    (events, annotations): (&[Event], &[Annotation]),
-    resolution: Option<Resolution>,
-    hook: Option<&mut FrameHook<'_>>,
-) -> anyhow::Result<usize> {
-    let ffmpeg = dir.join("ffmpeg");
-    write_executable(&ffmpeg, script).expect("write the fake ffmpeg");
-    let source = Source {
+/// A recording of 1 s with `events` and `annotations`.
+fn source<'a>(events: &'a [Event], annotations: &'a [Annotation]) -> Source<'a> {
+    Source {
         columns: COLUMNS,
         rows: ROWS,
         duration: 1.0,
         events,
         chapters: &[],
         annotations,
-    };
+        zooms: &[],
+    }
+}
+
+/// Does what [`export`] does, with the recording `source` and with frames of the
+/// size `resolution`.
+fn export_with(
+    dir: &Path,
+    script: &str,
+    source: &Source,
+    resolution: Option<Resolution>,
+    hook: Option<&mut FrameHook<'_>>,
+) -> anyhow::Result<usize> {
+    let ffmpeg = dir.join("ffmpeg");
+    write_executable(&ffmpeg, script).expect("write the fake ffmpeg");
     let settings = Settings {
         output: &dir.join("out.mp4"),
         fps: FPS,
@@ -146,7 +153,7 @@ fn export_with(
         font: Some(&font_path()),
         ffmpeg: &ffmpeg,
     };
-    export_video(&source, &settings, &mut |_| {}, hook)
+    export_video(source, &settings, &mut |_| {}, hook)
 }
 
 /// The frames that the fake `ffmpeg` gets when each frame goes through `hook`.
@@ -266,7 +273,7 @@ fn the_grid_of_a_frame_gives_the_place_of_each_cell() {
         export_with(
             dir.path(),
             KEEP_FRAMES,
-            (&events, annotations),
+            &source(&events, annotations),
             resolution,
             Some(&mut |Frame { canvas, grid, .. }| {
                 let left = grid.left + grid.cell_width;
@@ -285,6 +292,72 @@ fn the_grid_of_a_frame_gives_the_place_of_each_cell() {
     }
     assert_eq!(sizes.first(), Some(&48.0));
     assert!(sizes.last() < Some(&48.0), "{sizes:?}");
+}
+
+/// The cell of the mark is the region of the zoom, thus it is not dim. The first
+/// frame shows the full screen, the third frame has the full level, and the two
+/// other frames are at half of a transition.
+#[test]
+fn the_grid_and_the_pixels_of_a_frame_move_with_a_zoom() {
+    let above = [note(AnnotationPosition::Above)];
+    let small = Resolution {
+        width: 300,
+        height: 350,
+    };
+    // The cell at the column 5 and the row 2 has the background of the mark.
+    let events = [output(0.0, "\x1b[?25l\x1b[3;6H\x1b[48;2;1;2;3m ")];
+    let zooms = [Zoom {
+        start: 0.0,
+        duration: 1.0,
+        level: 2.0,
+        region: ZoomRegion {
+            first_row: 2,
+            last_row: 2,
+            first_column: 5,
+            last_column: 5,
+        },
+        transition_duration: 0.5,
+    }];
+    for (annotations, resolution) in [(&[][..], None), (&above, None), (&above, Some(small))] {
+        let dir = TempDir::new().expect("temp dir");
+        let mut grids = Vec::new();
+        let source = Source {
+            columns: 8,
+            rows: 4,
+            zooms: &zooms,
+            ..source(&events, annotations)
+        };
+        export_with(
+            dir.path(),
+            KEEP_FRAMES,
+            &source,
+            resolution,
+            Some(&mut |Frame { canvas, grid, .. }| {
+                let left = grid.left + 5.0 * grid.cell_width;
+                let top = grid.top + 2.0 * grid.cell_height;
+                let expected = [left, top, left + grid.cell_width, top + grid.cell_height];
+                let shown = marked_box(&canvas);
+                // The scale mixes the colors at an edge of the cell, and an edge
+                // is on a whole pixel before the scale.
+                let is_near = |(shown, expected): (f64, f64)| (shown - expected).abs() <= 2.0;
+                assert!(
+                    shown.into_iter().zip(expected).all(is_near),
+                    "the mark is at {shown:?}, and not at {expected:?}"
+                );
+                grids.push(grid);
+                Ok(canvas)
+            }),
+        )
+        .expect("the export succeeds");
+
+        let plain = grids[0];
+        for (grid, scale) in grids.iter().zip([1.0, 1.5, 2.0, 1.5]) {
+            assert_eq!(grid.cell_width, scale * plain.cell_width);
+            assert_eq!(grid.cell_height, scale * plain.cell_height);
+            assert_eq!(grid.text_size, scale * plain.text_size);
+        }
+        assert_eq!(grids.len(), FPS as usize);
+    }
 }
 
 /// Runs [`export`] in a thread, and waits for its end. Returns the result of the
@@ -410,6 +483,7 @@ fn a_frame_with_too_many_pixels_fails_the_export_before_ffmpeg_starts() {
             events: &[],
             chapters: &[],
             annotations,
+            zooms: &[],
         };
         let settings = Settings {
             output: &output,
@@ -430,4 +504,64 @@ fn a_frame_with_too_many_pixels_fails_the_export_before_ffmpeg_starts() {
         }
         assert!(!output.exists(), "{size}: ffmpeg started");
     }
+}
+
+/// A zoom that moves the view needs a picture of the full terminal, also when the
+/// resolution cuts the frame. This picture has the same limit as a frame.
+///
+/// The recording is 0 s long, as in the test of the frames, thus a failed test does
+/// not fill the memory.
+#[test]
+fn a_zoom_of_a_terminal_with_too_many_pixels_fails_the_export_before_ffmpeg_starts() {
+    let export = |level| {
+        let dir = TempDir::new().expect("temp dir");
+        let ffmpeg = dir.path().join("ffmpeg");
+        write_executable(&ffmpeg, KEEP_FRAMES).expect("write the fake ffmpeg");
+        let output = dir.path().join("out.mp4");
+        let source = Source {
+            columns: 1000,
+            rows: 1000,
+            duration: 0.0,
+            events: &[],
+            chapters: &[],
+            annotations: &[],
+            zooms: &[Zoom {
+                start: 0.0,
+                duration: 1.0,
+                level,
+                region: ZoomRegion {
+                    first_row: 0,
+                    last_row: 0,
+                    first_column: 0,
+                    last_column: 0,
+                },
+                transition_duration: 0.0,
+            }],
+        };
+        let settings = Settings {
+            output: &output,
+            fps: FPS,
+            resolution: Some(Resolution {
+                width: 1920,
+                height: 1080,
+            }),
+            theme: TerminalTheme::dracula(),
+            optimize_web: false,
+            font: Some(&font_path()),
+            ffmpeg: &ffmpeg,
+        };
+        let result = export_video(&source, &settings, &mut |_| {}, None);
+        (result, output.exists())
+    };
+
+    let (result, started) = export(2.0);
+    let error = result.expect_err("the picture is too large").to_string();
+    // The margins of 80 px to the left and above are in the picture.
+    for part in ["23080 x 53080", "Remove the zooms"] {
+        assert!(error.contains(part), "{part:?} is not in {error:?}");
+    }
+    assert!(!started, "ffmpeg started");
+
+    let (result, _) = export(1.0);
+    result.expect("a zoom of the level 1 needs no larger picture");
 }

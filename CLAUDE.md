@@ -1055,7 +1055,8 @@ Take the crate with `termvideo.workspace = true`, and `termstate.workspace = tru
 for the theme and the terminal of a frame. `export_video` is the one entrance:
 
 ```rust
-let source = termvideo::Source { columns, rows, duration, events, chapters, annotations };
+let source =
+    termvideo::Source { columns, rows, duration, events, chapters, annotations, zooms };
 let settings = termvideo::Settings {
     output,
     fps: 30,
@@ -1071,7 +1072,8 @@ let frames = termvideo::export_video(&source, &settings, &mut report, Some(&mut 
 - `report` gets each step as a `Progress`. The crate writes nothing to stdout,
   and it denies `clippy::print_stdout`. The caller writes the text of its report.
 - `hook` gets each `Frame` after its draw and before FFmpeg gets it: the
-  `Canvas`, the place of the terminal on it, the terminal, and the time. The hook
+  `Canvas`, the place of the terminal on it, the terminal, and the time. The frame
+  has its zoom, and the place of the terminal moves with that zoom. The hook
   owns the canvas, and it gives the canvas back. It can change each pixel, but not
   the size of the frame. With `None`, the export calls no hook.
 - `Canvas` reads and writes pixels, fills an area, and draws text with the fonts
@@ -1079,7 +1081,8 @@ let frames = termvideo::export_video(&source, &settings, &mut report, Some(&mut 
 - An error of the hook stops the export, and the caller gets that error, thus it
   can `downcast` it. After an error or a panic, no FFmpeg process stays.
 - `termvideo::annotation` holds the rules of an annotation that a video and
-  `beta play` share.
+  `beta play` share. `termvideo::zoom::ZoomTrack` holds the rules of the view of a
+  zoom at a time.
 
 A test gives a fake `ffmpeg` in `Settings::ffmpeg`, thus it does not change the
 `PATH` of the test process. `src/termvideo/tests/export.rs` holds such tests.

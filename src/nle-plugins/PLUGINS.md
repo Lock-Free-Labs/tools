@@ -209,13 +209,17 @@ each form.
    nle_plugin_guest::export_renderer!(MinuteLine);
    ```
 
-   The frame already holds the terminal, the annotations, and what each renderer
-   before yours drew. These rules apply:
+   The frame already holds the terminal, the zoom, the annotations, and what each
+   renderer before yours drew. These rules apply:
 
    - Each function clips to the frame, thus an area can be partly or fully
      outside it.
    - `context.grid` gives the place of the terminal on the frame, the size of a
      cell, and the size of the text. A frame has a margin around the terminal.
+   - The grid moves with a zoom, thus each frame can have a different grid. To mark a
+     cell, use the grid. During a zoom, that cell can be outside the part of the
+     terminal that shows. To draw at a fixed place, use `frame.width()` and
+     `frame.height()`, as the caption bar in `src/nle-example-renderer` does.
    - `draw_text` draws one line with the fonts of the editor. The size is above 0
      and at most 1,000 pixels, and the text has at most 1,000 characters.
    - `write_pixels` and `read_pixels` use 4 bytes for each pixel: red, green,

@@ -70,4 +70,11 @@ ignore = [
     "RUSTSEC-2024-0429",
     # proc-macro-error is unmaintained. It runs only in a build. Issue #1025.
     "RUSTSEC-2024-0370",
+
+    # tiny_http 0.12.0, which sirn and httpfile use. The fix, 0.12.2, came out on
+    # 2026-12-28, and it is in its 7-day cooldown until 2027-01-04.
+
+    # CR and LF in a header value. sirn and httpfile put only constants and
+    # numbers into their response headers. Issue #1078.
+    "RUSTSEC-2026-0729",
 ]
