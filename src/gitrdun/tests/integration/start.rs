@@ -210,6 +210,9 @@ fn a_start_with_a_number_that_is_too_large_is_refused() {
         "-2000000000d",
         "2000000000yea",
         "4294967290pm",
+        "may.4294967290pm",
+        "1 may.4294967290pm",
+        "1 jan.4294967295pm",
         "2026-01-01T12:00:00+4294967295:00",
     ] {
         let message = refusal(text, sunday_afternoon());
@@ -222,7 +225,7 @@ fn a_start_with_a_number_that_is_too_large_is_refused() {
 
 #[test]
 fn an_end_with_a_number_that_is_too_large_is_refused() {
-    assert_end_is_refused(&["-2000000000d", "-2147483648d"]);
+    assert_end_is_refused(&["-2000000000d", "-2147483648d", "may.4294967290pm"]);
 }
 
 /// `chrono-english` takes the character after a `.` as the fraction of a second.
