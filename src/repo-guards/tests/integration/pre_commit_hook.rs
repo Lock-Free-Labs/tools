@@ -2545,7 +2545,7 @@ fn the_check_script_installs_the_pinned_verus_one_time() {
         let downloads = read_recording(&curl).arguments;
         let digests = read_recording(&shasum).stdin_lines;
         let calls = read_recording(&cargo).arguments;
-        let environment = fs::read_to_string(&cargo.log).expect("read the recording of cargo");
+        let environment = fs::read_to_string(&cargo.log).unwrap_or_default();
         let versions = names_in(&verus_root(&dir));
         let installed = verus_root(&dir).join(&version);
         let programs = names_in(&installed);
@@ -2602,7 +2602,7 @@ fn an_archive_with_a_different_digest_is_not_installed() {
     cleanup(&dir);
 
     assert!(!passed, "a different digest must stop the run: {output}");
-    assert_eq!(downloads.len(), 1, "{downloads:?}");
+    assert_eq!(downloads.len(), 1, "{downloads:?}: {output}");
     assert!(output.contains("SHA-256"), "{output}");
     assert_eq!(calls, [] as [&str; 0], "no proof can start: {output}");
     assert_eq!(versions, [] as [&str; 0], "nothing stays: {output}");
