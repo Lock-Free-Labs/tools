@@ -207,8 +207,8 @@ tells how many squash commits do not count.
 
 - The report is a gross count. A row that an agent writes again in a later commit
   counts again.
-- Work that is not committed does not count. A commit that is on no branch does not
-  count.
+- Work that is not committed does not count. A commit that is on no branch counts
+  only if the `HEAD` of a worktree that the search finds holds it in its history.
 - A rebased copy on a second branch has a different SHA, thus it counts again.
 - When a squash commit counts in place of its branch, its day is the day of the
   merge.
