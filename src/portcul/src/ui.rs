@@ -644,9 +644,9 @@ mod tests {
         let lines: Vec<&str> = cell.split('\n').collect();
         assert_eq!(lines.len(), 4, "expected 1 header line + 3 address lines");
         assert_eq!(lines[0], "Multiple");
-        assert_eq!(lines[1], "├─ 0.0.0.0");
-        assert_eq!(lines[2], "├─ 127.0.0.1");
-        assert_eq!(lines[3], "└─ ::");
+        assert_eq!(lines[1], "├ 0.0.0.0");
+        assert_eq!(lines[2], "├ 127.0.0.1");
+        assert_eq!(lines[3], "└ ::");
     }
 
     #[test]
@@ -655,24 +655,8 @@ mod tests {
         let lines: Vec<&str> = cell.split('\n').collect();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], "Multiple");
-        assert_eq!(lines[1], "├─ 0.0.0.0");
-        assert_eq!(lines[2], "└─ ::");
-    }
-
-    #[test]
-    fn test_address_column_fits_the_longest_ipv6_row() {
-        // The longest text of an IPv6 address: 8 groups of 4 hex digits.
-        let longest_ipv6 = std::net::Ipv6Addr::from(u128::MAX).to_string();
-        let cell = format_address_cell(&["0.0.0.0".to_string(), longest_ipv6]);
-        let widest = cell
-            .lines()
-            .map(unicode_width::UnicodeWidthStr::width)
-            .max()
-            .unwrap();
-        assert!(
-            usize::from(ADDRESS_COLUMN_WIDTH) >= widest,
-            "the address column is {ADDRESS_COLUMN_WIDTH} columns, but a row needs {widest}"
-        );
+        assert_eq!(lines[1], "├ 0.0.0.0");
+        assert_eq!(lines[2], "└ ::");
     }
 
     #[test]
@@ -991,17 +975,21 @@ mod tests {
         );
     }
 
-    /// The words of the row with the longest port, the longest PID of Linux, the
-    /// longest process name of Linux (15 characters), and a full IPv6 address, on a
-    /// screen of `columns` columns.
-    fn longest_row(columns: u16) -> Vec<String> {
-        let longest = ListeningProcess {
+    /// A listener with the longest port, the longest PID of Linux, the longest
+    /// process name of Linux (15 characters), and the `addresses`.
+    fn longest_listener(addresses: &[&str]) -> ListeningProcess {
+        ListeningProcess {
             pid: Pid::try_from(4_194_304_u32).unwrap(),
             name: "systemd-resolve".to_string(),
             port: Port::udp(65_535),
-            addresses: vec![LONG_ADDRESS.to_string()],
-        };
-        table_words(columns, vec![longest]).swap_remove(1)
+            addresses: addresses.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    /// The words of the row of [`longest_listener`] with a full IPv6 address, on a
+    /// screen of `columns` columns.
+    fn longest_row(columns: u16) -> Vec<String> {
+        table_words(columns, vec![longest_listener(&[LONG_ADDRESS])]).swap_remove(1)
     }
 
     /// An IPv6 address of 39 characters, which a UDP client often has.
@@ -1013,6 +1001,20 @@ mod tests {
             longest_row(COLUMNS),
             ["65535", "UDP", "4194304", "systemd-resolve", LONG_ADDRESS]
         );
+    }
+
+    /// A cut IPv6 address reads as a different, valid address. A tree line also
+    /// holds its prefix, thus it needs more columns than a row with one address.
+    #[test]
+    fn test_a_full_ipv6_address_of_a_tree_fits_in_80_columns() {
+        let listener = longest_listener(&["0.0.0.0", LONG_ADDRESS]);
+        let lines = table_words(COLUMNS, vec![listener]);
+        // The header and the row line come before the line of each address.
+        let addresses: Vec<&str> = lines[2..]
+            .iter()
+            .filter_map(|words| words.last().map(String::as_str))
+            .collect();
+        assert_eq!(addresses, ["0.0.0.0", LONG_ADDRESS]);
     }
 
     /// A port with a lost digit is a different port. Thus the address loses its

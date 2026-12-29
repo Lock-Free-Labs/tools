@@ -494,7 +494,7 @@ mod tests {
     const ROWS: u16 = 12;
 
     /// The marker before the selected row.
-    const SELECTED: &str = "> ";
+    const SELECTED: &str = ">";
 
     /// Four processes, in the order of their ports.
     fn four_processes() -> Vec<ListeningProcess> {
