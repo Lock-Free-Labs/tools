@@ -2977,6 +2977,28 @@ resolved configuration:
     }
 
     #[test]
+    fn each_flag_of_a_duration_takes_a_number_of_days() {
+        let two_days = Duration::from_hours(48);
+        let trace = parse(&["krt", "example.com", "--interval", "2d", "--duration", "2d"]);
+        assert_eq!(trace.shared.interval, two_days);
+        assert_eq!(trace.duration, Some(two_days));
+        assert_eq!(
+            hunt(&["krt", HUNT, "--target-timeout", "2d"]).target_timeout,
+            two_days
+        );
+        assert_eq!(
+            mine(&["krt", HUNT, FLAG_MINE, FLAG_MINE_DELAY, "2d"]).delay,
+            two_days
+        );
+    }
+
+    #[test]
+    fn the_resolved_block_writes_24_hours_as_1_day() {
+        let block = resolve(&["krt", "example.com", "--interval", "24h"]).to_string();
+        assert!(block.contains("  interval:       1d\n"), "{block}");
+    }
+
+    #[test]
     fn rejects_an_interval_that_is_not_a_duration() {
         for text in ["bogus", "5x"] {
             let error = rejection(&["krt", "example.com", "--interval", text]);
