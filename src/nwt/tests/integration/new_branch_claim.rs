@@ -416,6 +416,42 @@ fn a_branch_at_head_whose_upstream_git_cannot_write_is_not_a_branch_that_exists(
     );
 }
 
+/// Git refuses `<branch>/child` when `<branch>` is there, with the exit code for
+/// a name that is taken. No branch has the refused name, so `nwt` gives only the
+/// reason of git.
+#[test]
+fn a_refused_name_that_no_branch_has_is_not_a_branch_that_exists() {
+    let (_temp, repo) = init_repo();
+    let parent = unique_branch("parent");
+    assert!(run_git(&repo, &["branch", &parent]), "git branch failed");
+    let child = format!("{parent}/child");
+
+    let output = nwt_command(&repo)
+        .args(["-b", &child, "--no-copy-env", "--no-bootstrap-hooks"])
+        .output()
+        .expect("run the nwt binary");
+
+    assert_failed_without_the_hook(&output, WORKTREE_FAILED);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let about_the_branch = [
+        branch_exists_line(&child),
+        unsure_branch_line(&child),
+        made_branch_stays_line(&child),
+    ];
+    assert!(
+        !stderr
+            .lines()
+            .any(|line| about_the_branch.iter().any(|about| about == line)),
+        "no branch has the name:\n{stderr}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.starts_with("Failed to create worktree: ") && line.contains(&child)),
+        "stderr must give the reason of git:\n{stderr}"
+    );
+}
+
 /// A fake git that runs each call with the real git, and removes itself after
 /// `git branch`. With [`FakeGit::alone_on_path`], the next git command of `nwt`
 /// cannot start.
