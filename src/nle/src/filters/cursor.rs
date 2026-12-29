@@ -14,23 +14,41 @@
 //!   `DEFAULT_BURST_GAP`.
 //! - `shape`: `block`, `underline`, or `bar`, through DECSCUSR
 //!   (`CSI Ps SP q`). The blink of the recording stays, from DECSCUSR or from
-//!   mode 12. A recording that sets no blink has a steady cursor.
+//!   mode 12. A recording that sets no blink has a steady cursor. The shapes
+//!   `rounded-block` and `circle` also need the private OSC sequence below, and
+//!   their DECSCUSR gives a block, which a terminal shows.
 //! - `blink`: `true` or `false`, through DECSCUSR. The shape of the recording
 //!   stays. The filter also drops mode 12, which starts and stops the blink.
 //! - `color`: `#rrggbb`, through OSC 12. The filter drops OSC 12, OSC 112,
 //!   and the cursor slot of an OSC 10 or 11 list of the recording. A query
 //!   stays.
-//! - `blink_rate`: the number of blinks in each second, from 0.1 to 10, through
-//!   the private OSC sequence of `termstate::cursor_settings`. Only the
-//!   exporters of `beta` read that sequence. The rate has no effect while the
-//!   cursor does not blink, thus `blink` cannot be `false`. The filter drops
-//!   each rate of the recording, and the other fields of that sequence stay.
+//!
+//! No standard escape sequence sets the other options. Each one goes into its
+//! field of the private OSC sequence of `termstate::cursor_settings`, which only
+//! the exporters of `beta` read. The filter drops each such field of the
+//! recording, and the other fields of that sequence stay:
+//!
+//! - `size`: `thin`, `half`, or `full`, the thickness of an underline or of a
+//!   bar. With another `shape`, the filter refuses it.
+//! - `fill`: `filled` or `outline`.
+//! - `opacity`: from 0 to 1.
+//! - `effect`: `none`, `glow`, or `shadow`.
+//! - `blink_rate`: the number of blinks in each second, from 0.1 to 10. The rate
+//!   has no effect while the cursor does not blink, thus `blink` cannot be
+//!   `false`.
+//! - `blink_style`: `hard` or `smooth`. As for the rate, `blink` cannot be
+//!   `false`.
+//! - `animation`: `none`, `pulse`, or `bounce`.
 //!
 //! An option that the options do not name obeys the recording. An unknown
 //! key or value fails the render.
 
+use std::str::FromStr;
+
 use serde::Deserialize;
-use termstate::cursor_settings::{self, BlinkRate, Change, CursorSettings, Setting};
+use termstate::cursor_settings::{
+    self, BlinkRate, Change, CursorSettings, CustomShape, Opacity, Setting,
+};
 use termstate::paint::cursor_style;
 use termstate::CursorShape;
 
@@ -83,8 +101,9 @@ const DYNAMIC_COLORS: std::ops::RangeInclusive<usize> = 10..=19;
 /// the restore writes the DECSCUSR of the recording, then its mode 12. For a
 /// recording that sets no blink, that is `CSI 0 SP q` and then `CSI ? 12 l`.
 /// With `color`, the restore writes OSC 112 before the OSC 12 of the recording.
-/// With `blink_rate`, it writes the rate of the recording, or the default rate
-/// when the recording sets none.
+/// For each option of the private OSC sequence, it writes the value of the
+/// recording, or the default when the recording sets none. It does not write a
+/// value that the output already shows.
 ///
 /// The filter sees only its region. A sequence that the start of the region
 /// splits is not seen, and the state of the recording before the region is
@@ -153,19 +172,25 @@ enum Visibility {
 
 /// A shape of the cursor, in the form of the project file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 enum Shape {
     Block,
     Underline,
     Bar,
+    RoundedBlock,
+    Circle,
 }
 
-impl From<Shape> for CursorShape {
-    fn from(shape: Shape) -> Self {
-        match shape {
-            Shape::Block => CursorShape::Block,
-            Shape::Underline => CursorShape::Underline,
-            Shape::Bar => CursorShape::Bar,
+impl Shape {
+    /// The shape of the DECSCUSR and the shape of the private sequence. The two
+    /// together give this shape. A terminal reads only the first one.
+    fn parts(self) -> (CursorShape, CustomShape) {
+        match self {
+            Shape::Block => (CursorShape::Block, CustomShape::Standard),
+            Shape::Underline => (CursorShape::Underline, CustomShape::Standard),
+            Shape::Bar => (CursorShape::Bar, CustomShape::Standard),
+            Shape::RoundedBlock => (CursorShape::Block, CustomShape::RoundedBlock),
+            Shape::Circle => (CursorShape::Block, CustomShape::Circle),
         }
     }
 }
@@ -215,7 +240,94 @@ struct CursorFile {
     shape: Option<Shape>,
     blink: Option<bool>,
     color: Option<Color>,
+    size: Option<String>,
+    fill: Option<String>,
+    opacity: Option<f64>,
+    effect: Option<String>,
     blink_rate: Option<f64>,
+    blink_style: Option<String>,
+    animation: Option<String>,
+}
+
+impl CursorFile {
+    /// Refuse an option that has no effect together with another option.
+    fn check_pairs(&self) -> Result<(), String> {
+        if self.blink == Some(false) {
+            for (key, is_set) in [
+                ("blink_rate", self.blink_rate.is_some()),
+                ("blink_style", self.blink_style.is_some()),
+            ] {
+                if is_set {
+                    return Err(format!(
+                        "{key} applies only to a cursor that blinks, and blink is false"
+                    ));
+                }
+            }
+        }
+        let shape = match self.shape {
+            Some(Shape::Block) => "block",
+            Some(Shape::RoundedBlock) => "rounded-block",
+            Some(Shape::Circle) => "circle",
+            Some(Shape::Underline | Shape::Bar) | None => return Ok(()),
+        };
+        if self.size.is_some() {
+            return Err(format!(
+                "size applies only to the shapes underline and bar, and shape is {shape}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The settings of the private OSC sequence that the options set, in the order
+    /// of the fields of that sequence.
+    fn settings(&self) -> Result<Vec<Setting>, String> {
+        let shape = self
+            .shape
+            .map(|shape| Setting::CustomShape(shape.parts().1));
+        let opacity = number("opacity", self.opacity, Opacity::new, || {
+            format!("from {} to {}", Opacity::MIN, Opacity::MAX)
+        })?;
+        let blink_rate = number("blink_rate", self.blink_rate, BlinkRate::new, || {
+            format!(
+                "from {} to {} blinks for each second",
+                BlinkRate::MIN,
+                BlinkRate::MAX
+            )
+        })?;
+        let settings = [
+            shape,
+            word("size", self.size.as_deref())?.map(Setting::Size),
+            word("fill", self.fill.as_deref())?.map(Setting::Fill),
+            opacity.map(Setting::Opacity),
+            word("effect", self.effect.as_deref())?.map(Setting::Effect),
+            blink_rate.map(Setting::BlinkRate),
+            word("blink_style", self.blink_style.as_deref())?.map(Setting::BlinkStyle),
+            word("animation", self.animation.as_deref())?.map(Setting::Animation),
+        ];
+        Ok(settings.into_iter().flatten().collect())
+    }
+}
+
+/// The value that the word of the option `key` names. The error names the option,
+/// the word, and the words that the option has.
+fn word<T: FromStr<Err = String>>(key: &str, text: Option<&str>) -> Result<Option<T>, String> {
+    text.map(|text| text.parse().map_err(|error| format!("{key}: {error}")))
+        .transpose()
+}
+
+/// The value that `new` gives for the number of the option `key`. The error names
+/// the option, the number, and its `limits`.
+fn number<T>(
+    key: &str,
+    value: Option<f64>,
+    new: impl Fn(f64) -> Option<T>,
+    limits: impl Fn() -> String,
+) -> Result<Option<T>, String> {
+    value
+        .map(|value| {
+            new(value).ok_or_else(|| format!("{key} must be {}, and it is {value}", limits()))
+        })
+        .transpose()
 }
 
 /// What the filter does with the visibility of the cursor.
@@ -263,29 +375,14 @@ impl TryFrom<CursorFile> for Cursor {
             (Visibility::AlwaysVisible, None) => Show::Always(true),
             (Visibility::AlwaysHidden, None) => Show::Always(false),
         };
-        if file.blink == Some(false) && file.blink_rate.is_some() {
-            return Err(
-                "blink_rate applies only to a cursor that blinks, and blink is false".to_string(),
-            );
-        }
-        let blink_rate = file
-            .blink_rate
-            .map(|blinks| {
-                BlinkRate::new(blinks).ok_or_else(|| {
-                    format!(
-                        "blink_rate must be from {} to {} blinks for each second, and it is {blinks}",
-                        BlinkRate::MIN,
-                        BlinkRate::MAX
-                    )
-                })
-            })
-            .transpose()?;
+        file.check_pairs()?;
+        let settings = file.settings()?;
         Ok(Self {
             show,
-            shape: file.shape.map(CursorShape::from),
+            shape: file.shape.map(|shape| shape.parts().0),
             blink: file.blink,
             color: file.color.map(|color| color.0),
-            settings: blink_rate.map(Setting::BlinkRate).into_iter().collect(),
+            settings,
         })
     }
 }
