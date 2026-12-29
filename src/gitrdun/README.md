@@ -124,13 +124,13 @@ A start in the future is an error, and so is a text that has none of these forms
 | Form | Example | The end |
 | --- | --- | --- |
 | A day or a week | `yesterday`, `last week` | 24 hours or 7 days before the current time |
-| A count, a unit, and `ago` | `24 hours ago`, `2 weeks ago` | That long before the current time |
+| A count and a unit | `30m`, `24h`, `7d`, `2w`, `2 weeks ago` | That long before the current time |
 | Months or years | `3 months ago`, `last month`, `last year` | 12:00 AM of the same day of that month |
 | A weekday | `friday` | 12:00 AM of the next such day. Today does not count |
 | A date | `2026-01-31`, `2026-01-31T14:30:00` | That time, or 12:00 AM if the date has no time |
 
 A date with no time is 12:00 AM of that day, thus the commits of that day are not
-in the range. A text that has none of these forms is an error.
+in the range. A text that names no time is an error.
 
 ## Which Repositories
 

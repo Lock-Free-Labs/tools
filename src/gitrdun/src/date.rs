@@ -132,10 +132,13 @@ fn known_word(word: &str) -> Option<&str> {
 /// - A space can come between a point and its fraction of a second.
 /// - Two letters are sufficient for a unit, thus `weds` is a week.
 /// - A unit with no count is the current time.
+/// - A count with no `ago` and no `-` goes forward, thus `last 2 weeks` is 2 weeks
+///   after now.
 fn readable(text: &str) -> Option<String> {
     let is_digit = |c: char| c.is_ascii_digit();
     let text: Vec<char> = text.trim().to_ascii_lowercase().chars().collect();
     let mut readable = String::new();
+    let mut count_goes_forward = false;
     for run in text.chunk_by(|a, b| a.is_ascii_alphabetic() == b.is_ascii_alphabetic()) {
         let run: String = run.iter().collect();
         if !run.starts_with(|c: char| c.is_ascii_alphabetic()) {
@@ -148,8 +151,15 @@ fn readable(text: &str) -> Option<String> {
             continue;
         }
         let word = known_word(&run)?;
-        if readable.is_empty() && Unit::from_name(word).is_some() {
-            return None;
+        if Unit::from_name(word).is_some() {
+            if readable.is_empty() {
+                return None;
+            }
+            let before = readable.trim_end();
+            let sign = before.trim_end_matches(is_digit);
+            count_goes_forward = sign.len() < before.len() && !sign.trim_end().ends_with('-');
+        } else if word == "ago" {
+            count_goes_forward = false;
         }
         if ["am", "pm"].contains(&word) {
             let before = readable.trim_end().trim_end_matches(is_digit);
@@ -178,7 +188,7 @@ fn readable(text: &str) -> Option<String> {
             part.starts_with(is_digit) && numbers_fit(part.trim_start_matches(is_digit))
         });
 
-    (hour_fits && parts_fit).then_some(readable)
+    (hour_fits && parts_fit && !count_goes_forward).then_some(readable)
 }
 
 /// `at`, if `chrono` can also hold its local form. Without that form, the text and
@@ -269,22 +279,16 @@ pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> 
 
 /// Find the end of a search from the text of `--end`.
 ///
-/// `yesterday`, `last week`, and a count such as `2 weeks ago` go back from `now`.
-/// `last month` is 12:00 AM of the same day of that month. A date with no time is
-/// 12:00 AM of that day. A weekday is the next one.
+/// `yesterday`, `last week`, and a count such as `7d` or `2 weeks ago` go back from
+/// `now`. `last month` is 12:00 AM of the same day of that month. A date with no
+/// time is 12:00 AM of that day. A weekday is the next one.
 ///
 /// # Errors
 ///
 /// Returns an error if the text is not a time. The message gives the forms that
 /// work.
 pub fn parse_end(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> {
-    let lower = text.trim().to_ascii_lowercase();
-    // `interim` reads a count of at most four digits.
-    let ago = lower
-        .ends_with(" ago")
-        .then(|| count_and_unit(&lower))
-        .flatten();
-    match ago {
+    match count_and_unit(&text.trim().to_ascii_lowercase()) {
         Some((count, unit)) => unit.go_back(count, now),
         None => read_date(text, now),
     }
