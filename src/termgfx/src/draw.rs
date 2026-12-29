@@ -1764,9 +1764,8 @@ fn shrink_towards(
 /// 1023 costs 4186116 characters of payload, and the commands around it cost
 /// 9246 characters, which is more than twice that room.
 ///
-/// The room comes off here, beside [`KITTY_CHUNK_SIZE`] and the framing that
-/// the writer writes. No caller states it. There is one path to the terminal,
-/// so no caller can take a different one and get the arithmetic wrong.
+/// The room comes off here, and no caller states it. There is one path to the
+/// terminal, so no caller can take a different one and get the arithmetic wrong.
 ///
 /// A payload of [`KITTY_CHUNK_SIZE`] characters or fewer goes out in one
 /// command, and [`PayloadBudget::CONTROL_BLOCK_ROOM`] covers that command
@@ -2760,6 +2759,9 @@ mod tests {
     /// The cursor is [`Cursor::Held`], which writes nothing around the
     /// command, so the count holds the command alone.
     ///
+    /// The framing of each command after the first is asserted here. The budget
+    /// counts [`KITTY_CHUNK_FRAMING`] for it, and no proof reads [`write_kitty`].
+    ///
     /// # Arguments
     /// * `image` - The picture to draw.
     /// * `picture` - Whether the picture travels as one still or as one frame.
@@ -2785,7 +2787,15 @@ mod tests {
             .draw(&mut out, image, &request)
             .expect("a write to a vector never fails");
 
-        out.len()
+        let stream = String::from_utf8(out).expect("a Kitty command is ASCII");
+        for command in stream.split_inclusive("\x1b\\").skip(1) {
+            assert_eq!(
+                command.len() - kitty_payload_characters(command),
+                KITTY_CHUNK_FRAMING,
+                "change `proven::kitty::KITTY_CHUNK_FRAMING` together with `write_kitty`"
+            );
+        }
+        stream.len()
     }
 
     /// Draw `image` on a terminal that draws with `routine`, inside
