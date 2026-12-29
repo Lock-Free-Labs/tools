@@ -808,6 +808,43 @@ fn a_utc_time_with_digits_that_the_local_clocks_skip_is_read() {
     );
 }
 
+/// `interim` reads `+02` as 2 minutes, and it ignores all text after `pm`. Each
+/// time was wrong, with no message. The body runs in New York, because a wrong
+/// read can be correct by accident in UTC.
+#[test]
+#[cfg(unix)]
+fn an_offset_is_the_same_in_each_form() {
+    in_new_york("start::an_offset_is_the_same_in_each_form", || {
+        let now = local(2026, 12, 20, 17, 39);
+        let east = [
+            "2026-12-01 14:30:00+02",
+            "2026-12-01 14:30:00 +02",
+            "2026-12-01 14:30:00+0200",
+            "2026-12-01 14:30:00+02:00",
+            "2026-12-01 2:30 PM +0200",
+        ];
+        assert_start(&east, now, local(2026, 12, 1, 7, 30));
+        assert_end(&east, now, local(2026, 12, 1, 7, 30));
+        let west = [
+            "2026-12-01 14:30:00-05",
+            "2026-12-01 14:30:00-0500",
+            "2026-12-01T14:30:00-05:00",
+            "2026-12-01 14:30-05",
+            "2026-12-01 2:30 PM -0500",
+        ];
+        assert_start(&west, now, local(2026, 12, 1, 14, 30));
+        assert_end(&west, now, local(2026, 12, 1, 14, 30));
+
+        // The last text has no offset: its `-12-01` comes before no clock time.
+        assert_both_are_refused(&[
+            "2026-12-01 14:30:00+2",
+            "2026-12-01 14:30:00+25:00",
+            "2026-12-01 14:30:00+02:60",
+            "2:30pm 2026-12-01",
+        ]);
+    });
+}
+
 /// The clocks of the Azores change at midnight. On October 25, 2026, 12:00 AM comes
 /// two times, and March 29 starts at 1:00 AM.
 #[test]
