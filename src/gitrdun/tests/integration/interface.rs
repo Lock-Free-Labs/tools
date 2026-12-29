@@ -4,7 +4,6 @@
 //! fixtures and not the identity of the person who runs the tests.
 
 use crate::support::{january, Workspace, USER};
-use std::path::{Path, PathBuf};
 use std::process::Output;
 
 /// The table of the one commit that `workspace_with_one_commit` makes.
@@ -57,11 +56,12 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-/// Each file in `directory`.
-fn files(directory: &Path) -> Vec<PathBuf> {
-    std::fs::read_dir(directory)
+/// The name of each file in the directory `cwd` of `workspace`.
+fn files(workspace: &Workspace) -> Vec<String> {
+    std::fs::read_dir(workspace.path().join("cwd"))
         .expect("the directory must exist")
-        .map(|entry| entry.expect("the entry must be readable").path())
+        .map(|entry| entry.expect("the entry must be readable").file_name())
+        .map(|name| name.to_string_lossy().into_owned())
         .collect()
 }
 
@@ -73,12 +73,12 @@ fn lines_prints_the_table_and_makes_no_automatic_file() {
     arguments.push("--lines");
     let output = stdout(&gitrdun(&workspace, &arguments));
     assert!(output.ends_with(REPORT), "{output}");
-    assert_eq!(files(&workspace.path().join("cwd")), [PathBuf::new(); 0]);
+    assert_eq!(files(&workspace), Vec::<String>::new());
 
     let list = stdout(&gitrdun(&workspace, &MONDAY));
     assert!(list.contains("1 commits across 1 repositories"), "{list}");
     assert_eq!(
-        files(&workspace.path().join("cwd")).len(),
+        files(&workspace).len(),
         1,
         "the commit list keeps its automatic file"
     );
@@ -107,15 +107,15 @@ Mon Jan 5        1     2      0      2        0
 #[test]
 fn lines_writes_the_file_of_output() {
     let workspace = workspace_with_one_commit();
-    let file = workspace.path().join("cwd/lines.txt");
 
     let mut arguments = MONDAY.to_vec();
     arguments.extend(["--lines", "--output", "lines.txt"]);
     stdout(&gitrdun(&workspace, &arguments));
 
-    assert_eq!(files(&workspace.path().join("cwd")), [file.clone()]);
+    assert_eq!(files(&workspace), ["lines.txt"]);
     assert_eq!(
-        std::fs::read_to_string(file).expect("the report must be a file"),
+        std::fs::read_to_string(workspace.path().join("cwd/lines.txt"))
+            .expect("the report must be a file"),
         REPORT
     );
 }

@@ -15,7 +15,7 @@ fn day(day: u32) -> NaiveDate {
 fn commit(day: u32, code: u64, tests: u64, deleted: u64) -> CountedCommit {
     CountedCommit {
         commit: CommitInfo {
-            oid: Oid::zero(),
+            oid: Oid::ZERO_SHA1,
             hash: "1a2b3c4d5e6f7a8b9c0d1a2b3c4d5e6f7a8b9c0d".to_string(),
             message: String::new(),
             author_name: String::new(),
