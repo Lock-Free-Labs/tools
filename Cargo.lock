@@ -4677,6 +4677,7 @@ dependencies = [
  "num-format",
  "parking_lot 0.12.5",
  "ratatui",
+ "rayon",
  "reqwest",
  "serde",
  "serde_json",

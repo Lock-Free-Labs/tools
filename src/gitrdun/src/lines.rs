@@ -11,6 +11,7 @@ use git2::{
     Repository,
 };
 use num_format::{Locale, ToFormattedString};
+use rayon::prelude::*;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::ops::AddAssign;
@@ -383,6 +384,8 @@ impl LineCounter {
     /// only when its branch is gone, because it repeats the commits of that
     /// branch. With `claude_only`, a commit needs a trailer that names Claude.
     ///
+    /// The count uses each core, and the commits keep their order.
+    ///
     /// # Errors
     ///
     /// Returns an error if git cannot read a branch or an object of a commit.
@@ -400,6 +403,7 @@ impl LineCounter {
             not_counted: NotCounted::default(),
         };
         let not_counted = &mut lines.not_counted;
+        let mut to_count = Vec::new();
         for commit in commits {
             if commit.parent_count > 1 {
                 continue;
@@ -413,13 +417,33 @@ impl LineCounter {
             if no_trailer && squashed_branch.is_none() {
                 continue;
             }
-            let rows = self.count_commit(repo, commit.oid)?;
+            to_count.push((commit, no_trailer));
+        }
+
+        // Two threads cannot share a `Repository`, thus each one opens its own.
+        let git_dir = repo.path().to_path_buf();
+        let counted: Vec<_> = to_count
+            .into_par_iter()
+            .map_init(
+                || Repository::open(&git_dir),
+                |repo, (commit, no_trailer)| {
+                    let repo = repo
+                        .as_ref()
+                        .map_err(|error| git2::Error::from_str(error.message()))?;
+                    let rows = self.count_commit(repo, commit.oid)?;
+                    Ok((CountedCommit { commit, rows }, no_trailer))
+                },
+            )
+            .collect::<Result<_, git2::Error>>()?;
+
+        for (counted, no_trailer) in counted {
             if no_trailer {
                 not_counted.no_trailer = not_counted.no_trailer.saturating_add(1);
-                not_counted.no_trailer_rows =
-                    not_counted.no_trailer_rows.saturating_add(rows.added());
+                not_counted.no_trailer_rows = not_counted
+                    .no_trailer_rows
+                    .saturating_add(counted.rows.added());
             } else {
-                lines.commits.push(CountedCommit { commit, rows });
+                lines.commits.push(counted);
             }
         }
         Ok(lines)
