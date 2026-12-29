@@ -950,6 +950,29 @@ async fn an_answer_that_is_not_from_the_api_is_a_problem() {
     }
 }
 
+/// The API answered and took the key, thus the report must not say that ufa
+/// could not send the request, or that the key is bad.
+#[tokio::test]
+async fn a_page_token_that_comes_back_is_an_answer_and_not_a_problem_of_the_key() {
+    let server = TestServer::replying(&json_response(
+        r#"{"data":[],"httpStatusCode":200,"traceId":"a","nextToken":"again"}"#,
+    ))
+    .await;
+
+    let entries = check_both_against("page-token", &server).await;
+
+    assert_entry(
+        &entries,
+        SITE_MANAGER.connection,
+        Outcome::Problem,
+        &[SITE_MANAGER.flag],
+        &[SITE_MANAGER.name, "answered (HTTP 200 OK)"],
+        &[SITE_MANAGER.command],
+    );
+    let found = format!("{:?}", entry(&entries, SITE_MANAGER.connection));
+    assert!(!found.contains("line break"), "got {found}");
+}
+
 #[tokio::test]
 async fn a_server_that_does_not_answer_is_a_problem() {
     let server = TestServer::hanging_up().await;
