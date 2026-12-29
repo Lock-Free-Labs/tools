@@ -306,3 +306,20 @@ Next  Title         Start
 "
     );
 }
+
+#[test]
+fn no_color_writes_the_same_table_with_no_escape_code() {
+    // The first run paints, because `COLUMNS` tells it that a wrapper shows its
+    // output. The flag of the second run is the one difference between them.
+    let gh = FakeGh::new(&seven_streams());
+    let painted = run(&gh, &["--repo", REPO, TABLE, SEVEN_STREAMS], "80", true);
+    let args = ["--repo", REPO, TABLE, "--no-color", SEVEN_STREAMS];
+    let plain = stdout(&run(&gh, &args, "80", true));
+    assert!(
+        stdout(&painted).contains('\u{1b}'),
+        "the first run paints, in {}",
+        stdout(&painted)
+    );
+    assert!(!plain.contains('\u{1b}'), "{plain:?}");
+    assert_eq!(testcolor::strip_ansi(&stdout(&painted)), plain);
+}

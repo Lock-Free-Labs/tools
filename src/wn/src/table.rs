@@ -306,3 +306,96 @@ fn id_of(label: &str) -> Option<&str> {
     let opens = letters.next().is_some_and(|c| c.is_ascii_uppercase());
     (opens && letters.all(|c| c.is_ascii_digit())).then_some(id)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::chain::IssueNumber;
+    use crate::report::{Entry, Kind, Status};
+    use colored::Colorize;
+
+    /// The repository the test states come from.
+    const REPO: &str = "timmattison/tools";
+
+    /// The issue `number`, as GitHub answers it.
+    fn entry(number: u64, status: Status, title: &str) -> Entry {
+        Entry {
+            number: IssueNumber::new(number).expect("the test number is an issue number"),
+            title: title.to_string(),
+            status,
+            kind: Some(Kind::Issue),
+            closes: None,
+            blocked_by: Vec::new(),
+        }
+    }
+
+    /// One stream with an issue to start, and one with nothing to start.
+    fn two_streams() -> Vec<Line> {
+        vec![
+            Line::apart(
+                "S1 ic",
+                Report::build(vec![
+                    entry(350, Status::Open, "The terminal"),
+                    entry(187, Status::Done, "The size"),
+                ]),
+            ),
+            Line::apart(
+                "S2 crap",
+                Report::build(vec![entry(314, Status::Done, "The case")]),
+            ),
+        ]
+    }
+
+    /// The table of [`two_streams`], with its color.
+    fn painted() -> String {
+        testcolor::with_forced_ansi(|| {
+            render_table(&two_streams(), REPO, 80, &StartCommand::new(None))
+        })
+    }
+
+    #[test]
+    fn the_header_and_a_row_with_nothing_to_start_are_dimmed_whole() {
+        // One paint covers the whole line, its spaces included. The quiet half
+        // of the table is then one shade, and the rows to act on stand out.
+        let table = painted();
+        let lines: Vec<&str> = table.lines().collect();
+        let (header, closed) = testcolor::with_forced_ansi(|| {
+            (
+                "Stream   Next  Title               Start"
+                    .dimmed()
+                    .to_string(),
+                "S2 crap        every issue closed".dimmed().to_string(),
+            )
+        });
+        assert_eq!(lines[0], header);
+        assert_eq!(lines[2], closed);
+    }
+
+    #[test]
+    fn the_number_is_bold_and_the_command_is_cyan_and_bold() {
+        let table = painted();
+        let row = table.lines().nth(1).expect("the table holds a row");
+        let expected = testcolor::with_forced_ansi(|| {
+            format!(
+                "S1 ic    {}  The terminal        {}",
+                "#350".bold(),
+                "si 350".cyan().bold()
+            )
+        });
+        assert_eq!(row, expected);
+    }
+
+    #[test]
+    fn the_table_carries_color_and_strips_back_to_the_glyphs() {
+        assert_eq!(
+            testcolor::strip_ansi(&painted()),
+            "\
+Stream   Next  Title               Start
+S1 ic    #350  The terminal        si 350
+S2 crap        every issue closed
+
+S1: #187 is already closed, out of order."
+        );
+    }
+}
