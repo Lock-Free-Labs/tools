@@ -6,4 +6,5 @@
 
 mod current_branch;
 mod library;
+mod start;
 mod vendored_libgit2;

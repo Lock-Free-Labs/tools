@@ -26,8 +26,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
 
     // Parse the start string
-    let start_duration = date::parse_duration(&args.start)?;
-    let threshold_time = Local::now() - start_duration;
+    let threshold_time = date::parse_start(&args.start, Local::now())?;
 
     // Parse the end string if provided
     let end_time = if let Some(end_str) = &args.end {

@@ -58,6 +58,15 @@ pub fn parse_duration(duration_str: &str) -> Result<Duration> {
     }
 }
 
+/// Find the start of a search from the text of `--start`.
+///
+/// # Errors
+///
+/// Returns an error if the text is not a start that this function knows.
+pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> {
+    Ok(now - parse_duration(text)?)
+}
+
 /// Parse a time string into a DateTime
 ///
 /// # Errors
