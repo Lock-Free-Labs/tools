@@ -1008,9 +1008,11 @@ mod tests {
         app_with(updates).0
     }
 
-    /// The bars are block elements, and the spike reaches the top bar.
+    /// The bars are block elements, and the spike reaches the top bar. The rows
+    /// of the faults and of the swap stand one under the other, thus the top bar
+    /// leaves the top of its cell empty.
     #[test]
-    fn the_bars_are_blocks_and_a_spike_reaches_level_seven() {
+    fn the_bars_are_blocks_and_a_spike_stays_below_the_full_block() {
         let mut app = ten_with_a_spike();
 
         let lines = screen(&paint(&mut app, 120, 24, 100));
@@ -1021,11 +1023,11 @@ mod tests {
             .collect();
         assert_eq!(faults.len(), 10, "{faults:?}");
         assert!(
-            faults.iter().all(|glyph| ('▁'..='█').contains(glyph)),
+            faults.iter().all(|glyph| ('▁'..='▇').contains(glyph)),
             "{faults:?}"
         );
-        assert_eq!(faults[5], '█');
-        assert_eq!(faults.iter().filter(|glyph| **glyph == '█').count(), 1);
+        assert_eq!(faults[5], '▇');
+        assert_eq!(faults.iter().filter(|glyph| **glyph == '▇').count(), 1);
     }
 
     /// A spike survives a timeline that has fewer cells than entries.
@@ -1040,7 +1042,7 @@ mod tests {
             .skip(7)
             .collect();
         assert_eq!(faults.len(), 5, "{faults:?}");
-        assert!(faults.contains(&'█'), "{faults:?}");
+        assert!(faults.contains(&'▇'), "{faults:?}");
     }
 
     /// Gives the screen column where `needle` starts in `line`.

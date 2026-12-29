@@ -1627,8 +1627,8 @@ mod tests {
             .collect();
 
         assert_eq!(levels.len(), 10);
-        assert_eq!(levels.iter().filter(|level| **level == Some(7)).count(), 1);
-        assert_eq!(levels[3], Some(7));
+        assert_eq!(levels.iter().filter(|level| **level == Some(6)).count(), 1);
+        assert_eq!(levels[3], Some(6));
     }
 
     /// A frame reading holds the rows with a fault, counts the others, and
@@ -1937,7 +1937,7 @@ mod tests {
 
         assert_eq!(
             timeline.faults,
-            vec![bar(2, false), bar(7, true), bar(4, true)]
+            vec![bar(1, false), bar(6, true), bar(3, true)]
         );
         assert_eq!(timeline.marker, Some(1));
         assert_eq!(history.timeline(3, Some(ids[6])).marker, Some(2));
@@ -1956,22 +1956,22 @@ mod tests {
         assert_eq!(
             timeline.faults,
             vec![
+                bar(0, false),
                 bar(1, false),
-                bar(2, false),
                 Cell::Gap,
-                bar(7, false),
+                bar(6, false),
                 Cell::Gap,
                 Cell::Gap,
-                bar(4, false)
+                bar(3, false)
             ]
         );
         assert_eq!(
             timeline.swap,
             vec![
-                bar(1, false),
+                bar(0, false),
                 bar(0, false),
                 Cell::Gap,
-                bar(7, false),
+                bar(6, false),
                 Cell::Gap,
                 Cell::Gap,
                 bar(0, false)
@@ -2040,7 +2040,7 @@ mod tests {
                 Cell::Blank,
                 Cell::Blank,
                 bar(2, false),
-                bar(7, false),
+                bar(6, false),
                 Cell::Blank,
             ]
         );
