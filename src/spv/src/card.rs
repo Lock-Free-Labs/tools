@@ -780,4 +780,23 @@ mod tests {
         );
         assert_eq!(started(0, 5, &chrono::Utc), None);
     }
+
+    /// The elapsed time has the form that each tool of this workspace writes: two
+    /// digits in the second unit, and a cap at 100 days.
+    #[test]
+    fn started_gives_the_elapsed_time_in_the_shared_form() {
+        for (run_seconds, elapsed) in [
+            (59, "59s"),
+            (60, "1m 00s"),
+            (7_500, "2h 05m"),
+            (273_600, "3d 04h"),
+            (100 * 86_400, ">99d"),
+        ] {
+            assert_eq!(
+                started(1_000_000_000, run_seconds, &chrono::Utc),
+                Some(format!("2001-09-09 1:46:40 AM ({elapsed} ago)")),
+                "for {run_seconds}"
+            );
+        }
+    }
 }
