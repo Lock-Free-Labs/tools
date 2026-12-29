@@ -13,6 +13,9 @@ ufa config cloud
 
 # Or use environment variable
 export UNIFI_SITE_MANAGER_API_KEY="your-api-key"
+
+# Make sure that the Site Manager API takes the key
+ufa config check
 ```
 
 ## Discovering Console IDs

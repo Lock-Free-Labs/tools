@@ -1,5 +1,6 @@
 use crate::http::{
-    build_client, read_json_response, read_response_without_document, Api, Timeouts,
+    build_client, read_json_response, read_response_without_document, unanswered_request, Api,
+    NoAnswer, Timeouts,
 };
 use anyhow::{Context, Result};
 use reqwest::{Client, Url};
@@ -206,14 +207,34 @@ impl UnifiClient {
     }
 
     fn handle_request_error(&self, error: reqwest::Error, method: &str) -> anyhow::Error {
-        if is_tls_failure(&error) {
-            anyhow::anyhow!(
+        let reason = no_answer_because_of(&error);
+        let message = match reason {
+            NoAnswer::Tls => format!(
                 "TLS certificate error: {}\n\nTo connect to a UniFi controller with a self-signed certificate:\n  - Use the --insecure flag\n  - Or set UNIFI_INSECURE=true in the .env file beside the config file (`ufa config path` prints the config file)\n\nNote: This disables certificate verification and should only be used for trusted networks.",
                 error
-            )
-        } else {
-            anyhow::anyhow!("Failed to send {} request: {}", method, error)
-        }
+            ),
+            NoAnswer::Connection => format!("Failed to send {method} request: {error}"),
+        };
+
+        // The message holds the text of the error, so the error is no source.
+        unanswered_request(reason, message, None)
+    }
+}
+
+/// Why a request got no answer, from the error of the request.
+///
+/// # Arguments
+///
+/// * `error` - The error that reqwest gave for the request.
+///
+/// # Returns
+///
+/// The reason.
+pub fn no_answer_because_of(error: &reqwest::Error) -> NoAnswer {
+    if is_tls_failure(error) {
+        NoAnswer::Tls
+    } else {
+        NoAnswer::Connection
     }
 }
 
@@ -277,7 +298,9 @@ fn is_tls_failure(error: &(dyn std::error::Error + 'static)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_server::{empty_json, redirect_to, TestServer};
+    use crate::test_server::{
+        empty_json, plain_http_host, redirect_to, TestServer, API_KEY_HEADER,
+    };
     use std::io;
 
     /// The shape reqwest hands back when rustls rejects a peer: the rustls
@@ -447,7 +470,7 @@ mod tests {
         assert!(
             received
                 .iter()
-                .all(|request| request.header("x-api-key").is_none()),
+                .all(|request| request.header(API_KEY_HEADER).is_none()),
             "the API key reached the host the controller named: {received:?}"
         );
         assert!(
@@ -460,43 +483,6 @@ mod tests {
             error.to_string().contains("302"),
             "the redirect must be reported rather than followed, got: {error}"
         );
-    }
-
-    /// What a plain HTTP server writes when a client opens a TLS handshake on
-    /// it: an HTTP answer, which is not a TLS record.
-    const PLAIN_HTTP_ANSWER: &[u8] =
-        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-
-    /// Start a host that answers the first bytes of each connection with
-    /// [`PLAIN_HTTP_ANSWER`], and then closes the connection.
-    ///
-    /// [`TestServer`] reads an HTTP request head before it answers, and a
-    /// `ClientHello` holds no such head, thus this host reads one chunk only.
-    ///
-    /// # Returns
-    ///
-    /// The port of the host, and the task that serves it.
-    async fn plain_http_host() -> (u16, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a test host must be able to bind a loopback port");
-        let port = listener
-            .local_addr()
-            .expect("a bound listener has a local address")
-            .port();
-
-        let task = tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                let mut hello = [0_u8; 1_024];
-                let _ = socket.read(&mut hello).await;
-                let _ = socket.write_all(PLAIN_HTTP_ANSWER).await;
-                let _ = socket.flush().await;
-            }
-        });
-
-        (port, task)
     }
 
     /// A real handshake that the host refuses is a TLS failure, in each

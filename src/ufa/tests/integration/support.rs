@@ -2,6 +2,7 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::thread;
 
@@ -90,7 +91,94 @@ pub struct Run {
     pub stderr: String,
 }
 
-/// Run `ufa` with no settings of the person who runs the tests.
+/// The home directory of a person who uses `ufa`, with no settings of the person
+/// who runs the tests.
+pub struct Home {
+    /// The directory. Its drop removes it.
+    directory: tempfile::TempDir,
+}
+
+impl Home {
+    /// A home directory with no config file.
+    ///
+    /// # Returns
+    ///
+    /// The home directory.
+    pub fn empty() -> Self {
+        Self {
+            directory: tempfile::tempdir().expect("a temporary directory"),
+        }
+    }
+
+    /// A home directory with a config file.
+    ///
+    /// # Arguments
+    ///
+    /// * `text` - The text of the config file.
+    ///
+    /// # Returns
+    ///
+    /// The home directory.
+    pub fn with_config(text: &str) -> Self {
+        let home = Self::empty();
+        let path = home.config_path();
+        let directory = path.parent().expect("the config file is in a directory");
+        std::fs::create_dir_all(directory).expect("a config directory");
+        std::fs::write(&path, text).expect("a config file");
+        home
+    }
+
+    /// The path of the config file. Each platform has its own, so `ufa` gives
+    /// it.
+    ///
+    /// # Returns
+    ///
+    /// The path, also when there is no config file.
+    pub fn config_path(&self) -> PathBuf {
+        let run = self.run(&[], &["config", "path"]);
+        assert_eq!(run.status, Some(0), "got {run:?}");
+        PathBuf::from(run.stdout.trim_end())
+    }
+
+    /// Run `ufa` in this home directory.
+    ///
+    /// # Arguments
+    ///
+    /// * `variables` - The variables that the run gets.
+    /// * `arguments` - The command line, without the name of the program.
+    ///
+    /// # Returns
+    ///
+    /// What the run gave.
+    pub fn run(&self, variables: &[(&str, &str)], arguments: &[&str]) -> Run {
+        let home = self.directory.path();
+        let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_ufa"));
+        for (name, _) in std::env::vars_os() {
+            if name.to_string_lossy().starts_with(SETTING_PREFIX) {
+                command.env_remove(name);
+            }
+        }
+
+        let output = command
+            .args(arguments)
+            .env("HOME", home)
+            .env("XDG_CONFIG_HOME", home.join("config"))
+            .env("NO_PROXY", "127.0.0.1")
+            .envs(variables.iter().copied())
+            .current_dir(home)
+            .stdin(Stdio::null())
+            .output()
+            .expect("ufa starts");
+
+        Run {
+            status: output.status.code(),
+            stdout: String::from_utf8(output.stdout).expect("standard output is text"),
+            stderr: String::from_utf8(output.stderr).expect("standard error is text"),
+        }
+    }
+}
+
+/// Run `ufa` in a home directory of its own.
 ///
 /// # Arguments
 ///
@@ -102,32 +190,12 @@ pub struct Run {
 ///
 /// What the run gave.
 pub fn ufa(controller: Option<&Controller>, arguments: &[&str]) -> Run {
-    let home = tempfile::tempdir().expect("a temporary directory");
-    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_ufa"));
-    for (name, _) in std::env::vars_os() {
-        if name.to_string_lossy().starts_with(SETTING_PREFIX) {
-            command.env_remove(name);
-        }
-    }
-    if let Some(controller) = controller {
-        command
-            .env("UNIFI_URL", &controller.url)
-            .env("UNIFI_API_KEY", "a-key");
-    }
+    let variables = controller.map_or_else(Vec::new, |controller| {
+        vec![
+            ("UNIFI_URL", controller.url.as_str()),
+            ("UNIFI_API_KEY", "a-key"),
+        ]
+    });
 
-    let output = command
-        .args(arguments)
-        .env("HOME", home.path())
-        .env("XDG_CONFIG_HOME", home.path().join("config"))
-        .env("NO_PROXY", "127.0.0.1")
-        .current_dir(home.path())
-        .stdin(Stdio::null())
-        .output()
-        .expect("ufa starts");
-
-    Run {
-        status: output.status.code(),
-        stdout: String::from_utf8(output.stdout).expect("standard output is text"),
-        stderr: String::from_utf8(output.stderr).expect("standard error is text"),
-    }
+    Home::empty().run(&variables, arguments)
 }
