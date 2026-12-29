@@ -2889,7 +2889,7 @@ console.log(host.parentNode.children.map((e) => e.className || 'terminal').join(
             .map(|output| {
                 terminal.process_output(output).expect("a feed");
                 let rate = terminal.cursor_look().settings.blink_rate;
-                format!("{}s", rate.period())
+                format!("{}s", 1.0 / rate.get())
             })
             .collect();
 

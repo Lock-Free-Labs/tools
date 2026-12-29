@@ -66,11 +66,6 @@ impl BlinkRate {
         self.0
     }
 
-    /// The time of one blink, in seconds.
-    pub fn period(self) -> f64 {
-        1.0 / self.0
-    }
-
     /// The sequence that sets this rate, and no other setting.
     pub fn sequence(self) -> String {
         sequence_of(&[self.field()], ST)

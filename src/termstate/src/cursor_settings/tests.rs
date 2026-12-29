@@ -46,11 +46,9 @@ fn a_blink_rate_is_from_a_tenth_to_ten_blinks_for_each_second() {
 }
 
 #[test]
-fn the_period_is_the_time_of_one_blink() {
-    for (blinks, period) in [(1.0, 1.0), (2.0, 0.5), (0.5, 2.0), (4.0, 0.25)] {
-        assert_eq!(rate(blinks).period().to_bits(), f64::to_bits(period));
-    }
+fn the_default_rate_is_one_blink_for_each_second() {
     assert_eq!(BlinkRate::default(), rate(1.0));
+    assert_eq!(rate(2.5).get().to_bits(), 2.5_f64.to_bits());
 }
 
 #[test]
