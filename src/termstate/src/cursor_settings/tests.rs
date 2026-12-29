@@ -1,6 +1,6 @@
 //! Tests of the private OSC sequence of the cursor settings.
 
-use super::{BlinkRate, Change, CursorSettings, BLINK_RATE, OSC_NUMBER, RESET};
+use super::{sequence, BlinkRate, Change, CursorSettings, Setting, BLINK_RATE, OSC_NUMBER, RESET};
 
 /// The rate of `blinks` for each second.
 fn rate(blinks: f64) -> BlinkRate {
@@ -53,11 +53,12 @@ fn the_default_rate_is_one_blink_for_each_second() {
 
 #[test]
 fn the_sequence_of_a_rate_gives_that_rate_back() {
-    assert_eq!(rate(2.5).sequence(), "\x1b]7990;blink-rate=2.5\x1b\\");
+    let sequence_at = |blinks| sequence(&[Setting::BlinkRate(rate(blinks))]);
+    assert_eq!(sequence_at(2.5), "\x1b]7990;blink-rate=2.5\x1b\\");
     // The default is written too, because it replaces a rate before it.
-    assert_eq!(rate(1.0).sequence(), "\x1b]7990;blink-rate=1\x1b\\");
+    assert_eq!(sequence_at(1.0), "\x1b]7990;blink-rate=1\x1b\\");
     for blinks in [0.1, 1.0 / 3.0, 1.0, 2.5, 9.999_999_999, 10.0] {
-        let sequence = rate(blinks).sequence();
+        let sequence = sequence_at(blinks);
         assert_eq!(
             settings_after(text_of(&sequence)).blink_rate,
             rate(blinks),
@@ -166,7 +167,7 @@ fn a_removed_field_leaves_the_other_fields_and_never_a_reset() {
     ] {
         let change = Change::parse(text).unwrap_or_else(|| panic!("{text:?} is a change"));
         assert_eq!(
-            change.without(BLINK_RATE, "\x07").as_deref(),
+            change.without(&[BLINK_RATE], "\x07").as_deref(),
             expected,
             "{text:?}"
         );

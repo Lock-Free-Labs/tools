@@ -30,7 +30,7 @@
 //! key or value fails the render.
 
 use serde::Deserialize;
-use termstate::cursor_settings::{BlinkRate, Change, CursorSettings, BLINK_RATE};
+use termstate::cursor_settings::{self, BlinkRate, Change, CursorSettings, Setting};
 use termstate::paint::cursor_style;
 use termstate::CursorShape;
 
@@ -238,7 +238,8 @@ struct Cursor {
     shape: Option<CursorShape>,
     blink: Option<bool>,
     color: Option<String>,
-    blink_rate: Option<BlinkRate>,
+    /// The settings of the private OSC sequence that the options set.
+    settings: Vec<Setting>,
 }
 
 impl TryFrom<CursorFile> for Cursor {
@@ -284,7 +285,7 @@ impl TryFrom<CursorFile> for Cursor {
             shape: file.shape.map(CursorShape::from),
             blink: file.blink,
             color: file.color.map(|color| color.0),
-            blink_rate,
+            settings: blink_rate.map(Setting::BlinkRate).into_iter().collect(),
         })
     }
 }
@@ -295,7 +296,7 @@ impl Cursor {
         self.show == Show::Honor
             && !self.owns_style()
             && self.color.is_none()
-            && self.blink_rate.is_none()
+            && self.settings.is_empty()
     }
 
     /// True when the options set the shape or the blink, thus DECSCUSR.
@@ -399,8 +400,9 @@ struct CursorEditor<'a> {
     shown_style: Option<u16>,
     /// The color that the answer set last, or `None` when it is not known.
     shown_color: Option<CursorColor>,
-    /// The blink rate that the answer set last, or `None` when it is not known.
-    shown_blink_rate: Option<BlinkRate>,
+    /// The settings of the private OSC sequence that the answer set last, or
+    /// `None` when they are not known. Only the settings of the options count.
+    shown_settings: Option<CursorSettings>,
     /// True from the start of the first event of a burst to the end of its
     /// last event.
     in_burst: bool,
@@ -419,7 +421,7 @@ impl<'a> CursorEditor<'a> {
             },
             shown_style: None,
             shown_color: None,
-            shown_blink_rate: None,
+            shown_settings: None,
             in_burst: false,
         }
     }
@@ -525,20 +527,22 @@ impl<'a> CursorEditor<'a> {
         Some(rest)
     }
 
-    /// Drop the blink rate from the private OSC sequence with `text`, and follow
-    /// what the sequence does to the recording. Returns the sequence with its
-    /// other fields and the same `terminator`, or `None` when the sequence stays.
+    /// Drop each setting of the options from the private OSC sequence with `text`,
+    /// and follow what the sequence does to the recording. Returns the sequence
+    /// with its other fields and the same `terminator`, or `None` when the sequence
+    /// stays.
     ///
     /// The reset of the private sequence stays, because it also resets the
     /// settings that the filter does not own. The answer then shows the default
-    /// rate, thus the next settle sets the rate of the options again.
+    /// settings, thus the next settle sets those of the options again.
     fn private_settings(&mut self, text: &str, terminator: &str) -> Option<String> {
         let change = Change::parse(text)?;
         change.apply_to(&mut self.recording.settings);
         if change == Change::Reset {
-            self.shown_blink_rate = Some(BlinkRate::default());
+            self.shown_settings = Some(CursorSettings::default());
         }
-        change.without(BLINK_RATE, terminator)
+        let owned: Vec<&str> = self.cursor.settings.iter().map(|own| own.name()).collect();
+        change.without(&owned, terminator)
     }
 
     /// The sequences that bring the answer to `target`, for each part that
@@ -575,23 +579,29 @@ impl<'a> CursorEditor<'a> {
                 text.push_str(&format!("\x1b[?{BLINK_MODE}{final_char}"));
             }
         }
-        if let Some(rate) = self.wanted_blink_rate(target) {
-            if self.shown_blink_rate != Some(rate) {
-                text.push_str(&rate.sequence());
-                self.shown_blink_rate = Some(rate);
-            }
-        }
+        text.push_str(&self.settings_sequence(target));
         text
     }
 
-    /// The blink rate that `target` asks for, or `None` when the filter does not
-    /// own it.
-    fn wanted_blink_rate(&self, target: Target) -> Option<BlinkRate> {
-        let rate = self.cursor.blink_rate?;
-        Some(match target {
-            Target::Recording => self.recording.settings.blink_rate,
-            Target::Wanted => rate,
-        })
+    /// The private OSC sequence that brings each setting of the options to
+    /// `target`. It holds only the settings that the answer does not show.
+    fn settings_sequence(&mut self, target: Target) -> String {
+        let shown = self.shown_settings;
+        let changed: Vec<Setting> = self
+            .cursor
+            .settings
+            .iter()
+            .map(|own| match target {
+                Target::Recording => self.recording.settings.counterpart(*own),
+                Target::Wanted => *own,
+            })
+            .filter(|want| shown.is_none_or(|shown| shown.counterpart(*want) != *want))
+            .collect();
+        let shown = self.shown_settings.get_or_insert_default();
+        for setting in &changed {
+            shown.set(*setting);
+        }
+        cursor_settings::sequence(&changed)
     }
 
     /// The color that `target` asks for, or `None` when the filter does not
@@ -663,7 +673,7 @@ impl SequenceEditor for CursorEditor<'_> {
                 self.recording.settings = reset.settings;
                 self.shown_visible = Some(true);
                 self.shown_style = Some(0);
-                self.shown_blink_rate = Some(reset.settings.blink_rate);
+                self.shown_settings = Some(reset.settings);
                 None
             }
             // DECSCUSR.
@@ -690,14 +700,12 @@ impl SequenceEditor for CursorEditor<'_> {
                 }
                 Some(controls.clone())
             }
-            Sequence::Osc { text, terminator } => self
-                .cursor
-                .blink_rate
-                .and_then(|_| self.private_settings(text, terminator))
-                .or_else(|| {
+            Sequence::Osc { text, terminator } => {
+                self.private_settings(text, terminator).or_else(|| {
                     self.cursor.color.as_ref()?;
                     self.osc_colors(text, terminator)
-                }),
+                })
+            }
             // RIS, the full reset. The emulator keeps the color, as xterm
             // does, but a different terminal can reset it. Thus the color
             // that the answer shows is not known.
@@ -709,7 +717,7 @@ impl SequenceEditor for CursorEditor<'_> {
                 self.shown_visible = Some(true);
                 self.shown_style = Some(0);
                 self.shown_color = None;
-                self.shown_blink_rate = Some(self.recording.settings.blink_rate);
+                self.shown_settings = Some(self.recording.settings);
                 None
             }
             _ => None,
