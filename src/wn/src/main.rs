@@ -40,6 +40,10 @@
 //! put #170 before #168 while #170 said #168 blocked it, and the reader it sent
 //! to #170 found that out by opening the issue.
 //!
+//! `--table` writes the same answer in a second shape: one table, with one row
+//! for each stream. The blocks fit a reader who walks one stream, and the table
+//! fits a reader who picks one of them.
+//!
 //! The reader who has no plan at all has a repository full of open issues
 //! instead. That plan is one `claude` run away, and `wn` already knows the
 //! repository, so `wn` builds it: the run is the fourth input, after the
@@ -182,6 +186,13 @@ pair named, because an answer to it sends somebody to work that cannot start. A 
 leaves out joins the answer instead, and a note says the issue named that wait and the plan did \
 not. A blocker that stands nowhere in the plan costs one more query, and a finished one changes \
 nothing.\n\n\
+`wn --table` writes the answer as one table, with one row for each stream of the plan: its label, \
+its first open step, the title of that step, and the command that starts it. A stream that waits \
+for other work names that work in a `Waits for` column and names no command. A stream with nothing \
+to start keeps its row and says why. A chain gives one row, and a picture, which has no streams, \
+gives one row for each step that is ready. The notes stand under the table, each one with the name \
+of its stream in front. The titles are cut to the window, and a window with no room for them drops \
+their column.\n\n\
 Quote the chain. A shell reads an unquoted `#` as the start of a comment.\n\n\
 The chain comes out of the first input that holds one: the argument, then standard input, then \
 the system clipboard, then a run of claude that builds a plan. So `wn` alone answers the chain \
@@ -251,6 +262,7 @@ struct Cli {
     refresh: bool,
 
     /// Write the answer as one table, with one row for each stream of a plan.
+    /// The default is one block for each stream, which shows every step.
     #[arg(long)]
     table: bool,
 
@@ -551,11 +563,12 @@ impl ReadError {
 /// states the whole rule.
 ///
 /// A plan is read twice: once as a set of streams, and once as the graph its
-/// `Waits for` cells draw. A plan that draws one cross-stream edge or more
-/// answers as a picture answers, because one step of one stream then blocks
-/// another stream and a block for each stream says nothing about that. A plan
-/// that draws none keeps the reader of streams, and that is every plan a
-/// reader wrote before the column stood.
+/// `Waits for` cells draw. The blocks answer a plan that draws one cross-stream
+/// edge or more as they answer a picture, because one step of one stream then
+/// blocks another stream and a block for each stream says nothing about that.
+/// The table still writes a row for each stream of such a plan, so the reading
+/// keeps its streams beside the graph. A plan that draws none keeps the reader
+/// of streams, and that is every plan a reader wrote before the column stood.
 ///
 /// The picture is read after the plan and before the chain. A box-drawn table
 /// of a plan reaches its own reader first, and a chain that holds an arrow on
@@ -733,6 +746,9 @@ fn respond(
 /// text that leaves a blocker out is answered as a graph, because the blocker
 /// joins one step to another, and that is what a graph says and a chain or a
 /// set of streams that stand apart does not.
+///
+/// `shape` picks how the answer is written, and it changes nothing about what
+/// the answer says.
 ///
 /// # Errors
 ///

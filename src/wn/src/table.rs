@@ -435,8 +435,8 @@ pub fn render_table(lines: &[Line], repo: &str, width: usize, start: &StartComma
 ///
 /// A picture has no streams, so no column names one, and no name stands in
 /// front of a note. A picture with no ready step gets the sentence that says
-/// why in the place of the table. `repo`, `width`, and `start` mean what they mean in
-/// [`crate::render::render`].
+/// why in the place of the table. `repo`, `width`, and `start` mean what they
+/// mean in [`crate::render::render`].
 #[must_use]
 pub fn render_ready_steps(
     report: &Report,

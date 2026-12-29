@@ -15,7 +15,8 @@
 //!
 //! # What it reads
 //!
-//! `streams` for the answer, and `generated` and `repo` beside it. Each element
+//! `streams` for the answer, and `generated` and `repo` beside it. The `id` and
+//! the `name` of a stream are its label, which `wn --table` writes. Each element
 //! of the `order` array of a stream is one step:
 //!
 //! * `issue` is the issue number.

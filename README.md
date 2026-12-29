@@ -206,7 +206,7 @@ The guest side of a plugin of `nle`: the crate that the author of a plugin uses.
 - [whyslow](src/whyslow/README.md) — Why slow — one 1 s sample names the likely cause when a Mac is slow: which resource is short, and which groups of processes use it.
 - [wifiqr](src/wifiqr/README.md) — Generates WiFi QR codes (with optional logo) for automatic device connection.
 - [wl](src/wl/README.md) — Shows which process is listening on a given port, and says so when it cannot see the owner.
-- [wn](src/wn/README.md) — What's next — walks a chain of GitHub issues, or each stream of a parallel-work plan, in order and names the first one still open.
+- [wn](src/wn/README.md) — What's next — names the first open issue of a GitHub issue chain, or of each stream of a parallel-work plan, as blocks or one table.
 - [wolly](src/wolly/README.md) — Wake-on-LAN tool that sends magic packets with auto subnet broadcast detection.
 - [workit](src/workit/README.md) — Builds a Cargo workspace manifest from a directory tree, and audits each workspace of a tree against the build rules.
 - [wu](src/wu/README.md) — Cross-platform "who's using" a file/directory/device (process name, PID, user, mode).

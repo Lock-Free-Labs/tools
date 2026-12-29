@@ -280,7 +280,7 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `wb` - the help and usage-error tests of the binary, and the end-to-end
   tests that read the status line of a limit run on a pseudo-terminal
 - `whyslow` - the end-to-end tests that read the output of the binary
-- `wn` - row, plan, and graph render tests, and the end-to-end tests that read
+- `wn` - row, plan, graph, and table render tests, and the end-to-end tests that read
   the rows through a wrapper and the progress line on a terminal
 
 ## Shell Quoting

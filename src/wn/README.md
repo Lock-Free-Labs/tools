@@ -559,8 +559,52 @@
   line feed and a tab prints as text, such as `\u{1b}`, because the text of a public issue can put
   one there. A text that you type, pipe, or copy is not an answer of `claude`, thus `wn` does not
   print it back.
+- `wn --table` writes the answer of a plan on one screen: one row for each stream. The blocks are
+  the shape for a reader who walks one stream, because each block shows each step of it. The table
+  is the shape for a reader who picks a stream, or who pastes the answer into a pull request or a
+  message.
+
+  ```
+  $ wn --table < plan.txt
+  Stream                         Next  Title                                          Start
+  S1 gitscratch → grind → grime  #344  fix(gitscratch): classify a rebase halt with…  si 344
+  S2 ic                          #350  ic guesses the terminal when its stdout is c…  si 350
+  S3 crap                              every issue closed
+
+  S1: #343 is already closed, out of order.
+  ```
+
+  `Next` is the first open step of the stream. `Start` is the command that starts it, or
+  `review it and merge it` for an open pull request. No row carries a mark, because a table has no
+  steps around the one it names. A stream with nothing to start keeps its row, and its title says
+  why: `every issue closed`, or `no issue open` when the stream names a number that the repository
+  does not have. Such a row is dimmed.
+- A stream of the table can wait for other work: through a `Waits for` cell, through the `waitsFor`
+  of a JSON plan, or because an issue names a blocker that the plan left out. The row of that stream
+  names the work in a column `Waits for`, and it names no command:
+
+  ```
+  Stream            Next  Title            Waits for  Start
+  S0 — daemon leak  #96   The daemon leak             si 96
+  S1 — lifecycle    #91   The lifecycle    #96
+  ```
+
+  The column stands only when a stream waits. A blocker that stands in no stream gets no row, so
+  the cell of the stream that waits is the place that names it.
+- The label of a stream in a JSON plan joins its `id` and its `name`, as in `S1 — lifecycle`. A chain
+  is one stream with no name, so `wn --table "#277 → #278"` writes one row and no `Stream` column. A
+  picture has no streams, so each step that is ready gets a row. When no row stands in the table,
+  the sentence of the blocks takes its place, such as
+  `The plan holds no work. Nothing to start.`
+- The notes stand under the table, with the name of the stream in front: `S2: #999 is not in
+  timmattison/tools.` The name is the id that opens the label, such as `S2` or `A`. A label with no
+  such id, or an id that two streams share, writes the whole label. The exit status is the exit
+  status of the blocks.
+- The window decides the width of the table. The titles take the columns that the other cells leave,
+  and a window that leaves none drops the `Title` column. A label that is too long is cut as well,
+  but it keeps 8 columns, because a row that names no stream answers nothing.
 - Usage: `wn "#277 → #278 ∥ #279"`, `wn` (reads the clipboard, and builds a plan when it holds
-  none), `wn --refresh`, `wn -R timmattison/tools "#1 → #2"`, `pbpaste | wn` (a chain, a whole
+  none), `wn --refresh`, `wn --table`, `wn -R timmattison/tools "#1 → #2"`, `pbpaste | wn` (a chain, a whole
   plan, a plan drawn as a picture, or a plan written as JSON),
   `WN_START_COMMAND='gh issue develop' wn "#277 → #278"`, `WN_NO_CLIPBOARD=1 wn`,
   `WN_NO_CLAUDE=1 wn`, `WN_PLAN_TIMEOUT=900 wn`, `WN_PLAN_EFFORT=high wn`,
