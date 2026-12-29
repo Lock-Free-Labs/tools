@@ -279,9 +279,9 @@ impl AppState {
     }
 }
 
-/// Largest width of the address column: the tree prefix `└─ ` (3 columns) and the
+/// Largest width of the address column: the tree prefix `└ ` (2 columns) and the
 /// longest IPv6 address (39 columns).
-const ADDRESS_COLUMN_WIDTH: u16 = 42;
+const ADDRESS_COLUMN_WIDTH: u16 = 41;
 
 /// Height of the help footer.
 const HELP_FOOTER_HEIGHT: u16 = 1;
@@ -433,7 +433,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .header(header)
         .block(block)
         .row_highlight_style(highlight_style)
-        .highlight_symbol("> ");
+        .highlight_symbol(">");
 
     frame.render_stateful_widget(table, area, &mut state.table_state);
 }
@@ -553,7 +553,7 @@ fn help_line(hints: &[KeyHint]) -> Line<'static> {
 /// For a single address, returns the address directly.
 /// For multiple addresses, returns a multi-line tree with "Multiple" on the
 /// first line and each address on its own line prefixed by tree characters
-/// (`├─` for middle entries, `└─` for the last).
+/// (`├` for middle entries, `└` for the last).
 fn format_address_cell(addresses: &[String]) -> String {
     if addresses.len() <= 1 {
         return addresses.first().cloned().unwrap_or_default();
@@ -562,7 +562,7 @@ fn format_address_cell(addresses: &[String]) -> String {
     let mut out = String::from("Multiple");
     let last_idx = addresses.len() - 1;
     for (i, addr) in addresses.iter().enumerate() {
-        let prefix = if i == last_idx { "└─" } else { "├─" };
+        let prefix = if i == last_idx { "└" } else { "├" };
         out.push('\n');
         out.push_str(prefix);
         out.push(' ');
