@@ -2,6 +2,17 @@ use anyhow::{anyhow, Result};
 use chrono::{DateTime, Duration, Local, TimeZone};
 use chrono_english::{parse_date_string, Dialect};
 
+/// Format a local time for a person, for example
+/// `Thursday, December 03, 2026 at 3:45 PM`.
+#[must_use]
+pub fn long_date_clock(at: &DateTime<Local>) -> String {
+    format!(
+        "{} at {}",
+        at.date_naive().format("%A, %B %d, %Y"),
+        clocktext::clock(at, &Local)
+    )
+}
+
 /// Parse a duration string with support for days (d) and weeks (w)
 ///
 /// # Errors
@@ -84,6 +95,26 @@ pub fn parse_time_string(time_str: &str) -> Result<DateTime<Local>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_date_clock_writes_the_day_and_a_12_hour_clock_with_one_space() {
+        let at = Local
+            .with_ymd_and_hms(2026, 12, 3, 15, 45, 0)
+            .single()
+            .expect("a local time that exists in each zone");
+        assert_eq!(
+            long_date_clock(&at),
+            "Thursday, December 03, 2026 at 3:45 PM"
+        );
+        let morning = Local
+            .with_ymd_and_hms(2026, 12, 3, 0, 5, 0)
+            .single()
+            .expect("a local time that exists in each zone");
+        assert_eq!(
+            long_date_clock(&morning),
+            "Thursday, December 03, 2026 at 12:05 AM"
+        );
+    }
 
     #[test]
     fn test_parse_duration() {

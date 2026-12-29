@@ -327,7 +327,7 @@ fn run_stats_process(bin: &str, timeout: Duration) -> Result<String> {
 fn render_oneshot(config: &config::Config, stats: &stats::Stats, width: usize) -> String {
     let languages_label = watch::languages_label(config);
     let rows = watch::build_rows(config, stats);
-    let clock = chrono::Local::now().format("%H:%M:%S").to_string();
+    let clock = clocktext::clock_seconds(&chrono::Local::now(), &chrono::Local);
     render::build_human(&languages_label, &clock, width, &rows)
 }
 
@@ -524,6 +524,22 @@ mod tests {
     /// Parse the captured fixture into a [`stats::Stats`] for realistic data.
     fn fixture_stats() -> stats::Stats {
         stats::parse(FIXTURE).expect("fixture should parse")
+    }
+
+    #[test]
+    fn oneshot_header_clock_is_a_12_hour_clock_that_fits_the_width() {
+        const WIDTH: usize = 40;
+        let out = render_oneshot(&config::Config::default(), &fixture_stats(), WIDTH);
+        let header = testcolor::strip_ansi(out.lines().next().expect("a header line"));
+        assert!(
+            header.ends_with(" AM") || header.ends_with(" PM"),
+            "the header must end in a 12-hour clock, got: {header}"
+        );
+        assert_eq!(
+            header.chars().count(),
+            WIDTH,
+            "the header must fill the width, got: {header}"
+        );
     }
 
     /// Render the one-shot JSON and parse it back into a [`serde_json::Value`].

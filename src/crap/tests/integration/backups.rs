@@ -357,7 +357,9 @@ fn forks_counts_a_fork_transcript_in_a_backup_as_saved() {
     assert!(out.status.success(), "{out:?}");
     let text = testcolor::strip_ansi(&String::from_utf8_lossy(&out.stdout));
     assert!(
-        text.contains(&format!("{FORK}  2026-10-28T01:00:00Z  saved      /w/b\n")),
+        text.contains(&format!(
+            "{FORK}  2026-10-27 8:00:00 PM   saved      /w/b\n"
+        )),
         "{text}"
     );
     assert!(!text.contains("not saved"), "{text}");

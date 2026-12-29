@@ -273,6 +273,7 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `prgz` - render tests of the closing report
 - `rr` - the help test of the options that it shares with `nodenuke` and
   `cdknuke`, and the dry-run test
+- `seescc` - the test of the clock in the header of the one-shot frame
 - `swt` - the end-to-end helpers that read stdout and stderr of the binary
 - `vpn-tunnel` - the end-to-end helper that reads stdout and stderr of the
   binary and of the generated scripts
@@ -945,6 +946,94 @@ that finds no owner proves nothing.
 - `update-aws-credentials` - the read of the credentials
 - `wn` - the read of the chain, and the write of the plan. `WN_NO_CLIPBOARD`
   stays
+
+## Times for a Person
+
+Every tool in this repository that shows a time to a person **must** write it
+with the `clocktext` library crate at `src/clocktext/`. A person reads a time in
+their own time zone and in the 12-hour format. A private format of a chrono time
+fails clippy.
+
+### Why
+
+Each tool had its own format string, and the strings did not agree. Most tools
+gave the 24-hour format, `gitrdun` gave the 12-hour format with two spaces before
+an hour of one digit, `crap` and `ufa` gave UTC with no label, and `op-cache`
+gave the raw RFC 3339 text in UTC.
+
+### Usage
+
+Take the crate with `clocktext.workspace = true`. Each function of the table takes
+the instant and the time zone of the reader. A tool gives `chrono::Local`, and a
+test gives a fixed zone:
+
+```rust
+let text = clocktext::clock_seconds(&at, &chrono::Local);
+```
+
+| Function | Text | Width constant |
+| --- | --- | --- |
+| `clock` | `3:45 PM` | `CLOCK_WIDTH` |
+| `clock_seconds` | `3:45:12 PM` | `CLOCK_SECONDS_WIDTH` |
+| `date_clock` | `2026-12-03 3:45 PM` | `DATE_CLOCK_WIDTH` |
+| `date_clock_seconds` | `2026-12-03 3:45:12 PM` | `DATE_CLOCK_SECONDS_WIDTH` |
+
+For a time that arrives as RFC 3339 text, give that text in place of the instant
+to `rfc3339_date_clock_seconds`. It writes the time as `date_clock_seconds` does,
+and other text stays unchanged.
+
+The hour has no leading zero and no leading space, thus the width of a text
+changes with the hour. A column of times pads each text on the right to its width
+constant.
+
+A date with no clock goes through `date_naive()`, for example
+`at.date_naive().format("%m-%d")`.
+
+### The Ban
+
+`clippy.toml` bans `chrono::DateTime::format`, `chrono::NaiveDateTime::format` and
+`chrono::NaiveTime::format` in `disallowed-methods`. `chrono::NaiveDate::format`
+stays open, because a date has no clock.
+
+A format that a program reads stays as it is: a file name, an API parameter, a
+signature, or the prompt of a model. Such a call says so at its site with
+`#[expect(clippy::disallowed_methods, reason = "...")]`.
+
+### What the Ban Does Not Prove
+
+- A `DateTime` that a tool prints with `{}`.
+- A format that a tool writes by hand, for example `format!("{hour:02}:{minute:02}")`.
+- A text that an API or a file gave and a tool prints as it is. The `Field` and
+  `Value` table of `ufa clients get` shows the API document in this way.
+- The other methods of chrono that write a time, for example `format_with_items`
+  and `to_rfc2822`.
+
+### Guards Enforcing This
+
+- `clippy.toml` `disallowed-methods` — a raw `format` of a chrono time fails the
+  build. `src/repo-guards/tests/integration/chrono_format_ban.rs` runs clippy on a fixture of
+  each form and reads the real `clippy.toml`.
+
+### Tools Currently Using clocktext
+
+- `beta` - the default title of a recording
+- `cctop` - the clock of the change log
+- `chf` - the date and the clock of each row
+- `crap` - the `STARTED` and `LAST` columns of `crap --status`, and the times of
+  `crap --forks`
+- `faulte` - the clock of each watch line, and the clocks of `faulte tui`
+- `gitrdun` - the clock after the long date of the start and of the end
+- `gr8` - the reset times, and the time of the report
+- `ha` - the started column, the stale time, and the time of the next refresh
+- `lg` - the started column of the list
+- `nle` - the record time of a recording
+- `op-cache` - the fetch time of each entry of `op-cache show`
+- `popstop` - the start time of a copy
+- `runat` - the current time and the target time
+- `seescc` - the clock of the header
+- `spv` - the start time of a process
+- `ufa` - the `Last Seen` column of the cloud hosts, the `Connected At` column
+  of the clients, and the `Created At` column of the vouchers
 
 ## Video Frames
 

@@ -13,8 +13,6 @@ const MAX_TENTHS: f64 = 1e15;
 const UNKNOWN: &str = "unknown";
 /// The text for a duration above zero that rounds to zero tenths of a second.
 const BELOW_ONE_TENTH: &str = "less than 0.1s";
-/// The `chrono` format of a record time.
-const RECORDED_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 /// The largest count of milliseconds that an `f64` holds as a whole number.
 const MAX_MILLISECONDS: f64 = 9e15;
 
@@ -166,7 +164,8 @@ pub(crate) fn file_name(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// Formats a Unix timestamp in seconds as `%Y-%m-%d %H:%M:%S` in `zone`.
+/// Formats a Unix timestamp in seconds as a date and a 12-hour clock in `zone`, for example
+/// `2023-11-14 10:13:20 PM`.
 ///
 /// Returns `unknown` for a timestamp that is not finite or that chrono cannot
 /// represent.
@@ -191,7 +190,7 @@ where
         .single()
         .map_or_else(
             || UNKNOWN.to_owned(),
-            |time| time.format(RECORDED_FORMAT).to_string(),
+            |time| clocktext::date_clock_seconds(&time, zone),
         )
 }
 
@@ -361,7 +360,12 @@ mod tests {
     fn format_recorded_in_writes_the_date_in_the_zone() {
         assert_eq!(
             format_recorded_in(1_700_000_000.0, &chrono::Utc),
-            "2023-11-14 22:13:20"
+            "2023-11-14 10:13:20 PM"
+        );
+        let east = chrono::FixedOffset::east_opt(3 * 3600).expect("a valid offset");
+        assert_eq!(
+            format_recorded_in(1_700_000_000.0, &east),
+            "2023-11-15 1:13:20 AM"
         );
     }
 

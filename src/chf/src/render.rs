@@ -52,8 +52,6 @@ const COMPACTION_MARK: &str = "⇊";
 const SELECTED_MARKER: &str = "> ";
 /// The marker of each other row.
 const OTHER_MARKER: &str = "  ";
-/// The format of the date in a row.
-const DATE_FORMAT: &str = "%Y-%m-%d %H:%M";
 /// The home directory in a shown path.
 const HOME_MARK: &str = "~";
 /// The line between the list and the preview of a wide screen.
@@ -90,8 +88,6 @@ const ASK_KEYS: &str = "c ch · e che · ↑↓ Enter choose · Esc back";
 const ASK_MAX_WIDTH: u16 = 72;
 /// The width from which the list and the preview sit side by side.
 const WIDE_WIDTH: u16 = 100;
-/// The columns of the date and time in a row.
-const DATE_COLUMNS: usize = 16;
 /// The columns of the compaction mark in a row.
 const MARK_COLUMNS: usize = 4;
 /// The columns of the gap between fields of a row.
@@ -325,17 +321,16 @@ where
     } else {
         OTHER_MARKER
     };
-    let date = session
-        .last_activity
-        .with_timezone(ctx.tz)
-        .format(DATE_FORMAT)
-        .to_string();
+    let date = textfit::pad_right(
+        &clocktext::date_clock(&session.last_activity, ctx.tz),
+        clocktext::DATE_CLOCK_WIDTH,
+    );
     let prefix = format!(
         "{marker}{date}{gap}{mark}",
         gap = " ".repeat(GAP_COLUMNS),
         mark = compaction_mark(session)
     );
-    let fixed = MARKER_COLUMNS + DATE_COLUMNS + GAP_COLUMNS + MARK_COLUMNS;
+    let fixed = MARKER_COLUMNS + clocktext::DATE_CLOCK_WIDTH + GAP_COLUMNS + MARK_COLUMNS;
     let available = width.saturating_sub(fixed + GAP_COLUMNS);
     let directory_width = (width * DIRECTORY_PERCENT / 100)
         .max(DIRECTORY_MIN)
