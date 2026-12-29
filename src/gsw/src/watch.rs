@@ -11771,6 +11771,34 @@ mod push_loop_tests {
     }
 
     #[test]
+    fn a_resize_paints_an_equal_frame_one_more_time() {
+        // The terminal moves the text on the screen when its size changes, thus
+        // the frame on the screen is wrong, also when the new frame is equal to
+        // it. The key before the resize and the key after it change nothing, and
+        // they show that only the resize forces a paint.
+        let base = Instant::now();
+        let nothing = || key(KeyCode::Char('x'));
+        let (_displayed, seen) = drive_bursts(
+            vec![
+                vec![nothing()],
+                vec![Event::Resize],
+                vec![nothing(), Event::Quit],
+            ],
+            behind_alone(),
+            move || base,
+        );
+
+        assert_eq!(seen.frame_heights.len(), 3, "each burst draws one frame");
+        assert_eq!(
+            seen.paints.len(),
+            2,
+            "the first frame and the frame of the resize are painted: {:?}",
+            seen.paints,
+        );
+        assert_eq!(seen.paints[0], seen.paints[1], "the two frames are equal");
+    }
+
+    #[test]
     fn composing_does_not_double_the_frames_trailing_newline() {
         // A real gsw frame ends with a newline. Joining with another one would
         // leave a blank row between the frame and the overlay — and the frame
