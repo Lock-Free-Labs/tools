@@ -241,8 +241,8 @@ $ ufa config check
   `warning`, `problem`, `skipped` and `not-configured`.
 - **The report never shows a key.** It also does not show the URL, because a URL can hold a password,
   and it does not show the text of a reference in a wrong form, because that text can be a key. An
-  entry gives the status of a refused request and not its text. `ufa info` and `ufa cloud hosts` show
-  the whole error.
+  entry gives the status of a refused request and not its text. To see the whole error, run
+  `ufa info` or `ufa cloud hosts` with the same flags.
 - **A `.env` file that cannot be parsed, and an `UNIFI_INSECURE` that is not a boolean,** stop each
   command before it starts, so they stop this one too. Each error names the problem.
 

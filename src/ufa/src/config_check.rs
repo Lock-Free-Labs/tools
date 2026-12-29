@@ -918,7 +918,7 @@ fn check_connection(
         command,
         ..
     } = api;
-    let whole_error = format!("`{command}` shows the whole error.");
+    let whole_error = format!("To see the whole error, run `{command}` with the same flags.");
     let (fact, next_step) = match (failed_answer(&error), reason_for_no_answer(&error)) {
         (FailedAnswer::Refused(status), _) if status == StatusCode::FORBIDDEN => (
             format!(
