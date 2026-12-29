@@ -24,8 +24,12 @@ pub enum Mode {
 /// output is not a terminal. A pipe, a file, and a wrapper such as `viddy(1)` have
 /// no screen that the tool can own.
 #[must_use]
-pub fn decide_mode(_force_one_shot: bool, _stdout_is_tty: bool) -> Mode {
-    Mode::OneShot
+pub fn decide_mode(force_one_shot: bool, stdout_is_tty: bool) -> Mode {
+    if force_one_shot || !stdout_is_tty {
+        Mode::OneShot
+    } else {
+        Mode::Live
+    }
 }
 
 #[cfg(test)]
