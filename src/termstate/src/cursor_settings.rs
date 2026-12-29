@@ -61,6 +61,11 @@ impl BlinkRate {
             .then_some(Self(blinks))
     }
 
+    /// The number of blinks in each second.
+    pub fn get(self) -> f64 {
+        self.0
+    }
+
     /// The time of one blink, in seconds.
     pub fn period(self) -> f64 {
         1.0 / self.0

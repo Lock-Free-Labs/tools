@@ -5,7 +5,9 @@ use minijinja::{context, Environment};
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
-use termstate::TerminalTheme;
+use termstate::cursor_settings::{BlinkRate, BLINK_RATE, OSC_NUMBER};
+use termstate::{TerminalTheme, SOFT_RESET_LEVELS};
+use termvideo::EventType;
 
 const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
 <html lang="en">
@@ -192,6 +194,12 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             visibility: hidden;
             opacity: 0;
             mix-blend-mode: plus-lighter;
+        }
+        {%- endif %}
+        {%- if cursor_settings %}
+        /* xterm.js blinks its cursor through an animation of 1 s. */
+        #terminal .xterm-cursor.xterm-cursor-blink {
+            animation-duration: var(--cursor-blink-period);
         }
         {%- endif %}
     </style>
@@ -619,6 +627,63 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
         }
         {%- endif %}
 
+        {%- if cursor_settings %}
+
+        // Reads the private OSC sequence of the cursor settings, which the module
+        // `cursor_settings` of the crate `termstate` describes, and sets each
+        // setting through CSS, because xterm.js has no option for it.
+        class CursorSettings {
+            constructor(terminal, host) {
+                this.style = host.style;
+                const { parser } = terminal;
+                parser.registerOscHandler({{ cursor_settings.osc_number }}, (data) => {
+                    this.apply(data);
+                    return true;
+                });
+                // RIS, DECSTR, and DECSCL also reset the settings. The answer
+                // `false` lets xterm.js run its own reset too.
+                const reset = () => {
+                    this.reset();
+                    return false;
+                };
+                parser.registerEscHandler({ final: 'c' }, reset);
+                parser.registerCsiHandler({ intermediates: '!', final: 'p' }, reset);
+                parser.registerCsiHandler({ intermediates: '"', final: 'p' }, ([level]) => {
+                    const [first, last] = {{ cursor_settings.soft_reset_levels }};
+                    return level >= first && level <= last ? reset() : false;
+                });
+                this.reset();
+            }
+
+            reset() {
+                this.setBlinkRate({{ cursor_settings.default_blink_rate }});
+            }
+
+            // Obey the sequence with `data` after its number. A field that is not
+            // known, or that has a bad value, changes nothing.
+            apply(data) {
+                if (data === '') {
+                    this.reset();
+                    return;
+                }
+                for (const field of data.split(';')) {
+                    const [name, ...rest] = field.split('=');
+                    const value = rest.join('=');
+                    if (name === '{{ cursor_settings.blink_rate }}' && /^[0-9]+(\.[0-9]+)?$/.test(value)) {
+                        this.setBlinkRate(Number(value));
+                    }
+                }
+            }
+
+            // Set the number of blinks in each second.
+            setBlinkRate(blinks) {
+                const [min, max] = {{ cursor_settings.blink_rate_limits }};
+                if (blinks < min || blinks > max) return;
+                this.style.setProperty('--cursor-blink-period', `${1 / blinks}s`);
+            }
+        }
+        {%- endif %}
+
         class TerminalPlayer {
             constructor(recording) {
                 this.recording = recording;
@@ -673,6 +738,10 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.fitFont();
                 {%- else %}
                 this.fitAddon.fit();
+                {%- endif %}
+                
+                {%- if cursor_settings %}
+                this.cursorSettings = new CursorSettings(this.terminal, document.getElementById('terminal'));
                 {%- endif %}
                 
                 // Get DOM elements
@@ -813,6 +882,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.pausedAt = 0;
                 this.terminal.reset();
                 this.terminal.clear();
+                {%- if cursor_settings %}
+                this.cursorSettings.reset();
+                {%- endif %}
                 this.updateDisplay();
                 if (wasPlaying) {
                     this.play();
@@ -836,6 +908,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.currentEventIndex = 0;
                 this.terminal.reset();
                 this.terminal.clear();
+                {%- if cursor_settings %}
+                this.cursorSettings.reset();
+                {%- endif %}
                 
                 // Replay all events up to the target time
                 for (let i = 0; i < this.events.length; i++) {
@@ -986,8 +1061,55 @@ fn render_page(recording: &Recording, theme: &str, compress: bool) -> Result<Str
             // columns and the rows of the recording.
             fixed_grid => has_annotations || has_zooms,
             theme => theme_colors,
+            cursor_settings => sets_cursor(recording).then(CursorSettingsRules::new),
         })
         .context("Failed to render the page")
+}
+
+/// Tells if the output of `recording` sets a cursor setting with the private OSC
+/// sequence of [`termstate::cursor_settings`]. The reset of that sequence alone
+/// does not count, because it changes nothing.
+///
+/// Two events can split a sequence, thus this function joins the output first.
+fn sets_cursor(recording: &Recording) -> bool {
+    let output: String = recording
+        .events
+        .iter()
+        .filter(|event| matches!(event.event_type, EventType::Output))
+        .map(|event| event.data.as_str())
+        .collect();
+    // The two forms of the introducer of an OSC sequence.
+    ["\x1b]", "\u{9d}"]
+        .iter()
+        .any(|introducer| output.contains(&format!("{introducer}{OSC_NUMBER};")))
+}
+
+/// The rules of the private OSC sequence that the player obeys. They come from
+/// [`termstate::cursor_settings`], thus the page holds no copy that can differ.
+#[derive(Debug, serde::Serialize)]
+struct CursorSettingsRules {
+    /// The number of the sequence.
+    osc_number: &'static str,
+    /// The name of the field that holds the blink rate.
+    blink_rate: &'static str,
+    /// The lowest and the highest blink rate.
+    blink_rate_limits: [f64; 2],
+    /// The blink rate after a reset.
+    default_blink_rate: f64,
+    /// The first and the last level of a DECSCL that runs a soft reset.
+    soft_reset_levels: [u16; 2],
+}
+
+impl CursorSettingsRules {
+    fn new() -> Self {
+        Self {
+            osc_number: OSC_NUMBER,
+            blink_rate: BLINK_RATE,
+            blink_rate_limits: [BlinkRate::MIN, BlinkRate::MAX],
+            default_blink_rate: BlinkRate::default().get(),
+            soft_reset_levels: [*SOFT_RESET_LEVELS.start(), *SOFT_RESET_LEVELS.end()],
+        }
+    }
 }
 
 pub async fn export_web(
