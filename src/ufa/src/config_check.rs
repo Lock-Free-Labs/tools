@@ -617,4 +617,3 @@ mod tests {
         assert!(!failed);
     }
 }
-
