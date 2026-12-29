@@ -990,6 +990,19 @@ metrics = [ { key = "cache_writes" }, { key = "cache_hits", label = "Hits!", spa
         assert!(message.contains("`ms`, `s`, `m`, `h`, or `d`"), "{message}");
     }
 
+    /// `main` returns an [`anyhow::Error`], which prints the error and then each
+    /// source of it.
+    #[test]
+    fn the_report_of_an_invalid_duration_gives_the_message_one_time() {
+        let file = Config::from_toml(r#"window = "10x""#);
+        let flag = Config::default().with_overrides(None, Some("10x"));
+        for result in [file, flag] {
+            let error = anyhow::Error::from(result.expect_err("`10x` must be rejected"));
+            let report = format!("{error:?}");
+            assert_eq!(report.matches("`10x`").count(), 1, "{report}");
+        }
+    }
+
     #[test]
     fn write_default_config_writes_to_a_fresh_path() {
         let dir = tempfile::tempdir().expect("tempdir");
