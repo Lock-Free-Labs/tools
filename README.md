@@ -135,7 +135,7 @@ The guest side of a plugin of `nle`: the crate that the author of a plugin uses.
 - [freeport](src/freeport/README.md) — Finds a free TCP port on localhost, cross-platform.
 - [gitdiggin](src/gitdiggin/README.md) — Recursively searches git repos for commits containing a string (messages and diffs).
 - [gitnuke](src/gitnuke/README.md) — Removes a git worktree and deletes its branch; `--force` is required for worktrees with submodules checked out or uncommitted changes.
-- [gitrdun](src/gitrdun/README.md) — Shows your recent git commits across multiple repositories.
+- [gitrdun](src/gitrdun/README.md) — Shows your recent git commits across multiple repositories, and reports the lines of code that you and Claude Code agents committed.
 - [glance](src/glance/README.md) — A light macOS menu bar monitor — two small charts of the last 32 samples: the CPU time and the memory in use.
 - [glo](src/glo/README.md) — Finds and displays large objects in git repositories.
 - [goup](src/goup/README.md) — Updates Go dependencies across all `go.mod` files in a repo.

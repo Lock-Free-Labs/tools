@@ -9,7 +9,8 @@ This is a complete Rust reimplementation of the original Go-based `gitrdun` tool
 ## Features
 
 - **Fast Repository Scanning**: Multi-threaded directory traversal with skip lists for common non-repo directories
-- **Flexible Date Parsing**: Natural language support ("7d", "last monday", "2 weeks", etc.)  
+- **Flexible Date Parsing**: Natural language support ("7d", "monday", "2 weeks ago", etc.)
+- **Lines of Code**: `--lines` counts the added and deleted rows of each commit, with the test code apart from the production code
 - **Interactive Terminal UI**: Real-time progress display with statistics
 - **Git Integration**: Full support for branch filtering, author filtering, and commit analysis
 - **Ollama AI Summaries**: Generate intelligent summaries of repository work using local LLMs
@@ -56,6 +57,9 @@ gitrdun --root /path/to/projects
 
 # Include nested repositories
 gitrdun --find-nested
+
+# Count the lines of code that Claude Code agents committed this week
+gitrdun --lines --claude --start monday
 ```
 
 ### Advanced Usage
@@ -79,28 +83,148 @@ gitrdun path1 path2 path3
 
 ## Command Line Options
 
-- `--start <DURATION>`: How far back to search (default: "24h")
+- `--start <START>`: Start of the search range (default: "24h"). See [Start of the Range](#start-of-the-range)
 - `--end <TIME>`: End time for search range
-- `--all`: Search all branches instead of just current
-- `--find-nested`: Include nested Git repositories
+- `--all`: Search all local branches instead of just current
+- `--find-nested`: Also search inside each repository for more repositories. See [Which Repositories](#which-repositories)
+- `--exclude-repo <GLOB>`: Leave out each repository whose directory name matches. It can come more than one time
+- `--claude`: Only show commits with a `Co-Authored-By:` trailer that names Claude
+- `--lines`: Report the lines of code of each repository and each day. See [Lines of Code](#lines-of-code)
 - `--ollama`: Generate AI summaries using Ollama
 - `--meta-ollama`: Generate cross-repository meta-summary
 - `--ollama-model <MODEL>`: Ollama model to use (default: "gpt-oss")
 - `--ollama-url <URL>`: Ollama API URL (default: "http://localhost:11434")
-- `--output <FILE>`: Write results to file
+- `--output <FILE>`: Write results to file (default: a new file in the current directory, but no file with `--lines`)
+- `--no-file`: Do not write the automatic file
 - `--summary-only`: Show only repository names and commit counts
 - `--stats`: Show Git operation performance statistics
 - `--ignore-failures`: Suppress inaccessible directory warnings
 - `--filter-user`: Only show commits from current Git user (default: true)
 - `--keep-thinking`: Keep `<think>` tags in LLM output
 
-## Date Format Support
+## Start of the Range
 
-The `--start` and `--end` options support various formats:
+`--start` takes these forms:
 
-- **Duration**: `24h`, `7d`, `2w`, `30m`
-- **Natural Language**: `yesterday`, `last week`, `monday`, `2 days ago`
-- **ISO Dates**: `2023-12-31`, `2023-12-31T12:00:00`
+| Form | Example | The start |
+| --- | --- | --- |
+| A count and a unit | `30m`, `24h`, `7d`, `2w`, `2 weeks ago` | That long before the current time |
+| Months or years | `3 months ago`, `last month` | 12:00 AM of the same day of that month |
+| A day | `today`, `yesterday` | 12:00 AM of that day |
+| A weekday | `monday` | 12:00 AM of the most recent such day. Today counts |
+| A month | `february` | 12:00 AM of the first day of the most recent such month |
+| A date | `2026-01-31`, `2026-01-31T14:30:00` | That time, or 12:00 AM if the date has no time |
+
+A start in the future is an error, and so is a text that has none of these forms.
+
+`--end` takes a date or a text such as `yesterday`. A date with no time is
+12:00 AM of that day, thus the commits of that day are not in the range.
+
+## Which Repositories
+
+The search looks for repositories below each path. When it finds one, it does not
+go into that repository. With `--find-nested`, it also finds the repositories
+inside, for example a submodule or a clone in an ignored directory. It never goes
+into a `.git` directory.
+
+A linked worktree is not a second repository. `gitrdun` shows the path of the main
+worktree, and each commit comes one time, whatever the count of its branches and
+its worktrees is. Without `--all`, the search reads the commits of the `HEAD` of
+each worktree that it finds.
+
+Two clones are two repositories, and their commits come two times. Leave out one
+of them with `--exclude-repo`.
+
+`--exclude-repo` compares its glob with the directory name of the main worktree:
+
+```bash
+gitrdun --exclude-repo '*-data-*' --exclude-repo old-clone
+```
+
+## Lines of Code
+
+`--lines` replaces the list of the commits with a count of their rows:
+
+```console
+$ gitrdun --lines --claude --start monday ~/code
+Repository  Commits    Code  Tests   Added  Deleted
+---------------------------------------------------
+beta             45  39,500     30  39,530   28,200
+alpha           120   4,300  6,500  10,800    1,300
+---------------------------------------------------
+Total           165  43,800  6,530  50,330   29,500
+
+Day         Commits    Code  Tests   Added  Deleted
+---------------------------------------------------
+Mon Dec 21       90   3,100  3,400   6,500      800
+Tue Dec 22       75  40,700  3,130  43,830   28,700
+
+Large commits (more than 10,000 added rows):
+    beta 1a2b3c4d5  +38,000  style: format each file
+Not counted:
+    12 squash commits, because their branch still exists
+     3 squash commits with no Claude trailer, +640 rows, because their branch is gone
+```
+
+- The first table has the largest `Added` at the top.
+- The second table shows only if the range holds more than one day. The day of a
+  commit is the local day of its author time.
+- `--lines` writes a file only with `--output`.
+- `--lines` does not work with `--ollama` or with `--meta-ollama`.
+
+### Which Commits Count
+
+- Only your commits count: the author has the `user.email` of your git
+  configuration.
+- `--lines` reads each local branch and each remote-tracking branch, thus it
+  implies `--all`.
+- A commit with two or more parents does not count.
+- With `--claude`, only a commit with a `Co-Authored-By:` trailer that names Claude
+  counts.
+- A squash commit repeats the commits of its branch, thus only one of the two
+  counts. If the branch still exists, locally or as a remote-tracking branch, its
+  commits count. If the branch is gone, the squash commit counts. With `--claude`,
+  that squash commit also needs the trailer.
+
+A squash commit is a commit that GitHub made (the committer is
+`noreply@github.com`) and whose message has a line `Branch: <name>`. The footer
+tells how many squash commits do not count.
+
+### Which Rows Count
+
+- The unit is the row of `git log --numstat`: an added row or a deleted row. Blank
+  rows and comment rows count too. A changed row is one deleted row and one added
+  row.
+- A moved file counts only its changed rows.
+- A file counts if [`cdva`](../cdva/README.md) knows its language, but Markdown,
+  JSON, YAML, TOML, INI and XML do not count. Thus a lock file does not count.
+- A binary file, a symbolic link and a submodule count nothing.
+- `Tests` holds the added rows that are test code by the rules of `cdva`. `Code`
+  holds all of the other added rows. The two together are `Added`.
+- `Deleted` is not divided.
+
+### Limits
+
+- The report is a gross count. A row that an agent writes again in a later commit
+  counts again.
+- Work that is not committed does not count. A commit that is on no branch does not
+  count.
+- A rebased copy on a second branch has a different SHA, thus it counts again.
+- When a squash commit counts in place of its branch, its day is the day of the
+  merge.
+- One commit does not show the whole tree. Thus a test file that only a
+  `#[cfg(test)] mod name;` in a different file declares counts as code, unless a
+  glob of `cdva` matches it.
+- The oldest commit of a shallow clone counts each file of its tree.
+- A format run or a data import is not written code, and one of them can be most of
+  the total. The footer thus names each commit with more than 10,000 added rows.
+- A commit that adds many thousands of files takes a long time to count. Leave out
+  a repository of data with `--exclude-repo`.
+- `gitrdun` reads git through `libgit2`, whose estimate of similar files is not the
+  estimate of `git`. If a moved file keeps only about half of its text, one of the
+  two can find the move and the other not. In 72 commits of this repository, the
+  counts of 71 commits were equal to `git log --numstat -M`. In the last one, such a
+  file made a difference of 132 rows.
 
 ## Dependencies
 
@@ -113,6 +237,7 @@ The `--start` and `--end` options support various formats:
 
 - **CLI**: Command-line interface using `clap`
 - **Git**: Repository operations using `git2`
+- **Lines**: The report of `--lines`, with the rules of `cdva` for the test code
 - **UI**: Terminal interface using `ratatui` and `crossterm`
 - **Date**: Flexible date parsing with `chrono` and `chrono-english`
 - **Ollama**: AI integration using `reqwest` and `tokio`
