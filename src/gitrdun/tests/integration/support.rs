@@ -6,7 +6,7 @@
 //! configuration of that person when it opens a repository.
 
 use chrono::{DateTime, Local, TimeZone};
-use git2::{build::TreeUpdateBuilder, FileMode, Oid, Repository, Signature, Time};
+use git2::{build::TreeUpdateBuilder, FileMode, ObjectType, Oid, Repository, Signature, Time};
 use gitrdun::git::{self, ScanOptions, SearchResult};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -138,6 +138,26 @@ impl Fixture {
         self.repo
             .refname_to_id(reference)
             .expect("the fixture reference must exist")
+    }
+
+    /// Writes a copy of `commit` whose author time is `seconds`, and gives its
+    /// identifier. `git2` writes only the low 32 bits of the time of a signature,
+    /// thus the copy goes around it.
+    pub fn with_author_time(&self, commit: Oid, seconds: i64) -> Oid {
+        let odb = self.repo.odb().expect("the object database must open");
+        let object = odb.read(commit).expect("the commit must be readable");
+        let text = std::str::from_utf8(object.data()).expect("a fixture commit is UTF-8");
+        let copy: Vec<_> = text
+            .split('\n')
+            .map(|line| match line.rsplitn(3, ' ').last() {
+                Some(author) if line.starts_with("author ") => {
+                    format!("{author} {seconds} +0000")
+                }
+                _ => line.to_string(),
+            })
+            .collect();
+        odb.write(ObjectType::Commit, copy.join("\n").as_bytes())
+            .expect("the copy must write")
     }
 
     /// Deletes `object`, as a damaged disk does.

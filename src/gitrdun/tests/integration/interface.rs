@@ -44,6 +44,13 @@ fn workspace_with_one_commit() -> Workspace {
     workspace
 }
 
+/// Opens the repository `code/a` of `workspace_with_one_commit`.
+fn open_a(workspace: &Workspace) -> Fixture {
+    let repo =
+        git2::Repository::open(workspace.path().join("code/a")).expect("the repository must open");
+    Fixture { repo }
+}
+
 /// The command `gitrdun <arguments> code` in the directory `cwd` of `workspace`.
 fn gitrdun_command(workspace: &Workspace, arguments: &[&str]) -> Command {
     let home = workspace.path().join("home");
@@ -226,6 +233,29 @@ fn a_start_with_no_local_form_is_an_error() {
     assert_error_in_zone("EST5", &["--start", &format!("{hours}h")]);
 }
 
+/// A commit can hold any number as its author time. The report leaves out a commit
+/// whose time has no local form, and it keeps the older commits.
+#[test]
+fn a_commit_with_no_local_form_does_not_stop_the_report() {
+    let workspace = workspace_with_one_commit();
+    let a = open_a(&workspace);
+    let late = a
+        .commit(january(5, 10))
+        .write("src/late.rs", "pub fn three() {}\n")
+        .create();
+    let late = a.with_author_time(late, DateTime::<Utc>::MAX_UTC.timestamp());
+    a.point(MAIN, late);
+
+    let output = gitrdun_command(&workspace, &["--lines", "--start", "2026-01-04"])
+        .env("TZ", "JST-9")
+        .output()
+        .expect("gitrdun must start");
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(!message.contains("panicked"), "{message}");
+    let report = stdout(&output);
+    assert!(report.contains(REPORT), "{report}");
+}
+
 /// The functions that read `--start` and `--end` do not agree on `tomorrow`. Only
 /// the function of `--start` refuses it.
 #[test]
@@ -256,9 +286,7 @@ fn count_of_monday(workspace: &Workspace, arguments: &[&str]) -> String {
 #[test]
 fn each_option_of_the_search_reaches_it() {
     let workspace = workspace_with_one_commit();
-    let repo =
-        git2::Repository::open(workspace.path().join("code/a")).expect("the repository must open");
-    let a = Fixture { repo };
+    let a = open_a(&workspace);
     a.point("refs/heads/second", a.tip(MAIN));
     a.commit(january(5, 10)).on("refs/heads/second").create();
     a.commit(january(5, 11))
