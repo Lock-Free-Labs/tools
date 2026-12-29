@@ -363,15 +363,9 @@ fn assert_mix_of_frames(frame: &RgbImage, below: &RgbImage, above: &RgbImage, pa
 }
 
 #[test]
-fn an_opacity_mixes_the_cursor_with_the_cell_and_its_character() {
+fn an_opacity_mixes_a_thin_line_and_an_outline_with_the_cell() {
     let plain = plain('g');
-    for look in [
-        "\x1b[2 q|",
-        "\x1b[4 q|",
-        "\x1b[6 q|size=half;",
-        "\x1b[2 q|shape=circle;",
-        "\x1b[2 q|fill=outline;",
-    ] {
+    for look in ["\x1b[4 q|", "\x1b[6 q|", "\x1b[2 q|fill=outline;"] {
         let full = frame_at(look, 'g', 0.0, FPS);
         for opacity in [0.0, 0.25, 0.5, 1.0] {
             let look = format!("{look}opacity={opacity}");
@@ -389,9 +383,8 @@ const BLINKING_BLOCK: &str = "\x1b[1 q";
 /// second.
 #[track_caller]
 fn assert_opacity(look: &str, since_output: f64, fps: u32, expected: f64) {
-    let frame = frame_at(look, 'g', since_output, fps);
-    let block = frame_at(BLOCK, 'g', 0.0, FPS);
-    assert_mix_of_frames(&frame, &plain('g'), &block, expected);
+    let frame = frame_at(look, ' ', since_output, fps);
+    assert_mix_of_frames(&frame, &plain(' '), &self::frame(BLOCK), expected);
 }
 
 #[test]
@@ -654,6 +647,156 @@ fn no_shape_leaves_its_cell_at_any_time_of_an_animation() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// The sequence that takes its own color away from the cursor. The cursor then has
+/// the text color of its cell.
+const DEFAULT_COLOR: &str = "\x1b]112\x07";
+
+/// Each shape of [`SHAPES`] that fills a part of its cell, and thus is not a thin
+/// line.
+fn filled_shapes() -> impl Iterator<Item = &'static str> {
+    SHAPES
+        .into_iter()
+        .filter(|shape| !shape.contains("size=thin"))
+}
+
+/// The pixels of a filled cursor, by what they show of a cell with a 'g'.
+struct Parts {
+    /// The pixels that the ink covers fully, at a full part of the glyph.
+    glyph: Vec<(u32, u32)>,
+    /// The pixels that the ink covers fully, outside the glyph.
+    ground: Vec<(u32, u32)>,
+    /// The pixels that the ink does not touch.
+    outside: Vec<(u32, u32)>,
+}
+
+fn parts(shape: &str) -> Parts {
+    let ink: HashMap<(u32, u32), f64> = painted(&frame(shape))
+        .into_iter()
+        .map(|(x, y, part)| ((x, y), part))
+        .collect();
+    let plain = plain('g');
+    let covered = |color: Rgb<u8>| -> Vec<(u32, u32)> {
+        let pixels: Vec<(u32, u32)> = plain
+            .enumerate_pixels()
+            .filter(|(x, y, pixel)| **pixel == color && ink.get(&(*x, *y)) == Some(&1.0))
+            .map(|(x, y, _)| (x, y))
+            .collect();
+        assert!(!pixels.is_empty(), "{shape:?}: no pixel of {color:?}");
+        pixels
+    };
+    Parts {
+        glyph: covered(TEXT),
+        ground: covered(BACKGROUND),
+        outside: plain
+            .enumerate_pixels()
+            .map(|(x, y, _)| (x, y))
+            .filter(|place| !ink.contains_key(place))
+            .collect(),
+    }
+}
+
+/// The Manhattan distance of two colors.
+fn distance(first: Rgb<u8>, second: Rgb<u8>) -> u32 {
+    first
+        .0
+        .into_iter()
+        .zip(second.0)
+        .map(|(first, second)| u32::from(first.abs_diff(second)))
+        .sum()
+}
+
+#[test]
+fn a_character_is_readable_below_a_cursor_with_the_text_color() {
+    // Half of the normal contrast, less the rounding of the draw.
+    let least = distance(TEXT, BACKGROUND) / 2 - 6;
+    for shape in filled_shapes() {
+        let parts = parts(shape);
+        for opacity in [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9] {
+            let look = format!("{DEFAULT_COLOR}{shape}opacity={opacity}");
+            let frame = frame_at(&look, 'g', 0.0, FPS);
+            for (x, y) in &parts.ground {
+                assert_mix(*frame.get_pixel(*x, *y), BACKGROUND, TEXT, opacity);
+            }
+            let (x, y) = parts.glyph[0];
+            let glyph = *frame.get_pixel(x, y);
+            for (x, y) in &parts.glyph {
+                assert_eq!(*frame.get_pixel(*x, *y), glyph, "{look:?}: at {x}, {y}");
+            }
+            let (x, y) = parts.ground[0];
+            let contrast = distance(glyph, *frame.get_pixel(x, y));
+            assert!(contrast >= least, "{look:?}: a contrast of {contrast}");
+        }
+    }
+}
+
+#[test]
+fn a_character_has_its_text_color_below_a_light_cursor_of_a_different_color() {
+    let plain = plain('g');
+    for shape in filled_shapes() {
+        let parts = parts(shape);
+        for (opacity, glyph) in [
+            (0.0, TEXT),
+            (0.25, TEXT),
+            (0.5, TEXT),
+            (0.74, TEXT),
+            (0.75, BACKGROUND),
+            (0.9, BACKGROUND),
+            (1.0, BACKGROUND),
+        ] {
+            let look = format!("{shape}opacity={opacity}");
+            let frame = frame_at(&look, 'g', 0.0, FPS);
+            for (x, y) in &parts.glyph {
+                assert_eq!(*frame.get_pixel(*x, *y), glyph, "{look:?}: at {x}, {y}");
+            }
+            for (x, y) in &parts.ground {
+                assert_mix(*frame.get_pixel(*x, *y), BACKGROUND, CURSOR, opacity);
+            }
+            for (x, y) in &parts.outside {
+                let expected = plain.get_pixel(*x, *y);
+                assert_eq!(frame.get_pixel(*x, *y), expected, "{look:?}: at {x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_smooth_blink_changes_the_color_of_the_character_one_time_in_each_fade() {
+    let (x, y) = parts(SHAPES[0]).glyph[0];
+    for color in ["", DEFAULT_COLOR] {
+        let look = format!("{color}{BLINKING_BLOCK}|blink-style=smooth");
+        // From the start of a blink to its middle, in steps of 0.05 s.
+        let colors: Vec<Rgb<u8>> = (0..=10)
+            .map(|step| {
+                let time = f64::from(step) / 20.0;
+                *frame_at(&look, 'g', time, FPS).get_pixel(x, y)
+            })
+            .collect();
+        assert_eq!(colors.first(), Some(&BACKGROUND), "{look:?}: {colors:?}");
+        assert_eq!(colors.last(), Some(&TEXT), "{look:?}: {colors:?}");
+        assert!(
+            colors
+                .iter()
+                .all(|color| [BACKGROUND, TEXT].contains(color)),
+            "{look:?}: {colors:?}"
+        );
+        let changes = colors.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        assert_eq!(changes, 1, "{look:?}: {colors:?}");
+    }
+}
+
+#[test]
+fn an_underline_of_a_character_keeps_its_color_below_a_light_cursor() {
+    // An underlined 'g' in the cell of the cursor.
+    let look = "\x1b[4mg\x1b[2;3H\x1b[2 q|opacity=0.5";
+    let frame = frame_at(look, 'g', 0.0, FPS);
+    let line = layout().underline(CELL.0, CELL.1);
+    for y in line.top..line.bottom {
+        for x in line.left..line.right {
+            assert_eq!(*frame.get_pixel(x, y), TEXT, "at {x}, {y}");
         }
     }
 }
