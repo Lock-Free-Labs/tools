@@ -186,7 +186,8 @@ fn offset_from_utc(text: &str) -> Option<FixedOffset> {
 /// - A number of more than four digits is two numbers, thus `may 00015:30` is May 1
 ///   at 5:30 AM.
 /// - An offset of two digits is minutes, thus `+02` is 2 minutes.
-/// - All text after `am` or `pm` has no effect, and a `z` after a month has none.
+/// - All text after `am` or `pm` has no effect, and a `z` or a `-` after a month has
+///   none.
 /// - A space can come between a point and its fraction of a second.
 /// - Two letters are sufficient for a unit, thus `weds` is a week.
 /// - A unit with no count is the current time.
@@ -255,9 +256,10 @@ fn readable(text: &str) -> Option<(String, Option<FixedOffset>)> {
     let has_half = ["am", "pm"].iter().any(|half| readable.contains(half));
     let last_hour = if has_half { 12 } else { 23 };
     let hour_fits = readable.split_once([':', '.']).is_none_or(|(before, _)| {
-        let hour = before.trim_end().rsplit(|c| !is_digit(c)).next();
-        hour.and_then(|hour| hour.parse::<u32>().ok())
-            .is_some_and(|hour| hour <= last_hour)
+        let before = before.trim_end();
+        let (date, hour) = before.split_at(before.trim_end_matches(is_digit).len());
+        let hour = hour.parse::<u32>();
+        hour.is_ok_and(|hour| hour <= last_hour) && !date.trim_end().ends_with('-')
     });
 
     // Only the fraction of a second comes after a point.
