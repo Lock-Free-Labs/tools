@@ -51,6 +51,8 @@ fn claude_keeps_only_the_commits_with_a_trailer_that_names_claude() {
         "6 a person\n\nCo-Authored-By: Ann <a@example.com>\n",
         "7 only prose\n\nClaude wrote this. The line Co-Authored-By: Claude is not at its start.\n",
         "8 quoted\n\nThe old message:\n\n    Co-Authored-By: Claude <noreply@anthropic.com>\n",
+        "9 a part of a name\n\nCo-Authored-By: Jean-Claude Dupont <claude@example.com>\n",
+        "0 the GitHub app\n\nCo-Authored-By: claude[bot] <claude[bot]@example.com>\n",
         "Co-Authored-By: Claude in the subject\n",
     ] {
         a.commit(january(6, 9)).message(message).create();
@@ -63,13 +65,14 @@ fn claude_keeps_only_the_commits_with_a_trailer_that_names_claude() {
     assert_eq!(
         subjects(&workspace.search(&claude)),
         [
+            "0 the GitHub app",
             "1 trailer",
             "2 other case",
             "3 a paragraph after it",
             "4 one of two",
         ]
     );
-    assert_eq!(subjects(&workspace.search(&options())).len(), 9);
+    assert_eq!(subjects(&workspace.search(&options())).len(), 11);
 }
 
 #[test]
