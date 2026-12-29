@@ -4018,6 +4018,7 @@ dependencies = [
  "portable-pty",
  "ratatui",
  "shellquote",
+ "sparkline",
  "stopsignals",
  "termsize",
  "testcolor",

@@ -431,9 +431,6 @@ const SWAP_LABEL: &str = "SWAP   ";
 /// The width of the labels of the timeline, in columns.
 const LABEL_WIDTH: usize = 7;
 
-/// The bars of the timeline, from the lowest to the highest.
-const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
-
 /// The glyph that marks the selected cell.
 const MARKER_GLYPH: char = '▲';
 
@@ -449,9 +446,8 @@ fn cell_span(cell: Cell) -> Span<'static> {
     match cell {
         Cell::Blank => Span::raw(BLANK_GLYPH.to_string()),
         Cell::Gap => Span::raw(GAP_GLYPH.to_string()),
-        Cell::Bar { level, holds_gap } => {
-            let top = BARS.len() - 1;
-            let glyph = BARS[usize::from(level).min(top)].to_string();
+        Cell::Bar { glyph, holds_gap } => {
+            let glyph = glyph.to_string();
             if holds_gap {
                 Span::styled(glyph, Style::new().yellow())
             } else {
@@ -618,6 +614,7 @@ mod tests {
     use ratatui::style::{Color, Modifier};
     use ratatui::text::Span;
     use ratatui::Terminal;
+    use sparkline::GLYPHS;
 
     use super::*;
     use crate::history::{EntryId, Gap, History, SampledFrame, Update};
@@ -1023,7 +1020,7 @@ mod tests {
             .collect();
         assert_eq!(faults.len(), 10, "{faults:?}");
         assert!(
-            faults.iter().all(|glyph| ('▁'..='▇').contains(glyph)),
+            faults.iter().all(|glyph| GLYPHS.contains(glyph)),
             "{faults:?}"
         );
         assert_eq!(faults[5], '▇');
