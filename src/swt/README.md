@@ -8,15 +8,32 @@
   directory *shared* by every worktree of the repo (`git rev-parse --git-common-dir`), so two merges
   launched from two different worktrees of one repo contend for the same lock. Drop an executable
   `.swt-check` at the parent repo root to override the default green check.
+- Parallel `swt create` runs in one repository are safe. Git has no lock for `git worktree add`, and
+  two of them at the same time can stop one with `fatal: failed to read … commondir`. Thus `swt`
+  runs each add under a second lock, `swt-worktrees.lock`, in the same shared git directory. The
+  removal of a worktree, after a red check or at the end of `swt merge`, takes that lock too. If
+  `swt list` cannot read the worktrees, it reads them one more time under the lock. The green checks
+  are outside the lock, so they stay parallel. The adds are serial, and each add includes the
+  checkout and the `post-checkout` hook. A `swt create` that waits 15 minutes for the lock stops with
+  an error. A `git worktree add` that you or a different tool starts does not take the lock.
+- If a SIGKILL stops a run under `swt-worktrees.lock`, the file stays. The next `swt create` waits
+  until the file is 10 minutes old, and then it removes the file and continues. To continue at once,
+  remove the file by hand when no `swt` runs. A run that waits 2 s for a lock says so on stderr,
+  and the message gives the command that removes the file.
 - A SIGHUP, SIGINT, or SIGTERM removes what the run holds: the unverified worktree and its branch of
-  `swt create`, or the merge lock of `swt merge`. The run then exits 128 + the signal (129, 130, or
-  143). A closed terminal window, a dropped SSH session, or a killed tmux pane sends SIGHUP. A
-  signal that arrives while `swt` holds nothing keeps its default action. If a signal arrives while
-  `swt` removes the worktree and the branch of a red check, `swt` finishes both removals first. The
-  run then exits 1 or ends by the signal. A signal that the parent set to ignore stays ignored, so
-  `nohup swt merge <path> &` survives a closed terminal. A signal to the whole process group also
-  stops the green check, and the run can then exit 1 in place of 128 + the signal. Nothing stays
-  behind in that case either.
+  `swt create`, or a lock file. The run then exits 128 + the signal (129, 130, or 143). A closed
+  terminal window, a dropped SSH session, or a killed tmux pane sends SIGHUP. A signal that arrives
+  while `swt` holds nothing keeps its default action. If a signal arrives during `git worktree add`,
+  `swt` sends a SIGTERM to that git, waits until it ends, and then removes the lock file. The branch
+  and a part of the directory can stay behind, and `swt list` does not always show them. To remove
+  them, run `rm -rf <directory>`, `git worktree prune`, and `git branch -D <branch>`. If a signal
+  arrives while `swt` removes the worktree and the branch of a red check, `swt` finishes both
+  removals first. The run then exits 1 or ends by the signal. If a signal to `swt` alone arrives
+  while `swt merge` removes the merged worktree and its branch, `swt` finishes both removals first.
+  Only then does it remove the lock files. The run then exits 0, exits 128 + the signal, or ends by
+  the signal. A signal that the parent set to ignore stays ignored, so `nohup swt merge <path> &`
+  survives a closed terminal. A signal to the whole process group also stops the green check, and the
+  run can then exit 1 in place of 128 + the signal. Nothing stays behind in that case either.
 - In a parent worktree on the branch `<branch>`, `swt create <name>` makes the branch
   `swt/<branch>/<name>-<token>` and the directory `<parent-worktree-name>--<name>-<token>.swt`
   beside the parent. One token keys both names, and `ls` shows each child next to its parent.

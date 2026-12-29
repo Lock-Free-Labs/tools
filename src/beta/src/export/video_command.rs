@@ -42,6 +42,7 @@ pub async fn export_video(
         events: &recording.events,
         chapters: &recording.chapters,
         annotations: &recording.annotations,
+        zooms: &recording.zooms,
     };
     let settings = Settings {
         output: &output_path,
@@ -62,13 +63,6 @@ pub async fn export_video(
             if chapters.is_none() && total > 0 {
                 progress.message(&format!(
                     "GIF has no chapters: the {total} chapter(s) are not in the GIF."
-                ));
-            }
-            let zooms = recording.zooms.len();
-            if zooms > 0 {
-                progress.message(&format!(
-                    "A video does not show the zooms: the {zooms} zoom(s) are not in the video. \
-                     `beta export web` shows them."
                 ));
             }
             progress.message("Generating and encoding video...");

@@ -53,6 +53,7 @@ use tempfile::TempDir;
 
 use crate::diffs::{HaltDiff, HaltDiffs};
 use crate::git::Git;
+use crate::measurement::Operation;
 use crate::metrics::{Files, Hunks, Stops};
 use crate::progress::{Phase, RebaseWatch, ReplayObserver, ReplayProgress};
 
@@ -92,8 +93,11 @@ const MAX_RESOLUTION_ROUNDS: usize = 1_000;
 /// [`Capture::Nothing`] adds no git call. `grist` replays each step of each
 /// ordering through the plain entrance and prints no diff, so the capture must
 /// cost it nothing.
+///
+/// Public because a tool with a `--diff` flag hands its answer to
+/// [`Measurement::replay_with_progress`](crate::Measurement::replay_with_progress).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Capture {
+pub enum Capture {
     /// Capture no halt diff. The plain entrances pass this.
     Nothing,
     /// Capture the halt diff at each halt.
@@ -639,6 +643,34 @@ impl Scratch {
             MAX_RESOLUTION_ROUNDS,
             Capture::Diffs,
         )
+    }
+
+    /// Replay `operation` against `branch`, with the capture that the caller
+    /// asks for.
+    ///
+    /// The one place that maps an [`Operation`] onto a replay. Crate-private,
+    /// because [`Measurement`](crate::Measurement) is the entrance for a caller
+    /// that names its operation this way, and it asks the questions that come
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error in each case the replay of that operation does.
+    pub(crate) fn replay(
+        &self,
+        operation: Operation<'_>,
+        branch: &str,
+        capture: Capture,
+    ) -> Result<(Conflicts, HaltDiffs)> {
+        match operation {
+            Operation::Rebase => {
+                self.replay_rebase_within(None, branch, MAX_RESOLUTION_ROUNDS, capture)
+            }
+            Operation::RebaseOnto(new_base) => {
+                self.replay_rebase_within(Some(new_base), branch, MAX_RESOLUTION_ROUNDS, capture)
+            }
+            Operation::Merge => self.replay_merge_capturing(branch, capture),
+        }
     }
 
     /// [`Scratch::replay_rebase`] with the round budget named rather than baked

@@ -83,6 +83,10 @@ fn write_script(dir: &Path, name: &str, body: &str) {
 fn atuin_rows(rows: &[Row]) -> String {
     rows.iter()
         .map(|row| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "the text is a time as atuin writes it"
+            )]
             let time = (Utc::now() - Duration::days(row.days_ago)).format(TIME_FORMAT);
             format!(
                 "printf '%s\\t%s\\thost\\tuser\\t%s\\0' {} {} {}\n",
@@ -495,6 +499,7 @@ fn since_drops_a_row_before_the_date() {
     ];
     let setup = Setup::new(&Atuin::Rows(&rows));
     let since = (Utc::now() - Duration::days(5))
+        .date_naive()
         .format(DATE_FORMAT)
         .to_string();
     let document = json(&setup.run(&["--json", "--since", &since]));
@@ -860,6 +865,7 @@ fn defs_since_drops_the_earlier_rows() {
     write_defs_zshrc(&setup);
     let cwd = gitscratch::testing::not_a_repository();
     let since = (Utc::now() - Duration::days(5))
+        .date_naive()
         .format(DATE_FORMAT)
         .to_string();
 
@@ -1481,11 +1487,15 @@ const FRESH_DAYS: i64 = 10;
 
 /// Gives the commit date of a commit `days` days ago, and the date that the
 /// report gives for it.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "git reads the text as the date of a commit"
+)]
 fn commit_days_ago(days: i64) -> (String, String) {
     let time = Utc::now() - Duration::days(days);
     (
         time.format(COMMIT_DATE_FORMAT).to_string(),
-        time.format(DATE_FORMAT).to_string(),
+        time.date_naive().format(DATE_FORMAT).to_string(),
     )
 }
 

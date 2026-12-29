@@ -16,6 +16,7 @@ blake3.workspace = true
 buildinfo.workspace = true
 childenv.workspace = true
 chrono.workspace = true
+clocktext.workspace = true
 clap.workspace = true
 claude-transcript.workspace = true
 crossterm.workspace = true

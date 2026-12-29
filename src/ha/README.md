@@ -11,7 +11,9 @@
   Thus `ha` reads the jobs of each active run to choose the marker, and the marker is the same
   when the run is expanded and when it is collapsed. A finished run always shows the marker of
   its GitHub state. Each row shows the start time in the local time zone and the elapsed time,
-  which increases each second. A run that is active for too long is often a stuck runner.
+  which increases each second. Each time on the screen uses the 12-hour format, for example
+  `11:45:30 AM`. A row of an earlier day shows the date and the clock, for example
+  `10-13 11:59 PM`. A run that is active for too long is often a stuck runner.
   "Running" does not show a run that waits (`⏳`) for more than 8 hours. The wait starts at the end
   of the newest finished job of the run, or at the start of the run when no job finished. A
   GitHub outage left many runs queued that never start, and they pushed the live runs below the
@@ -278,7 +280,7 @@
   `CI` or the branch `main`, does not make its cell narrower. Thus the title starts in the same
   column on each row. A long repository name keeps its end and starts with `…`, because the end
   tells the repositories of one owner apart. For example, `Lock-Free-Labs/expert-witness`
-  becomes `…-Labs/expert-witness` at 128 columns. Each other long name keeps its start and ends
+  becomes `…-Labs/expert-witness` at 137 columns. Each other long name keeps its start and ends
   in `…`, for example `Release builds` becomes `Release…`, and the ID stays whole. The cut is by
   display width, thus `日本語` and emoji do not break a row. The columns fit the terminal again
   when its size changes.
@@ -575,9 +577,9 @@
   repository name, because those rows are the last good runs and can be old. After a suspect
   sweep with a good recent answer, the rows are the recent runs and the runs of the last good
   sweep, and they show the mark too. While a repository
-  or an owner is stale, the status line shows `💤 stale since 11:42 (2 repos, 1 owner)` in place
+  or an owner is stale, the status line shows `💤 stale since 11:42 AM (2 repos, 1 owner)` in place
   of `updated … ago`. The time is the earliest last good read or list of the stale targets,
-  `11:42` for today and `10-21 11:42` for an earlier day. After a suspect sweep, the time stays
+  `11:42 AM` for today and `10-21 11:42 AM` for an earlier day. After a suspect sweep, the time stays
   the time of the last read in which both answers were good. A status message does not hide this
   part. The mark and the part go away after the next good read.
 - A failed read of a merge queue shows after the name of its repository as `merge queue: …` (the

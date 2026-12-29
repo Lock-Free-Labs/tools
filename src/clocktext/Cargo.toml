@@ -1,0 +1,12 @@
+[package]
+name = "clocktext"
+version = "0.1.0"
+edition.workspace = true
+description = "The one text of a time that a person reads: local time, 12-hour format"
+license = "MIT"
+
+[dependencies]
+chrono.workspace = true
+
+[lints]
+workspace = true

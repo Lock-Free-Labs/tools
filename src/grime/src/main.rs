@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use buildinfo::version_string;
 use clap::Parser;
-use gitscratch::{Conflicts, Console, Repo, Report};
+use gitscratch::{Capture, Conflicts, Console, Measurement, Operation, Report};
 use termbar::TerminalWidth;
 
 /// The tool's own name, on every line it prints and on the report it renders.
@@ -15,6 +15,9 @@ use termbar::TerminalWidth;
 /// greps for and the prefix [`Report`] indents its summary under cannot end up
 /// disagreeing.
 const TOOL: &str = "grime";
+
+/// The operation that this tool replays, and so the words of each line about it.
+const OPERATION: Operation<'static> = Operation::Merge;
 
 // No `about` in the attribute below, and the absence is the point. clap's
 // derive takes the doc comment as the help text. A bare `about` takes
@@ -115,103 +118,42 @@ fn decide_color() {
 /// note, which is a caveat rather than part of the answer.
 fn run(args: &Args, console: &Console) -> Result<Conflicts> {
     let cwd = std::env::current_dir().context("could not determine the current directory")?;
-    let repo = Repo::open(&cwd)?;
+    // `gitscratch` owns the questions that come before a replay, and their
+    // order. `grind` and `gsw` ask them through the same call.
+    let measurement = Measurement::prepare(&cwd, OPERATION, args.branch.as_deref())?;
 
-    // Both revisions the run depends on, before any scratch worktree exists.
-    // Creating one costs a temporary directory, a real `git worktree add`, and
-    // administrative state in the developer's repository - all of it wasted if a
-    // revision was never going to resolve, and worse, the failure would arrive
-    // looking like a failed simulation instead of a bad state.
-    //
-    // HEAD is the one that is easy to leave out, because it is the only revision
-    // the user does not type. `git worktree add` resolves it eventually, so the
-    // exit code came out right either way - but it came out as
-    // `fatal: invalid reference: HEAD` wrapped around a temporary path that no
-    // longer exists, which tells a developer with an empty repository or a fresh
-    // orphan branch nothing about what is actually wrong.
-    repo.resolve("HEAD").context(
-        "a merge starts from HEAD, and there is no commit at HEAD to merge into \
-         - an empty repository, or a branch nothing has been committed to yet",
-    )?;
-    // Before the branch resolves, because there is no branch to resolve until
-    // the choice is made. `gitscratch` owns the choice rather than this file,
-    // so every tool built on it picks the same branch and refuses in the same
-    // words.
-    //
-    // The name comes back unresolved, and the line below is what resolves it.
-    // That keeps one message for a branch that does not exist, whether the
-    // developer typed the name or the default supplied it.
-    let branch = repo.branch_or_default(args.branch.as_deref())?;
-    repo.resolve(&branch)?;
-
+    // The branch that the measurement chose, so this line tells the developer
+    // which branch got measured on a run that named none.
+    let action = OPERATION.action(measurement.branch());
     // The tool's name alone. The note below reads nothing else, and the verdict
     // adds the action on the next line. `UnwordedReport` is `Copy`, so one
     // value serves both.
     let unworded = Report::for_tool(TOOL);
-    // The chosen name, so this line tells the developer which branch got
-    // measured on a run that named none.
-    let action = format!("merging {branch} into HEAD");
+    let report = unworded.describing(&action).naming_stops_of(OPERATION);
 
-    // `without_stops`, because a merge halts exactly once. Git makes one
-    // three-way merge and stops at it, so the count is `1` for every conflicted
-    // merge and `0` for every clean one - a constant dressed up as a
-    // measurement. Printing it would invite a reader to weigh it against
-    // `grind`'s stop count, which is a real measurement of how many times a
-    // rebase halted, and the comparison would be meaningless.
-    //
-    // The count is dropped from the *words* and nowhere else. `Conflicts` still
-    // records the halt, because a caller folding several replays together adds
-    // those halts up, and because the two tools have to measure the same thing
-    // to stay comparable. Only this sentence leaves it out.
-    let report = unworded.describing(&action).without_stops();
-
-    // Read here and printed later, which is two decisions rather than one.
-    //
-    // Read before the scratch worktree exists, because a scratch worktree can
-    // land inside the repository. A `TMPDIR` pointing under the repository is
-    // all that takes, and `git status` then counts the scratch itself as the
-    // user's own uncommitted work.
-    //
-    // Printed after the replay comes back, because a caveat qualifies an
-    // answer. A caveat ahead of a failed scratch, or ahead of a failed replay,
-    // qualifies a verdict that never arrives. That is a wrong sentence rather
-    // than an early one. The suite states the same rule one step earlier, where
-    // a HEAD with nothing on it is refused with no note.
-    //
-    // The wait costs the reader nothing. The note goes to stderr and the
-    // verdict to stdout, so the caveat still reaches a terminal ahead of the
-    // sentence it qualifies. A caller who pipes stdout gets the same bytes
-    // whether or not the tree was dirty.
-    //
-    // `unwrap_or_default` rather than `?`, because a caveat that cannot be
-    // computed has to cost the caveat and not the answer. A bare repository is
-    // the case that settles it: `git worktree add --detach HEAD` succeeds
-    // against one, so the replay runs and measures the collision exactly as
-    // usual, while `git status` cannot run at all for want of a working tree.
-    // Propagating that made the cheap pre-flight query *stricter* than the
-    // expensive replay it exists to spare the user - exit 2 and a raw git
-    // complaint about a query they never asked for, in place of a right answer.
-    // A default count is a clean tree, which `UnwordedReport::dirty_note`
-    // already words as no note at all.
-    let dirty_note = unworded.dirty_note(repo.uncommitted_files().unwrap_or_default());
-
+    // `--diff` asks for the capture. Without it, the merge captures nothing and
+    // costs what it cost before the flag existed.
+    let capture = if args.diff {
+        Capture::Diffs
+    } else {
+        Capture::Nothing
+    };
     // The display reports the three phases of the merge and no commit count,
     // because git counts no steps in a merge.
     // `Console` decides whether it shows (a terminal, no `-q`, the delay) and
     // clears it before the note and the verdict, so this call site decides
     // nothing.
-    let scratch = repo.scratch_with_progress("HEAD", console.progress(&action))?;
-    // `--diff` asks for the capture. Without it, the merge captures nothing
-    // and costs what it cost before the flag existed.
-    let (conflicts, diffs) = if args.diff {
-        let (conflicts, diffs) = scratch.replay_merge_with_diffs(&branch)?;
-        (conflicts, Some(diffs))
-    } else {
-        (scratch.replay_merge(&branch)?, None)
-    };
+    let (conflicts, diffs) =
+        measurement.replay_with_progress(OPERATION, capture, console.progress(&action))?;
 
-    // There is a verdict now, so the caveat has something to qualify.
-    if let Some(note) = dirty_note {
+    // There is a verdict now, so the caveat has something to qualify. A caveat
+    // ahead of a merge that failed qualifies a verdict that never arrives.
+    //
+    // The wait costs the reader nothing. The note goes to stderr and the
+    // verdict to stdout, so the caveat still reaches a terminal ahead of the
+    // sentence it qualifies. A caller who pipes stdout gets the same bytes
+    // whether or not the tree was dirty.
+    if let Some(note) = unworded.dirty_note(measurement.uncommitted()) {
         console.note(&note);
     }
 
@@ -238,19 +180,19 @@ fn run(args: &Args, console: &Console) -> Result<Conflicts> {
         .verdict(&report.render_within(&conflicts, usize::from(TerminalWidth::get_or_default())));
 
     // The diff comes after the verdict that it explains, on the same stream.
-    // `render_diffs` gives nothing for a merge that did not halt, so a clean
-    // run prints the same bytes with the flag and without it. A run that fails
-    // never gets here, because the merge returned its error above. A diff with
-    // no answer is no part of an answer.
+    // `render_diffs` gives nothing for a merge that did not halt or that
+    // captured nothing, so a clean run prints the same bytes with the flag and
+    // without it. A run that fails never gets here, because the merge returned
+    // its error above. A diff with no answer is no part of an answer.
     //
-    // The report is `without_stops`, so the diff of the one halt comes with no
-    // stop heading. A merge halts once, and a heading of `stop 1 of 1` names a
-    // constant, as the stop count does.
+    // The report names no stops of a merge, so the diff of the one halt comes
+    // with no stop heading. A heading of `stop 1 of 1` names a constant, as the
+    // stop count does.
     //
     // Through `Console::verdict` like the verdict, so `-q` reaches it and a
     // failed write costs the words and never the exit code. clap refuses `-q`
     // with `--diff`, so the reach of `-q` here is a second guard.
-    if let Some(text) = diffs.and_then(|diffs| report.render_diffs(&diffs)) {
+    if let Some(text) = report.render_diffs(&diffs) {
         console.verdict(&text);
     }
 

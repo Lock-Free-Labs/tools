@@ -94,11 +94,13 @@ const NOT_KEPT: &str = "the test did not keep it";
 /// `directory`, and runs the copy one time to its end.
 ///
 /// The copy and its first run keep two faults of macOS away from the tests
-/// (issue #903):
+/// (issue #903 and issue #906):
 ///
 /// - **A hard link in place of the copy.** When processes run one file through
-///   different hard links at the same time, macOS sometimes ends one of them
-///   with `SIGKILL` at its start.
+///   different hard links at the same time, `syspolicyd` sometimes ends one of
+///   them with `SIGKILL` at its start. Its log then shows `Terminating process
+///   due to Malware rejection`, and frequently errno 2 for the file. The fault
+///   is more frequent when a test deletes its link at that time.
 /// - **No first run.** `syspolicyd` scans a new program file at its first run,
 ///   and it holds the process until the scan ends. A test that kills this
 ///   process and deletes the file in that time can crash `syspolicyd`. Each
@@ -215,6 +217,17 @@ pub struct Running {
     pub reaped: bool,
 }
 
+/// Describes `child` for the message of a failed test: that it is alive, or its
+/// exit code or the signal that ended it.
+pub fn state_of(child: &mut Child) -> String {
+    let pid = child.id();
+    match child.try_wait() {
+        Ok(None) => format!("pid {pid} is alive"),
+        Ok(Some(status)) => format!("pid {pid} ended with {status}"),
+        Err(error) => format!("the wait for pid {pid} failed: {error}"),
+    }
+}
+
 impl Running {
     /// Starts `command` with a pipe to its standard input.
     pub fn start(mut command: Command) -> Self {
@@ -238,6 +251,14 @@ impl Running {
     /// Gives the process ID as the kernel calls take it.
     pub fn raw_pid(&self) -> libc::pid_t {
         libc::pid_t::try_from(self.pid()).expect("a process ID fits in pid_t")
+    }
+
+    /// Gives [`state_of`] the child. The read reaps a child that ended, thus a
+    /// drop then sends no signal to its process ID.
+    pub fn state(&mut self) -> String {
+        let state = state_of(&mut self.child);
+        self.reaped |= matches!(self.child.try_wait(), Ok(Some(_)));
+        state
     }
 
     /// Takes the standard output of the child.
