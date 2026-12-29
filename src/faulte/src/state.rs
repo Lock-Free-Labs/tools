@@ -181,8 +181,8 @@ mod tests {
         }
     }
 
-    /// The text of each state: the name of the status, the idle time as `occ`
-    /// prints an age, `?` for an unknown idle time, and the text of a status
+    /// The text of each state: the name of the status, the idle time in the
+    /// form of `durations::elapsed`, `?` for an unknown idle time, and the text of a status
     /// that `occ` does not know, as is.
     #[test]
     fn each_state_prints_as_the_ranking_shows_it() {
@@ -199,7 +199,7 @@ mod tests {
                 SessionState::Idle {
                     for_: Some(Duration::from_secs(2 * 86_400 + 5 * 3_600)),
                 },
-                "idle 2d 5h",
+                "idle 2d 05h",
             ),
             (
                 SessionState::Idle {

@@ -798,7 +798,7 @@ mod tests {
 
         assert_eq!(
             lines[0],
-            "PAST · NOT LIVE · frame of 10:13:20 PM (20m 0s ago) · history holds 2s (2 frames, 0 gaps) · End returns to the live view"
+            "PAST · NOT LIVE · frame of 10:13:20 PM (20m 00s ago) · history holds 2s (2 frames, 0 gaps) · End returns to the live view"
         );
     }
 
@@ -1120,8 +1120,8 @@ mod tests {
         let lines = screen(&paint(&mut app, 160, 24, 10_000));
 
         let header = line_starting(&lines, "PID");
-        assert!(lines[header + 1].contains(" 1h 0m "), "{lines:#?}");
-        assert!(lines[header + 1].contains("idle 5m 0s"), "{lines:#?}");
+        assert!(lines[header + 1].contains(" 1h 00m "), "{lines:#?}");
+        assert!(lines[header + 1].contains("idle 5m 00s"), "{lines:#?}");
         assert!(!lines[header + 1].contains("2h 46m"), "{lines:#?}");
     }
 

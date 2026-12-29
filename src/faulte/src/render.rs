@@ -1092,8 +1092,8 @@ mod tests {
         }
     }
 
-    /// The age is the time from the start of the process to now, in the format
-    /// of `occ`. A process with no start time gives the text of an absent
+    /// The age is the time from the start of the process to now, in the form of
+    /// `durations::elapsed`. A process with no start time gives the text of an absent
     /// value, and a start time after now gives no time.
     #[test]
     fn the_age_is_the_time_from_the_start_of_the_process_to_now() {
@@ -1104,7 +1104,8 @@ mod tests {
             (Some(started + 5), "0s"),
             (Some(started - 45), "45s"),
             (Some(started - (3 * 3_600 + 12 * 60 + 59)), "3h 12m"),
-            (Some(started - (2 * 86_400 + 5 * 3_600)), "2d 5h"),
+            (Some(started - (2 * 86_400 + 5 * 3_600)), "2d 05h"),
+            (Some(started - 100 * 86_400), ">99d"),
         ];
         let now = SystemTime::UNIX_EPOCH + Duration::from_secs(started);
 
@@ -1605,7 +1606,7 @@ mod tests {
                 "125,000",
                 "50.0%",
                 "812 MB",
-                "2d 5h",
+                "2d 05h",
                 "/usr/bin/process-45646 --flag",
                 "",
                 "",
@@ -1620,7 +1621,7 @@ mod tests {
                 "0.8",
                 "<0.1%",
                 "812 MB",
-                "2d 5h",
+                "2d 05h",
                 "/usr/bin/process-20 --flag",
                 "",
                 "",
@@ -1702,7 +1703,7 @@ mod tests {
                 "100,000",
                 "40.0%",
                 "812 MB",
-                "2d 5h",
+                "2d 05h",
                 "/usr/bin/process-30 --flag",
                 SESSION_ID,
                 "idle 3h 12m",
@@ -1717,7 +1718,7 @@ mod tests {
                 "75,000",
                 "30.0%",
                 "812 MB",
-                "2d 5h",
+                "2d 05h",
                 "/usr/bin/process-31 --flag",
                 "",
                 "",
@@ -1732,7 +1733,7 @@ mod tests {
                 "50,000",
                 "20.0%",
                 "812 MB",
-                "2d 5h",
+                "2d 05h",
                 "/usr/bin/process-32 --flag",
                 OTHER_ACCOUNT,
                 "",
@@ -1747,7 +1748,7 @@ mod tests {
                 "25,000",
                 "10.0%",
                 "812 MB",
-                "2d 5h",
+                "2d 05h",
                 "/usr/bin/process-33 --flag",
                 SESSION_ID,
                 "idle 3h 12m",
