@@ -199,11 +199,11 @@ fn a_word_that_only_starts_as_a_name_is_refused() {
     for name in NAMES {
         let day = parse_end(name, now).expect("a full name is an end");
         for length in 1..=name.len() {
-            let short = &name[..length];
+            let short: String = name.chars().take(length).collect();
             if length < 3 {
-                assert_both_are_refused(&[short]);
+                assert_both_are_refused(&[&short]);
             } else {
-                assert_end(&[short], now, day);
+                assert_end(&[&short], now, day);
             }
             assert_both_are_refused(&[&format!("{short}x"), &format!("last {short}x")]);
         }
