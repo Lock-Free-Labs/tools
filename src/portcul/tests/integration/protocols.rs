@@ -2,7 +2,7 @@
 
 use std::net::UdpSocket;
 
-use crate::support::{rows_of, stdout_of};
+use crate::support::{assert_has_row, stdout_of};
 
 /// A different process can listen on the TCP port of the same number. Thus the
 /// test reads only the row of the UDP port, and not the exit status.
@@ -13,12 +13,7 @@ fn list_shows_a_udp_port_and_kill_does_not_offer_it() {
     let port = address.port().to_string();
 
     let list = stdout_of(&["list", &port]);
-    assert!(
-        rows_of(&list)
-            .iter()
-            .any(|row| row.port == port && row.protocol == "UDP" && row.address == "127.0.0.1"),
-        "{list}"
-    );
+    assert_has_row(&list, "UDP", &port);
 
     let kill = stdout_of(&["kill", &port]);
     assert!(!kill.contains("UDP"), "{kill}");

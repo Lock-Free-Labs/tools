@@ -2,14 +2,13 @@
 //! and each other standard output gets the list.
 
 use std::io::{Read, Write};
-use std::net::TcpListener;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::Instant;
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 
-use crate::support::{portcul, rows_of};
+use crate::support::{assert_has_row, portcul, tcp_listener};
 
 /// A word of the help line. Only the interactive table draws it.
 const HELP_WORD: &str = "navigate";
@@ -21,12 +20,7 @@ const QUIT_KEY: &[u8] = b"q";
 /// it cannot change the terminal of the person who runs the test.
 #[test]
 fn a_pipe_gets_the_list() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a TCP port");
-    let port = listener
-        .local_addr()
-        .expect("the address")
-        .port()
-        .to_string();
+    let (_listener, port) = tcp_listener();
 
     let mut command = portcul(&[]);
     ttydetach::detach_from_terminal(&mut command);
@@ -35,12 +29,7 @@ fn a_pipe_gets_the_list() {
     assert!(output.status.success(), "{}: {errors}", output.status);
 
     let list = String::from_utf8(output.stdout).expect("the output is UTF-8");
-    assert!(
-        rows_of(&list)
-            .iter()
-            .any(|row| row.port == port && row.protocol == "TCP" && row.address == "127.0.0.1"),
-        "{list}"
-    );
+    assert_has_row(&list, "TCP", &port);
 }
 
 #[test]

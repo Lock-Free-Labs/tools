@@ -1,9 +1,13 @@
 //! What the test files of this target share.
 
+use std::net::TcpListener;
 use std::process::{Command, Stdio};
 
 /// The name of each column of the table, in order.
 const COLUMNS: [&str; 5] = ["Port", "Proto", "PID", "Process", "Address"];
+
+/// The address that each test listens on.
+pub const LOOPBACK: &str = "127.0.0.1";
 
 /// Gives the command that runs `portcul` with `arguments` and an empty standard
 /// input.
@@ -21,14 +25,45 @@ pub fn stdout_of(arguments: &[&str]) -> String {
     String::from_utf8(output.stdout).expect("the output is UTF-8")
 }
 
+/// Binds a TCP port on [`LOOPBACK`] that the system selects. Gives the listener
+/// and the number of the port as text.
+///
+/// The port stays open only while the caller holds the listener.
+pub fn tcp_listener() -> (TcpListener, String) {
+    let listener = TcpListener::bind((LOOPBACK, 0)).expect("bind a TCP port");
+    let port = listener
+        .local_addr()
+        .expect("the address")
+        .port()
+        .to_string();
+    (listener, port)
+}
+
+/// Asserts that `table` has a row with `port`, `protocol`, and the address
+/// [`LOOPBACK`].
+///
+/// # Panics
+///
+/// Panics when no row has these values, and for each table that is not correct:
+/// the first line is not the header, or a row has too few values.
+#[track_caller]
+pub fn assert_has_row(table: &str, protocol: &str, port: &str) {
+    assert!(
+        rows_of(table)
+            .iter()
+            .any(|row| row.port == port && row.protocol == protocol && row.address == LOOPBACK),
+        "{table}"
+    );
+}
+
 /// The values of one row of the table that a test reads.
-pub struct Row {
+struct Row {
     /// The number of the port.
-    pub port: String,
+    port: String,
     /// The protocol of the port.
-    pub protocol: String,
+    protocol: String,
     /// The address, with no port.
-    pub address: String,
+    address: String,
 }
 
 /// Gives the rows below the header of `table`.
@@ -40,7 +75,7 @@ pub struct Row {
 ///
 /// Panics when the first line of `table` is not the header, or when a row has too
 /// few values.
-pub fn rows_of(table: &str) -> Vec<Row> {
+fn rows_of(table: &str) -> Vec<Row> {
     let mut lines = table.lines();
     let header: Vec<&str> = lines.next().unwrap_or("").split_whitespace().collect();
     assert_eq!(
