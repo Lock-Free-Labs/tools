@@ -90,6 +90,14 @@ impl Port {
             protocol: Protocol::TCP,
         }
     }
+
+    /// The UDP port `number`.
+    pub fn udp(number: u16) -> Self {
+        Self {
+            number,
+            protocol: Protocol::UDP,
+        }
+    }
 }
 
 /// A process listening on a port.
@@ -700,6 +708,48 @@ mod tests {
         assert!(calls.borrow().is_empty(), "no signal may go out");
         let error = result.expect_err("a target on a different port must give an error");
         assert!(error.to_string().contains("1 of 1"), "{error}");
+    }
+
+    /// A process that closed its TCP port and kept the UDP port of the same
+    /// number does not listen on the port of the target.
+    #[test]
+    fn test_kill_targets_sends_nothing_when_only_the_udp_port_stays() {
+        let a = kill_target(100);
+        let only_udp = ListeningProcess {
+            port: Port::udp(8080),
+            ..kill_target(100)
+        };
+        let calls = std::cell::RefCell::new(Vec::new());
+        let result = kill_targets(&[&a], &[only_udp], |pid| {
+            calls.borrow_mut().push(pid);
+            Ok(())
+        });
+        assert!(calls.borrow().is_empty(), "no signal may go out");
+        let error = result.expect_err("a target that left must give an error");
+        assert!(error.to_string().contains("1 of 1"), "{error}");
+    }
+
+    #[test]
+    fn test_kill_candidates_holds_no_process_of_a_udp_port() {
+        let on = |pid, port| ListeningProcess {
+            port,
+            ..kill_target(pid)
+        };
+        let listeners = [
+            on(1, Port::udp(53)),
+            on(2, Port::tcp(53)),
+            on(2, Port::udp(53)),
+            on(3, Port::tcp(80)),
+            on(4, Port::udp(123)),
+        ];
+        let candidates = |port| -> Vec<(u32, Port)> {
+            kill_candidates(&listeners, port)
+                .iter()
+                .map(|l| (l.pid.as_u32(), l.port))
+                .collect()
+        };
+        assert_eq!(candidates(53), [(2, Port::tcp(53))]);
+        assert_eq!(candidates(123), []);
     }
 
     #[test]

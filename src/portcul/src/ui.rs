@@ -1044,6 +1044,22 @@ mod tests {
         assert!(!called.get());
     }
 
+    /// One process can have the TCP port and the UDP port of one number. The
+    /// dialog is about one of the two rows, and only that row counts.
+    #[test]
+    fn test_confirm_kill_sends_nothing_when_only_the_other_protocol_stays() {
+        let mut state = pending(KillSignal::Term);
+        let mut only_udp = row(100, 8080);
+        only_udp.port = Port::udp(8080);
+        let called = std::cell::Cell::new(false);
+        let sent = state.confirm_kill(vec![only_udp], |_, _| {
+            called.set(true);
+            Ok(())
+        });
+        assert!(!sent);
+        assert!(!called.get());
+    }
+
     #[test]
     fn test_confirm_kill_sends_the_signal_when_the_row_is_still_there() {
         let mut state = pending(KillSignal::Term);
