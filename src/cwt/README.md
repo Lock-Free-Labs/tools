@@ -226,7 +226,8 @@ each repository of the family, and up to 32 queries run at a time.
   prints one warning line that names the repository and the cause. `--quiet` removes the
   line.
 - `CWT_PR_TIMEOUT` sets the time limit in seconds, for example `10` or `0.5`. The default
-  is 3. The queries run in groups of up to 32, and the limit applies to each group, not to
+  is 3. A value that is not a number above 0 gives a warning, and the default stays.
+  The queries run in groups of up to 32, and the limit applies to each group, not to
   each repository. Thus a family of up to 32 repositories waits for the limit once at most.
   A larger family can wait once for each group of 32.
 - `cwt` asks for up to 1000 open pull requests of each repository. A repository that has
@@ -266,7 +267,8 @@ clean worktree has no marks. A file with staged and unstaged changes counts in `
   when the directory of the worktree is gone. `--quiet` removes the warning line, but not the
   text in the row.
 - `CWT_STATUS_TIMEOUT` sets the time limit in seconds, for example `10` or `0.5`. The default
-  is 5. `cwt` reads up to 32 worktrees at a time, and the limit applies to each group of 32.
+  is 5. A value that is not a number above 0 gives a warning, and the default stays.
+  `cwt` reads up to 32 worktrees at a time, and the limit applies to each group of 32.
 
 ## Shell Integration
 

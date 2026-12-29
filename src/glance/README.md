@@ -45,7 +45,7 @@ glance --host m1-ts --resolve  # the same, with the name that the second host re
 
 ## Options
 
-- `--interval <SECONDS>`: The time between two samples, in seconds. A decimal number is permitted. Defaults to `1`. A value below `0.25` is a usage error. A longer interval uses less CPU time and shows a longer history.
+- `--interval <SECONDS>`: The time between two samples, in seconds. A decimal number is permitted, for example `0.5`. Defaults to `1`. A value below `0.25` is a usage error, and so is a text that is not a number. A longer interval uses less CPU time and shows a longer history.
 - `--sample`: Take two readings one interval apart, print one JSON object, and stop. This mode needs no window server. It works on macOS and on Linux.
 - `--stream`: Print one JSON line for each interval until the standard output closes. A closed pipe stops the stream with status 0. This mode needs no window server, thus it runs in an SSH session. It works on macOS and on Linux. It cannot go with `--sample`.
 - `--count <N>`: Stop after `N` lines of `--stream`, or after `N` frames of `--matrix`. It needs one of the two. With no `--count`, there is no limit.

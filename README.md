@@ -105,6 +105,17 @@ The guard `repo_guards::sparkline_wall` refuses a second glyph table in this wor
 
 Used by `faulte`, `krt`, and `seescc`.
 
+### durations
+A shared Rust library that reads a duration from the text of a flag or of a setting, and writes it back. It gives:
+- `parse()`, which reads a whole number above 0 and one unit: `ms`, `s`, `m`, `h`, or `d`
+- `parse_seconds()`, which reads a decimal number of seconds with a minimum of the caller
+- `write()`, which gives the largest unit that divides the duration exactly, for example `2d`, `90m`, or `500ms`
+- One error, whose message names the text, the fault, and the accepted forms
+
+The guard `repo_guards::duration_wall` refuses a second parser in this workspace.
+
+Used by `cwt`, `diskhog`, `faulte`, `glance`, `ha`, `krt`, `portcul`, and `seescc`.
+
 ### termvideo
 A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
 - One entry point, `export_video()`, which hides the fonts, the draw of each frame, the annotations, the zooms, the
