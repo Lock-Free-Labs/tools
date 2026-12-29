@@ -218,9 +218,8 @@ struct FoundRepository {
     /// The main worktree. The common directory for a bare repository, and if no
     /// main worktree is known.
     path: PathBuf,
-    /// Whether the scan went to `path`, and `path` is a bare repository or a
-    /// worktree with a `.git` entry. If not, `path` comes from the common
-    /// directory.
+    /// Whether the scan went to `path`, and `path` has a `.git` entry. If not,
+    /// `path` comes from the common directory.
     scanned: bool,
     /// The commit that `HEAD` names in each worktree that the scan found.
     heads: Vec<Oid>,
@@ -379,7 +378,7 @@ impl Scan<'_> {
         found.heads.extend(head);
         // The scan can also go into a git directory, for example through a link
         // with a different name. That path is not the main worktree.
-        if !repo.is_worktree() && !found.scanned && (repo.is_bare() || has_git_entry(path)) {
+        if !repo.is_worktree() && !found.scanned && has_git_entry(path) {
             found.path = canonical(path);
             found.scanned = true;
         }
