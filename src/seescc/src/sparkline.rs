@@ -2,9 +2,9 @@
 //! direction color of a rate.
 //!
 //! sccache history is just a sequence of per-bucket metric values (produced by
-//! the [`crate::history`] ring), and the watch view wants to show each metric's
-//! *shape* over the window in a single row of glyphs. This module is the bottom
-//! of that pipeline: it is pure, with no state, no clock, and no terminal.
+//! [`crate::history::metric_series`]), and the watch view wants to show each
+//! metric's *shape* over the window in a single row of glyphs. This module is the
+//! bottom of that pipeline: it is pure, with no state, no clock, and no terminal.
 //!
 //! The glyphs and the scale come from the shared crate `sparkline`, thus the
 //! same series draws the same row in each tool of this workspace. Each series is
