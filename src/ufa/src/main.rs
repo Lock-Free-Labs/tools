@@ -2657,4 +2657,3 @@ mod config_path_tests {
         );
     }
 }
-
