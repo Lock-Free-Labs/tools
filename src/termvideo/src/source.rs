@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::annotation::Annotation;
+use crate::zoom::Zoom;
 
 /// A recording, as the video export reads it.
 #[derive(Debug, Clone, Copy)]
@@ -22,6 +23,9 @@ pub struct Source<'a> {
     /// [`highlights_in_draw_order`](crate::annotation::highlights_in_draw_order)
     /// give which one goes over another one.
     pub annotations: &'a [Annotation],
+    /// The zooms, in any order. [`ZoomTrack`](crate::zoom::ZoomTrack) gives the
+    /// view of the terminal at each time.
+    pub zooms: &'a [Zoom],
 }
 
 /// An event of a recording: data that the terminal got from the program, or

@@ -23,6 +23,7 @@ use crate::error::NleError;
 use crate::output_file::OutputFile;
 use crate::renderers::PreparedRenderers;
 use crate::types::{Event, EventType, Recording};
+use crate::zoom::{Zoom, ZoomContent, ZoomRegion};
 
 /// The frame rate of a video whose request names none. `beta export video` has
 /// the same default.
@@ -129,6 +130,7 @@ fn write(
         })
         .collect();
     let annotations: Vec<_> = recording.annotations.iter().map(video_note).collect();
+    let zooms: Vec<_> = recording.zooms.iter().map(video_zoom).collect();
     let source = termvideo::Source {
         columns: recording.width,
         rows: recording.height,
@@ -136,6 +138,7 @@ fn write(
         events: &events,
         chapters: &chapters,
         annotations: &annotations,
+        zooms: &zooms,
     };
     let settings = termvideo::Settings {
         output: file.path(),
@@ -297,6 +300,38 @@ fn video_highlight(highlight: Highlight) -> video_annotation::Highlight {
             },
             color: color.to_css(),
         },
+    }
+}
+
+/// `zoom` in the form of the video export.
+fn video_zoom(zoom: &Zoom) -> termvideo::zoom::Zoom {
+    let Zoom {
+        start,
+        duration,
+        content:
+            ZoomContent {
+                level,
+                region:
+                    ZoomRegion {
+                        first_row,
+                        last_row,
+                        first_column,
+                        last_column,
+                    },
+                transition_duration,
+            },
+    } = *zoom;
+    termvideo::zoom::Zoom {
+        start,
+        duration,
+        level,
+        region: termvideo::zoom::ZoomRegion {
+            first_row,
+            last_row,
+            first_column,
+            last_column,
+        },
+        transition_duration: transition_duration.get(),
     }
 }
 

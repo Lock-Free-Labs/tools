@@ -8,6 +8,11 @@ pub fn is_generated_fork_id(field: &str) -> bool {
     })
 }
 
+/// The `TZ` of each run of the binary: UTC-5, with no daylight saving time.
+/// The zone of the machine must not change the text of a test, and the zone is
+/// not UTC, thus a text in UTC cannot pass.
+const LOCAL_ZONE: &str = "EST5";
+
 /// Builds a `Command` for the real `crap` binary with a hermetic environment.
 ///
 /// The command inherits the environment of the test run, except that every
@@ -16,6 +21,7 @@ pub fn is_generated_fork_id(field: &str) -> bool {
 /// that directory comes from `XDG_DATA_HOME`, so an inherited value would send
 /// the log of a test into the real data directory. The function strips by
 /// prefix, so a variable that the XDG standard adds later is stripped too.
+/// `TZ` is [`LOCAL_ZONE`], thus the zone of the machine does not change a text.
 pub fn crap_command(home: &std::path::Path) -> std::process::Command {
     let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_crap"));
     for (name, _) in std::env::vars_os() {
@@ -23,7 +29,7 @@ pub fn crap_command(home: &std::path::Path) -> std::process::Command {
             command.env_remove(name);
         }
     }
-    command.env("HOME", home);
+    command.env("HOME", home).env("TZ", LOCAL_ZONE);
     command
 }
 

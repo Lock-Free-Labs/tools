@@ -13,6 +13,10 @@
 //! worktree over the moment `git worktree add` returns and takes it back only
 //! once the check has passed.
 //!
+//! Several runs build at the same time, and git has no lock for that. Two
+//! `git worktree add` commands in one repository can thus stop one of them, so
+//! each add runs under [`with_worktree_lock`]. The check does not.
+//!
 //! The names are the other half. A worktree directory and a branch are both
 //! shared resources, and `swt` is for running several subagents at once, so
 //! every run keys *both* of them on one [`UniqueToken`] built from this
@@ -49,10 +53,11 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::git::{
-    git_must, head_branch, validate_worktree_name, BranchName, HeadBranch, WorktreeName,
-    WORKTREE_NAME_RULE,
+    git_must, head_branch, stoppable_git, validate_worktree_name, BranchName, HeadBranch,
+    WorktreeName, WORKTREE_NAME_RULE,
 };
 use crate::green_check::is_green;
+use crate::lock::with_worktree_lock;
 use crate::teardown::{hold_unverified_worktree, remove_unverified_worktree};
 use shellquote::shell_quote;
 
@@ -325,22 +330,41 @@ pub fn create(raw_name: &str) -> ExitCode {
     // The worktree comes first and the check runs inside it. `git worktree add`
     // populates it from HEAD, so what gets verified is the commit a subagent
     // would actually branch from rather than the parent's working tree.
-    git_must(
-        [
-            OsStr::new("worktree"),
-            OsStr::new("add"),
-            OsStr::new("-b"),
-            OsStr::new(branch),
-            path.as_os_str(),
-            OsStr::new("HEAD"),
-        ],
-        Some(&root),
-    );
-    // Nothing has verified this worktree yet, and the check about to run can take
-    // minutes. Until it passes, `swt` owns removing it — including when the user
-    // gives up and hits Ctrl-C, and including when the check panics: the hold is
-    // a guard, so an unwind past this point takes the worktree with it.
-    let hold = hold_unverified_worktree(&root, path, branch);
+    //
+    // Only the add is under the worktree lock. The check below runs after the
+    // release, so the checks of parallel runs stay parallel. Not `git_must`: an
+    // exit under the lock leaves the lock behind. `stoppable_git`: a signal must
+    // end this git before the lock goes.
+    let added = with_worktree_lock(&root, || {
+        let added = stoppable_git(
+            [
+                OsStr::new("worktree"),
+                OsStr::new("add"),
+                OsStr::new("-b"),
+                OsStr::new(branch),
+                path.as_os_str(),
+                OsStr::new("HEAD"),
+            ],
+            Some(&root),
+        );
+        if !added.ok {
+            return Err(added);
+        }
+        // Nothing has verified this worktree yet, and the check about to run can
+        // take minutes. Until it passes, `swt` owns removing it — including when
+        // the user gives up and hits Ctrl-C, and including when the check
+        // panics: the hold is a guard, so an unwind past this point takes the
+        // worktree with it. Taken before the lock is released, so the release
+        // adds no time in which a signal finds a worktree and no hold.
+        Ok(hold_unverified_worktree(&root, path, branch))
+    });
+    let hold = match added {
+        Ok(hold) => hold,
+        Err(failed) => {
+            eprint!("{}", failed.out);
+            return ExitCode::FAILURE;
+        }
+    };
 
     // Checked in the new worktree, configured from the parent: the `.swt-check`
     // override is an uncommitted per-developer file, so it exists only in `root`,

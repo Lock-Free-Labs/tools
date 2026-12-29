@@ -160,11 +160,15 @@ fn fetch_rate_limit_data() -> Result<String> {
 }
 
 /// Converts a Unix epoch timestamp to a formatted local time string
-/// Returns format: YYYY-MM-DD HH:MM:SS (local time, without timezone offset)
+/// Returns format: YYYY-MM-DD H:MM:SS AM or PM (in `zone`, without timezone offset)
 /// Returns "Invalid" if the timestamp cannot be parsed
-fn format_reset_time(epoch: i64) -> String {
-    match Local.timestamp_opt(epoch, 0).single() {
-        Some(datetime) => datetime.format("%Y-%m-%d %H:%M:%S").to_string(),
+fn format_reset_time<Tz>(epoch: i64, zone: &Tz) -> String
+where
+    Tz: TimeZone,
+    Tz::Offset: fmt::Display,
+{
+    match zone.timestamp_opt(epoch, 0).single() {
+        Some(datetime) => clocktext::date_clock_seconds(&datetime, zone),
         None => "Invalid".to_string(),
     }
 }
@@ -369,13 +373,13 @@ fn build_rate_limit_row(named: &NamedRateLimit) -> Vec<Cell> {
 
     // Build reset time with optional time-until-reset for exhausted limits
     let reset_time = if rate_limit.remaining == 0 {
-        let base = format_reset_time(rate_limit.reset);
+        let base = format_reset_time(rate_limit.reset, &Local);
         match format_time_until_reset(rate_limit.reset) {
             Some(t) => format!("{} ({})", base, t),
             None => base,
         }
     } else {
-        format_reset_time(rate_limit.reset)
+        format_reset_time(rate_limit.reset, &Local)
     };
 
     let exhaustion_cell = match exhaustion_color {
@@ -442,7 +446,7 @@ fn main() -> Result<()> {
     let (available, exhausted) = partition_rate_limits(&response.resources)?;
 
     // Print header
-    let now = Local::now().format("%Y-%m-%d %H:%M:%S");
+    let now = clocktext::date_clock_seconds(&Local::now(), &Local);
     println!("\nGitHub API Rate Limits (as of {})\n", now);
 
     // Print available rate limits first (easier to scroll past)
@@ -462,6 +466,25 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::FixedOffset;
+
+    #[test]
+    fn a_reset_time_shows_in_the_zone_as_a_12_hour_clock() {
+        let east = FixedOffset::east_opt(3 * 3600).expect("a valid offset");
+        assert_eq!(
+            format_reset_time(1_700_000_000, &east),
+            "2023-11-15 1:13:20 AM"
+        );
+        assert_eq!(
+            format_reset_time(1_700_000_000, &Utc),
+            "2023-11-14 10:13:20 PM"
+        );
+    }
+
+    #[test]
+    fn a_reset_time_out_of_range_shows_as_invalid() {
+        assert_eq!(format_reset_time(i64::MAX, &Utc), "Invalid");
+    }
 
     /// The resources that the tests build a response from. gr8 reads whatever
     /// set the response holds, so this is a sample and not the true set.

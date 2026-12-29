@@ -1,10 +1,10 @@
 //! What one press of `m` measures, and the words that report it.
 //!
 //! `grind` measures a rebase of HEAD onto the default branch, and `grime`
-//! measures a merge of the default branch into HEAD. This module makes the same
-//! `gitscratch` calls in this process. It does not start the two binaries. So
-//! gsw gets a typed [`gitscratch::Conflicts`] value, and it does not need either tool on the
-//! `PATH`.
+//! measures a merge of the default branch into HEAD. This module replays through
+//! [`gitscratch::Measurement`], as the two tools do, in this process. It does
+//! not start the two binaries. So gsw gets a typed [`gitscratch::Conflicts`]
+//! value, and it does not need either tool on the `PATH`.
 //!
 //! The words name `grind` and `grime` all the same, because those are the names
 //! the user knows.
@@ -14,8 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 
-use anyhow::Context as _;
-use gitscratch::{Conflicts, Repo, Uncommitted};
+use gitscratch::{Conflicts, Measurement, Operation, Uncommitted};
 
 use crate::lines::LineSplitter;
 use crate::repo::{branch_name, RepoHandle};
@@ -41,32 +40,11 @@ const WAITING_NOTICE: &str = concat!("Waiting for ", tools!(), " to finish…");
 /// What joins the parts of a measured line.
 const SEPARATOR: &str = " · ";
 
-/// The last part of a measured line when the work tree held uncommitted work.
+/// What the last part of a measured line says about the uncommitted files.
 ///
 /// `grind` and `grime` say the same thing on stderr. A replay starts from HEAD,
-/// so a count never includes that work.
-const DIRTY_NOTE: &str = "uncommitted work not included";
-
-/// Whether the words of one half name the count of stops.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StopWords {
-    /// Name the stops. A rebase stops once for each commit that conflicts, so
-    /// the count is a measurement.
-    Named,
-    /// Leave the stops out. A merge stops once or never, so the count is a
-    /// constant. `grime` leaves it out for the same reason (see the comment on
-    /// `without_stops` in `src/grime/src/main.rs`).
-    Omitted,
-}
-
-/// One of the two replays of a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Replay {
-    /// A rebase of HEAD onto the default branch, as `grind` does.
-    Rebase,
-    /// A merge of the default branch into HEAD, as `grime` does.
-    Merge,
-}
+/// so a count of conflicts never includes those files.
+const NOT_INCLUDED: &str = "not included";
 
 /// What one press of `m` found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,9 +71,9 @@ pub(crate) enum ConflictsOutcome {
         rebase: Result<Conflicts, String>,
         /// The merge of `branch` into HEAD, or why it failed.
         merge: Result<Conflicts, String>,
-        /// Whether the work tree held uncommitted work. A replay starts from
-        /// HEAD, so that work is not part of either result.
-        dirty: bool,
+        /// How many files were uncommitted. A replay starts from HEAD, so that
+        /// work is not part of either result.
+        uncommitted: Uncommitted,
     },
 }
 
@@ -117,14 +95,14 @@ impl ConflictsOutcome {
                 branch,
                 rebase,
                 merge,
-                dirty,
+                uncommitted,
             } => {
                 let mut parts = vec![
-                    half("rebase", rebase, StopWords::Named),
-                    half("merge", merge, StopWords::Omitted),
+                    half(Operation::Rebase, rebase),
+                    half(Operation::Merge, merge),
                 ];
-                if *dirty {
-                    parts.push(DIRTY_NOTE.to_owned());
+                if *uncommitted != Uncommitted::new(0) {
+                    parts.push(format!("{} {NOT_INCLUDED}", uncommitted.phrase()));
                 }
                 format!("{branch}: {}", parts.join(SEPARATOR))
             }
@@ -153,38 +131,43 @@ pub(crate) fn running_notice(branch: &str) -> String {
 /// The two replays run one after the other on the calling thread, and never
 /// at the same time. Two scratch worktrees at once double the load on the disk
 /// and the processor, and the user sees no gain from that.
-// Only the tests call this entrance. The worker calls `measure_probed`, with a
-// probe that does nothing.
+// Only the tests call this entrance. The worker calls `measure_with`.
 #[cfg(test)]
 pub(crate) fn measure(
     workdir: &Path,
     stop: &AtomicBool,
     on_started: impl FnOnce(&str),
 ) -> Option<ConflictsOutcome> {
-    measure_probed(workdir, stop, on_started, |_, _| {})
+    measure_with(workdir, stop, on_started, Measurement::replay)
 }
 
-/// The measurement of `measure`, with `probe` called for each replay after its
-/// scratch worktree exists and before the replay starts.
+/// The measurement of `measure`, with `replay` as the call that runs one replay.
 ///
-/// The probe is the seam of the quit test. That test must stop a run while a
-/// scratch worktree exists, and nothing else can hold a run at that point. The
-/// probe gets the stop flag, so a test probe can wait for the quit. Production
-/// passes a probe that does nothing.
-fn measure_probed(
+/// Production passes [`Measurement::replay`]. The parameter is the seam of the
+/// quit test. That test must stop a run while a scratch worktree exists, so it
+/// passes a replay with an observer, and the observer holds the run at that
+/// point.
+///
+/// `gitscratch` owns the questions that come before a replay, and their order.
+/// This function does its own work between that step and the replays: it shows
+/// the branch, it runs no replay on the default branch, and it reads the stop
+/// flag ahead of each replay.
+fn measure_with(
     workdir: &Path,
     stop: &AtomicBool,
     on_started: impl FnOnce(&str),
-    mut probe: impl FnMut(Replay, &AtomicBool),
+    replay: impl Fn(&Measurement, Operation<'static>) -> anyhow::Result<Conflicts>,
 ) -> Option<ConflictsOutcome> {
-    let (repo, branch) = match open_against_default(workdir) {
-        Ok(opened) => opened,
+    // `None` for the branch, because `m` always measures against the default.
+    let measurement = match Measurement::prepare(workdir, Operation::Rebase, None) {
+        Ok(measurement) => measurement,
         Err(err) => {
             return Some(ConflictsOutcome::Refused {
                 reason: reason(&err),
             })
         }
     };
+    let branch = measurement.branch().to_owned();
 
     if head_is_on(workdir, &branch) {
         return Some(ConflictsOutcome::OnDefault { branch });
@@ -192,55 +175,24 @@ fn measure_probed(
 
     on_started(&branch);
 
-    // Read before any scratch worktree exists. A `TMPDIR` under the repository
-    // puts the scratch worktree inside it, and `git status` then counts the
-    // scratch worktree as uncommitted work of the user. A count that cannot be
-    // read costs the note and not the answer, as it does in `grind`.
-    let dirty = repo.uncommitted_files().unwrap_or_default() != Uncommitted::new(0);
-
     if stop.load(Ordering::SeqCst) {
         return None;
     }
-    let rebase = replay(&repo, &branch, Replay::Rebase, || {
-        probe(Replay::Rebase, stop);
-    })
-    .map_err(|err| reason(&err));
+    let rebase = replay(&measurement, Operation::Rebase).map_err(|err| reason(&err));
 
     // The check between the two replays. A quit waits only for the replay in
     // flight, and the second replay never starts.
     if stop.load(Ordering::SeqCst) {
         return None;
     }
-    let merge = replay(&repo, &branch, Replay::Merge, || {
-        probe(Replay::Merge, stop);
-    })
-    .map_err(|err| reason(&err));
+    let merge = replay(&measurement, Operation::Merge).map_err(|err| reason(&err));
 
     Some(ConflictsOutcome::Measured {
         branch,
         rebase,
         merge,
-        dirty,
+        uncommitted: measurement.uncommitted(),
     })
-}
-
-/// Open the repository at `workdir`, and choose the branch to measure against.
-///
-/// The same calls `grind` and `grime` make, in the same order, before any
-/// scratch worktree exists. A revision that does not resolve then fails as a
-/// refusal with its own reason, and not as a failed replay.
-///
-/// # Errors
-///
-/// Returns an error if `workdir` is not inside a repository, if HEAD holds no
-/// commit, or if no default branch resolves.
-fn open_against_default(workdir: &Path) -> anyhow::Result<(Repo, String)> {
-    let repo = Repo::open(workdir)?;
-    repo.resolve("HEAD")
-        .context("there is no commit at HEAD to measure from")?;
-    let branch = repo.branch_or_default(None)?;
-    repo.resolve(&branch)?;
-    Ok((repo, branch))
 }
 
 /// Whether the branch checked out at `workdir` is `branch`.
@@ -257,33 +209,6 @@ fn head_is_on(workdir: &Path, branch: &str) -> bool {
     RepoHandle::discover(workdir).is_some_and(|handle| branch_name(handle.repo()) == branch)
 }
 
-/// Run `which` replay against `branch` in a scratch worktree of HEAD.
-///
-/// `on_scratch` runs after the scratch worktree exists and before the replay
-/// starts. See [`measure_probed`].
-///
-/// The scratch worktree drops at the end of this function, and its `Drop`
-/// removes the worktree from the repository. So the worktree is gone before
-/// the next replay starts.
-///
-/// # Errors
-///
-/// Returns an error if the scratch worktree cannot be made, or if the replay
-/// fails and leaves no conflict to measure.
-fn replay(
-    repo: &Repo,
-    branch: &str,
-    which: Replay,
-    on_scratch: impl FnOnce(),
-) -> anyhow::Result<Conflicts> {
-    let scratch = repo.scratch("HEAD")?;
-    on_scratch();
-    match which {
-        Replay::Rebase => scratch.replay_rebase(branch),
-        Replay::Merge => scratch.replay_merge(branch),
-    }
-}
-
 /// The reason in `err`, with every cause in its chain, as one row.
 fn reason(err: &anyhow::Error) -> String {
     one_row(&format!("{err:#}"))
@@ -296,8 +221,8 @@ fn reason(err: &anyhow::Error) -> String {
 ///
 /// A quit is the one time gsw waits for a run. `Scratch` removes its worktree
 /// in `Drop`, and a process that exits while a thread holds a `Scratch` never
-/// runs that `Drop`. The repository of the user then keeps a registered
-/// worktree that points at a deleted directory.
+/// runs that `Drop`. The registered worktree and its folder then stay until the
+/// next replay in the repository of the user removes them.
 ///
 /// The watch loop keeps `m` to one run at a time. The worker does not refuse a
 /// second run, and it keeps each thread until that thread ends. So a broken
@@ -328,16 +253,16 @@ impl ConflictsWorker {
         on_started: impl FnOnce(String) + Send + 'static,
         on_finished: impl FnOnce(ConflictsOutcome) + Send + 'static,
     ) {
-        self.start_probed(workdir, on_started, on_finished, |_, _| {});
+        self.start_with(workdir, on_started, on_finished, Measurement::replay);
     }
 
-    /// [`ConflictsWorker::start`], with the probe of [`measure_probed`].
-    fn start_probed(
+    /// [`ConflictsWorker::start`], with the `replay` of [`measure_with`].
+    fn start_with(
         &mut self,
         workdir: PathBuf,
         on_started: impl FnOnce(String) + Send + 'static,
         on_finished: impl FnOnce(ConflictsOutcome) + Send + 'static,
-        probe: impl FnMut(Replay, &AtomicBool) + Send + 'static,
+        replay: impl Fn(&Measurement, Operation<'static>) -> anyhow::Result<Conflicts> + Send + 'static,
     ) {
         // A thread that ended holds no scratch worktree, so it leaves the
         // list. The join of such a thread returns at once.
@@ -351,11 +276,11 @@ impl ConflictsWorker {
 
         let stop = Arc::clone(&self.stop);
         self.threads.push(std::thread::spawn(move || {
-            let outcome = measure_probed(
+            let outcome = measure_with(
                 &workdir,
                 &stop,
                 |branch| on_started(branch.to_owned()),
-                probe,
+                replay,
             );
             if let Some(outcome) = outcome {
                 on_finished(outcome);
@@ -412,19 +337,24 @@ impl Drop for ConflictsWorker {
 ///
 /// A failed half shows its reason and no number. A number in the line must
 /// never be a guess.
-fn half(operation: &str, result: &Result<Conflicts, String>, stops: StopWords) -> String {
+///
+/// [`Operation::names_stops`] says whether the counts include the stops, as it
+/// does for the reports of `grind` and `grime`.
+fn half(operation: Operation<'_>, result: &Result<Conflicts, String>) -> String {
+    let name = operation.name();
     match result {
-        Err(reason) => format!("{operation} failed: {}", one_row(reason)),
-        Ok(conflicts) if conflicts.is_clean() => format!("{operation} clean"),
+        Err(reason) => format!("{name} failed: {}", one_row(reason)),
+        Ok(conflicts) if conflicts.is_clean() => format!("{name} clean"),
         Ok(conflicts) => {
             let cost = format!(
-                "{} in {}",
+                "{name} {} in {}",
                 conflicts.hunks().phrase(),
                 conflicts.files().phrase()
             );
-            match stops {
-                StopWords::Named => format!("{operation} {cost}, {}", conflicts.stops().phrase()),
-                StopWords::Omitted => format!("{operation} {cost}"),
+            if operation.names_stops() {
+                format!("{cost}, {}", conflicts.stops().phrase())
+            } else {
+                cost
             }
         }
     }
@@ -456,15 +386,15 @@ mod tests {
     use std::num::NonZeroUsize;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::mpsc;
+    use std::sync::{mpsc, Arc};
     use std::time::{Duration, Instant};
 
     use gitscratch::testing::{default_branch_choice_repo, not_a_repository, TestRepo};
-    use gitscratch::{Conflicts, Stops};
-
-    use super::{
-        measure, running_notice, ConflictsOutcome, ConflictsWorker, Replay, WAITING_NOTICE,
+    use gitscratch::{
+        Capture, Conflicts, Operation, Phase, ReplayObserver, ReplayProgress, Stops, Uncommitted,
     };
+
+    use super::{measure, running_notice, ConflictsOutcome, ConflictsWorker, WAITING_NOTICE};
 
     /// How long a test waits for the thread of a worker before the test fails.
     ///
@@ -517,24 +447,25 @@ mod tests {
         )
     }
 
-    /// An outcome of both replays against `main`.
+    /// An outcome of both replays against `main`, with `uncommitted` files that
+    /// no replay includes.
     fn measured(
         rebase: Result<Conflicts, String>,
         merge: Result<Conflicts, String>,
-        dirty: bool,
+        uncommitted: usize,
     ) -> ConflictsOutcome {
         ConflictsOutcome::Measured {
             branch: "main".to_owned(),
             rebase,
             merge,
-            dirty,
+            uncommitted: Uncommitted::new(uncommitted),
         }
     }
 
     #[test]
     fn two_clean_replays_say_clean_twice() {
         assert_eq!(
-            measured(Ok(clean()), Ok(clean()), false).line(),
+            measured(Ok(clean()), Ok(clean()), 0).line(),
             "main: rebase clean · merge clean",
         );
     }
@@ -544,7 +475,7 @@ mod tests {
         let rebase = conflicted(&[("a.txt", 2), ("b.txt", 1)], 2);
         let merge = conflicted(&[("a.txt", 1)], 1);
         assert_eq!(
-            measured(Ok(rebase), Ok(merge), false).line(),
+            measured(Ok(rebase), Ok(merge), 0).line(),
             "main: rebase 3 hunks in 2 files, 2 stops · merge 1 hunk in 1 file",
         );
     }
@@ -553,7 +484,7 @@ mod tests {
     fn a_count_of_one_takes_the_singular() {
         let rebase = conflicted(&[("a.txt", 1)], 1);
         assert_eq!(
-            measured(Ok(rebase), Ok(clean()), false).line(),
+            measured(Ok(rebase), Ok(clean()), 0).line(),
             "main: rebase 1 hunk in 1 file, 1 stop · merge clean",
         );
     }
@@ -565,7 +496,7 @@ mod tests {
     #[test]
     fn the_merge_half_never_names_its_stops() {
         let merge = conflicted(&[("a.txt", 2), ("b.txt", 2)], 2);
-        let line = measured(Ok(clean()), Ok(merge), false).line();
+        let line = measured(Ok(clean()), Ok(merge), 0).line();
         assert_eq!(line, "main: rebase clean · merge 4 hunks in 2 files");
         assert!(
             !line.contains("stop"),
@@ -576,26 +507,33 @@ mod tests {
     #[test]
     fn a_failed_half_shows_its_reason_and_the_other_half_shows_its_result() {
         assert_eq!(
-            measured(Ok(clean()), Err("the merge failed".to_owned()), false).line(),
+            measured(Ok(clean()), Err("the merge failed".to_owned()), 0).line(),
             "main: rebase clean · merge failed: the merge failed",
         );
         assert_eq!(
             measured(
                 Err("the rebase failed".to_owned()),
                 Ok(conflicted(&[("a.txt", 1)], 1)),
-                false,
+                0,
             )
             .line(),
             "main: rebase failed: the rebase failed · merge 1 hunk in 1 file",
         );
     }
 
+    /// The count says how much work the result leaves out. The words for it come
+    /// from `gitscratch`, so the note of `grind` and this note name one count in
+    /// one way.
     #[test]
-    fn a_dirty_tree_adds_that_uncommitted_work_is_not_included() {
+    fn a_dirty_tree_adds_how_many_files_are_not_included() {
         let rebase = conflicted(&[("a.txt", 2), ("b.txt", 1)], 2);
         assert_eq!(
-            measured(Ok(rebase), Ok(clean()), true).line(),
-            "main: rebase 3 hunks in 2 files, 2 stops · merge clean · uncommitted work not included",
+            measured(Ok(rebase), Ok(clean()), 2).line(),
+            "main: rebase 3 hunks in 2 files, 2 stops · merge clean · 2 uncommitted files not included",
+        );
+        assert_eq!(
+            measured(Ok(clean()), Ok(clean()), 1).line(),
+            "main: rebase clean · merge clean · 1 uncommitted file not included",
         );
     }
 
@@ -634,7 +572,7 @@ mod tests {
         let failed_half = measured(
             Ok(clean()),
             Err("the merge failed and left nothing to resolve:\n\nfatal: refusing\n".to_owned()),
-            false,
+            0,
         )
         .line();
         assert_eq!(
@@ -719,7 +657,7 @@ mod tests {
             branch: "master".to_owned(),
             rebase: Ok(one_hunk.clone()),
             merge: Ok(one_hunk),
-            dirty: false,
+            uncommitted: Uncommitted::new(0),
         };
         assert_eq!(outcome.as_ref(), Some(&expected));
         assert_eq!(
@@ -750,7 +688,7 @@ mod tests {
                 branch: "main".to_owned(),
                 rebase: Ok(clean()),
                 merge: Ok(clean()),
-                dirty: false,
+                uncommitted: Uncommitted::new(0),
             }),
         );
         assert_eq!(started, ["main"]);
@@ -794,7 +732,7 @@ mod tests {
                 branch: "main".to_owned(),
                 rebase: Ok(clean()),
                 merge: Ok(clean()),
-                dirty: false,
+                uncommitted: Uncommitted::new(0),
             }),
         );
         assert_eq!(started, ["main"]);
@@ -840,18 +778,17 @@ mod tests {
     }
 
     #[test]
-    fn uncommitted_work_marks_the_run_dirty() {
+    fn a_run_counts_the_uncommitted_files() {
         let repo = default_branch_choice_repo(&["main"]);
-        repo.write_file("new.txt", "work nobody committed\n");
+        repo.write_file("one.txt", "work nobody committed\n");
+        repo.write_file("two.txt", "work nobody committed\n");
 
         let (outcome, _) = measure_collecting(repo.path());
 
-        match outcome {
-            Some(ConflictsOutcome::Measured { dirty, .. }) => {
-                assert!(dirty, "the uncommitted file did not mark the run dirty");
-            }
-            other => panic!("expected a measured run, got {other:?}"),
-        }
+        assert_eq!(
+            outcome.map(|outcome| outcome.line()).as_deref(),
+            Some("main: rebase clean · merge clean · 2 uncommitted files not included"),
+        );
     }
 
     /// gsw sets the flag when it quits. A replay that starts after that holds
@@ -923,15 +860,42 @@ mod tests {
         assert_eq!(said.into_inner(), Vec::<String>::new());
     }
 
+    /// The observer that holds the rebase replay for the quit test.
+    ///
+    /// `gitscratch` reports [`Phase::Replay`] when the scratch worktree exists
+    /// and the operation has not started, and it waits for the observer.
+    /// Production replays with no observer.
+    struct Probe {
+        /// The replay that this observer listens to.
+        operation: Operation<'static>,
+        /// Gets the operation when its replay reaches the seam.
+        reached: mpsc::Sender<Operation<'static>>,
+        /// The stop flag of the worker, which the quit sets.
+        stop: Arc<AtomicBool>,
+    }
+
+    impl ReplayObserver for Probe {
+        fn report(&self, progress: ReplayProgress) {
+            if progress != ReplayProgress::Phase(Phase::Replay) {
+                return;
+            }
+            let _ = self.reached.send(self.operation);
+            if self.operation == Operation::Rebase {
+                wait_until("the quit", || self.stop.load(Ordering::SeqCst));
+                std::thread::sleep(HOLD);
+            }
+        }
+    }
+
     /// Quit with `quit` while the rebase replay holds its scratch worktree,
     /// and check that the quit waited for that replay and started no other.
     ///
     /// `Scratch` removes its worktree in `Drop`. A process that exits while a
-    /// thread holds one never runs that `Drop`, and the repository of the user
-    /// keeps a registered worktree that points at a deleted directory. So a
-    /// quit must wait for the replay in flight.
+    /// thread holds one never runs that `Drop`. The registered worktree and its
+    /// folder then stay until the next replay in the repository. So a quit must
+    /// wait for the replay in flight.
     ///
-    /// The probe holds the run in the middle: the scratch worktree exists and
+    /// The [`Probe`] holds the run in the middle: the scratch worktree exists and
     /// the replay has not started. It waits there for the stop flag, and then
     /// holds the worktree for [`HOLD`]. A quit that joins returns after the
     /// worktree is gone. A quit that does not join returns while the probe
@@ -941,23 +905,27 @@ mod tests {
         let (probed_tx, probed_rx) = mpsc::channel();
         let (finished_tx, finished_rx) = mpsc::channel();
         let mut worker = ConflictsWorker::new();
+        let stop = Arc::clone(&worker.stop);
 
-        worker.start_probed(
+        worker.start_with(
             repo.path().to_path_buf(),
             |_| {},
             move |outcome| {
                 let _ = finished_tx.send(outcome);
             },
-            move |replay, stop| {
-                let _ = probed_tx.send(replay);
-                if replay == Replay::Rebase {
-                    wait_until("the quit", || stop.load(Ordering::SeqCst));
-                    std::thread::sleep(HOLD);
-                }
+            move |measurement, operation| {
+                let probe = Probe {
+                    operation,
+                    reached: probed_tx.clone(),
+                    stop: Arc::clone(&stop),
+                };
+                measurement
+                    .replay_with_progress(operation, Capture::Nothing, probe)
+                    .map(|(conflicts, _)| conflicts)
             },
         );
 
-        assert_eq!(probed_rx.recv_timeout(WAIT), Ok(Replay::Rebase));
+        assert_eq!(probed_rx.recv_timeout(WAIT), Ok(Operation::Rebase));
         assert_eq!(
             worktrees(&repo),
             2,

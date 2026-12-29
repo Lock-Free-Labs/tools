@@ -13,6 +13,10 @@ use unicode_width::UnicodeWidthChar;
 /// The number of columns from one tab stop to the next.
 const TAB_STOP: usize = 8;
 
+/// The opacity of the black over a dim cell, as in the web export. A row range of
+/// a highlight and a zoom make cells dim.
+pub const DIM_OPACITY: f64 = 0.6;
+
 /// The key of a recording file that holds the highlight of an annotation.
 const HIGHLIGHT_KEY: &str = "highlight";
 /// The key of a recording file that holds the text of an annotation.
@@ -204,7 +208,7 @@ impl Timing<'_> {
     /// Tells if the annotation shows at all. An annotation whose start is below 0
     /// or whose duration is not above 0 does not show.
     fn shows(self) -> bool {
-        self.start >= 0.0 && self.duration > 0.0
+        shows_for_a_time(self.start, self.duration)
     }
 }
 
@@ -267,25 +271,37 @@ pub fn highlights_in_draw_order(annotations: &[Annotation]) -> Vec<HighlightAnno
     shown
 }
 
+/// Tells if an item shows for a time: it does not start below 0, and it lasts more
+/// than 0 s.
+pub(crate) fn shows_for_a_time(start: f64, duration: f64) -> bool {
+    start >= 0.0 && duration > 0.0
+}
+
 /// The opacity of `annotation` at `time`, from 0 to 1.
 ///
-/// The rule is the rule of `annotationOpacity` in the web export: 0 outside
-/// the time of the annotation, 1 for an instant transition, and a ramp at each
-/// end for a fade. Each ramp lasts at most half the duration, thus each
-/// annotation reaches full opacity.
+/// The rule is the rule of `annotationOpacity` in the web export: no ramp for an
+/// instant transition, and the ramp of [`ramp_at`] for a fade.
 pub fn opacity<'a>(annotation: impl Into<Timing<'a>>, time: f64) -> f64 {
     let Timing {
         start,
         duration,
         transition,
     } = annotation.into();
+    let seconds = match *transition {
+        AnnotationTransition::Instant => 0.0,
+        AnnotationTransition::Fade { seconds } => seconds,
+    };
+    ramp_at((start, duration), seconds, time)
+}
+
+/// How much of an item shows at `time`: 0 outside its time, 1 inside it, and a
+/// ramp of `seconds` at each end. Each ramp lasts at most half the duration, thus
+/// each item gets to 1. The rule is the rule of `rampAt` in the web export.
+pub(crate) fn ramp_at((start, duration): (f64, f64), seconds: f64, time: f64) -> f64 {
     let end = start + duration;
     if !(start..end).contains(&time) {
         return 0.0;
     }
-    let AnnotationTransition::Fade { seconds } = *transition else {
-        return 1.0;
-    };
     let ramp = seconds.min(duration / 2.0);
     if ramp <= 0.0 {
         return 1.0;

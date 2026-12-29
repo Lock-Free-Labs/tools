@@ -181,9 +181,10 @@ It looks for a controller in this order:
 
 For a controller from the network or a typed URL, setup asks you to paste its key. It then asks
 whether to skip TLS verification, tests the connection, and finally offers to store a Site Manager
-key for the `cloud` commands. Neither key shows on the screen while you paste it, so it stays out of
-the scrollback, a screen share and a recording. If the key ends up in the config file rather than in
-1Password, setup says so and tells you how to move it.
+credential for the `cloud` commands, with the questions of [`ufa config cloud`](#ufa-config-cloud).
+Neither key shows on the screen while you paste it, so it stays out of the scrollback, a screen share
+and a recording. If the controller key ends up in the config file rather than in 1Password, setup
+says so and tells you how to move it.
 
 The connection test asks the controller for its `info` endpoint with the key. Only an answer passes
 the test. When the test fails — the controller refuses the connection or does not answer, the TLS
@@ -194,8 +195,23 @@ permissions gets that answer.
 ### `ufa config cloud`
 
 Sets up the Site Manager (cloud) credential on its own, for when the controller is already
-configured. The prompt accepts an `op://` reference, the key itself, or an empty line to leave the
-current setting alone. What you paste does not show on the screen.
+configured. It first asks how you want to give the credential:
+
+```text
+How do you want to give the Site Manager API key?
+  1. A 1Password reference (recommended: the key stays out of the config file)
+  2. The key itself
+  3. Skip
+Select an option [1-3, or press Enter to skip]:
+```
+
+- **A 1Password reference** shows on the screen while you type it, because it is not a secret. It
+  must name a vault, an item and a field, for example `op://Private/ufa/site manager key`. An answer
+  in a different form is refused, and setup asks for the reference again. The refusal does not repeat
+  the answer, and the answer is never saved as the key.
+- **The key itself** does not show on the screen while you paste it. If you paste an `op://`
+  reference here, setup saves it as the reference and not as the key.
+- **Skip** leaves the current setting alone. An empty answer to any of these questions does the same.
 
 ## 1Password storage (recommended)
 

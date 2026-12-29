@@ -959,11 +959,10 @@ time do not change. The region names cells of the edited recording. Thus, if a
 numbers of the cropped screen.
 
 The preview pane does not show the zooms, and the bar of a zoom on the timeline
-has no drag. Only a web page shows the zooms: the export of a web page in `nle`,
-and `beta export web`. A video and `beta play` leave them out. For an MP4 or a GIF,
-the export bar shows a notice when the project has a zoom. The
-[README of beta](../beta/README.md#zooms-in-the-html-player) gives the rules of the
-view. The design is in `specs/2026-12-24-nle-zoom-design.md`.
+has no drag. A web page, an MP4, and a GIF show the zooms, from `nle` and from
+`beta`. `beta play` leaves them out. The
+[README of beta](../beta/README.md#zooms) gives the rules of the view. The design is
+in `specs/2026-12-24-nle-zoom-design.md`.
 
 When `nle` opens a recording, each zoom of the recording becomes a zoom of the
 project. A value that the panel refuses, for example a level above 8, stops the

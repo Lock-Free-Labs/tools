@@ -5,16 +5,16 @@
 
 use std::num::NonZeroUsize;
 
+use proven::ring::Ring;
+
 /// A ring buffer of fixed capacity. It never allocates after `new`.
 ///
 /// It keeps the last `capacity` items. A push into a full buffer drops the
-/// oldest item.
-#[derive(Debug, Clone)]
+/// oldest item. Verus proves that rule for each number of pushes, in
+/// [`proven::ring`].
+#[derive(Debug)]
 pub struct History<T> {
-    items: Vec<T>,
-    capacity: usize,
-    /// The index of the oldest item once the storage is full. Before that it is 0.
-    start: usize,
+    ring: Ring<T>,
 }
 
 impl<T: Copy> History<T> {
@@ -22,26 +22,20 @@ impl<T: Copy> History<T> {
     #[must_use]
     pub fn new(capacity: NonZeroUsize) -> History<T> {
         History {
-            items: Vec::with_capacity(capacity.get()),
-            capacity: capacity.get(),
-            start: 0,
+            ring: Ring::new(capacity),
         }
     }
 
     /// Adds an item as the newest. A full history drops its oldest item.
     pub fn push(&mut self, item: T) {
-        if self.items.len() < self.capacity {
-            self.items.push(item);
-        } else if let Some(slot) = self.items.get_mut(self.start) {
-            *slot = item;
-            self.start = (self.start + 1) % self.capacity;
-        }
+        self.ring.push(item);
     }
 
     /// The number of items in the history.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.items.len()
+        let (older, newer) = self.ring.as_slices();
+        older.len() + newer.len()
     }
 
     /// Tells if the history holds no item.
@@ -53,12 +47,12 @@ impl<T: Copy> History<T> {
     /// The largest number of items that the history holds.
     #[must_use]
     pub fn capacity(&self) -> usize {
-        self.capacity
+        self.ring.capacity()
     }
 
     /// Gives the items from the oldest to the newest.
     pub fn iter(&self) -> impl Iterator<Item = T> + '_ {
-        let (newer, older) = self.items.split_at(self.start);
+        let (older, newer) = self.ring.as_slices();
         older.iter().chain(newer.iter()).copied()
     }
 

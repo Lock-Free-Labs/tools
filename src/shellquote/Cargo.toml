@@ -5,6 +5,9 @@ edition.workspace = true
 description = "One single-quote shell quoter for every tool in this workspace"
 license = "MIT"
 
+[dependencies]
+proven.workspace = true
+
 [dev-dependencies]
 childenv.workspace = true
 

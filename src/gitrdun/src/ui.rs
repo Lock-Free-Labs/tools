@@ -214,13 +214,13 @@ impl ProgressDisplay {
                 } else if let Some(end) = self.end_time {
                     format!(
                         "🔍 Searching for commits between {} and {}",
-                        self.threshold_time.format("%A, %B %d, %Y at %l:%M %p"),
-                        end.format("%A, %B %d, %Y at %l:%M %p")
+                        crate::date::long_date_clock(&self.threshold_time),
+                        crate::date::long_date_clock(&end)
                     )
                 } else {
                     format!(
                         "🔍 Searching for commits since {}",
-                        self.threshold_time.format("%A, %B %d, %Y at %l:%M %p")
+                        crate::date::long_date_clock(&self.threshold_time)
                     )
                 };
 

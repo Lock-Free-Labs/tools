@@ -317,24 +317,24 @@ The tokens are stable and newline-terminated, so they script cleanly:
 
 ### List every session for the current directory
 
-Give `--status` **no id** and it lists every session recorded for the directory you're in — handy when a single project has several conversations going. Each row shows the state plus when the transcript was *started* and *last written*, read from the transcript's own timestamps (not file mtimes), so they reflect real activity:
+Give `--status` **no id** and it lists every session recorded for the directory you're in — handy when a single project has several conversations going. Each row shows the state plus when the transcript was *started* and *last written*, read from the transcript's own timestamps (not file mtimes), so they reflect real activity. The table shows these times in your local time zone, in the 12-hour format:
 
 ```text
 2 sessions for /Volumes/code/crap
 
-┌──────────────────────────────────────┬────────────────────────┬─────────────────────┬─────────────────────┐
-│ SESSION                              ┆ STATE                  ┆ STARTED             ┆ LAST                │
-╞══════════════════════════════════════╪════════════════════════╪═════════════════════╪═════════════════════╡
-│ c43eb4df-1ba3-4c42-84f2-ab76319a860c ┆ waiting-for-user       ┆ 2026-05-25 20:02:29 ┆ 2026-05-25 20:11:21 │
-│ 1c8aad51-26aa-416d-8da9-a0b586fd0632 ┆ busy (live, pid 98519) ┆ 2026-05-25 18:43:05 ┆ 2026-05-25 20:29:44 │
-└──────────────────────────────────────┴────────────────────────┴─────────────────────┴─────────────────────┘
+┌──────────────────────────────────────┬────────────────────────┬───────────────────────┬───────────────────────┐
+│ SESSION                              ┆ STATE                  ┆ STARTED               ┆ LAST                  │
+╞══════════════════════════════════════╪════════════════════════╪═══════════════════════╪═══════════════════════╡
+│ c43eb4df-1ba3-4c42-84f2-ab76319a860c ┆ waiting-for-user       ┆ 2026-05-25 4:02:29 PM ┆ 2026-05-25 4:11:21 PM │
+│ 1c8aad51-26aa-416d-8da9-a0b586fd0632 ┆ busy (live, pid 98519) ┆ 2026-05-25 2:43:05 PM ┆ 2026-05-25 4:29:44 PM │
+└──────────────────────────────────────┴────────────────────────┴───────────────────────┴───────────────────────┘
 ```
 
 Rows are ordered oldest-activity first, so the most recently used session sits at the bottom. Live sessions show their own status and pid; the rest show the inferred state. A session with no recorded activity shows `—` for its times.
 
 ### JSON output: `--json`
 
-Add `--json` (only valid with `--status`) for machine-readable output instead of text — a single object for one id, an array for the directory listing. Keys are camelCase and timestamps are the raw ISO 8601 values, so it pipes straight into `jq`:
+Add `--json` (only valid with `--status`) for machine-readable output instead of text — a single object for one id, an array for the directory listing. Keys are camelCase and timestamps are the raw ISO 8601 UTC values, so it pipes straight into `jq`:
 
 ```bash
 # Which sessions here are waiting on me?
@@ -382,12 +382,14 @@ crap --forks 9f8e7d6c-5b4a-4210-8edc-ba9876543210
 
 ```text
 Forks of 9f8e7d6c-5b4a-4210-8edc-ba9876543210 in the fork log:
-  3c2b1a09-8f7e-4d6c-9b5a-4f3e2d1c0b9a  2026-10-28T03:00:41Z  not saved  /Users/me/code/app-worktrees/issue-8
+  3c2b1a09-8f7e-4d6c-9b5a-4f3e2d1c0b9a  2026-10-27 11:00:41 PM  not saved  /Users/me/code/app-worktrees/issue-8
 
 Sources of 9f8e7d6c-5b4a-4210-8edc-ba9876543210 in the fork log:
-  9f8e7d6c-5b4a-4210-8edc-ba9876543210 is a fork of 57570685-2d64-4431-8ab6-c021a12fa1af, made 2026-10-28T01:51:22Z (here) in /Users/me/code/app-worktrees/issue-7
+  9f8e7d6c-5b4a-4210-8edc-ba9876543210 is a fork of 57570685-2d64-4431-8ab6-c021a12fa1af, made 2026-10-27 9:51:22 PM (here) in /Users/me/code/app-worktrees/issue-7
   57570685-2d64-4431-8ab6-c021a12fa1af is not a fork in the fork log.
 ```
+
+The report shows each time in your local time zone, in the 12-hour format.
 
 - If the session is a source, the report lists each fork with its time, `saved` or `not saved`, and its directory. `saved` means that `crap --status <fork-id>` finds the fork transcript, so `crap <fork-id>` can resume the fork. An `--expand` fork has `(expanded)` after its directory.
 - If the session is a fork, the report shows its source, then the source of that source, up to a session that is not a fork. An `--expand` fork shows `(here, expanded)` or `(fork-at, expanded)`.

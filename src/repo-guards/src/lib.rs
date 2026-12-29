@@ -37,6 +37,7 @@ pub mod target_lints;
 pub mod test_targets;
 pub mod tool_index;
 pub mod trippy_wall;
+pub mod verus_crates;
 pub mod wait_bounds;
 pub mod workspace_lints;
 
