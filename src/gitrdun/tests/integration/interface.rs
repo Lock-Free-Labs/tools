@@ -4,7 +4,8 @@
 //! fixtures and not the identity of the person who runs the tests.
 
 use crate::support::{january, Workspace, USER};
-use std::process::Output;
+use chrono::{DateTime, Utc};
+use std::process::{Command, Output};
 
 /// The table of the one commit that `workspace_with_one_commit` makes.
 const REPORT: &str = "\
@@ -37,18 +38,38 @@ fn workspace_with_one_commit() -> Workspace {
     workspace
 }
 
-/// Runs `gitrdun <arguments> code` in the directory `cwd` of `workspace`.
-fn gitrdun(workspace: &Workspace, arguments: &[&str]) -> Output {
+/// The command `gitrdun <arguments> code` in the directory `cwd` of `workspace`.
+fn gitrdun_command(workspace: &Workspace, arguments: &[&str]) -> Command {
     let home = workspace.path().join("home");
-    childenv::fixture_command(env!("CARGO_BIN_EXE_gitrdun"))
+    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_gitrdun"));
+    command
         .args(arguments)
         .arg(workspace.path().join("code"))
         .current_dir(workspace.path().join("cwd"))
         .env("HOME", &home)
         .env("USERPROFILE", &home)
-        .env("XDG_CONFIG_HOME", &home)
+        .env("XDG_CONFIG_HOME", &home);
+    command
+}
+
+/// Runs `gitrdun <arguments> code` in the directory `cwd` of `workspace`.
+fn gitrdun(workspace: &Workspace, arguments: &[&str]) -> Output {
+    gitrdun_command(workspace, arguments)
         .output()
         .expect("gitrdun must start")
+}
+
+/// Makes sure that `gitrdun <arguments> code` in the time zone `zone` ends with
+/// an error and not with a panic.
+fn assert_error_in_zone(zone: &str, arguments: &[&str]) {
+    let workspace = workspace_with_one_commit();
+    let output = gitrdun_command(&workspace, arguments)
+        .env("TZ", zone)
+        .output()
+        .expect("gitrdun must start");
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert!(!message.contains("panicked"), "{message}");
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
 }
 
 fn stdout(output: &Output) -> String {
@@ -144,4 +165,19 @@ fn lines_refuses_the_summaries_of_ollama() {
             "{message}"
         );
     }
+}
+
+/// `chrono` can hold the UTC form of this time, but not its form 9 hours to the
+/// east, and the report writes that form.
+#[test]
+fn an_end_with_no_local_form_is_an_error() {
+    assert_error_in_zone("JST-9", &["--end", "262142-12-31T23:59:59Z"]);
+}
+
+/// The same limit at the other end: the count of hours goes back to less than one
+/// hour after the first time that `chrono` can hold.
+#[test]
+fn a_start_with_no_local_form_is_an_error() {
+    let hours = (Utc::now() - DateTime::<Utc>::MIN_UTC).num_hours();
+    assert_error_in_zone("EST5", &["--start", &format!("{hours}h")]);
 }

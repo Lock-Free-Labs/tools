@@ -3,7 +3,7 @@
 //! Each test gives `parse_start` a fixed `now`, thus no test reads the clock.
 
 use chrono::{DateTime, Local, TimeZone};
-use gitrdun::date::parse_start;
+use gitrdun::date::{parse_start, parse_time_string};
 
 /// A local time that exists in each time zone that these tests can run in.
 fn local(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Local> {
@@ -189,4 +189,70 @@ fn a_text_that_is_not_a_start_is_refused() {
             "the refusal of `{text}` must tell what to write: {message}"
         );
     }
+}
+
+/// Makes sure that `--end` refuses each text.
+fn assert_end_is_refused(texts: &[&str]) {
+    for text in texts {
+        assert!(
+            parse_time_string(text).is_err(),
+            "the end `{text}` must be refused"
+        );
+    }
+}
+
+/// `chrono-english` calculates with a number before it looks at its size, and
+/// that calculation panics.
+#[test]
+fn a_start_with_a_number_that_is_too_large_is_refused() {
+    for text in [
+        "2000000000dayz",
+        "-2000000000d",
+        "2000000000yea",
+        "4294967290pm",
+        "2026-01-01T12:00:00+4294967295:00",
+    ] {
+        let message = refusal(text, sunday_afternoon());
+        assert!(
+            message.contains("--start"),
+            "the refusal of `{text}` must tell what to write: {message}"
+        );
+    }
+}
+
+#[test]
+fn an_end_with_a_number_that_is_too_large_is_refused() {
+    assert_end_is_refused(&["-2000000000d", "-2147483648d"]);
+}
+
+/// `chrono-english` takes the character after a `.` as the fraction of a second.
+#[test]
+fn a_point_with_no_digit_after_it_is_refused() {
+    let texts = ["2026-01-01T12:00:00.Z", "2026-01-01 12:00:00. 5"];
+    for text in texts {
+        let message = refusal(text, sunday_afternoon());
+        assert!(
+            message.contains("--start"),
+            "the refusal of `{text}` must tell what to write: {message}"
+        );
+    }
+    assert_end_is_refused(&texts);
+}
+
+/// `chrono-english` cuts words at a byte index.
+#[test]
+fn an_end_that_is_not_ascii_is_refused() {
+    assert_end_is_refused(&["3 é€", "日本語"]);
+}
+
+/// The refusal of a large number does not reach a number at the limit, or the
+/// digits of a fraction of a second.
+#[test]
+fn a_number_at_the_limit_and_a_long_fraction_are_read() {
+    for text in ["604800 seconds ago", "2026-01-31T14:30:00.123456789Z"] {
+        let end = parse_time_string(text);
+        assert!(end.is_ok(), "the end `{text}` must be read: {end:?}");
+    }
+    let start = parse_start("2026-12-01T12:30:00.123456789", sunday_afternoon());
+    assert!(start.is_ok(), "the start must be read: {start:?}");
 }
