@@ -306,6 +306,31 @@ mod tests {
         );
     }
 
+    /// The time has the form that each tool of this workspace writes: two digits in
+    /// the second unit, and a cap at 100 days.
+    #[test]
+    fn the_table_shows_the_open_time_in_the_shared_form() {
+        for (uptime_secs, text) in [
+            (45, "45s"),
+            (3_930, "1h 05m"),
+            // The longest session that one Mac showed: 45 days.
+            (3_913_140, "45d 06h"),
+            (100 * 86_400, ">99d"),
+        ] {
+            let session = SessionReport {
+                uptime_secs,
+                ..row(1, "2.1.196", None)
+            };
+            let mut table = render(&[session]);
+            table.force_no_tty().set_width(120);
+            let drawn = visible(&table.to_string());
+            assert!(
+                drawn.contains(&format!(" {text} ")),
+                "{uptime_secs} s must show as {text:?}, found:\n{drawn}"
+            );
+        }
+    }
+
     #[test]
     fn a_named_session_is_shown_by_its_id() {
         let session = session_id(SESSION_A);
