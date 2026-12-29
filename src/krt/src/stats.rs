@@ -71,6 +71,22 @@ pub(crate) enum Sample {
     Lost,
 }
 
+impl Sample {
+    /// The number that the scale of a picture reads for this sample: the
+    /// round-trip time, or `f64::NAN` for a probe that no hop answered.
+    ///
+    /// A `sparkline::Scale` leaves each number that is not finite out of its
+    /// range. A lost probe measured no time, so it thus names no limit of the
+    /// scale. The text column and the image of a hop both read this one number,
+    /// so the two pictures cannot disagree about a loss.
+    pub(crate) fn scale_value(self) -> f64 {
+        match self {
+            Self::Time(time) => time,
+            Self::Lost => f64::NAN,
+        }
+    }
+}
+
 /// The statistics of one key, over the round-trip times it observed.
 ///
 /// A key is one TTL of the path, or one address that answered at a TTL.

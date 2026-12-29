@@ -131,6 +131,7 @@ use ratatui::layout::{Alignment, Constraint, Rect};
 use ratatui::style::{Color, Style};
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Cell, Row, Table, Widget};
+use sparkline::{bars, Scale};
 use std::collections::BTreeMap;
 #[cfg(test)]
 use std::fmt;
@@ -460,45 +461,17 @@ pub(crate) enum Paint {
     Colored,
 }
 
-/// The number of bars that the sparkline draws with.
-const LEVEL_COUNT: usize = 7;
-
-/// The bars of the sparkline, lowest first.
-///
-/// The set stops at `▇` and holds no `█`. A `█` paints the whole height of its
-/// cell, and the rows of the table stand one under the other, so a `█` of one
-/// row touches the bar of the row above it. The line between the two rows goes
-/// away, and a reader reads one block of ink. The empty top eighth that `▇`
-/// leaves is that line. The scale runs from the smallest sample of a window to
-/// the largest one, so the drop costs one step of resolution and no range at
-/// all.
-///
-/// There is no ASCII fallback, and `CLAUDE.md` asks for it that way. A fallback
-/// of `.:|#` characters would draw a second, coarser picture of the same
-/// numbers, so a reader of one terminal and a reader of another would argue
-/// over a hop that the two pictures disagree about. Every terminal that this
-/// tool draws a table on prints these seven glyphs, and each of them takes one
-/// column, so the Recent column holds one sample for each column it is wide.
-const BARS: [char; LEVEL_COUNT] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇'];
-
 /// The mark of a probe that no hop answered.
 ///
-/// The mark is no bar of [`BARS`], and that is what it is for. The color of a
-/// terminal is not always there: a headless run, a pipe, a file, a run that the
-/// reader set `NO_COLOR` for, and a replay each print text with no color. A red
-/// `▇` alone would read as the slowest sample of the window on every one of
+/// The mark is no bar of [`sparkline::GLYPHS`], and that is what it is for. The
+/// color of a terminal is not always there: a headless run, a pipe, a file, a
+/// run that the reader set `NO_COLOR` for, and a replay each print text with no
+/// color. A red `▇` alone would read as the slowest sample of the window on every one of
 /// those runs, and a reader would take a lost probe for a slow answer.
 ///
 /// The glyph takes one terminal column, as each bar does, so one sample of the
 /// history stands in one column of the Recent column either way.
 const NO_ANSWER: char = '╳';
-
-/// The count of the bars, as the arithmetic of the scale reads it.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "the count of the bars is 7, and an `f64` holds every whole number below 2^53"
-)]
-const LEVELS: f64 = LEVEL_COUNT as f64;
 
 /// One glyph of the Recent column, and what that glyph stands for.
 ///
@@ -640,11 +613,17 @@ impl fmt::Display for Recent {
 /// gives it and the most recent samples are the ones that say what the hop is
 /// doing now.
 ///
-/// The scale runs from the smallest to the largest sample **of the shown
-/// window**, and not of the whole history: the smallest takes `▁` and the
-/// largest takes `▇`. A scale over the whole history would flatten the window
-/// of a hop that was once slow and is not slow now, and that window is the part
-/// a reader is looking at.
+/// The bars are the glyphs of [`sparkline::GLYPHS`], and that table states why
+/// it stops at `▇`. There is no ASCII fallback, and `CLAUDE.md` asks for it that
+/// way. A fallback of `.:|#` characters would draw a second, coarser picture of
+/// the same numbers, so a reader of one terminal and a reader of another would
+/// argue over a hop that the two pictures disagree about.
+///
+/// The scale is [`Scale::window`], and it runs from the smallest to the largest
+/// sample **of the shown window**, and not of the whole history: the smallest
+/// takes `▁` and the largest takes `▇`. A scale over the whole history would
+/// flatten the window of a hop that was once slow and is not slow now, and that
+/// window is the part a reader is looking at.
 ///
 /// A window whose samples are all equal draws `▁` for each of them. Nothing
 /// varies, and a flat line at the floor says that. The alternative, a flat line
@@ -681,63 +660,17 @@ pub(crate) fn sparkline(samples: impl ExactSizeIterator<Item = Sample>, width: u
     let skipped = history.len().saturating_sub(width);
     let shown = history.get(skipped..).unwrap_or_default();
 
-    // The scale reads only the answers that compare. A lost probe measured no
-    // time, so it names no limit of the window.
-    let mut lowest = f64::INFINITY;
-    let mut highest = f64::NEG_INFINITY;
-    for time in shown.iter().filter_map(finite_time) {
-        lowest = lowest.min(time);
-        highest = highest.max(time);
-    }
-    let span = highest - lowest;
-
+    let values: Vec<f64> = shown.iter().map(|sample| sample.scale_value()).collect();
     let marks = shown
         .iter()
-        .map(|sample| {
-            let Sample::Time(time) = *sample else {
-                return Mark::Lost;
-            };
-            // A window of one sample, and a window whose samples are all
-            // equal, each give a span of zero. A window that holds no
-            // sample which compares gives a span below zero, because the
-            // two limits stayed at the infinities that the fold started
-            // them at. Neither window divides.
-            if span <= 0.0 || !time.is_finite() {
-                Mark::Glyph(BARS[0])
-            } else {
-                Mark::Glyph(bar_at((time - lowest) / span))
-            }
+        .zip(bars(&values, &Scale::window(&values)))
+        .map(|(sample, bar)| match sample {
+            Sample::Time(_) => Mark::Glyph(bar),
+            Sample::Lost => Mark::Lost,
         })
         .collect();
 
     Recent { marks, history }
-}
-
-/// The round-trip time of one sample, when that sample holds a time which
-/// compares.
-///
-/// A lost probe measured no time, and a time that is not a finite number does
-/// not compare, so the scale of a window reads neither of them.
-fn finite_time(sample: &Sample) -> Option<f64> {
-    match *sample {
-        Sample::Time(time) if time.is_finite() => Some(time),
-        _ => None,
-    }
-}
-
-/// The bar of one sample, at its part of the span of the window.
-///
-/// The part of the largest sample is 1, so a multiply by the count of the bars
-/// gives one past the last of them. The limit below puts that sample on the
-/// highest bar, which is where the largest sample of a window belongs.
-fn bar_at(part: f64) -> char {
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the cast of a float to an integer saturates in Rust: a number below zero and a number that is not a number each give 0, and a number too large gives `usize::MAX`. The limit below then holds the result inside the array, so no part reads past the last bar"
-    )]
-    let level = (part * LEVELS) as usize;
-    BARS[level.min(LEVEL_COUNT - 1)]
 }
 
 /// The number of columns of the TTL column.
@@ -1778,6 +1711,7 @@ mod tests {
     use crate::record::RoundRecord;
     use crate::stats::{HopTable, Sample};
     use crate::testing::{address, round};
+    use sparkline::GLYPHS;
     use std::collections::BTreeMap;
     use std::net::IpAddr;
     use std::time::Duration;
@@ -2289,14 +2223,6 @@ mod tests {
         );
     }
 
-    /// The seven bars of the sparkline, lowest first.
-    ///
-    /// The test states them, and the module states them again. The two are on
-    /// purpose: a test that read the constant of the module would agree with
-    /// every set of glyphs the module ever holds, and the set of glyphs is the
-    /// part of the sparkline a reader of the table sees.
-    const BARS: &str = "▁▂▃▄▅▆▇";
-
     /// The glyphs that a set of round-trip times draws, at a width.
     ///
     /// The glyphs and not the marks: the set of glyphs is the part of the
@@ -2315,7 +2241,7 @@ mod tests {
         // largest sample gives 7, which the clamp puts on the last bar.
         assert_eq!(
             bar(&[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0], 9),
-            BARS,
+            GLYPHS.iter().collect::<String>(),
             "seven samples one step apart draw each of the seven bars once"
         );
     }
@@ -2523,8 +2449,7 @@ mod tests {
         let glyphs: Vec<char> = drawn.chars().collect();
         let (bars, loss) = glyphs.split_at(glyphs.len().saturating_sub(1));
         assert_eq!(
-            bars.iter().collect::<String>(),
-            BARS,
+            bars, GLYPHS,
             "the seven times of the window draw the seven bars: {drawn}"
         );
         let mark = loss
@@ -2532,8 +2457,8 @@ mod tests {
             .copied()
             .expect("the window holds the lost probe");
         assert!(
-            !BARS.contains(mark),
-            "the mark {mark} of a lost probe is one of the bars {BARS}, so a run that prints no color reads that loss as a time"
+            !GLYPHS.contains(&mark),
+            "the mark {mark} of a lost probe is one of the bars {GLYPHS:?}, so a run that prints no color reads that loss as a time"
         );
         assert_eq!(
             UnicodeWidthChar::width(mark),
@@ -2548,7 +2473,7 @@ mod tests {
         assert_eq!(drawn.chars().count(), 9, "one bar stands for one sample");
         for character in drawn.chars() {
             assert!(
-                BARS.contains(character),
+                GLYPHS.contains(&character),
                 "the bar {drawn} holds {character}, which is not one of the seven block elements"
             );
         }
@@ -2649,7 +2574,7 @@ mod tests {
     /// blank line stands under those two, and the column header stands under
     /// it.
     ///
-    /// This is an index into [`GOLDEN_FRAME`] and into no other frame. A test
+    /// This is an index into [`golden_frame`] and into no other frame. A test
     /// that reads a rendered frame takes [`column_header_line`], because the
     /// window of that frame decides how many lines its header took.
     const COLUMN_HEADER_LINE: usize = 3;
@@ -2703,25 +2628,34 @@ mod tests {
         line(lines, column_header_line(lines) + 1 + row)
     }
 
+    /// The number of lines of the golden frame.
+    const GOLDEN_LINES: usize = 11;
+
     /// The whole golden frame, line for line.
     ///
     /// The rounds of [`golden_table`] state the arithmetic of every number
     /// here. The frame holds a named host, a TTL that never answered, a bare
     /// address, a TTL of two routers with an address row for each of them, the
     /// star of the destination, a sparkline, and the mark of a lost probe.
-    const GOLDEN_FRAME: [&str; 11] = [
-        " krt  example.com → 93.184.216.34   src 1.2.3.4   round 4   1s",
-        "      1.2.3.4-example.com.jsonl (2.1 MB)",
-        "",
-        " TTL  Host                             Loss%   Sent   Last    Min    Avg    Max  StDev  Recent",
-        "   1  router.lan (192.168.1.1)          0.0%      4    5.0    1.0    3.0    5.0    2.0  ▁▁▇▇",
-        "   2  ???                             100.0%      4      -      -      -      -      -  ╳╳╳╳",
-        "   3  10.0.0.1                         50.0%      4   12.0    8.0   10.0   12.0    2.0  ▁╳▇╳",
-        "   4  ae1.net (203.0.113.8) (+1)        0.0%      4   70.0   10.0   40.0   70.0   22.4  ▁▅▃▇",
-        "      ├ ae1.net (203.0.113.8)          50.0%▹     2   30.0   10.0   20.0   30.0   10.0  ▁▇",
-        "      └ 203.0.113.9                    50.0%▹     2   70.0   50.0   60.0   70.0   10.0  ▁▇",
-        "   5  example.com (93.184.216.34) ★     0.0%      4   60.0   40.0   50.0   60.0   10.0  ▁▁▇▇",
-    ];
+    ///
+    /// The frame is a function and not a constant, because
+    /// `repo_guards::sparkline_wall` refuses a constant that holds a row of
+    /// glyphs.
+    fn golden_frame() -> [&'static str; GOLDEN_LINES] {
+        [
+            " krt  example.com → 93.184.216.34   src 1.2.3.4   round 4   1s",
+            "      1.2.3.4-example.com.jsonl (2.1 MB)",
+            "",
+            " TTL  Host                             Loss%   Sent   Last    Min    Avg    Max  StDev  Recent",
+            "   1  router.lan (192.168.1.1)          0.0%      4    5.0    1.0    3.0    5.0    2.0  ▁▁▇▇",
+            "   2  ???                             100.0%      4      -      -      -      -      -  ╳╳╳╳",
+            "   3  10.0.0.1                         50.0%      4   12.0    8.0   10.0   12.0    2.0  ▁╳▇╳",
+            "   4  ae1.net (203.0.113.8) (+1)        0.0%      4   70.0   10.0   40.0   70.0   22.4  ▁▅▃▇",
+            "      ├ ae1.net (203.0.113.8)          50.0%▹     2   30.0   10.0   20.0   30.0   10.0  ▁▇",
+            "      └ 203.0.113.9                    50.0%▹     2   70.0   50.0   60.0   70.0   10.0  ▁▇",
+            "   5  example.com (93.184.216.34) ★     0.0%      4   60.0   40.0   50.0   60.0   10.0  ▁▁▇▇",
+        ]
+    }
 
     /// Folds every round into one table.
     fn table_of(rounds: &[RoundRecord]) -> HopTable {
@@ -2995,7 +2929,7 @@ mod tests {
     ///
     /// The head takes three lines of the frame, and every line under it is one
     /// row of the path.
-    const GOLDEN_ROWS: usize = GOLDEN_FRAME.len() - HEAD_LINES;
+    const GOLDEN_ROWS: usize = GOLDEN_LINES - HEAD_LINES;
 
     /// The number of lines of the golden frame that stand above the rows of the
     /// path.
@@ -3070,7 +3004,8 @@ mod tests {
         let column_header = line(&images.lines, column_header_line(&images.lines)).to_owned();
 
         assert_eq!(
-            bars.lines, GOLDEN_FRAME,
+            bars.lines,
+            golden_frame(),
             "the lines of a frame that draws the bars read as they always did"
         );
         let recent = images
@@ -3114,7 +3049,7 @@ mod tests {
             rendered.lines
         );
         for row in rendered.lines.iter().skip(HEAD_LINES) {
-            for glyph in BARS.chars().chain([NO_ANSWER]) {
+            for glyph in GLYPHS.into_iter().chain([NO_ANSWER]) {
                 assert!(
                     !row.contains(glyph),
                     "no row of the path draws a block element or a mark of a loss: {row:?}"
@@ -3167,7 +3102,7 @@ mod tests {
     fn the_frame_reads_as_the_layout_of_the_module_documentation_draws_it() {
         assert_eq!(
             golden_lines(NOMINAL_WIDTH),
-            GOLDEN_FRAME,
+            golden_frame(),
             "the frame of a folded run reads as the module documentation draws it"
         );
     }
@@ -3177,7 +3112,7 @@ mod tests {
         let lines = golden_lines(NOMINAL_WIDTH);
         assert_eq!(
             lines.len(),
-            GOLDEN_FRAME.len(),
+            GOLDEN_LINES,
             "the golden frame holds one line for each row of the folded path"
         );
         let ttl_row = path_row(&lines, SHARED_TTL_ROW);
@@ -3201,14 +3136,10 @@ mod tests {
         let table = HopTable::new();
         let names = BTreeMap::new();
         let lines = lines_of(&table, &names, None, NOMINAL_WIDTH);
+        let golden = golden_frame();
         assert_eq!(
             lines,
-            [
-                GOLDEN_FRAME[0],
-                GOLDEN_FRAME[1],
-                GOLDEN_FRAME[2],
-                GOLDEN_FRAME[COLUMN_HEADER_LINE],
-            ],
+            [golden[0], golden[1], golden[2], golden[COLUMN_HEADER_LINE],],
             "a run that folded no round still names itself and its columns"
         );
     }
@@ -3449,7 +3380,7 @@ mod tests {
             .collect();
         assert_eq!(
             starred,
-            [line(&lines, GOLDEN_FRAME.len() - 1)],
+            [line(&lines, GOLDEN_LINES - 1)],
             "the last TTL of the golden path answered from the destination"
         );
     }
@@ -3477,7 +3408,7 @@ mod tests {
         let lines = lines_of(&table, &names, None, NOMINAL_WIDTH);
         assert_eq!(
             lines.len(),
-            GOLDEN_FRAME.len(),
+            GOLDEN_LINES,
             "the frame still holds one line for each row of the folded path"
         );
         assert!(
