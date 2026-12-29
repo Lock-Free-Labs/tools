@@ -29,6 +29,7 @@ unicode-width.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+childenv.workspace = true
 tempfile.workspace = true
 
 [lints]

@@ -7,6 +7,7 @@
 mod commit_set;
 mod current_branch;
 mod filters;
+mod interface;
 mod library;
 mod report;
 mod rows;

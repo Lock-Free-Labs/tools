@@ -4666,6 +4666,7 @@ dependencies = [
  "anyhow",
  "buildinfo",
  "cdva",
+ "childenv",
  "chrono",
  "chrono-english",
  "clap",

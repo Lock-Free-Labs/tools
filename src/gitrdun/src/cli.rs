@@ -47,6 +47,10 @@ pub struct Args {
     #[arg(long)]
     pub all: bool,
 
+    /// Report the added and deleted lines of code for each repository and each day (implies --all)
+    #[arg(long)]
+    pub lines: bool,
+
     /// Only show commits with a Co-Authored-By trailer that names Claude
     #[arg(long)]
     pub claude: bool,
@@ -106,6 +110,7 @@ impl Default for Args {
             find_nested: false,
             stats: false,
             all: false,
+            lines: false,
             claude: false,
             exclude_repo: Vec::new(),
             ollama: false,
