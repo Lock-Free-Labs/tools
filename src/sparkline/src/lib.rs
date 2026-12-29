@@ -50,6 +50,12 @@
 /// its count of values.
 pub const GLYPHS: [char; 7] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇'];
 
+/// The glyph of the largest value.
+const HIGHEST: char = GLYPHS[GLYPHS.len() - 1];
+
+/// The count of the equal shares of a scale.
+const SHARES: f64 = GLYPHS.len() as f64;
+
 /// The range of numbers that a row of glyphs covers.
 ///
 /// A scale whose `high` is not above its `low` has no range.
@@ -68,10 +74,10 @@ impl Scale {
     /// The scale has no range when `values` holds no finite value, one finite
     /// value, or finite values that are all equal.
     #[must_use]
-    pub fn window(_values: &[f64]) -> Self {
+    pub fn window(values: &[f64]) -> Self {
         Self {
-            low: 0.0,
-            high: 0.0,
+            low: finite(values).reduce(f64::min).unwrap_or_default(),
+            high: finite(values).reduce(f64::max).unwrap_or_default(),
         }
     }
 
@@ -81,10 +87,10 @@ impl Scale {
     /// The scale has no range when `values` holds no finite value above 0. One
     /// value above 0 gives a range, and that value draws the highest glyph.
     #[must_use]
-    pub fn from_zero(_values: &[f64]) -> Self {
+    pub fn from_zero(values: &[f64]) -> Self {
         Self {
             low: 0.0,
-            high: 0.0,
+            high: finite(values).fold(0.0, f64::max),
         }
     }
 
@@ -95,21 +101,44 @@ impl Scale {
     /// position and does not need a scale of its own. The result is 0 for a value
     /// that is not finite, and for each value on a scale with no range.
     #[must_use]
-    pub fn part(&self, _value: f64) -> f64 {
-        self.high - self.low
+    pub fn part(&self, value: f64) -> f64 {
+        if !value.is_finite() || self.high <= self.low {
+            return 0.0;
+        }
+        let range = self.high - self.low;
+        let part = if range.is_finite() {
+            (value - self.low) / range
+        } else {
+            // The range is more than an `f64` holds, and half of it is not.
+            (value / 2.0 - self.low / 2.0) / (self.high / 2.0 - self.low / 2.0)
+        };
+        part.clamp(0.0, 1.0)
     }
 
     /// The glyph of `value` on this scale.
     #[must_use]
-    pub fn glyph(&self, _value: f64) -> char {
-        GLYPHS[0]
+    pub fn glyph(&self, value: f64) -> char {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the part is from 0 to 1, thus the product is from 0 to the count of the \
+                      glyphs. The cast drops the fraction, which is the floor of the rule"
+        )]
+        let level = (self.part(value) * SHARES) as usize;
+        // The top of the scale is the end of the last share, and not a new one.
+        GLYPHS.get(level).copied().unwrap_or(HIGHEST)
     }
 }
 
 /// One glyph for each value of `values`, in the same order.
 #[must_use]
-pub fn bars(_values: &[f64], _scale: &Scale) -> Vec<char> {
-    Vec::new()
+pub fn bars(values: &[f64], scale: &Scale) -> Vec<char> {
+    values.iter().map(|value| scale.glyph(*value)).collect()
+}
+
+/// The values that a scale reads.
+fn finite(values: &[f64]) -> impl Iterator<Item = f64> + '_ {
+    values.iter().copied().filter(|value| value.is_finite())
 }
 
 #[cfg(test)]
