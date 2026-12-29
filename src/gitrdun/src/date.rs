@@ -200,17 +200,18 @@ pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> 
         })
 }
 
-/// Parse a time string into a DateTime
+/// Find the end of a search from the text of `--end`.
+///
+/// `yesterday` and a count such as `2 weeks ago` go back from `now`. A date with no
+/// time is 12:00 AM of that day. A weekday is the next one.
 ///
 /// # Errors
 ///
-/// Returns an error if the time string cannot be parsed.
-pub fn parse_time_string(time_str: &str) -> Result<DateTime<Local>> {
-    let now = Local::now();
-
+/// Returns an error if the text is not a time.
+pub fn parse_end(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> {
     // Try parsing with chrono-english first
-    if let Some(parsed_date) = read_date(time_str, now) {
-        return Ok(parsed_date);
+    if let Some(end) = read_date(text, now) {
+        return Ok(end);
     }
 
     // Try standard date formats
@@ -223,15 +224,12 @@ pub fn parse_time_string(time_str: &str) -> Result<DateTime<Local>> {
     ];
 
     for format in &formats {
-        if let Ok(naive_dt) = chrono::NaiveDateTime::parse_from_str(time_str, format) {
-            return Ok(Local
-                .from_local_datetime(&naive_dt)
-                .single()
-                .unwrap_or_else(Local::now));
+        if let Ok(naive_dt) = chrono::NaiveDateTime::parse_from_str(text, format) {
+            return Ok(Local.from_local_datetime(&naive_dt).single().unwrap_or(now));
         }
     }
 
-    Err(anyhow!("Could not parse date: {}", time_str))
+    Err(anyhow!("Could not parse date: {text}"))
 }
 
 #[cfg(test)]
@@ -256,19 +254,5 @@ mod tests {
             long_date_clock(&morning),
             "Thursday, December 03, 2026 at 12:05 AM"
         );
-    }
-
-    #[test]
-    fn test_parse_time_string() {
-        // Test standard formats
-        assert!(parse_time_string("2023-01-01").is_ok());
-        assert!(parse_time_string("2023-01-01T12:00:00").is_ok());
-
-        // Test natural language (may vary based on system)
-        // These tests might be flaky due to natural language parsing
-        // assert!(parse_time_string("yesterday").is_ok());
-        // assert!(parse_time_string("last week").is_ok());
-
-        assert!(parse_time_string("invalid date format").is_err());
     }
 }

@@ -1,7 +1,9 @@
 //! Holds how `gitrdun` reads the text of `--start` and of `--end`.
 
-use chrono::{DateTime, Local, TimeZone};
-use gitrdun::date::{parse_start, parse_time_string};
+use chrono::{DateTime, Duration, Local, TimeZone};
+use gitrdun::date::{parse_end, parse_start};
+#[cfg(unix)]
+use gitscratch::testing::{child_ran, run_child_half};
 
 /// A local time that exists in each time zone that these tests can run in.
 fn local(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Local> {
@@ -22,6 +24,15 @@ fn assert_start(texts: &[&str], now: DateTime<Local>, expected: DateTime<Local>)
         let start = parse_start(text, now)
             .unwrap_or_else(|error| panic!("`{text}` must be a start: {error}"));
         assert_eq!(start, expected, "the start of `{text}` from {now}");
+    }
+}
+
+/// Makes sure that each text gives the same end from `now`.
+fn assert_end(texts: &[&str], now: DateTime<Local>, expected: DateTime<Local>) {
+    for text in texts {
+        let end =
+            parse_end(text, now).unwrap_or_else(|error| panic!("`{text}` must be an end: {error}"));
+        assert_eq!(end, expected, "the end of `{text}` from {now}");
     }
 }
 
@@ -122,6 +133,11 @@ fn a_month_goes_back_to_the_midnight_of_the_same_day() {
         local(2026, 11, 20, 0, 0),
     );
     assert_start(
+        &["3 months ago"],
+        sunday_afternoon(),
+        local(2026, 9, 20, 0, 0),
+    );
+    assert_start(
         &["last year", "12 months"],
         sunday_afternoon(),
         local(2025, 12, 20, 0, 0),
@@ -145,6 +161,48 @@ fn the_name_of_a_month_is_the_most_recent_one() {
         local(2026, 1, 30, 9, 0),
         local(2025, 2, 1, 0, 0),
     );
+}
+
+/// The first three letters of a weekday or of a month name it.
+#[test]
+fn a_short_name_is_the_weekday_or_the_month() {
+    let wednesday = local(2026, 12, 16, 0, 0);
+    assert_start(&["weds", "Weds"], sunday_afternoon(), wednesday);
+    assert_end(&["last weds"], sunday_afternoon(), wednesday);
+    assert_start(&["sept"], sunday_afternoon(), local(2026, 9, 1, 0, 0));
+}
+
+#[test]
+fn a_date_ends_at_its_midnight() {
+    assert_end(
+        &["2026-12-01", "1 December 2026", "1/12/2026"],
+        sunday_afternoon(),
+        local(2026, 12, 1, 0, 0),
+    );
+    assert_end(
+        &["2026-12-01T12:30:00", "2026-12-01 12:30:00"],
+        sunday_afternoon(),
+        local(2026, 12, 1, 12, 30),
+    );
+}
+
+#[test]
+fn an_end_goes_back_from_now() {
+    let now = sunday_afternoon();
+    assert_end(
+        &["yesterday", "1 day ago", "24 hours ago"],
+        now,
+        local(2026, 12, 19, 17, 39),
+    );
+    assert_end(&["2 weeks ago"], now, local(2026, 12, 6, 17, 39));
+    assert_end(&["3 months ago"], now, local(2026, 9, 20, 0, 0));
+    assert_end(&["yesterday 5pm"], now, local(2026, 12, 19, 17, 0));
+}
+
+/// `gitrdun --start monday --end friday` is an example of the README.
+#[test]
+fn a_weekday_ends_at_the_next_one() {
+    assert_end(&["friday"], sunday_afternoon(), local(2026, 12, 25, 0, 0));
 }
 
 /// `abs()` changed a start in the future to a start in the past, thus the report
@@ -189,11 +247,34 @@ fn a_text_that_is_not_a_start_is_refused() {
     }
 }
 
+/// Makes sure that `--start` and `--end` refuse each text.
+fn assert_both_are_refused(texts: &[&str]) {
+    for text in texts {
+        refusal(text, sunday_afternoon());
+    }
+    assert_end_is_refused(texts);
+}
+
+/// A unit with no count is not a time, and no day has the hour 25.
+#[test]
+fn a_unit_with_no_count_and_an_hour_after_the_day_are_refused() {
+    assert_both_are_refused(&["week", "days", "weekly", "week 5pm"]);
+    assert_both_are_refused(&["2026-12-01 25:00", "2026-12-01 13pm", "2026-12-01 13:30pm"]);
+}
+
+/// `this week` is a word for the current time, and no commit comes after it.
+#[test]
+fn a_start_of_this_week_is_refused() {
+    for text in ["this week", "This  month"] {
+        refusal(text, sunday_afternoon());
+    }
+}
+
 /// Makes sure that `--end` refuses each text.
 fn assert_end_is_refused(texts: &[&str]) {
     for text in texts {
         assert!(
-            parse_time_string(text).is_err(),
+            parse_end(text, sunday_afternoon()).is_err(),
             "the end `{text}` must be refused"
         );
     }
@@ -250,10 +331,13 @@ fn an_end_that_is_not_ascii_is_refused() {
 /// digits of a fraction of a second.
 #[test]
 fn a_number_at_the_limit_and_a_long_fraction_are_read() {
-    for text in ["604800 seconds ago", "2026-01-31T14:30:00.123456789Z"] {
-        let end = parse_time_string(text);
-        assert!(end.is_ok(), "the end `{text}` must be read: {end:?}");
-    }
+    assert_end(
+        &["604800 seconds ago"],
+        sunday_afternoon(),
+        local(2026, 12, 13, 17, 39),
+    );
+    let end = parse_end("2026-01-31T14:30:00.123456789Z", sunday_afternoon());
+    assert!(end.is_ok(), "the end must be read: {end:?}");
     let start = parse_start("2026-12-01T12:30:00.123456789", sunday_afternoon());
     assert!(start.is_ok(), "the start must be read: {start:?}");
 }
@@ -302,7 +386,7 @@ fn no_combination_of_the_words_of_a_date_causes_a_panic() {
         for text in &texts {
             let read = std::panic::catch_unwind(|| {
                 let _ = parse_start(text, now);
-                let _ = parse_time_string(text);
+                let _ = parse_end(text, now);
             });
             if read.is_err() {
                 panicked.push(text.clone());
@@ -313,4 +397,44 @@ fn no_combination_of_the_words_of_a_date_causes_a_panic() {
         panicked.is_empty(),
         "these texts cause a panic: {panicked:?}"
     );
+}
+
+/// The variable that tells a test that it runs as the child in New York.
+#[cfg(unix)]
+const NEW_YORK_CHILD: &str = "GITRDUN_NEW_YORK_CHILD";
+
+/// Runs `body` with New York as the local time zone.
+///
+/// The time zone belongs to the process, thus the body runs in a child. `test` is
+/// the full path of the test that calls this function.
+#[cfg(unix)]
+fn in_new_york(test: &str, body: impl FnOnce()) {
+    if std::env::var_os(NEW_YORK_CHILD).is_some() {
+        body();
+        child_ran();
+        return;
+    }
+    let outcome = run_child_half(test, |child| {
+        child.env(NEW_YORK_CHILD, "1").env("TZ", "America/New_York");
+    });
+    if let Err(report) = outcome {
+        panic!("{report}");
+    }
+}
+
+/// On March 8, 2026, the clocks of New York go from 2:00 AM to 3:00 AM, and on
+/// November 1 they go from 2:00 AM back to 1:00 AM.
+#[test]
+#[cfg(unix)]
+fn a_day_is_24_hours_when_the_clocks_change() {
+    in_new_york("start::a_day_is_24_hours_when_the_clocks_change", || {
+        let now = local(2026, 3, 9, 12, 0);
+        for (text, hours) in [("yesterday", 24), ("2 days ago", 48), ("1 week ago", 168)] {
+            assert_end(&[text], now, now - Duration::hours(hours));
+        }
+        assert_start(&["2 days ago", "2d"], now, now - Duration::hours(48));
+
+        let second_half_past_one = local(2026, 11, 1, 0, 30) + Duration::hours(2);
+        assert_end(&["now"], second_half_past_one, second_half_past_one);
+    });
 }

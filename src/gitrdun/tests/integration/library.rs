@@ -2,7 +2,6 @@ use anyhow::Result;
 use chrono::Local;
 use gitrdun::{
     cli::Args,
-    date,
     git::SearchResult,
     results::{self, format_results},
     stats::GitStats,
@@ -10,18 +9,6 @@ use gitrdun::{
 };
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
-
-#[test]
-fn test_parse_time_string() -> Result<()> {
-    // Test standard formats
-    assert!(date::parse_time_string("2023-01-01").is_ok());
-    assert!(date::parse_time_string("2023-01-01T12:00:00").is_ok());
-
-    // Test invalid format
-    assert!(date::parse_time_string("invalid date format").is_err());
-
-    Ok(())
-}
 
 #[test]
 fn test_git_stats() {
