@@ -251,17 +251,15 @@ impl AppState {
 
     /// Returns the PID and the port of the selected row.
     ///
-    /// The two together name a row, because one process can listen on more than
-    /// one port.
-    fn selected_row(&self) -> Option<(Pid, u16)> {
-        self.selected_listener().map(|l| (l.pid, l.port.number))
+    /// The two together name a row, because one process can have more than one
+    /// port.
+    fn selected_row(&self) -> Option<(Pid, Port)> {
+        self.selected_listener().map(|l| (l.pid, l.port))
     }
 
     /// Returns the PID and the port of each visible row, from top to bottom.
-    fn visible_rows(&self) -> Vec<(Pid, u16)> {
-        self.visible_listeners()
-            .map(|l| (l.pid, l.port.number))
-            .collect()
+    fn visible_rows(&self) -> Vec<(Pid, Port)> {
+        self.visible_listeners().map(|l| (l.pid, l.port)).collect()
     }
 
     /// Selects the visible row with the PID and the port of `row`.
@@ -269,11 +267,11 @@ impl AppState {
     /// When no visible row has them, the function selects the row at `fallback`,
     /// or the last row when the table is shorter. A table with no row gets no
     /// selection.
-    fn select_row(&mut self, row: Option<(Pid, u16)>, fallback: usize) {
+    fn select_row(&mut self, row: Option<(Pid, Port)>, fallback: usize) {
         let index = self.visible_listeners().count().checked_sub(1).map(|last| {
             row.and_then(|(pid, port)| {
                 self.visible_listeners()
-                    .position(|l| l.pid == pid && l.port.number == port)
+                    .position(|l| l.pid == pid && l.port == port)
             })
             .unwrap_or(fallback.min(last))
         });
