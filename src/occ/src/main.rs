@@ -8,7 +8,8 @@ use colored::Colorize;
 use comfy_table::{Attribute, Cell, Color, ContentArrangement, Table};
 use occ::report::{Report, SessionReport};
 use occ::session::SessionId;
-use occ::{build, format_uptime, gather_processes, SessionRegistry};
+use occ::{build, gather_processes, SessionRegistry};
+use std::time::Duration;
 
 /// Shown when a value could not be read.
 const ABSENT: &str = "—";
@@ -78,7 +79,7 @@ fn render(sessions: &[SessionReport]) -> Table {
         table.add_row([
             Cell::new(row.pid),
             release,
-            Cell::new(format_uptime(row.uptime_secs)),
+            Cell::new(durations::elapsed(Duration::from_secs(row.uptime_secs))),
             render_session(row.session.as_ref()),
             directory,
         ]);

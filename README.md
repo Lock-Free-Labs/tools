@@ -114,7 +114,7 @@ A shared Rust library that reads a duration from the text of a flag or of a sett
 
 The guard `repo_guards::duration_wall` refuses a second parser in this workspace.
 
-Used by `cwt`, `diskhog`, `faulte`, `glance`, `ha`, `krt`, `portcul`, and `seescc`.
+Used by `cctop`, `cwt`, `diskhog`, `faulte`, `glance`, `ha`, `krt`, `occ`, `portcul`, `seescc`, and `spv`.
 
 ### timeseries
 A shared Rust library that keeps the samples of a time window for a live view, and puts them into the columns of a

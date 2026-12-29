@@ -21,6 +21,7 @@ clap.workspace = true
 colored.workspace = true
 comfy-table.workspace = true
 dirs.workspace = true
+durations.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
 

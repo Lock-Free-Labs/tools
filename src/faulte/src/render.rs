@@ -190,10 +190,11 @@ pub fn kibibytes(value: u64) -> String {
 /// Gives the age of a process that started at `started_at_epoch_secs`, at the
 /// time `now`, for example `3h 12m`.
 ///
-/// The format is the format of `occ`, so the two tools print an age the same
-/// way. A process with no start time gives [`ABSENT`]: `ps` does not list the
-/// kernel, so the row of PID 0 has no start time, and a guess there is a
-/// number that a reader cannot tell from a measured one.
+/// The form is the form of [`durations::elapsed`], thus each tool of this
+/// workspace prints an age the same way. A process with no start time gives
+/// [`ABSENT`]: `ps` does not list the kernel, so the row of PID 0 has no start
+/// time, and a guess there is a number that a reader cannot tell from a measured
+/// one.
 ///
 /// A start time after `now` gives an age of no time. The clock of this Mac can
 /// move back between the read of the table and the read of `now`.
@@ -205,7 +206,7 @@ pub fn age(started_at_epoch_secs: Option<u64>, now: SystemTime) -> String {
     let now_secs = now
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |since| since.as_secs());
-    occ::format_uptime(now_secs.saturating_sub(started))
+    durations::elapsed(Duration::from_secs(now_secs.saturating_sub(started)))
 }
 
 /// The name of each account that runs a process in the ranking.

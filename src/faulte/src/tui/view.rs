@@ -117,13 +117,13 @@ where
     clocktext::clock_seconds(&DateTime::<Utc>::from(at), tz)
 }
 
-/// Gives the time from `at` to `now`, for example `20m 0s`. A time after
+/// Gives the time from `at` to `now`, for example `20m 00s`. A time after
 /// `now` gives `0s`, because the clock of this Mac can move back.
 fn age(at: SystemTime, now: SystemTime) -> String {
-    occ::format_uptime(now.duration_since(at).map_or(0, |passed| passed.as_secs()))
+    durations::elapsed(now.duration_since(at).unwrap_or_default())
 }
 
-/// Gives what the history holds, for example `history holds 2m 0s (60 frames,
+/// Gives what the history holds, for example `history holds 2m 00s (60 frames,
 /// 1 gaps)`.
 fn history_text(history: &History) -> String {
     let extent = history.extent();
@@ -133,7 +133,7 @@ fn history_text(history: &History) -> String {
     };
     format!(
         "history holds {} ({})",
-        occ::format_uptime(span.as_secs()),
+        durations::elapsed(span),
         render::frames_and_gaps(extent.frames, extent.gaps),
     )
 }

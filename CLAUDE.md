@@ -1208,14 +1208,19 @@ is empty.
 
 ### Tools Currently Using durations
 
+- `cctop` - the `TIME` column of the table
 - `cwt` - the time limits `CWT_PR_TIMEOUT` and `CWT_STATUS_TIMEOUT`, in seconds
 - `diskhog` - `--refresh`, in seconds
-- `faulte` - each flag of a `Span`, which also reads a bare number as seconds
+- `faulte` - each flag of a `Span`, which also reads a bare number as seconds, and
+  each age, each idle time, and the length of the history
 - `glance` - `--interval`, in seconds
-- `ha` - `window` and `interval`, and the window in the titles
+- `ha` - `window` and `interval`, the window in the titles, and each time that is
+  not an estimate
 - `krt` - each flag of a duration, and each period that it prints
+- `occ` - the `OPEN FOR` column of the table
 - `portcul` - `--refresh`, in seconds
 - `seescc` - `poll_interval` and `window`, and the window in the footer
+- `spv` - the time since the start of a process, in the card
 
 ## Video Frames
 

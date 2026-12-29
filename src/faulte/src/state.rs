@@ -88,8 +88,9 @@ impl fmt::Display for SessionState {
     /// `idle 3h 12m`, `idle ?`, the text of another status as is, or
     /// `unknown`.
     ///
-    /// The idle time is in the format of `occ`, so the two tools print an age
-    /// the same way. That format drops the part of a second.
+    /// The idle time is in the form of [`durations::elapsed`], thus each tool of
+    /// this workspace prints an age the same way. That form drops the part of a
+    /// second.
     ///
     /// The text obeys the width and the alignment of the format, the same as
     /// a bare `str`.
@@ -99,7 +100,7 @@ impl fmt::Display for SessionState {
             Self::Busy => BUSY,
             Self::Waiting => WAITING,
             Self::Idle { for_: Some(for_) } => {
-                idle = format!("{IDLE} {}", occ::format_uptime(for_.as_secs()));
+                idle = format!("{IDLE} {}", durations::elapsed(*for_));
                 &idle
             }
             Self::Idle { for_: None } => {
