@@ -7,6 +7,7 @@
 //! the screen does not show. The viewport filter uses this module, and the
 //! splice of the clips uses it too.
 
+use termstate::cursor_settings;
 use termstate::paint::{cup, cursor_style, sgr, HIDE_CURSOR};
 pub(crate) use termstate::paint::{full_target, glyph_of, Glyph, Look, Writer, SHOW_CURSOR};
 use termstate::{CharacterSets, CursorLook, TerminalState};
@@ -23,19 +24,26 @@ const AUTOWRAP_OFF: &str = "\x1b[?7l";
 /// The sequences that give the cursor the shape and the blink of a terminal
 /// after a reset: DECSCUSR 0, then a reset of mode 12. DECSCUSR 0 blinks,
 /// thus the second sequence is necessary.
-pub(crate) const DEFAULT_CURSOR_STYLE: &str = "\x1b[0 q\x1b[?12l";
+const DEFAULT_CURSOR_STYLE: &str = "\x1b[0 q\x1b[?12l";
+
+/// The sequences that do to the look of the cursor what a full reset and a soft
+/// reset do: they give it the default shape, blink, and settings of the private
+/// OSC sequence. They keep the color.
+pub(crate) fn reset_cursor_look() -> String {
+    format!("{DEFAULT_CURSOR_STYLE}{}", cursor_settings::RESET)
+}
 
 /// The bytes that bring the output terminal that `writer` models to the
 /// screen and the state of `terminal`, and update `writer`.
 ///
 /// The bytes have this order: the cells that differ, the scrolling region
 /// (DECSTBM), the autowrap mode (mode 7), the look of the cursor (DECSCUSR,
-/// then OSC 12, each part that is not the default), the pen (one SGR), the
-/// saved cursor position (a CUP, then `ESC 7`), the pending wrap (the cell at
-/// the cursor again, when the emulator has a wrap pending), the character sets
-/// of G0 and G1 and the selected one (each part that is not the default), the
-/// cursor (a CUP, then mode 25), and last the unfinished sequence of
-/// `terminal`. The cursor gets a CUP only when no wrap is pending, because a
+/// then OSC 12, then the private OSC sequence, each part that is not the
+/// default), the pen (one SGR), the saved cursor position (a CUP, then
+/// `ESC 7`), the pending wrap (the cell at the cursor again, when the emulator
+/// has a wrap pending), the character sets of G0 and G1 and the selected one
+/// (each part that is not the default), the cursor (a CUP, then mode 25), and
+/// last the unfinished sequence of `terminal`. The cursor gets a CUP only when no wrap is pending, because a
 /// CUP ends a pending wrap.
 ///
 /// The bytes do not set the colors of OSC 4, OSC 10, and OSC 11.
@@ -94,8 +102,9 @@ pub(crate) fn restore(terminal: &TerminalState, writer: &mut Writer) -> String {
 }
 
 /// The sequences that give a cursor of the default look the look `look`: a
-/// DECSCUSR for the shape and the blink, and an OSC 12 for the color. A part
-/// that is the default gets no bytes. The emulator does not know if the program
+/// DECSCUSR for the shape and the blink, an OSC 12 for the color, and the
+/// private OSC sequence for the settings. A part that is the default gets no
+/// bytes. The emulator does not know if the program
 /// set a steady block, and a forced block replaces the shape that the user of a
 /// real terminal chose.
 fn look_sequences(look: CursorLook) -> String {
@@ -107,6 +116,7 @@ fn look_sequences(look: CursorLook) -> String {
     if let Some((r, g, b)) = look.color {
         data.push_str(&format!("\x1b]12;#{r:02x}{g:02x}{b:02x}\x1b\\"));
     }
+    data.push_str(&look.settings.sequence());
     data
 }
 
