@@ -2409,11 +2409,11 @@ enum AddLeftover {
     /// Something is at the path, and git did not confirm that it is the new
     /// worktree. Git does not list the path. Or git refused the add or a signal
     /// stopped it, and the path never had the branch of the run checked out. Or
-    /// a signal stopped the add of a run that made no branch.
+    /// a signal stopped the add of a run that made no branch. Or the path cannot
+    /// be read, for example because a directory above it is a regular file.
     Unconfirmed,
-    /// Something is at the path, and git gave no listing of the worktrees, or
-    /// the path cannot be read. Thus nothing tells if a worktree of this run
-    /// stays there.
+    /// Something is at the path, and git gave no listing of the worktrees. Thus
+    /// nothing tells if a worktree of this run stays there.
     NoListing,
 }
 
@@ -2992,9 +2992,9 @@ const GIT_DIE_EXIT_CODE: i32 = 128;
 /// answer is [`AddLeftover::Unconfirmed`].
 ///
 /// A git that does not give one of those facts after that code or a signal makes
-/// the answer [`AddLeftover::Unconfirmed`]. A git that does not give the
-/// listing, or a path that cannot be read, makes the answer
-/// [`AddLeftover::NoListing`].
+/// the answer [`AddLeftover::Unconfirmed`], and so does a path that cannot be
+/// read. A git that does not give the listing makes the answer
+/// [`AddLeftover::NoListing`] when something is at the path.
 fn what_a_failed_add_left(
     repo_root: &Path,
     worktree_path: &Path,
@@ -3004,7 +3004,7 @@ fn what_a_failed_add_left(
     let kept = match fs::canonicalize(worktree_path) {
         Ok(kept) => kept,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return AddLeftover::Nothing,
-        Err(_) => return AddLeftover::NoListing,
+        Err(_) => return AddLeftover::Unconfirmed,
     };
 
     let Ok(listing) = children::worktree_paths(repo_root) else {
@@ -6291,8 +6291,9 @@ mod tests {
 
     /// The error line of a failed `post-checkout` hook, the three error lines
     /// of an add that a signal stops, the line about something at the path, and
-    /// the line about a branch that the run made show as samples in two documents. The POST-CHECKOUT HOOK section of `--help`
-    /// holds them, and so does the `## Post-Checkout Hook` section of the README.
+    /// the line about a branch that the run made show as samples in two
+    /// documents. The POST-CHECKOUT HOOK section of `--help` holds them, and so
+    /// does the `## Post-Checkout Hook` section of the README.
     ///
     /// The samples are copies, and only the functions run. So this test builds
     /// the lines with [`post_checkout_hook_failed_message`],
