@@ -1,6 +1,8 @@
 //! Tests of the private OSC sequence of the cursor settings.
 
-use super::{sequence, BlinkRate, Change, CursorSettings, Setting, BLINK_RATE, OSC_NUMBER, RESET};
+use super::{
+    sequence, BlinkRate, Change, CursorSettings, Opacity, Setting, BLINK_RATE, OSC_NUMBER, RESET,
+};
 
 /// The rate of `blinks` for each second.
 fn rate(blinks: f64) -> BlinkRate {
@@ -209,6 +211,15 @@ fn each_setting_keeps_its_value_and_no_field_holds_a_default() {
             assert_eq!(sequence_after(&format!("7990;{field}")), expected);
         }
     }
+}
+
+#[test]
+fn an_opacity_of_minus_zero_is_an_opacity_of_zero() {
+    // No reader knows a number with a sign, thus the sequence must not hold one.
+    let zero = Opacity::new(-0.0).expect("an opacity");
+    let sequence = sequence(&[Setting::Opacity(zero)]);
+    assert_eq!(sequence, "\x1b]7990;opacity=0\x1b\\");
+    assert_eq!(settings_after(text_of(&sequence)).opacity, zero);
 }
 
 #[test]
