@@ -77,4 +77,8 @@ ignore = [
     # CR and LF in a header value. sirn and httpfile put only constants and
     # numbers into their response headers. Issue #1078.
     "RUSTSEC-2026-0729",
+    # Request smuggling behind a proxy. sirn reads no request body and gives each
+    # client the same read-only files, thus a smuggled request gets nothing more.
+    # Issue #1078.
+    "RUSTSEC-2026-0730",
 ]
