@@ -10,6 +10,7 @@ buildinfo.workspace = true
 chrono.workspace = true
 clap.workspace = true
 crossterm.workspace = true
+durations.workspace = true
 image.workspace = true
 rand.workspace = true
 ratatui.workspace = true

@@ -93,18 +93,6 @@ const RECORDED: &str = "recorded";
 /// What the warning of an unread source address says after the reason.
 const SOURCE_FALLBACK: &str = "The run records the unspecified address of the family in its place.";
 
-/// The accepted units of a duration.
-const DURATION_UNITS: &str = "the unit must be `ms`, `s`, `m`, or `h`";
-
-/// Examples of a duration, for the end of an error message.
-const DURATION_FORMS: &str = "as in `500ms`, `1s`, or `2m`";
-
-/// The number of seconds in one minute.
-const SECONDS_PER_MINUTE: u64 = 60;
-
-/// The number of seconds in one hour.
-const SECONDS_PER_HOUR: u64 = 60 * SECONDS_PER_MINUTE;
-
 /// The lowest TTL that a probe carries. A TTL of zero leaves no hop to reach.
 ///
 /// The type is the type that `clap` takes for the bound of a range.
@@ -438,7 +426,7 @@ struct Cli {
     graphics: bool,
 
     /// Stop after this much time.
-    #[arg(long, value_name = "DUR", value_parser = parse_duration)]
+    #[arg(long, value_name = "DUR", value_parser = durations::parse)]
     duration: Option<Duration>,
 
     /// Stop after this many rounds. One round is one sweep of the TTLs.
@@ -480,13 +468,13 @@ struct SharedArgs {
     #[arg(short, long, value_name = "FILE")]
     output: Option<PathBuf>,
 
-    /// The round period. Accepts `500ms`, `1s`, `2m`.
+    /// The round period. Accepts `500ms`, `1s`, `2m`, `1h`, `1d`.
     #[arg(
         short,
         long,
         value_name = "DUR",
         default_value = "1s",
-        value_parser = parse_duration,
+        value_parser = durations::parse,
     )]
     interval: Duration,
 
@@ -583,7 +571,7 @@ enum Command {
             long,
             value_name = "DUR",
             default_value = TARGET_TIMEOUT_DEFAULT,
-            value_parser = parse_duration,
+            value_parser = durations::parse,
         )]
         target_timeout: Duration,
 
@@ -643,7 +631,7 @@ enum Command {
             value_name = "DUR",
             default_value = MINE_DELAY_DEFAULT,
             requires = "mine",
-            value_parser = parse_duration,
+            value_parser = durations::parse,
         )]
         mine_delay: Duration,
 
@@ -907,7 +895,7 @@ impl ResolvedConfig {
                 |path| path.display().to_string(),
             )
         };
-        let interval = || ui::render_duration(self.interval);
+        let interval = || durations::write(self.interval);
         let reverse_dns = || if self.reverse_dns { "on" } else { "off" }.to_owned();
         let source = || {
             self.source.map_or_else(
@@ -939,7 +927,7 @@ impl ResolvedConfig {
                 (
                     "duration limit",
                     self.duration
-                        .map_or_else(|| ABSENT.to_owned(), ui::render_duration),
+                        .map_or_else(|| ABSENT.to_owned(), durations::write),
                 ),
                 (
                     "round limit",
@@ -961,7 +949,7 @@ impl ResolvedConfig {
             ("max targets", hunt.max_targets.to_string()),
             ("at once", hunt.concurrency.to_string()),
             ("probes per round", hunt.probes_per_round.to_string()),
-            ("target timeout", ui::render_duration(hunt.target_timeout)),
+            ("target timeout", durations::write(hunt.target_timeout)),
             ("seed", hunt.seed.to_string()),
             (
                 "include partial",
@@ -980,7 +968,7 @@ impl ResolvedConfig {
                 ("mine depth", mine.depth.to_string()),
                 ("mine prefix", format!("/{}", mine.prefix)),
                 ("mine per prefix", mine.per_prefix.to_string()),
-                ("mine delay", ui::render_duration(mine.delay)),
+                ("mine delay", durations::write(mine.delay)),
             ]);
         }
         rows
@@ -1089,82 +1077,6 @@ fn parse_concurrency(text: &str) -> Result<NonZeroUsize, String> {
         ));
     }
     Ok(count)
-}
-
-/// Reads a duration from the text of a command line flag.
-///
-/// The text holds a whole number and one unit, with no space between them. The
-/// units are `ms` for milliseconds, `s` for seconds, `m` for minutes, and `h`
-/// for hours. `500ms`, `1s`, `2m`, and `3h` are examples.
-///
-/// `ui::render_duration` writes the text that this function reads. The two live
-/// apart because the head of the frame writes a duration as well, and one
-/// writer keeps the three places that print a period in agreement. A test below
-/// asserts that the pair agrees over every accepted form.
-///
-/// # Errors
-///
-/// Returns the reason as text when the number is absent, the unit is absent or
-/// unknown, the text carries a sign, the duration is zero, or the number is too
-/// large. Each message names the fault and the accepted forms, so the user
-/// reads one line and corrects the flag.
-fn parse_duration(text: &str) -> Result<Duration, String> {
-    if text.is_empty() {
-        return Err(format!(
-            "a duration is empty: write a whole number and a unit, {DURATION_FORMS}"
-        ));
-    }
-    if text.starts_with('-') {
-        return Err(format!(
-            "`{text}` is negative: a duration is never negative, {DURATION_FORMS}"
-        ));
-    }
-
-    // The number is the run of digits at the front. The unit is the rest. The
-    // split point comes from `char_indices`, so it is on a character boundary.
-    let unit_start = text
-        .char_indices()
-        .find(|(_, character)| !character.is_ascii_digit())
-        .map_or(text.len(), |(index, _)| index);
-    let (number, unit) = text.split_at(unit_start);
-
-    if number.is_empty() {
-        return Err(format!(
-            "`{text}` has no number: write a whole number before the unit, {DURATION_FORMS}"
-        ));
-    }
-    if unit.is_empty() {
-        return Err(format!(
-            "`{text}` has no unit: {DURATION_UNITS}, {DURATION_FORMS}"
-        ));
-    }
-
-    let too_large = || format!("`{text}` is too large: use a smaller number, {DURATION_FORMS}");
-    let count: u64 = number.parse().map_err(|_| too_large())?;
-    let seconds = |per_unit: u64| {
-        count
-            .checked_mul(per_unit)
-            .map(Duration::from_secs)
-            .ok_or_else(too_large)
-    };
-    let duration = match unit {
-        "ms" => Duration::from_millis(count),
-        "s" => Duration::from_secs(count),
-        "m" => seconds(SECONDS_PER_MINUTE)?,
-        "h" => seconds(SECONDS_PER_HOUR)?,
-        _ => {
-            return Err(format!(
-                "`{text}` is not a duration: {DURATION_UNITS}, {DURATION_FORMS}"
-            ));
-        }
-    };
-
-    if duration.is_zero() {
-        return Err(format!(
-            "`{text}` is zero: a duration is more than zero, {DURATION_FORMS}"
-        ));
-    }
-    Ok(duration)
 }
 
 /// The command that a destination names, when the destination is the name of
@@ -1316,11 +1228,11 @@ fn hunt_contradiction(command: Option<&Command>, interval: Duration) -> Option<S
     // that no timeout reaches.
     let needed = probe_time(interval, probes_per_round.saturating_add(1));
     if needed.is_none_or(|needed| *target_timeout <= needed) {
-        let needs = needed.map_or_else(|| TIME_BEYOND_A_DURATION.to_owned(), ui::render_duration);
+        let needs = needed.map_or_else(|| TIME_BEYOND_A_DURATION.to_owned(), durations::write);
         return Some(format!(
             "`--target-timeout {}` cannot hold `--probes-per-round {probes_per_round}` at an interval of {}. The last round lands past the time of the rounds, so the timeout must hold one round more, which is {needs}: raise the timeout or lower the probe rounds",
-            ui::render_duration(*target_timeout),
-            ui::render_duration(interval)
+            durations::write(*target_timeout),
+            durations::write(interval)
         ));
     }
     None
@@ -1732,8 +1644,6 @@ fn source_from(
 /// The period of one round in milliseconds, for the record that opens a run.
 ///
 /// A period too large for the field takes the largest number the field holds.
-/// No command line reaches that period, because `parse_duration` stops well
-/// below it.
 fn interval_millis(interval: Duration) -> u64 {
     u64::try_from(interval.as_millis()).unwrap_or(u64::MAX)
 }
@@ -2529,10 +2439,10 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        closing_line, display_of, graphics_of, host_name_or, name_grace, paint_of, parse_duration,
-        pick_address, replay, resolve_target, run_config, source_from, stop_reason, user_stopped,
-        value_name, AddressFamily, Cli, Command, Display, EndReason, Family, HuntConfig, Multipath,
-        Protocol, ResolveError, ResolvedConfig, SourceKind, SourceLabel, SystemProbes, Target,
+        closing_line, display_of, graphics_of, host_name_or, name_grace, paint_of, pick_address,
+        replay, resolve_target, run_config, source_from, stop_reason, user_stopped, value_name,
+        AddressFamily, Cli, Command, Display, EndReason, Family, HuntConfig, Multipath, Protocol,
+        ResolveError, ResolvedConfig, SourceKind, SourceLabel, SystemProbes, Target,
         HUNT_CONCURRENCY_DEFAULT, HUNT_ROUNDS_DEFAULT, PROBES_PER_ROUND_DEFAULT, RESOLVE_PORT,
         SOURCE_FALLBACK, TARGET_TIMEOUT_DEFAULT, TIME_BEYOND_A_DURATION, UNKNOWN,
     };
@@ -2543,7 +2453,7 @@ mod tests {
     use crate::run::Outcome;
     use crate::source::Discovery;
     use crate::testing::{address, SecondRunBetweenWrites};
-    use crate::ui::{render_duration, Paint};
+    use crate::ui::Paint;
     use chrono::{DateTime, Utc};
     use clap::error::{ContextKind, ContextValue, ErrorKind};
     use clap::{CommandFactory, Parser, ValueEnum};
@@ -2555,11 +2465,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    /// The accepted units, as `parse_duration` names them for an unknown unit.
-    const UNITS_IN_THE_MESSAGE: &str = "the unit must be `ms`, `s`, `m`, or `h`";
-
-    /// The accepted forms, as `parse_duration` names them in every message.
-    const FORMS_IN_THE_MESSAGE: &str = "as in `500ms`, `1s`, or `2m`";
+    /// The accepted forms, as the message of `durations::parse` names them.
+    const FORMS_IN_THE_MESSAGE: &str = "`ms`, `s`, `m`, `h`, or `d`, as in `500ms`";
 
     /// Reads a command line that the definition accepts.
     fn parse(arguments: &[&str]) -> Cli {
@@ -2673,196 +2580,6 @@ resolved configuration:
   duration limit: none
   round limit:    none
 ";
-
-    /// Every text that the parser rejects, for the message tests.
-    const BAD_TEXTS: [&str; 16] = [
-        "",
-        "1",
-        "1sec",
-        "5x",
-        "ms",
-        "abc",
-        "-1s",
-        "0s",
-        "0ms",
-        "99999999999999999999m",
-        "1秒",
-        "1🎉",
-        "1é",
-        "秒",
-        "café",
-        "½s",
-    ];
-
-    /// Every text where a digit runs into a multi-byte character that is no unit.
-    ///
-    /// The characters are 3 bytes, 4 bytes, and 2 bytes long, in that order. The
-    /// parser makes the message for an unknown unit.
-    const MULTI_BYTE_UNKNOWN_UNITS: [&str; 3] = ["1秒", "1🎉", "1é"];
-
-    /// Every text that starts with a multi-byte character in the place of a digit.
-    ///
-    /// `½` is a numeric character to Unicode, but it is no ASCII digit, so the
-    /// parser makes the message for a text without a number.
-    const MULTI_BYTE_TEXTS_WITHOUT_A_NUMBER: [&str; 3] = ["秒", "café", "½s"];
-
-    fn error_of(text: &str) -> String {
-        parse_duration(text).expect_err("the parser must reject this text")
-    }
-
-    #[test]
-    fn parses_milliseconds() {
-        assert_eq!(parse_duration("500ms").unwrap(), Duration::from_millis(500));
-    }
-
-    #[test]
-    fn parses_many_milliseconds() {
-        assert_eq!(
-            parse_duration("1500ms").unwrap(),
-            Duration::from_millis(1500)
-        );
-    }
-
-    #[test]
-    fn parses_seconds() {
-        assert_eq!(parse_duration("1s").unwrap(), Duration::from_secs(1));
-    }
-
-    #[test]
-    fn parses_many_seconds() {
-        assert_eq!(parse_duration("90s").unwrap(), Duration::from_secs(90));
-    }
-
-    #[test]
-    fn parses_minutes() {
-        assert_eq!(parse_duration("2m").unwrap(), Duration::from_mins(2));
-    }
-
-    #[test]
-    fn parses_hours() {
-        assert_eq!(parse_duration("3h").unwrap(), Duration::from_hours(3));
-    }
-
-    #[test]
-    fn rejects_empty_text() {
-        assert!(error_of("").contains("empty"));
-    }
-
-    #[test]
-    fn rejects_text_without_a_unit() {
-        let message = error_of("1");
-        assert!(
-            message.contains("`1`"),
-            "the message names the text: {message}"
-        );
-        assert!(
-            message.contains("no unit"),
-            "the message names the fault: {message}"
-        );
-        assert!(
-            message.contains("the unit must be `ms`, `s`, `m`, or `h`"),
-            "the message names the accepted units: {message}"
-        );
-    }
-
-    #[test]
-    fn rejects_an_unknown_unit() {
-        for text in ["1sec", "5x"].into_iter().chain(MULTI_BYTE_UNKNOWN_UNITS) {
-            let message = error_of(text);
-            assert!(
-                message.contains(text),
-                "the message names the text: {message}"
-            );
-            assert!(
-                message.contains("the unit must be `ms`, `s`, `m`, or `h`"),
-                "the message names the accepted units: {message}"
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_text_without_a_number() {
-        for text in ["ms", "abc"]
-            .into_iter()
-            .chain(MULTI_BYTE_TEXTS_WITHOUT_A_NUMBER)
-        {
-            let message = error_of(text);
-            assert!(
-                message.contains("no number"),
-                "the message names the fault: {message}"
-            );
-        }
-    }
-
-    /// The parser splits a text on a character boundary.
-    ///
-    /// The parser reads the split point from `char_indices`, so the point is
-    /// always on a character boundary. A split point that mixes a count of
-    /// characters with a count of bytes cuts a multi-byte character in half,
-    /// and `split_at` panics. A measurement of the unit from the end of the
-    /// text, such as `text.len() - text.chars().rev().take_while(|c|
-    /// !c.is_ascii_digit()).count()`, is one such point: it panics on `½s`,
-    /// `秒`, `1秒`, `1🎉`, and `1é`. This test holds the boundary in place.
-    #[test]
-    fn a_duration_that_holds_a_multi_byte_character_never_panics() {
-        for text in MULTI_BYTE_UNKNOWN_UNITS
-            .into_iter()
-            .chain(MULTI_BYTE_TEXTS_WITHOUT_A_NUMBER)
-        {
-            let message = error_of(text);
-            assert!(
-                message.contains(text),
-                "the message names the text: {message}"
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_a_negative_duration() {
-        let message = error_of("-1s");
-        assert!(
-            message.contains("never negative"),
-            "the message names the fault: {message}"
-        );
-    }
-
-    #[test]
-    fn rejects_a_zero_duration() {
-        for text in ["0s", "0ms"] {
-            let message = error_of(text);
-            assert!(
-                message.contains("zero"),
-                "the message names the fault: {message}"
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_a_number_that_overflows() {
-        let message = error_of("99999999999999999999m");
-        assert!(
-            message.contains("too large"),
-            "the message names the fault: {message}"
-        );
-    }
-
-    #[test]
-    fn every_error_names_the_accepted_forms() {
-        for text in BAD_TEXTS {
-            let message = error_of(text);
-            assert!(
-                message.contains("as in `500ms`, `1s`, or `2m`"),
-                "the message names the accepted forms: {message}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_parsed_duration_renders_as_the_text_of_the_parse() {
-        for text in ["500ms", "1s", "90s", "2m", "1h"] {
-            assert_eq!(render_duration(parse_duration(text).unwrap()), text);
-        }
-    }
 
     #[test]
     fn the_command_line_definition_is_valid() {
@@ -3009,11 +2726,6 @@ resolved configuration:
                 "the message names the accepted forms: {message}"
             );
         }
-        let message = rejection(&["krt", "example.com", "--interval", "5x"]).to_string();
-        assert!(
-            message.contains(UNITS_IN_THE_MESSAGE),
-            "the message names the accepted units: {message}"
-        );
     }
 
     #[test]
@@ -4566,7 +4278,7 @@ resolved configuration:
     #[test]
     fn a_hunt_takes_the_default_timeout_of_a_destination() {
         assert_eq!(
-            render_duration(hunt(&["krt", HUNT]).target_timeout),
+            durations::write(hunt(&["krt", HUNT]).target_timeout),
             TARGET_TIMEOUT_DEFAULT
         );
     }

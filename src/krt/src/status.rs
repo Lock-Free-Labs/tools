@@ -322,7 +322,7 @@ impl<W: Write, C: Clock> Indicator<W, C> {
             Some(self.rounds_field()),
             self.address_field(),
             Some(self.targets_field()),
-            Some(ui::render_duration(self.elapsed())),
+            Some(durations::write(self.elapsed())),
         ];
         for dropped in DROP_ORDER {
             if ui::display_width(&join(&fields)) <= width {
@@ -404,7 +404,7 @@ impl<W: Write, C: Clock> Indicator<W, C> {
             // answers of the lines would read more of them than the ratio
             // beside them holds. This field is what says which lines those are.
             mine.map(|first| format!("{MINE} {first}")),
-            Some(ui::render_duration(self.elapsed())),
+            Some(durations::write(self.elapsed())),
         ]
         .into_iter()
         .flatten()
@@ -530,7 +530,7 @@ mod tests {
     const WITHOUT_THE_TARGETS: u16 = 45;
 
     /// The width of a terminal that leaves no room for the time either.
-    const WITHOUT_THE_TIME: u16 = 32;
+    const WITHOUT_THE_TIME: u16 = 31;
 
     /// Reads an address that a test names.
     fn address(text: &str) -> Ipv4Addr {
@@ -1097,7 +1097,7 @@ mod tests {
             "the rounds and the destination must stand: {line:?}"
         );
         assert!(
-            !line.contains("0ms"),
+            !line.contains("0s"),
             "the time must go away before the destination: {line:?}"
         );
     }
