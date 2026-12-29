@@ -52,7 +52,7 @@ pub(crate) enum Event {
 ///   frame"), so it sets the banner without disturbing `last_good`; the next
 ///   successful poll clears the banner (recovery), so a transient blip leaves no
 ///   lingering error once the server is back.
-/// - `history` — the window-bounded [`crate::history::History`] ring of
+/// - `history` — the window-bounded [`timeseries::History`] ring of
 ///   timestamped snapshots that backs the per-metric sparklines. Every
 ///   successful poll is *also* pushed here (a failed poll leaves it untouched,
 ///   so the trend keeps drawing from the last good samples during an outage),
@@ -70,7 +70,7 @@ pub(crate) struct WatchState {
     /// The window-bounded history of successful polls, bucketed into the
     /// sparkline columns by [`compose_watch_frame`]. Empty at launch and filled
     /// in over the first `window` of runtime.
-    history: crate::history::History,
+    history: timeseries::History<crate::stats::Stats>,
 }
 
 impl WatchState {
@@ -78,10 +78,10 @@ impl WatchState {
     /// `window`, with its sparkline slice grid anchored at `epoch`.
     ///
     /// `window` comes from the resolved [`crate::config::Config`]; it sizes the
-    /// [`crate::history::History`] ring that backs the sparklines. `epoch` is the
+    /// [`timeseries::History`] ring that backs the sparklines. `epoch` is the
     /// fixed slice-grid anchor, captured once at watch startup (production passes
     /// `Instant::now()`; tests fabricate it) and forwarded straight into
-    /// [`crate::history::History::new`] so bucket assignments stay stable between
+    /// [`timeseries::History::new`] so bucket assignments stay stable between
     /// frames. Nothing is sampled yet, so the watch view starts with a blank
     /// sparkline that fills in over the first `window` of runtime (design §4:
     /// "in-memory only, empty at launch").
@@ -89,7 +89,7 @@ impl WatchState {
         WatchState {
             last_good: None,
             error: None,
-            history: crate::history::History::new(window, epoch),
+            history: timeseries::History::new(window, epoch),
         }
     }
 
@@ -108,10 +108,12 @@ impl WatchState {
         self.error.as_deref()
     }
 
-    /// Bucket the retained history into `columns` time slices spanning
-    /// `[now - window, now]`, newest slice last.
+    /// Bucket the retained history into `columns` time slices, newest slice last.
     ///
-    /// A thin pass-through to [`crate::history::History::bucket_last`] that keeps
+    /// The slices are the columns of [`timeseries::History::columns`], thus the
+    /// last slice is the one in progress at `now`.
+    ///
+    /// A thin pass-through to [`timeseries::History::bucket_last`] that keeps
     /// the `history` field private: [`compose_watch_frame`] reaches the bucketed
     /// snapshots only through here, never the raw ring, so the retention rule
     /// stays encapsulated. The returned slots are `Some(stats)` for the most
