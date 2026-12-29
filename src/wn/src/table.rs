@@ -52,7 +52,8 @@ use unicode_width::UnicodeWidthStr;
 use crate::graph::Graph;
 use crate::plan::Step;
 use crate::render::{
-    notes, numbers_text, ready_steps, Action, InFlight, COLUMN_GAP, MIN_LABEL_WIDTH,
+    notes, nothing_to_start, numbers_text, ready_steps, Action, InFlight, COLUMN_GAP, GRAPH_EMPTY,
+    MIN_LABEL_WIDTH,
 };
 use crate::report::{Entry, Report, States};
 use crate::StartCommand;
@@ -396,10 +397,16 @@ fn line_of<'a>(
 /// Paint a plan as one table, with one row for each of `lines`, and the notes
 /// that the streams earn under it.
 ///
+/// A plan with no step in any stream holds no work, and the answer is the
+/// sentence that says so. A header over nothing answers nothing.
+///
 /// `repo`, `width`, and `start` mean what they mean in
 /// [`crate::render::render`].
 #[must_use]
 pub fn render_table(lines: &[Line], repo: &str, width: usize, start: &StartCommand) -> String {
+    if lines.iter().all(|line| line.report.entries().is_empty()) {
+        return GRAPH_EMPTY.dimmed().to_string();
+    }
     let in_flight = InFlight::of(lines.iter().flat_map(|line| line.noted.entries()));
     let rows: Vec<Row> = lines
         .iter()
@@ -427,7 +434,8 @@ pub fn render_table(lines: &[Line], repo: &str, width: usize, start: &StartComma
 /// somebody can take now, and the notes that the picture earns under it.
 ///
 /// A picture has no streams, so no column names one, and no name stands in
-/// front of a note. `repo`, `width`, and `start` mean what they mean in
+/// front of a note. A picture with no ready step gets the sentence that says
+/// why in the place of the table. `repo`, `width`, and `start` mean what they mean in
 /// [`crate::render::render`].
 #[must_use]
 pub fn render_ready_steps(
@@ -440,7 +448,12 @@ pub fn render_ready_steps(
         .iter()
         .map(|(entry, action)| Row::of_ready(entry, action, start))
         .collect();
-    page(paint(&rows, width), notes(report, repo))
+    let table = if rows.is_empty() {
+        vec![nothing_to_start(report)]
+    } else {
+        paint(&rows, width)
+    };
+    page(table, notes(report, repo))
 }
 
 /// The lines of a table and the notes under them, as one text.

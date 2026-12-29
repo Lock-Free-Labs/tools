@@ -135,7 +135,7 @@ const GRAPH_CLOSED: &str = "Every issue in the graph is closed. Nothing to start
 /// A picture and a table never reach this sentence: a picture names two steps
 /// or it claims no text, and a table with no row earns a message about its
 /// missing `Order` field.
-const GRAPH_EMPTY: &str = "The plan holds no work. Nothing to start.";
+pub(crate) const GRAPH_EMPTY: &str = "The plan holds no work. Nothing to start.";
 
 /// The answer of a picture where nothing is open and something could not be
 /// read.
@@ -682,7 +682,7 @@ fn graph_answer(report: &Report, start: &StartCommand) -> Vec<String> {
 /// those steps waits for work that is missing or dropped. A picture with
 /// nothing open and a step nobody could read is not finished, and saying it is
 /// would be a guess about the number nobody could read.
-fn nothing_to_start(report: &Report) -> String {
+pub(crate) fn nothing_to_start(report: &Report) -> String {
     let entries = report.entries();
     if entries.is_empty() {
         return GRAPH_EMPTY.dimmed().to_string();
