@@ -428,8 +428,9 @@
 
   Targets on the command line replace all the targets of the file. `--config <PATH>` reads
   another file, and `--window`, `--interval`, and `--no-billing` replace the values of the
-  file. A duration is a whole number above 0 and a unit: `ms`, `s`, `m`, `h`, or `d`. An
-  unknown key or a bad value stops `ha` with a message that names the key and the file.
+  file. A duration is a whole number above 0 and a unit: `ms`, `s`, `m`, `h`, or `d`. The
+  shortest `interval` is `1s`, because each refresh sends requests to GitHub. An unknown key
+  or a bad value stops `ha` with a message that names the key and the file.
 - The "Actions billing" box shows what the GitHub Actions runs cost. It stands in the lower
   right corner, above the status line, and its title is `Actions billing · UTC days`.
   - The box has one row for each billing account: the owner of each target, one time. Each row

@@ -55,8 +55,16 @@ struct Cli {
 
     /// How long to wait between two refreshes: a number and a unit (ms, s, m, h, d).
     ///
-    /// The default is 60s. The config key is `interval`.
-    #[arg(long, value_name = "DURATION", value_parser = durations::parse)]
+    /// The default is 60s, and the shortest interval is 1s. The config key is `interval`.
+    #[arg(
+        long,
+        value_name = "DURATION",
+        value_parser = |text: &str| durations::parse(text)
+            .map_err(|error| error.to_string())
+            .and_then(|interval| {
+                settings::at_least_the_minimum(interval).map_err(|error| error.to_string())
+            }),
+    )]
     interval: Option<Duration>,
 
     /// Hide the Actions billing box and send no billing requests.

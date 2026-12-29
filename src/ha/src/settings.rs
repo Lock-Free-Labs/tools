@@ -21,6 +21,30 @@ pub const DEFAULT_WINDOW: Duration = Duration::from_hours(8);
 /// The refresh interval `ha` uses when nothing sets one: 60 seconds.
 pub const DEFAULT_INTERVAL: Duration = Duration::from_mins(1);
 
+/// The shortest refresh interval that `ha` accepts: 1 second.
+///
+/// Each refresh sends requests to GitHub. A shorter interval uses the hourly
+/// quota that all tools of the account share.
+pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The error for a refresh interval below [`MIN_INTERVAL`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the interval must be at least `{}`", durations::write(MIN_INTERVAL))]
+pub struct IntervalTooShort;
+
+/// Refuses a refresh interval below [`MIN_INTERVAL`].
+///
+/// # Errors
+///
+/// Returns [`IntervalTooShort`] when `interval` is shorter than
+/// [`MIN_INTERVAL`].
+pub fn at_least_the_minimum(interval: Duration) -> Result<Duration, IntervalTooShort> {
+    if interval < MIN_INTERVAL {
+        return Err(IntervalTooShort);
+    }
+    Ok(interval)
+}
+
 /// The reasons why `ha` cannot build its settings. Each message names the
 /// input that caused the error.
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +75,16 @@ pub enum SettingsError {
         path: String,
         /// Why the duration is not valid.
         source: durations::ParseError,
+    },
+    /// The interval in the config file is shorter than [`MIN_INTERVAL`].
+    #[error("interval \"{text}\" in {path}: {source}")]
+    FileInterval {
+        /// The value as the file holds it.
+        text: String,
+        /// The config file.
+        path: String,
+        /// The limit that the value breaks.
+        source: IntervalTooShort,
     },
     /// A repository or owner in the config file is not valid.
     #[error("{key} in {path}: {source}")]
@@ -190,6 +224,12 @@ fn resolve_with(
     };
     let file_window = file_duration("window", parsed.window.as_ref(), DEFAULT_WINDOW)?;
     let file_interval = file_duration("interval", parsed.interval.as_ref(), DEFAULT_INTERVAL)?;
+    let file_interval =
+        at_least_the_minimum(file_interval).map_err(|source| SettingsError::FileInterval {
+            text: parsed.interval.clone().unwrap_or_default(),
+            path: shown_path.clone(),
+            source,
+        })?;
     let targets = if cli.targets.is_empty() {
         file_targets(&parsed, &shown_path)?
     } else {
@@ -273,6 +313,7 @@ pub fn help_after(config_path: Option<&Path>) -> String {
             )
         },
     );
+    let shortest = durations::write(MIN_INTERVAL);
     format!(
         "{location}\n\
          \n\
@@ -288,6 +329,7 @@ pub fn help_after(config_path: Option<&Path>) -> String {
          \x20   \"some-org\" = \"some-enterprise\"\n\
          \n\
          A window or interval is a whole number and a unit: ms, s, m, h, or d.\n\
+         The shortest interval is {shortest}.\n\
          An organization in [billing_enterprises] reads the billing of its enterprise."
     )
 }
