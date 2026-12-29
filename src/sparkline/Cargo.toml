@@ -1,0 +1,9 @@
+[package]
+name = "sparkline"
+version = "0.1.0"
+edition.workspace = true
+description = "The one glyph table and the two scales of each sparkline of this workspace"
+license = "MIT"
+
+[lints]
+workspace = true

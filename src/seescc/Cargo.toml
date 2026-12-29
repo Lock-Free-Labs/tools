@@ -23,6 +23,7 @@ human_bytes.workspace = true
 num-format.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sparkline.workspace = true
 termsize.workspace = true
 thiserror.workspace = true
 toml.workspace = true

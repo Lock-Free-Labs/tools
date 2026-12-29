@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use occ::SessionId;
+use sparkline::Scale;
 
 use crate::duration::Span;
 use crate::machine::Observed;
@@ -176,8 +177,9 @@ pub enum Cell {
     Gap,
     /// The cell holds a frame.
     Bar {
-        /// The height of the bar, from 0 to 7.
-        level: u8,
+        /// The bar: the glyph of the highest rate of the cell, on the scale from
+        /// 0 to the peak of the row.
+        glyph: char,
         /// Whether the cell holds a gap besides the frame.
         holds_gap: bool,
     },
@@ -382,12 +384,6 @@ struct Newest {
     state: CompactState,
 }
 
-/// The highest level of a bar.
-const MAX_LEVEL: u8 = 7;
-
-/// The count of levels of a bar. A rate that equals the peak is the top level.
-const LEVELS: f64 = 8.0;
-
 /// What one entry says to a row of cells.
 #[derive(Debug, Clone, Copy)]
 enum Sample {
@@ -405,35 +401,25 @@ fn per_second(count: u64, window: Duration) -> f64 {
     count as f64 / window.as_secs_f64()
 }
 
-/// Gives the highest rate of `samples`, or 0 when there is none.
-fn peak_of(samples: &[Sample]) -> f64 {
+/// Gives the rates that `samples` holds.
+fn rates_of(samples: &[Sample]) -> Vec<f64> {
     samples
         .iter()
         .filter_map(|sample| match sample {
-            Sample::Frame(Some(rate)) => Some(*rate),
-            _ => None,
+            Sample::Frame(rate) => *rate,
+            Sample::Gap => None,
         })
-        .fold(0.0, f64::max)
-}
-
-/// Gives `floor(rate / peak * 8)` clamped to the top level. A peak of 0 gives
-/// level 0.
-fn level_of(rate: f64, peak: f64) -> u8 {
-    if peak <= 0.0 {
-        return 0;
-    }
-    let reached = (1..=MAX_LEVEL)
-        .take_while(|step| rate * LEVELS >= f64::from(*step) * peak)
-        .count();
-    u8::try_from(reached).unwrap_or(MAX_LEVEL)
+        .collect()
 }
 
 /// Squeezes `samples` into `min(cells, samples.len())` cells.
 ///
 /// A slice with a value shows the highest of them, and `holds_gap` when the
 /// slice also holds a gap. A slice with frames and no value is blank. A slice
-/// with gaps only is a gap.
-fn cells_of(samples: &[Sample], cells: usize, peak: f64) -> Vec<Cell> {
+/// with gaps only is a gap. The bars are on the scale from 0 to the peak of
+/// `samples`.
+fn cells_of(samples: &[Sample], cells: usize) -> Vec<Cell> {
+    let scale = Scale::from_zero(&rates_of(samples));
     let total = samples.len();
     let used = cells.min(total);
     (0..used)
@@ -455,7 +441,7 @@ fn cells_of(samples: &[Sample], cells: usize, peak: f64) -> Vec<Cell> {
             }
             match best {
                 Some(rate) => Cell::Bar {
-                    level: level_of(rate, peak),
+                    glyph: scale.glyph(rate),
                     holds_gap,
                 },
                 None if holds_frame => Cell::Blank,
@@ -1274,8 +1260,8 @@ impl History {
             })
             .collect();
         Timeline {
-            faults: cells_of(&fault_rates, cells, peak_of(&fault_rates)),
-            swap: cells_of(&swap_rates, cells, peak_of(&swap_rates)),
+            faults: cells_of(&fault_rates, cells),
+            swap: cells_of(&swap_rates, cells),
             marker: self.marker_cell(cells, selected),
         }
     }
@@ -1310,7 +1296,6 @@ impl History {
                 }
             })
             .collect();
-        let peak_rate = peak_of(&samples);
         Some(Series {
             key,
             uid: identity.uid,
@@ -1324,9 +1309,9 @@ impl History {
                 .session
                 .as_ref()
                 .and_then(|detail| detail.directory.clone()),
-            cells: cells_of(&samples, cells, peak_rate),
+            cells: cells_of(&samples, cells),
             marker: self.marker_cell(cells, selected),
-            peak_rate,
+            peak_rate: rates_of(&samples).into_iter().fold(0.0, f64::max),
             first_at,
             last_at,
             frames_with_faults,
@@ -1422,6 +1407,8 @@ fn compact_state(view: &ClaudeView) -> CompactState {
 
 #[cfg(test)]
 mod tests {
+    use sparkline::GLYPHS;
+
     use super::*;
 
     /// The window of a test frame, in seconds.
@@ -1617,18 +1604,9 @@ mod tests {
         }
 
         let timeline = history.timeline(10, None);
-        let levels: Vec<Option<u8>> = timeline
-            .faults
-            .iter()
-            .map(|cell| match cell {
-                Cell::Bar { level, .. } => Some(*level),
-                _ => None,
-            })
-            .collect();
-
-        assert_eq!(levels.len(), 10);
-        assert_eq!(levels.iter().filter(|level| **level == Some(7)).count(), 1);
-        assert_eq!(levels[3], Some(7));
+        let mut expected = vec![bar(0, false); 10];
+        expected[3] = bar(6, false);
+        assert_eq!(timeline.faults, expected);
     }
 
     /// A frame reading holds the rows with a fault, counts the others, and
@@ -1922,9 +1900,13 @@ mod tests {
         (history, ids)
     }
 
-    /// Makes the cell of a bar.
-    fn bar(level: u8, holds_gap: bool) -> Cell {
-        Cell::Bar { level, holds_gap }
+    /// Makes the cell of the bar at `level`, from 0 for the lowest glyph to 6 for
+    /// the highest one.
+    fn bar(level: usize, holds_gap: bool) -> Cell {
+        Cell::Bar {
+            glyph: GLYPHS[level],
+            holds_gap,
+        }
     }
 
     /// Seven entries squeezed into three cells: each cell shows the highest
@@ -1937,7 +1919,7 @@ mod tests {
 
         assert_eq!(
             timeline.faults,
-            vec![bar(2, false), bar(7, true), bar(4, true)]
+            vec![bar(1, false), bar(6, true), bar(3, true)]
         );
         assert_eq!(timeline.marker, Some(1));
         assert_eq!(history.timeline(3, Some(ids[6])).marker, Some(2));
@@ -1956,22 +1938,22 @@ mod tests {
         assert_eq!(
             timeline.faults,
             vec![
+                bar(0, false),
                 bar(1, false),
-                bar(2, false),
                 Cell::Gap,
-                bar(7, false),
+                bar(6, false),
                 Cell::Gap,
                 Cell::Gap,
-                bar(4, false)
+                bar(3, false)
             ]
         );
         assert_eq!(
             timeline.swap,
             vec![
-                bar(1, false),
+                bar(0, false),
                 bar(0, false),
                 Cell::Gap,
-                bar(7, false),
+                bar(6, false),
                 Cell::Gap,
                 Cell::Gap,
                 bar(0, false)
@@ -2040,7 +2022,7 @@ mod tests {
                 Cell::Blank,
                 Cell::Blank,
                 bar(2, false),
-                bar(7, false),
+                bar(6, false),
                 Cell::Blank,
             ]
         );

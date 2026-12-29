@@ -1072,6 +1072,7 @@ mod tests {
     use crate::ui::Paint;
     use chrono::Utc;
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use sparkline::GLYPHS;
     use std::fs;
     use std::io::Write;
     use std::path::{Path, PathBuf};
@@ -1887,14 +1888,6 @@ mod tests {
         );
     }
 
-    /// The seven block elements of the Recent column, lowest first.
-    ///
-    /// The test spells them, and `ui.rs` spells them again. That is on purpose,
-    /// as the word of the pause is: these glyphs are the picture of a hop that
-    /// a reader of the text table sees, and a frame that draws an image draws
-    /// none of them.
-    const BARS: &str = "▁▂▃▄▅▆▇";
-
     /// The heading of the Recent column.
     const RECENT_HEADING: &str = "Recent";
 
@@ -1929,7 +1922,7 @@ mod tests {
             "the row of the TTL keeps every number and gives up its block element: {lines:?}"
         );
         for line in lines.iter().skip(head_lines(&lines)) {
-            for glyph in BARS.chars().chain(NO_ANSWER.chars()) {
+            for glyph in GLYPHS.into_iter().chain(NO_ANSWER.chars()) {
                 assert!(
                     !line.contains(glyph),
                     "no row of the path draws a block element or a mark of a loss: {line:?}"

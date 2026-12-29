@@ -108,10 +108,11 @@ use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
-use syn::{BinOp, Block, Expr, FnArg, Item, Lit, Member, Meta, Pat, Token, Type};
+use syn::{BinOp, Block, Expr, FnArg, Item, Lit, Member, Pat, Token, Type};
 use thiserror::Error;
 
 use crate::git_env_sweep::{self, GitEnvSweepError};
+use crate::test_code;
 use crate::workspace_lints;
 
 /// The shortest time limit that a wait for an event can have.
@@ -386,32 +387,19 @@ fn test_code(
     repo_root: &Path,
     files: Vec<(PathBuf, syn::File)>,
 ) -> Result<Vec<(PathBuf, syn::File)>, WaitBoundsError> {
-    let modules_of = |path: &Path, tree: &syn::File| {
-        git_env_sweep::modules_of(&repo_root.join(path), &tree.items)
-    };
-    let sources: BTreeSet<PathBuf> = files.iter().map(|(path, _)| path.clone()).collect();
-    let mut found = BTreeMap::new();
-    let mut declared = Vec::new();
-    for (path, mut tree) in files {
-        tree.items.retain_mut(keep_test_code);
-        if !tree.items.is_empty() {
-            declared.extend(modules_of(&path, &tree)?);
-            found.insert(path, tree);
-        }
-    }
-
-    let mut whole = BTreeSet::new();
-    while let Some(file) = declared.pop() {
-        let path = file.strip_prefix(repo_root).unwrap_or(&file).to_path_buf();
-        // A `#[path]` can name a file below `tests`, which the audit reads as a
-        // part of the integration tests.
-        if sources.contains(&path) && whole.insert(path.clone()) {
-            let tree = parse(&file)?;
-            declared.extend(modules_of(&path, &tree)?);
-            found.insert(path, tree);
-        }
-    }
-    Ok(found.into_iter().collect())
+    let whole = test_code::test_only_files(repo_root, &files)?;
+    Ok(files
+        .into_iter()
+        .filter_map(|(path, mut tree)| {
+            if !whole.contains(&path) {
+                tree.items.retain_mut(keep_test_code);
+                if tree.items.is_empty() {
+                    return None;
+                }
+            }
+            Some((path, tree))
+        })
+        .collect())
 }
 
 /// Removes the product code from `item`, and tells if test code stays.
@@ -427,13 +415,7 @@ fn keep_test_code(item: &mut Item) -> bool {
         // No other item holds a wait or a time.
         _ => return false,
     };
-    let is_test_only = attributes.iter().any(|attribute| {
-        attribute.path().is_ident("cfg")
-            && attribute
-                .parse_args()
-                .is_ok_and(|predicate| needs_test(&predicate))
-    });
-    if is_test_only {
+    if test_code::is_test_only(attributes) {
         return true;
     }
     let Item::Mod(module) = item else {
@@ -443,18 +425,6 @@ fn keep_test_code(item: &mut Item) -> bool {
         items.retain_mut(keep_test_code);
         !items.is_empty()
     })
-}
-
-/// Tells if the `cfg` predicate is false in each build that is not a test build:
-/// it is `test`, or an `all` with a part that needs `test`.
-fn needs_test(predicate: &Meta) -> bool {
-    match predicate {
-        Meta::Path(path) => path.is_ident("test"),
-        Meta::List(list) if list.path.is_ident("all") => list
-            .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-            .is_ok_and(|parts| parts.iter().any(needs_test)),
-        _ => false,
-    }
 }
 
 /// The syntax tree of the file at `path`.

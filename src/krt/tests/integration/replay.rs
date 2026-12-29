@@ -252,12 +252,17 @@ const BUILT_SPLIT_ROUND_LINES: [&str; 3] = [
 /// 10.0, so the mean is 10.0 and the standard deviation is 0.0. Every sample of
 /// its window is equal, so every bar of it is the lowest one. That address is
 /// the one the destination resolved to, so the row carries the star.
-const BUILT_SPLIT_ROWS: [&str; 4] = [
-    "   1  10.0.0.1 (+1)                     0.0%      3    3.0    1.0    2.0    3.0    0.8  ▁▄▇",
-    "      ├ 10.0.0.1                       33.3%▹     1    1.0    1.0    1.0    1.0    0.0  ▁",
-    "      └ 10.0.0.2                       66.7%▹     2    3.0    2.0    2.5    3.0    0.5  ▁▇",
-    "   2  198.51.100.7 ★                    0.0%      3   10.0   10.0   10.0   10.0    0.0  ▁▁▁",
-];
+///
+/// The rows are a function and not a constant, because
+/// `repo_guards::sparkline_wall` refuses a constant that holds a row of glyphs.
+fn built_split_rows() -> [&'static str; 4] {
+    [
+        "   1  10.0.0.1 (+1)                     0.0%      3    3.0    1.0    2.0    3.0    0.8  ▁▄▇",
+        "      ├ 10.0.0.1                       33.3%▹     1    1.0    1.0    1.0    1.0    0.0  ▁",
+        "      └ 10.0.0.2                       66.7%▹     2    3.0    2.0    2.5    3.0    0.5  ▁▇",
+        "   2  198.51.100.7 ★                    0.0%      3   10.0   10.0   10.0   10.0    0.0  ▁▁▁",
+    ]
+}
 
 /// The mark of the row that answered from the destination.
 const DESTINATION_MARK: char = '★';
@@ -686,7 +691,7 @@ fn a_ttl_that_two_routers_answer_at_prints_one_row_for_each_of_them() {
         result.stdout,
         frame(
             &built_header(&file, BUILT_SPLIT_ROUND_LINES.len()),
-            &BUILT_SPLIT_ROWS
+            &built_split_rows()
         )
     );
 
