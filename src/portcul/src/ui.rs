@@ -953,13 +953,23 @@ mod tests {
     #[test]
     fn test_the_dialog_of_a_force_kill_says_that_it_is_one() {
         let [term, _] = bottom_lines(&mut pending(KillSignal::Term));
-        assert_eq!(term, " Kill proc-100 (PID 100, port 8080)? [y/n]");
+        assert_eq!(term, " Kill proc-100 (PID 100, TCP port 8080)? [y/n]");
 
         let [kill, _] = bottom_lines(&mut pending(KillSignal::Kill));
         assert_eq!(
             kill,
-            " Force kill (SIGKILL) proc-100 (PID 100, port 8080)? [y/n]"
+            " Force kill (SIGKILL) proc-100 (PID 100, TCP port 8080)? [y/n]"
         );
+    }
+
+    #[test]
+    fn test_the_dialog_names_the_udp_port_of_the_selected_row() {
+        let mut udp = row(100, 53);
+        udp.port = Port::udp(53);
+        let mut state = AppState::new(vec![udp]);
+        state.ask_to_kill(KillSignal::Term);
+        let [question, _] = bottom_lines(&mut state);
+        assert_eq!(question, " Kill proc-100 (PID 100, UDP port 53)? [y/n]");
     }
 
     #[test]

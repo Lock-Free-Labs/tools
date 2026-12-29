@@ -18,9 +18,9 @@ mod process;
 mod ui;
 
 use process::{
-    collect_listeners, filter_by_port, format_kill_header, format_kill_prompt, format_process_line,
-    kill_after_confirmation, kill_candidates, kill_process, kill_targets, KillSignal,
-    ListeningProcess, Pid,
+    collect_listeners, filter_by_port, format_kill_header, format_kill_prompt, format_no_candidate,
+    format_process_line, kill_after_confirmation, kill_candidates, kill_process, kill_targets,
+    KillSignal, ListeningProcess, Pid,
 };
 use ui::{AppState, KillConfirm};
 
@@ -123,7 +123,7 @@ fn cmd_kill(port: u16, yes: bool) -> Result<()> {
     let targets = kill_candidates(&listeners, port);
 
     if targets.is_empty() {
-        eprintln!("No processes found on port {port}");
+        eprintln!("{}", format_no_candidate(&listeners, port));
         std::process::exit(1);
     }
 

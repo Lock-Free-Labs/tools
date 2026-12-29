@@ -492,6 +492,12 @@ pub fn kill_candidates(listeners: &[ListeningProcess], port: u16) -> Vec<&Listen
     listeners.iter().filter(|l| l.port == port).collect()
 }
 
+/// Formats the message for `portcul kill <port>` when [`kill_candidates`] gives no
+/// process.
+pub fn format_no_candidate(_listeners: &[ListeningProcess], port: u16) -> String {
+    format!("No processes found on port {port}")
+}
+
 /// Tells whether the name or the port of `listener` contains `text`.
 ///
 /// The case of the letters makes no difference. The port matches as decimal
@@ -1014,29 +1020,28 @@ mod tests {
         assert_eq!(pid.as_u32(), 1234);
     }
 
-    /// Builds a listener on `port` for the tests of the kill header and the
-    /// kill prompt.
-    fn port_listener(pid: u32, name: &str, port: u16, addresses: &[&str]) -> ListeningProcess {
+    /// Builds a listener on `port` for the tests of the texts of the CLI.
+    fn port_listener(pid: u32, name: &str, port: Port, addresses: &[&str]) -> ListeningProcess {
         ListeningProcess {
             pid: Pid::try_from(pid).unwrap(),
             name: name.to_string(),
-            port: Port::tcp(port),
+            port,
             addresses: addresses.iter().map(ToString::to_string).collect(),
         }
     }
 
     #[test]
     fn test_format_kill_header_single() {
-        let nginx = port_listener(1234, "nginx", 8080, &["0.0.0.0"]);
+        let nginx = port_listener(1234, "nginx", Port::tcp(8080), &["0.0.0.0"]);
         let header = format_kill_header(&[&nginx], 8080);
         assert_eq!(header, "Found 1 process on port 8080:");
     }
 
     #[test]
     fn test_format_kill_header_multiple() {
-        let a = port_listener(100, "nginx", 443, &["0.0.0.0"]);
-        let b = port_listener(200, "nginx", 443, &["127.0.0.1"]);
-        let c = port_listener(300, "caddy", 443, &["::"]);
+        let a = port_listener(100, "nginx", Port::tcp(443), &["0.0.0.0"]);
+        let b = port_listener(200, "nginx", Port::tcp(443), &["127.0.0.1"]);
+        let c = port_listener(300, "caddy", Port::tcp(443), &["::"]);
         let header = format_kill_header(&[&a, &b, &c], 443);
         assert_eq!(header, "Found 3 processes on port 443:");
     }
@@ -1045,29 +1050,29 @@ mod tests {
     fn test_format_kill_header_one_dual_stack_process_counts_one_process() {
         // One process that listens on 0.0.0.0 and on :: prints two address
         // lines, but it is one process, and it gets one SIGTERM.
-        let node = port_listener(4321, "node", 8080, &["0.0.0.0", "::"]);
+        let node = port_listener(4321, "node", Port::tcp(8080), &["0.0.0.0", "::"]);
         let header = format_kill_header(&[&node], 8080);
         assert_eq!(header, "Found 1 process (2 addresses) on port 8080:");
     }
 
     #[test]
     fn test_format_kill_header_counts_addresses_when_they_differ_from_processes() {
-        let a = port_listener(100, "nginx", 80, &["0.0.0.0", "::"]);
-        let b = port_listener(200, "nginx", 80, &["127.0.0.1"]);
+        let a = port_listener(100, "nginx", Port::tcp(80), &["0.0.0.0", "::"]);
+        let b = port_listener(200, "nginx", Port::tcp(80), &["127.0.0.1"]);
         let header = format_kill_header(&[&a, &b], 80);
         assert_eq!(header, "Found 2 processes (3 addresses) on port 80:");
     }
 
     #[test]
     fn test_format_kill_prompt_one_dual_stack_process_asks_about_this_process() {
-        let node = port_listener(4321, "node", 8080, &["0.0.0.0", "::"]);
+        let node = port_listener(4321, "node", Port::tcp(8080), &["0.0.0.0", "::"]);
         assert_eq!(format_kill_prompt(&[&node]), "Kill this process? [y/n] ");
     }
 
     #[test]
     fn test_format_kill_prompt_two_processes_asks_about_these_processes() {
-        let a = port_listener(100, "nginx", 80, &["0.0.0.0"]);
-        let b = port_listener(200, "nginx", 80, &["127.0.0.1"]);
+        let a = port_listener(100, "nginx", Port::tcp(80), &["0.0.0.0"]);
+        let b = port_listener(200, "nginx", Port::tcp(80), &["127.0.0.1"]);
         assert_eq!(
             format_kill_prompt(&[&a, &b]),
             "Kill these processes? [y/n] "
@@ -1115,17 +1120,49 @@ mod tests {
     }
 
     #[test]
-    fn test_format_process_line_basic() {
-        let listener = ListeningProcess {
-            pid: Pid::try_from(1234_u32).unwrap(),
-            name: "nginx".to_string(),
-            port: Port::tcp(8080),
-            addresses: vec!["0.0.0.0".to_string()],
-        };
-        let line = format_process_line(&listener, "0.0.0.0");
-        assert!(line.contains("1234"), "should contain PID");
-        assert!(line.contains("nginx"), "should contain process name");
-        assert!(line.contains("0.0.0.0:8080"), "should contain address:port");
+    fn test_format_process_line_shows_the_protocol_before_the_address() {
+        let server = |port| port_listener(1234, "nginx", port, &["0.0.0.0"]);
+        assert_eq!(
+            format_process_line(&server(Port::tcp(8080)), "0.0.0.0"),
+            "  PID 1234    nginx                TCP 0.0.0.0:8080"
+        );
+        assert_eq!(
+            format_process_line(&server(Port::udp(53)), "0.0.0.0"),
+            "  PID 1234    nginx                UDP 0.0.0.0:53"
+        );
+    }
+
+    #[test]
+    fn test_format_not_listening_names_the_protocol() {
+        let pid = Pid::try_from(100_u32).unwrap();
+        assert_eq!(
+            format_not_listening("server", pid, Port::tcp(8080)),
+            "server (PID 100) no longer listens on TCP port 8080. Nothing was sent."
+        );
+        assert_eq!(
+            format_not_listening("server", pid, Port::udp(53)),
+            "server (PID 100) no longer listens on UDP port 53. Nothing was sent."
+        );
+    }
+
+    /// `portcul list` shows the UDP port, so `portcul kill` must say why it does
+    /// not stop its process.
+    #[test]
+    fn test_format_no_candidate_tells_how_to_stop_a_process_with_a_udp_port() {
+        let listeners = [
+            port_listener(1, "dns", Port::udp(53), &["0.0.0.0"]),
+            port_listener(2, "nginx", Port::tcp(80), &["0.0.0.0"]),
+        ];
+        assert_eq!(
+            format_no_candidate(&listeners, 443),
+            "No processes found on port 443"
+        );
+        assert_eq!(
+            format_no_candidate(&listeners, 53),
+            "No process listens on TCP port 53. A process has UDP port 53, but `portcul kill` \
+             stops only a process that listens on a TCP port. To stop the process with the UDP \
+             port, run `portcul`, select its row, and press `d`."
+        );
     }
 
     #[test]
@@ -1142,11 +1179,13 @@ mod tests {
             port: Port::tcp(443),
             addresses: vec!["127.0.0.1".to_string()],
         };
-        // Both lines should be well-formed (no panic, contains expected data)
-        let line_a = format_process_line(&a, "0.0.0.0");
-        let line_b = format_process_line(&b, "127.0.0.1");
-        assert!(line_a.contains("PID"));
-        assert!(line_b.contains("PID"));
+        // The protocol and the address start at one column for each length of the
+        // PID and of the name.
+        let column = |listener, address: &str| {
+            let line = format_process_line(listener, address);
+            line.find(address).expect("the line holds the address")
+        };
+        assert_eq!(column(&a, "0.0.0.0"), column(&b, "127.0.0.1"));
     }
 
     #[test]
