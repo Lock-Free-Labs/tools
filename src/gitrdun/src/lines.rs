@@ -5,13 +5,17 @@
 
 use crate::git::{self, CommitInfo};
 use cdva::{Counter, Language, PathRules, Span, TreeMode, TreeRules};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use git2::{
     Delta, Diff, DiffFile, DiffFindOptions, DiffLineType, DiffOptions, FileMode, Oid, Patch,
     Repository,
 };
+use num_format::{Locale, ToFormattedString};
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
 use std::ops::AddAssign;
 use std::path::PathBuf;
+use unicode_width::UnicodeWidthStr;
 
 /// The languages of `cdva` that hold text or data, and not code. The lock files
 /// that `cdva` knows are in this list too, because each one is JSON or YAML.
@@ -85,13 +89,277 @@ pub const LARGE_COMMIT_ROWS: u64 = 10_000;
 
 /// Write the report of `repositories` for the days from `first_day` to
 /// `last_day`.
+///
+/// The first table has one row for each repository, from the most added rows to
+/// the fewest. The second table has one row for each day with a commit, and it
+/// shows only if the range holds more than one day. The footer names the large
+/// commits and gives the squash commits that do not count.
 #[must_use]
 pub fn render(
-    _repositories: &[RepositoryLines],
-    _first_day: NaiveDate,
-    _last_day: NaiveDate,
+    repositories: &[RepositoryLines],
+    first_day: NaiveDate,
+    last_day: NaiveDate,
 ) -> String {
-    String::new()
+    let named = with_labels(repositories);
+    let mut parts = Vec::new();
+    if !named.is_empty() {
+        parts.push(repository_table(&named));
+        if first_day != last_day {
+            parts.push(day_table(&named, first_day.year() != last_day.year()));
+        }
+    }
+    let footer = large_commits(&named) + &not_counted(repositories);
+    if !footer.is_empty() {
+        parts.push(footer);
+    }
+    parts.join("\n")
+}
+
+/// Each repository that has a commit, with its label.
+///
+/// The label is the directory name. If two repositories have the same directory
+/// name, the label of each one is its path.
+fn with_labels(repositories: &[RepositoryLines]) -> Vec<(String, &RepositoryLines)> {
+    let counted: Vec<_> = repositories
+        .iter()
+        .filter(|repository| !repository.commits.is_empty())
+        .collect();
+    counted
+        .iter()
+        .map(|repository| {
+            let name = repository.path.file_name();
+            let same_name = counted
+                .iter()
+                .filter(|other| other.path.file_name() == name)
+                .count();
+            let label = match name {
+                Some(name) if same_name == 1 => name.to_string_lossy(),
+                _ => repository.path.to_string_lossy(),
+            };
+            (label.into_owned(), *repository)
+        })
+        .collect()
+}
+
+/// One row of a table.
+#[derive(Debug, Clone, Default)]
+struct TableRow {
+    label: String,
+    commits: u64,
+    rows: Rows,
+}
+
+impl TableRow {
+    /// Add `rows` of `commits` commits.
+    fn add(&mut self, commits: u64, rows: Rows) {
+        self.commits = self.commits.saturating_add(commits);
+        self.rows += rows;
+    }
+
+    fn cells(&self) -> Vec<String> {
+        let numbers = [
+            self.commits,
+            self.rows.code,
+            self.rows.tests,
+            self.rows.added(),
+            self.rows.deleted,
+        ];
+        let mut cells = vec![self.label.clone()];
+        cells.extend(numbers.map(grouped));
+        cells
+    }
+}
+
+fn repository_table(named: &[(String, &RepositoryLines)]) -> String {
+    let mut table: Vec<_> = named
+        .iter()
+        .map(|(label, repository)| {
+            let mut row = TableRow {
+                label: label.clone(),
+                ..TableRow::default()
+            };
+            for commit in &repository.commits {
+                row.add(1, commit.rows);
+            }
+            row
+        })
+        .collect();
+    table.sort_by(|a, b| {
+        let largest_first = b.rows.added().cmp(&a.rows.added());
+        largest_first.then_with(|| a.label.cmp(&b.label))
+    });
+    let mut total = TableRow {
+        label: "Total".to_string(),
+        ..TableRow::default()
+    };
+    for row in &table {
+        total.add(row.commits, row.rows);
+    }
+    draw_table("Repository", &table, Some(&total))
+}
+
+fn day_table(named: &[(String, &RepositoryLines)], with_year: bool) -> String {
+    let format = if with_year {
+        "%a %b %-d %Y"
+    } else {
+        "%a %b %-d"
+    };
+    let mut days: BTreeMap<NaiveDate, TableRow> = BTreeMap::new();
+    for commit in named.iter().flat_map(|(_, repository)| &repository.commits) {
+        let day = commit.commit.date.date_naive();
+        let row = days.entry(day).or_insert_with(|| TableRow {
+            label: day.format(format).to_string(),
+            ..TableRow::default()
+        });
+        row.add(1, commit.rows);
+    }
+    let table: Vec<_> = days.into_values().collect();
+    draw_table("Day", &table, None)
+}
+
+/// Draw a table whose first column holds `heading` and the labels.
+fn draw_table(heading: &str, table: &[TableRow], total: Option<&TableRow>) -> String {
+    let headings = [heading, "Commits", "Code", "Tests", "Added", "Deleted"];
+    let mut lines = vec![headings.map(str::to_string).to_vec()];
+    lines.extend(table.iter().map(TableRow::cells));
+    let total = total.map(TableRow::cells);
+    let widths = column_widths(lines.iter().chain(&total));
+    let gaps = widths.len().saturating_sub(1).saturating_mul(GAP.len());
+    let rule = "-".repeat(widths.iter().sum::<usize>().saturating_add(gaps));
+
+    let mut text = String::new();
+    for (index, cells) in lines.iter().enumerate() {
+        text += &table_line(cells, &widths);
+        if index == 0 {
+            text += &format!("{rule}\n");
+        }
+    }
+    if let Some(total) = total {
+        text += &format!("{rule}\n{}", table_line(&total, &widths));
+    }
+    text
+}
+
+/// The space between two columns.
+const GAP: &str = "  ";
+
+/// The width of the widest cell of each column.
+fn column_widths<'a>(lines: impl Iterator<Item = &'a Vec<String>>) -> Vec<usize> {
+    lines.fold(Vec::new(), |mut widths, cells| {
+        widths.resize(cells.len(), 0);
+        for (width, cell) in widths.iter_mut().zip(cells) {
+            *width = cell.width().max(*width);
+        }
+        widths
+    })
+}
+
+/// One line with the first cell on the left and each other cell on the right of
+/// its column.
+fn table_line(cells: &[String], widths: &[usize]) -> String {
+    let cells: Vec<_> = cells
+        .iter()
+        .zip(widths)
+        .enumerate()
+        .map(|(column, (cell, width))| match column {
+            0 => pad_right(cell, *width),
+            _ => format!("{cell:>width$}"),
+        })
+        .collect();
+    format!("{}\n", cells.join(GAP))
+}
+
+/// Name each commit above [`LARGE_COMMIT_ROWS`], from the largest to the
+/// smallest. The text is empty when there is none.
+fn large_commits(named: &[(String, &RepositoryLines)]) -> String {
+    let mut large: Vec<_> = named
+        .iter()
+        .flat_map(|(label, repository)| repository.commits.iter().map(move |c| (label, c)))
+        .filter(|(_, commit)| commit.rows.added() > LARGE_COMMIT_ROWS)
+        .collect();
+    if large.is_empty() {
+        return String::new();
+    }
+    large.sort_by_key(|(_, commit)| Reverse(commit.rows.added()));
+    let label_width = widest(large.iter().map(|(label, _)| label.width()));
+    let added_width = widest(large.iter().map(|(_, c)| grouped(c.rows.added()).len()));
+
+    let mut text = format!(
+        "Large commits (more than {} added rows):\n",
+        grouped(LARGE_COMMIT_ROWS)
+    );
+    for (label, counted) in large {
+        let hash: String = counted.commit.hash.chars().take(SHORT_HASH).collect();
+        let added = format!("+{}", grouped(counted.rows.added()));
+        text += &format!(
+            "    {} {hash}  {added:>width$}  {}\n",
+            pad_right(label, label_width),
+            counted.commit.subject(),
+            width = added_width.saturating_add(1),
+        );
+    }
+    text
+}
+
+/// The count of the characters of a commit identifier in the footer.
+const SHORT_HASH: usize = 9;
+
+/// Give the squash commits that do not count. The text is empty when there is
+/// none.
+fn not_counted(repositories: &[RepositoryLines]) -> String {
+    let mut sum = NotCounted::default();
+    for one in repositories.iter().map(|repository| repository.not_counted) {
+        sum.branch_exists = sum.branch_exists.saturating_add(one.branch_exists);
+        sum.no_trailer = sum.no_trailer.saturating_add(one.no_trailer);
+        sum.no_trailer_rows = sum.no_trailer_rows.saturating_add(one.no_trailer_rows);
+    }
+    let commits = |count| match count {
+        1 => ("squash commit", "its"),
+        _ => ("squash commits", "their"),
+    };
+    let mut reasons = Vec::new();
+    if sum.branch_exists > 0 {
+        let (commits, their) = commits(sum.branch_exists);
+        let reason = format!("{commits}, because {their} branch still exists");
+        reasons.push((grouped(sum.branch_exists), reason));
+    }
+    if sum.no_trailer > 0 {
+        let (commits, their) = commits(sum.no_trailer);
+        let added = grouped(sum.no_trailer_rows);
+        let rows = if sum.no_trailer_rows == 1 {
+            "row"
+        } else {
+            "rows"
+        };
+        let reason = format!(
+            "{commits} with no Claude trailer, +{added} {rows}, because {their} branch is gone"
+        );
+        reasons.push((grouped(sum.no_trailer), reason));
+    }
+    if reasons.is_empty() {
+        return String::new();
+    }
+    let width = widest(reasons.iter().map(|(count, _)| count.len()));
+    let mut text = "Not counted:\n".to_string();
+    for (count, reason) in reasons {
+        text += &format!("    {count:>width$} {reason}\n");
+    }
+    text
+}
+
+/// `number` with a comma between each group of three digits.
+fn grouped(number: u64) -> String {
+    number.to_formatted_string(&Locale::en)
+}
+
+/// `text` with spaces after it, to a width of `width` columns of a terminal.
+fn pad_right(text: &str, width: usize) -> String {
+    let spaces = width.saturating_sub(text.width());
+    format!("{text}{}", " ".repeat(spaces))
+}
+
+fn widest(widths: impl Iterator<Item = usize>) -> usize {
+    widths.max().unwrap_or(0)
 }
 
 /// Counts the rows of one commit at a time.
