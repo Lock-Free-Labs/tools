@@ -110,3 +110,60 @@ S1: #343 is already closed, out of order.
 "
     );
 }
+
+/// Two streams with nothing to start, beside one that has a step.
+///
+/// Each issue of the first stream is closed. The second stream names a number
+/// that the repository does not have, and its other issue is closed.
+const NOTHING_TO_START: &str = "\
+| Stream | Order |
+| --- | --- |
+| S1 crap | #314 → #315 |
+| S2 prcp | #265 → #999 |
+| S3 tvfind | #321 |
+";
+
+/// What GitHub says about each number of [`NOTHING_TO_START`].
+///
+/// GitHub answers a number that nobody has with `null` and an error, and `gh`
+/// then exits `1`.
+fn nothing_to_start() -> FakeGh {
+    let nodes = [
+        issue(314, "The case of a name", false),
+        issue(315, "The case of a path", false),
+        issue(265, "The shell integration", false),
+        r#""i999":null"#.to_string(),
+        issue(321, "The status of a television", true),
+    ];
+    let body = format!(
+        r#"{{"data":{{"repository":{{{}}}}},"errors":[{{"type":"NOT_FOUND","path":["repository","i999"],"message":"Could not resolve to an issue or pull request with the number of 999."}}]}}"#,
+        nodes.join(",\n")
+    );
+    FakeGh::with_status(&body, 1)
+}
+
+#[test]
+fn a_stream_with_nothing_to_start_keeps_its_row_and_says_why() {
+    // The second stream is not called closed, because nobody knows the state
+    // of #999. Its note stands under the table, and the run exits 1. A table
+    // with no note would exit 1 and say nothing about the cause.
+    let gh = nothing_to_start();
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", NOTHING_TO_START);
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream     Next  Title                       Start
+S1 crap          every issue closed
+S2 prcp          no issue open
+S3 tvfind  #321  The status of a television  si 321
+
+S2: #999 is not in timmattison/tools.
+"
+    );
+    assert_eq!(
+        output.status.code(),
+        Some(1),
+        "a number the repository does not have is a failed run, stderr: {}",
+        stderr(&output)
+    );
+}
