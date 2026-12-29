@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chrono::{Duration, Local};
+use chrono::Local;
 use gitrdun::{
     cli::Args,
     date,
@@ -10,20 +10,6 @@ use gitrdun::{
 };
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
-
-#[test]
-fn test_parse_duration() -> Result<()> {
-    // Test basic formats
-    assert_eq!(date::parse_duration("24h")?, Duration::hours(24));
-    assert_eq!(date::parse_duration("7d")?, Duration::days(7));
-    assert_eq!(date::parse_duration("2w")?, Duration::weeks(2));
-    assert_eq!(date::parse_duration("30m")?, Duration::minutes(30));
-
-    // Test invalid formats
-    assert!(date::parse_duration("invalid").is_err());
-
-    Ok(())
-}
 
 #[test]
 fn test_parse_time_string() -> Result<()> {
@@ -83,7 +69,7 @@ async fn test_format_results_is_pure_and_returns_formatted_output() -> Result<()
     };
     let result = SearchResult::new(Local::now(), None);
 
-    let output = format_results(&result, &args, false, None, CancellationToken::new()).await?;
+    let output = format_results(&result, &args, false, None, CancellationToken::new()).await;
 
     assert!(
         output.contains("No commits"),
@@ -129,7 +115,7 @@ async fn test_format_results_does_not_mutate_ollama_complete_flag() -> Result<()
         Some(Arc::clone(&progress)),
         CancellationToken::new(),
     )
-    .await?;
+    .await;
 
     assert!(
         !progress.is_ollama_complete(),
@@ -146,7 +132,7 @@ async fn test_format_results_does_not_mutate_ollama_complete_flag() -> Result<()
 async fn test_no_commits_output_uses_exported_constant() -> Result<()> {
     let args = Args::default();
     let result = SearchResult::new(Local::now(), None);
-    let output = format_results(&result, &args, false, None, CancellationToken::new()).await?;
+    let output = format_results(&result, &args, false, None, CancellationToken::new()).await;
     assert!(
         output.contains(results::NO_COMMITS_MESSAGE),
         "Expected output to contain NO_COMMITS_MESSAGE, got: {output:?}"

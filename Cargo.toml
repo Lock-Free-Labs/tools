@@ -333,6 +333,7 @@ specta-typescript = "=0.0.9"
 
 # Internal crates
 buildinfo = { path = "src/buildinfo" }
+cdva = { path = "src/cdva" }
 childenv = { path = "src/childenv" }
 clocktext = { path = "src/clocktext" }
 sysclip = { path = "src/sysclip" }

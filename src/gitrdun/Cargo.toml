@@ -9,22 +9,28 @@ description = "Find and summarize recent git commits across multiple repositorie
 altscreen = { workspace = true, features = ["ratatui"] }
 anyhow.workspace = true
 buildinfo.workspace = true
+cdva.workspace = true
 chrono.workspace = true
 chrono-english.workspace = true
 clocktext.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 git2.workspace = true
+globset.workspace = true
+num-format.workspace = true
 parking_lot.workspace = true
 ratatui.workspace = true
+rayon.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+unicode-width.workspace = true
 walkdir.workspace = true
 
 [dev-dependencies]
+childenv.workspace = true
 tempfile.workspace = true
 
 [lints]

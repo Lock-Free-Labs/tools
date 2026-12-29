@@ -1,4 +1,3 @@
-use anyhow::Result;
 use chrono::Local;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -8,6 +7,7 @@ use tokio_util::sync::CancellationToken;
 use crate::cli::Args;
 use crate::date;
 use crate::git::{self, SearchResult};
+use crate::lines;
 use crate::ollama::OllamaClient;
 use crate::ui::ProgressDisplay;
 
@@ -31,17 +31,13 @@ pub const NO_COMMITS_MESSAGE: &str = "😴 No commits found";
 /// `None` — the library-consumer / test path — each write is also
 /// streamed to stdout so callers without a TUI still see incremental
 /// output.
-///
-/// # Errors
-///
-/// Returns an error if duration parsing fails for the meta-summary path.
 pub async fn format_results(
     result: &SearchResult,
     args: &Args,
     use_ollama: bool,
     progress: Option<Arc<ProgressDisplay>>,
     cancellation_token: CancellationToken,
-) -> Result<String> {
+) -> String {
     let mut output_buffer = String::new();
     let has_progress = progress.is_some();
 
@@ -62,7 +58,17 @@ pub async fn format_results(
         write_output("\n");
     }
 
-    if result.found_commits {
+    if let Some(repositories) = &result.lines {
+        if repositories.iter().all(|one| one.commits.is_empty()) {
+            write_output(&no_commits(result));
+        }
+        let last = result.end_time.unwrap_or_else(Local::now);
+        write_output(&lines::render(
+            repositories,
+            result.threshold.date_naive(),
+            last.date_naive(),
+        ));
+    } else if result.found_commits {
         write_output("🔍 Found commits\n");
         write_output(&format!(
             "📅 Start date: {}\n",
@@ -217,7 +223,7 @@ pub async fn format_results(
                         })
                     };
 
-                let start_duration = date::parse_duration(&args.start)?;
+                let start_duration = Local::now() - result.threshold;
 
                 tokio::select! {
                     result = client.generate_meta_summary(
@@ -244,23 +250,7 @@ pub async fn format_results(
             }
         }
     } else {
-        write_output(&format!("{}\n", NO_COMMITS_MESSAGE));
-        write_output(&format!(
-            "   • Start date: {}\n",
-            date::long_date_clock(&result.threshold)
-        ));
-        if let Some(end) = result.end_time {
-            write_output(&format!("   • End date: {}\n", date::long_date_clock(&end)));
-        }
-        write_output(&format!(
-            "   • Search paths: {}\n",
-            result
-                .abs_paths
-                .iter()
-                .map(|p| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        write_output(&no_commits(result));
     }
 
     if args.stats {
@@ -293,7 +283,25 @@ pub async fn format_results(
         write_output("\n");
     }
 
-    Ok(output_buffer)
+    output_buffer
+}
+
+/// Tell that no commit is in the range, and which range and paths that was.
+fn no_commits(result: &SearchResult) -> String {
+    let mut text = format!(
+        "{NO_COMMITS_MESSAGE}\n   • Start date: {}\n",
+        date::long_date_clock(&result.threshold)
+    );
+    if let Some(end) = result.end_time {
+        text += &format!("   • End date: {}\n", date::long_date_clock(&end));
+    }
+    let paths: Vec<_> = result
+        .abs_paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
+    text += &format!("   • Search paths: {}\n", paths.join(", "));
+    text
 }
 
 /// Generate an automatic filename for saving results.
@@ -321,13 +329,14 @@ pub fn generate_auto_filename(args: &Args) -> PathBuf {
 /// Write the formatted output buffer to disk according to `args`.
 ///
 /// Honours `--no-file` (skip writing entirely) and `--output`
-/// (custom filename). Returns the path that was written, if any.
+/// (custom filename). `--lines` makes no automatic file. Returns the path that
+/// was written, if any.
 ///
 /// # Errors
 ///
 /// Returns any I/O error from `std::fs::write`.
 pub fn write_output_file(args: &Args, content: &str) -> std::io::Result<Option<PathBuf>> {
-    if args.no_file {
+    if args.no_file || (args.lines && args.output.is_none()) {
         return Ok(None);
     }
     let output_file = if let Some(custom_file) = &args.output {
