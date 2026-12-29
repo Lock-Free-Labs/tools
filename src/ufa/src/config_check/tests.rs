@@ -105,13 +105,21 @@ impl Person {
     /// `site_manager` in place of the Site Manager API. Without a server, a
     /// request to that API fails the test.
     async fn check_against(&self, vault: &TestVault, site_manager: Option<&TestServer>) -> Checked {
+        self.check_at(vault, site_manager.map(TestServer::origin))
+            .await
+    }
+
+    /// Run the check with `vault` in place of 1Password, and with
+    /// `site_manager` as the origin of the Site Manager API. Without an origin,
+    /// a request to that API fails the test.
+    async fn check_at(&self, vault: &TestVault, site_manager: Option<&str>) -> Checked {
         let mut notes = Vec::new();
         let entries = check_configuration(
             &self.settings,
             vault,
             |key| {
-                let server = site_manager.expect("this test sends no Site Manager request");
-                Ok(SiteManagerClient::talking_to(server.origin(), key.expose()))
+                let origin = site_manager.expect("this test sends no Site Manager request");
+                Ok(SiteManagerClient::talking_to(origin, key.expose()))
             },
             &mut notes,
         )
@@ -988,6 +996,36 @@ async fn a_tls_failure_is_a_problem_that_names_the_insecure_setting() {
         &["--url"],
         &["TLS"],
         &["self-signed", "`insecure = true`", &path, "http://"],
+    );
+}
+
+/// The setting `insecure` applies to the controller only, and it turns off the
+/// check of the certificate of the controller. Thus a TLS failure of the Site
+/// Manager API must not tell a person to set it.
+#[tokio::test]
+async fn a_tls_failure_of_the_site_manager_api_does_not_name_the_insecure_setting() {
+    let (port, host) = plain_http_host().await;
+    let mut person = Person::with_no_configuration("site-manager-tls");
+    person.settings.site_manager_api_key = Some(FAKE_CLOUD_KEY.into());
+
+    let entries = person
+        .check_at(&no_1password(), Some(&format!("https://127.0.0.1:{port}")))
+        .await
+        .entries;
+    host.abort();
+
+    assert_entry(
+        &entries,
+        Check::SiteManagerConnection,
+        Outcome::Problem,
+        &["--site-manager-api-key"],
+        &["Site Manager API", "TLS"],
+        &["proxy", SITE_MANAGER.command],
+    );
+    let entry = entry(&entries, Check::SiteManagerConnection);
+    assert!(
+        !format!("{entry:?}").contains("insecure"),
+        "the entry must not name the setting of the controller, got {entry:#?}"
     );
 }
 
