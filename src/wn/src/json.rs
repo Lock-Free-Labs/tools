@@ -559,12 +559,35 @@ fn read_label(value: &Value, place: usize, at: &Path) -> Result<String, JsonErro
             path: at.then(key),
             wanted: Kind::Text,
         })?;
-        let named = named.trim();
+        let named = one_line(named);
         if !named.is_empty() {
-            halves.push(named.to_string());
+            halves.push(named);
         }
     }
     Ok(label_of(Some(&halves.join(LABEL_DASH)), place))
+}
+
+/// `text` on one line, with one space between its words.
+///
+/// A control character prints as text, such as `\u{1b}`, as it does in the
+/// answer of a run that [`crate::input::Chain::answer_of_the_run`] gives. A
+/// JSON escape can put one into a name, and the table prints that name.
+fn one_line(text: &str) -> String {
+    let words: Vec<String> = text
+        .split_whitespace()
+        .map(|word| {
+            let mut written = String::with_capacity(word.len());
+            for character in word.chars() {
+                if character.is_control() {
+                    written.extend(character.escape_default());
+                } else {
+                    written.push(character);
+                }
+            }
+            written
+        })
+        .collect();
+    words.join(" ")
 }
 
 /// The steps of one stream, in the order its `order` array writes them.
