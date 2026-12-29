@@ -95,8 +95,9 @@ impl AnnotatedScreen {
         anyhow::ensure!(
             usize::from(width) * usize::from(height) <= MAX_CELLS,
             "The recording is {width}x{height} cells, and beta play draws a recording that has \
-             annotations only up to {MAX_CELLS} cells. Correct `width` and `height` in the file, \
-             or remove `annotations` from the file to play it without them."
+             text annotations or zooms only up to {MAX_CELLS} cells. Correct `width` and `height` \
+             in the file, or remove `annotations` and `zooms` from the file to play it without \
+             them."
         );
         let size = Size::from((width, height));
         let viewer = Size::from(viewer);
