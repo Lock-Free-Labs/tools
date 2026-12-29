@@ -369,8 +369,8 @@ impl Scan<'_> {
 
     /// Read the commits of `repo` that are in the range of `result`.
     ///
-    /// One walk starts from `starts` and from each branch that the options name, thus a commit on more than
-    /// one branch comes one time.
+    /// One walk starts from `starts` and from each branch that the options name,
+    /// thus a commit on more than one branch comes one time.
     fn read_commits(
         &self,
         repo: &Repository,

@@ -119,6 +119,14 @@ impl Fixture {
             .expect("the fixture reference must exist")
     }
 
+    /// Deletes `object`, as a damaged disk does.
+    pub fn lose(&self, object: Oid) {
+        let name = object.to_string();
+        let (directory, file) = name.split_at(2);
+        std::fs::remove_file(self.repo.path().join("objects").join(directory).join(file))
+            .expect("the object must be a loose one");
+    }
+
     /// Adds a linked worktree at `path`, on a new branch `name` at `HEAD`.
     pub fn worktree(&self, name: &str, path: &Path) {
         self.repo

@@ -2,6 +2,7 @@
 //! time, under the path of the main worktree.
 
 use crate::support::{january, options, search, Workspace};
+use git2::FileMode;
 use gitrdun::git::{ScanOptions, SearchResult};
 use std::path::PathBuf;
 
@@ -228,11 +229,8 @@ fn a_history_with_a_missing_commit_is_reported() {
         .repo
         .revparse_single("main~2")
         .expect("the first commit must exist")
-        .id()
-        .to_string();
-    let (directory, file) = oldest.split_at(2);
-    std::fs::remove_file(a.repo.path().join("objects").join(directory).join(file))
-        .expect("the object must be a loose one");
+        .id();
+    a.lose(oldest);
 
     let result = workspace.search(&options());
     let path = workspace.path().join("a").display().to_string();
@@ -249,5 +247,24 @@ fn a_history_with_a_missing_commit_is_reported() {
     assert_eq!(
         workspace.search(&ignore).inaccessible_dirs,
         Vec::<String>::new()
+    );
+}
+
+#[test]
+fn a_commit_with_a_missing_file_is_reported() {
+    let workspace = Workspace::new();
+    let a = workspace.three_commits("a");
+    let file = a.repo.blob(b"let a = 1;\n").expect("the file must write");
+    a.commit(january(5, 13))
+        .entry("a.rs", file, FileMode::Blob)
+        .create();
+    a.lose(file);
+
+    let result = workspace.search(&with_lines(options()));
+    let path = workspace.path().join("a").display().to_string();
+    assert!(
+        matches!(&result.inaccessible_dirs[..], [failure] if failure.starts_with(&path)),
+        "the report must name the repository: {:?}",
+        result.inaccessible_dirs
     );
 }

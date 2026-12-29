@@ -1,7 +1,9 @@
 //! Holds which rows of a commit count, and which of them are tests.
 
-use crate::support::{january, Fixture, NewCommit, Workspace};
+use crate::support::{january, options, Fixture, NewCommit, Workspace};
+use chrono::Duration;
 use git2::FileMode;
+use gitrdun::git::ScanOptions;
 use gitrdun::lines::{LineCounter, Rows};
 
 /// Four rows of production code and seven rows of a test module.
@@ -229,4 +231,37 @@ fn a_commit_with_no_change_counts_nothing() {
 
     assert_eq!(rows(&a, |commit| commit), counted(0, 0, 0));
     assert_eq!(rows(&a, |commit| commit), counted(0, 0, 0));
+}
+
+/// A search counts more than one commit at the same time.
+#[test]
+fn each_commit_of_a_search_keeps_its_own_rows() {
+    const COMMITS: u8 = 60;
+    let workspace = Workspace::new();
+    let a = workspace.repository("a");
+    for count in 1..=COMMITS {
+        a.commit(january(6, 9) + Duration::minutes(count.into()))
+            .message(&count.to_string())
+            .write(&format!("{count}.rs"), numbered_rows(count.into()))
+            .create();
+    }
+
+    let result = workspace.search(&ScanOptions {
+        count_lines: true,
+        ..options()
+    });
+    let lines = result.lines.expect("the search must count rows");
+    let [repository] = &lines[..] else {
+        panic!("the workspace must hold one repository: {lines:?}");
+    };
+    let found: Vec<_> = repository
+        .commits
+        .iter()
+        .map(|one| (one.commit.subject().to_string(), one.rows))
+        .collect();
+    let newest_first: Vec<_> = (1..=COMMITS)
+        .rev()
+        .map(|count| (count.to_string(), counted(count.into(), 0, 0)))
+        .collect();
+    assert_eq!(found, newest_first);
 }
