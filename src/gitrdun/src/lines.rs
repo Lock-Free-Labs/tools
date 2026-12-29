@@ -5,6 +5,7 @@
 
 use crate::git::{self, CommitInfo};
 use cdva::{Counter, Language, PathRules, Span, TreeMode, TreeRules};
+use chrono::NaiveDate;
 use git2::{
     Delta, Diff, DiffFile, DiffFindOptions, DiffLineType, DiffOptions, FileMode, Oid, Patch,
     Repository,
@@ -76,6 +77,21 @@ pub struct RepositoryLines {
     pub path: PathBuf,
     pub commits: Vec<CountedCommit>,
     pub not_counted: NotCounted,
+}
+
+/// A commit with more added rows than this number is in the footer. A format run
+/// or a data import is not written code, and one of them can be most of a total.
+pub const LARGE_COMMIT_ROWS: u64 = 10_000;
+
+/// Write the report of `repositories` for the days from `first_day` to
+/// `last_day`.
+#[must_use]
+pub fn render(
+    _repositories: &[RepositoryLines],
+    _first_day: NaiveDate,
+    _last_day: NaiveDate,
+) -> String {
+    String::new()
 }
 
 /// Counts the rows of one commit at a time.
