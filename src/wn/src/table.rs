@@ -14,7 +14,13 @@
 //! # The width
 //!
 //! The titles give way first. Each other column is as wide as its widest cell,
-//! and the titles are cut to the columns that are left.
+//! and the titles are cut to the columns that are left. A window that leaves
+//! none drops the column of the titles.
+//!
+//! The labels give way next, because a label is written by hand and has no
+//! bound on its length. They keep [`MIN_LABEL_WIDTH`] columns, as they do in
+//! the summary of the blocks. In a window too narrow for that, a line runs past
+//! the edge, because a row that names no stream answers nothing.
 //!
 //! # The notes stand under the table
 //!
@@ -24,7 +30,7 @@
 use textfit::truncate_to_budget;
 use unicode_width::UnicodeWidthStr;
 
-use crate::render::{notes, Action, InFlight, COLUMN_GAP};
+use crate::render::{notes, Action, InFlight, COLUMN_GAP, MIN_LABEL_WIDTH};
 use crate::report::Report;
 use crate::StartCommand;
 
@@ -178,8 +184,16 @@ fn paint(rows: &[Row], width: usize) -> Vec<String> {
     let next = Column::new(NEXT_HEADER, rows, |row| &row.next);
     let start = Column::new(START_HEADER, rows, |row| &row.start);
     let title = Column::new(TITLE_HEADER, rows, |row| &row.title);
-    let title = title.cut(room_beside(&[&stream, &next, &start], width));
-    let columns = [stream, next, title, start];
+
+    let label_room = room_beside(&[&next, &start], width);
+    let stream = stream.cut(label_room.max(MIN_LABEL_WIDTH));
+    let title_room = room_beside(&[&stream, &next, &start], width);
+
+    let mut columns = vec![stream, next];
+    if title_room > 0 {
+        columns.push(title.cut(title_room));
+    }
+    columns.push(start);
 
     let header = line_of(&columns, |column| &column.header);
     let mut lines = vec![header];

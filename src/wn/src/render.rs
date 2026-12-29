@@ -114,7 +114,7 @@ const SUMMARY_HEADING: &str = "Take one from each stream:";
 /// is. This is the width of `Stream 1`, the name `plan::label_of` gives a
 /// stream the plan does not name, and thus the shortest label the tool itself
 /// ever writes.
-const MIN_LABEL_WIDTH: usize = 8;
+pub(crate) const MIN_LABEL_WIDTH: usize = 8;
 
 /// The answer of a stream where every step is finished.
 const EVERY_ISSUE_CLOSED: &str = "every issue is closed";
