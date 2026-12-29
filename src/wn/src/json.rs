@@ -85,7 +85,7 @@ use thiserror::Error;
 use crate::chain::{IssueNumber, Snippet};
 use crate::github::Repo;
 use crate::graph::{of_parts, Graph, GraphError, Work};
-use crate::plan::Step;
+use crate::plan::{label_of, Step};
 
 /// The character a JSON document opens with.
 const OPENING_BRACE: char = '{';
@@ -122,6 +122,13 @@ const ID: &str = "id";
 
 /// The key of a stream that holds the words of its name.
 const NAME: &str = "name";
+
+/// What stands between the `id` and the `name` of a stream in its label.
+///
+/// The `Stream` cell of a table writes `S1 — lifecycle`, and the document
+/// splits that cell into the two keys. So one plan has one label in each of its
+/// written forms.
+const LABEL_DASH: &str = " — ";
 
 /// The key that names the moment the plan was built.
 const GENERATED: &str = "generated";
@@ -267,10 +274,38 @@ pub enum JsonError {
 pub struct Document {
     /// The work the plan names, and the order of it.
     graph: Graph,
+    /// The streams of the plan, in the order the document writes them.
+    streams: Vec<Stream>,
     /// The moment the plan was built, when the document says.
     generated: Option<DateTime<Utc>>,
     /// The repository the plan was built for, when the document says.
     repo: Option<Repo>,
+}
+
+/// One stream of a plan written as JSON: its label, and its steps.
+///
+/// [`crate::plan::Stream`] holds the work that comes before the first step of a
+/// stream. A document holds that work on each step, so this type carries none
+/// of it, and the graph of the [`Document`] does.
+pub struct Stream {
+    /// The name of the stream.
+    label: String,
+    /// The steps of the stream, in the order the document writes them.
+    steps: Vec<Step>,
+}
+
+impl Stream {
+    /// The name of the stream, as the `Stream` cell of a table writes it.
+    #[must_use]
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// The steps of the stream, in the order the document writes them.
+    #[must_use]
+    pub fn steps(&self) -> &[Step] {
+        &self.steps
+    }
 }
 
 impl Document {
@@ -278,6 +313,12 @@ impl Document {
     #[must_use]
     pub fn graph(&self) -> &Graph {
         &self.graph
+    }
+
+    /// The streams of the plan, in the order the document writes them.
+    #[must_use]
+    pub fn streams(&self) -> &[Stream] {
+        &self.streams
     }
 
     /// The repository the plan was built for, or `None` for a document that
@@ -393,11 +434,16 @@ fn document_of(text: &str) -> Result<Document, JsonError> {
     })?;
     refuse_version(&document)?;
     let at = Path::root(STREAMS);
-    let mut streams: Vec<Vec<Reading>> = array(field(&document, STREAMS, &at)?, &at)?
-        .iter()
-        .enumerate()
-        .map(|(place, stream)| read_stream(stream, &at.at(place)))
-        .collect::<Result<_, _>>()?;
+    let (labels, mut streams): (Vec<String>, Vec<Vec<Reading>>) =
+        array(field(&document, STREAMS, &at)?, &at)?
+            .iter()
+            .enumerate()
+            .map(|(place, stream)| {
+                let at = at.at(place);
+                let steps = read_stream(stream, &at)?;
+                Ok((read_label(stream, place, &at)?, steps))
+            })
+            .collect::<Result<_, JsonError>>()?;
     // A `waitsFor` holds numbers and nothing else, so a document has no way
     // to write the pair `PR#102 (#94)` in one. A reader who waits for that
     // work writes the issue of it, and this is where that number becomes the
@@ -418,6 +464,14 @@ fn document_of(text: &str) -> Result<Document, JsonError> {
     }
     Ok(Document {
         graph: of_parts(nodes_of(&streams, &work), &edges_of(&streams))?,
+        streams: labels
+            .into_iter()
+            .zip(&streams)
+            .map(|(label, readings)| Stream {
+                label,
+                steps: readings.iter().map(|reading| reading.step).collect(),
+            })
+            .collect(),
         generated: generated_of(&document)?,
         repo: repo_of(&document)?,
     })
@@ -482,31 +536,46 @@ fn generated_of(document: &Value) -> Result<Option<DateTime<Utc>>, JsonError> {
     Ok(Some(read.with_timezone(&Utc)))
 }
 
-/// The steps of one stream, in the order its `order` array writes them.
+/// The label of the stream `value` writes at `place` of the plan.
 ///
-/// The `id` and the `name` of a stream are read for their kind and for nothing
-/// else. The answer of a plan that draws edges is one list of rows in the order
-/// of the work, so it carries no label of a stream to write them into. They are
-/// read all the same, because a document that writes them as something other
-/// than words is not the schema, and a reader that answered such a document
-/// would be guessing about the rest of it.
+/// The `id` and the `name` of the stream are the two halves of it. A document a
+/// reader wrote by hand need not carry either, so one half alone is a label,
+/// and a stream with no name takes its place as [`label_of`] says.
+///
+/// A key that stands and is not a string is a refusal, because a document that
+/// writes a name as something other than words is not the schema, and a reader
+/// that answered such a document would be guessing about the rest of it.
 ///
 /// # Errors
 ///
-/// Gives [`JsonError::Wrong`] for a stream that is not an object, for an `id`
-/// or a `name` that is not a string, and for an `order` that is not an array.
-/// Gives [`JsonError::Missing`] for a stream with no `order`, and the errors of
-/// [`read_step`] for one step of it.
-fn read_stream(value: &Value, at: &Path) -> Result<Vec<Reading>, JsonError> {
-    refuse_unless_object(value, at)?;
+/// Gives [`JsonError::Wrong`] for an `id` or a `name` that is not a string.
+fn read_label(value: &Value, place: usize, at: &Path) -> Result<String, JsonError> {
+    let mut halves: Vec<String> = Vec::new();
     for key in [ID, NAME] {
-        if optional(value, key).is_some_and(|named| !named.is_string()) {
-            return Err(JsonError::Wrong {
-                path: at.then(key),
-                wanted: Kind::Text,
-            });
+        let Some(named) = optional(value, key) else {
+            continue;
+        };
+        let named = named.as_str().ok_or_else(|| JsonError::Wrong {
+            path: at.then(key),
+            wanted: Kind::Text,
+        })?;
+        let named = named.trim();
+        if !named.is_empty() {
+            halves.push(named.to_string());
         }
     }
+    Ok(label_of(Some(&halves.join(LABEL_DASH)), place))
+}
+
+/// The steps of one stream, in the order its `order` array writes them.
+///
+/// # Errors
+///
+/// Gives [`JsonError::Wrong`] for a stream that is not an object, and for an
+/// `order` that is not an array. Gives [`JsonError::Missing`] for a stream with
+/// no `order`, and the errors of [`read_step`] for one step of it.
+fn read_stream(value: &Value, at: &Path) -> Result<Vec<Reading>, JsonError> {
+    refuse_unless_object(value, at)?;
     let at = at.then(ORDER);
     array(field(value, ORDER, &at)?, &at)?
         .iter()
@@ -771,6 +840,39 @@ mod tests {
         assert_eq!(
             plan_of(DOCUMENT).generated,
             Some(moment("2026-09-02T14:03:11Z"))
+        );
+    }
+
+    /// The labels of the streams `streams`, which is the text of the array.
+    fn labels_of(streams: &str) -> Vec<String> {
+        plan_of(&format!("{{ \"version\": 1, \"streams\": {streams} }}"))
+            .streams()
+            .iter()
+            .map(|stream| stream.label().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_label_of_a_stream_joins_its_id_and_its_name() {
+        // A document a reader wrote by hand can leave out either half, and a
+        // stream with neither still needs a name that says which one it is.
+        assert_eq!(
+            labels_of(
+                r#"[
+                    { "id": "S0", "name": "daemon leak", "order": [] },
+                    { "id": "S1", "order": [] },
+                    { "name": " lifecycle ", "order": [] },
+                    { "id": "", "name": null, "order": [] },
+                    { "order": [] }
+                ]"#
+            ),
+            [
+                "S0 — daemon leak",
+                "S1",
+                "lifecycle",
+                "Stream 4",
+                "Stream 5"
+            ]
         );
     }
 

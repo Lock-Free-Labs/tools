@@ -888,7 +888,7 @@ fn stream_of(
 /// A stream the plan does not name takes its place as a name, counted from
 /// one. Every message about a stream names it, so a stream with no name of its
 /// own still gets a message the reader can follow back to a line of the plan.
-fn label_of(named: Option<&str>, place: usize) -> String {
+pub(crate) fn label_of(named: Option<&str>, place: usize) -> String {
     match named.map(str::trim).filter(|name| !name.is_empty()) {
         Some(name) => name.to_string(),
         None => format!("{UNNAMED_LABEL} {}", place + 1),

@@ -855,7 +855,15 @@ fn answer_table(
             label: "",
             steps: graph.steps(),
         }],
-        Reading::Document(_) | Reading::Picture(_) => Vec::new(),
+        Reading::Document(document) => document
+            .streams()
+            .iter()
+            .map(|stream| table::Stream {
+                label: stream.label(),
+                steps: stream.steps(),
+            })
+            .collect(),
+        Reading::Picture(_) => Vec::new(),
     };
 
     let (graph, report) = match settled {
