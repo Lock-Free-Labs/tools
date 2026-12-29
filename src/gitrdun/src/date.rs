@@ -114,9 +114,9 @@ fn is_safe_to_read(text: &str) -> bool {
         })
 }
 
-/// `at`, if `chrono` can also hold its local form. Without that form, the text of
-/// the time panics.
-fn with_local_form(at: DateTime<Local>) -> Option<DateTime<Local>> {
+/// `at`, if `chrono` can also hold its local form. Without that form, the text and
+/// the local day of the time panic.
+pub(crate) fn with_local_form(at: DateTime<Local>) -> Option<DateTime<Local>> {
     let local = at.naive_utc().checked_add_offset(at.offset().fix());
     local.map(|_| at)
 }

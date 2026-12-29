@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio_util::sync::CancellationToken;
 use walkdir::WalkDir;
 
+use crate::date::with_local_form;
 use crate::lines::{LineCounter, RepositoryLines};
 use crate::stats::{GitStats, Timer};
 
@@ -85,9 +86,10 @@ pub fn get_repository_root(path: &Path) -> Option<PathBuf> {
 /// Convert git2::Time to DateTime<Local>
 ///
 /// A commit can hold any number as its time. Gives `None` for a number that is
-/// not a time.
+/// not a time, and for a time with no local form.
 fn git_time_to_datetime(time: &Time) -> Option<DateTime<Local>> {
-    Local.timestamp_opt(time.seconds(), 0).single()
+    let at = Local.timestamp_opt(time.seconds(), 0).single()?;
+    with_local_form(at)
 }
 
 /// Get the current branch name of a repository
