@@ -359,6 +359,28 @@ fn a_fade_starts_from_the_background_that_the_zoom_dims() {
     }
 }
 
+/// A wide character with one cell in the region shows clear in its two cells.
+/// Thus a fade over each of the two starts from the clear background.
+#[test]
+fn a_fade_over_a_wide_character_on_the_edge_starts_from_its_clear_background() {
+    // The region ends at column 9. The last wide character is on the columns 9 and
+    // 10, and `c` is on column 11.
+    let mut recording = recording(vec![output(0.0, "\u{1b}]11;#f0f0f0\u{7}\r\n日aa本bbb日c")]);
+    recording.zooms = vec![zoom()];
+    let mut note = faded(note("abc", over(1, 9)), 0.5);
+    (note.start, note.duration) = (2.0, 2.0);
+    recording.annotations = texts(vec![note]);
+    let mut viewer = Viewer::of(EXACT_VIEWER, recording);
+
+    viewer.play_to(2.25);
+
+    let dim = rgb_colors((58, 68, 78), (148, 98, 73));
+    let clear = rgb_colors((130, 140, 150), (220, 170, 145));
+    for (column, expected) in [(9, clear), (10, clear), (11, dim)] {
+        assert_eq!(viewer.colors(1, column), expected, "column {column}");
+    }
+}
+
 // The tests below hold rules that the draw from the emulator already gives.
 
 #[test]
