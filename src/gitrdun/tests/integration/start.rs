@@ -290,6 +290,17 @@ fn a_count_that_does_not_go_back_is_refused() {
     );
     let half_an_hour_ago = local(2026, 12, 20, 17, 9);
     assert_end(&["-30m"], sunday_afternoon(), half_an_hour_ago);
+    for name in NAMES.iter().take(7) {
+        let short: String = name.chars().take(3).collect();
+        assert_both_are_refused(&[&format!("2 {name}"), &format!("2 {short}")]);
+    }
+    assert_both_are_refused(&["3 mon", "2 weds", "2 yesterday", "last yesterday"]);
+}
+
+/// `interim` drops one word after a month, thus `may monday` was May 1.
+#[test]
+fn a_word_after_a_month_is_refused() {
+    assert_both_are_refused(&["may monday", "4 july yesterday", "4 july week", "may june"]);
 }
 
 /// The README gives `last week` as a form of `--end`.
