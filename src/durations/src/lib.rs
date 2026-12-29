@@ -135,7 +135,7 @@ const UNITS: [(&str, u128); 5] = [
 
 /// What a person writes for [`parse`].
 const UNIT_FORM: &str = "write a whole number above 0 and then `ms`, `s`, `m`, `h`, or `d`, \
-                         as in `500ms`, `15m`, or `2d`";
+                         as in `1500ms`, `15m`, or `2d`";
 
 /// Reads a whole number above 0 and one unit: `ms`, `s`, `m`, `h` or `d`.
 ///
