@@ -80,7 +80,7 @@ fn assert_refuses(source: &str, line: usize) {
 fn assert_passes(source: &str) {
     assert_eq!(
         reported(&[(LIBRARY, source)]),
-        [String::new(); 0],
+        Vec::<String>::new(),
         "for the source:\n{source}"
     );
 }
@@ -239,7 +239,7 @@ fn passes_the_crate_durations() {
     let parser = "pub fn parse(text: &str) -> Option<Duration> { None }";
     assert_eq!(
         reported(&[(LIBRARY, ""), (OWNER_LIBRARY, parser)]),
-        [String::new(); 0]
+        Vec::<String>::new()
     );
     // A crate whose name only starts with the same letters is not the owner.
     assert_eq!(

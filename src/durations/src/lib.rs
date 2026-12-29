@@ -15,7 +15,7 @@
 //! # The two grammars
 //!
 //! - [`parse`] reads a whole number above 0 and one unit: `ms`, `s`, `m`, `h`, or
-//!   `d`. [`write`] gives that form back.
+//!   `d`. [`write()`] gives that form back.
 //! - [`parse_seconds`] reads a decimal number of seconds, and the caller gives the
 //!   minimum.
 //!
@@ -123,7 +123,7 @@ const MILLIS_PER_SECOND: u128 = 1_000;
 /// The smallest unit, and its length in milliseconds.
 const MILLISECOND: (&str, u128) = ("ms", 1);
 
-/// Each unit and its length in milliseconds, largest first. [`write`] takes the
+/// Each unit and its length in milliseconds, largest first. [`write()`] takes the
 /// first unit that divides a duration.
 const UNITS: [(&str, u128); 5] = [
     ("d", 86_400 * MILLIS_PER_SECOND),
@@ -195,7 +195,7 @@ fn read_unit_form(text: &str) -> Result<Duration, Fault> {
 /// hold it.
 ///
 /// `Duration::from_millis` takes a `u64`, thus it cannot give each duration that
-/// [`write`] gets.
+/// [`write()`] gets.
 fn from_millis(millis: u128) -> Option<Duration> {
     let seconds = u64::try_from(millis / MILLIS_PER_SECOND).ok()?;
     let rest = u64::try_from(millis % MILLIS_PER_SECOND).ok()?;
