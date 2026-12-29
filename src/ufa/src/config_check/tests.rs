@@ -1149,6 +1149,26 @@ async fn a_connection_that_nobody_verifies_gives_the_warning_of_each_command() {
     assert!(!has_a_problem(&checked.entries));
 }
 
+/// Each flag of the controller goes through clap and the settings to the request.
+#[tokio::test]
+async fn the_flags_of_the_controller_reach_the_request() {
+    let controller = TestServer::replying(&application_info()).await;
+    let flags = format!(
+        "--url {} --api-key {FAKE_CONTROLLER_KEY}",
+        controller.origin()
+    );
+    let line = format!("ufa --insecure true {flags} config check");
+    let args = parse_args_for_test(line.split(' ')).expect("ufa config check parses");
+    let mut person = Person::with_no_configuration("flags");
+    person.settings = Settings::supplied_by(&args, person.directory.config_file());
+
+    let checked = person.check_against(&no_1password(), None).await;
+
+    let info = format!("{INTEGRATION_API}/info");
+    assert_one_request(&controller, &info, FAKE_CONTROLLER_KEY);
+    assert_eq!(checked.notes.trim_end(), crate::INSECURE_WARNING);
+}
+
 // --- The report --------------------------------------------------------------
 
 /// The document of the report of `entries`.
