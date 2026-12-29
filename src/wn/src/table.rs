@@ -51,8 +51,10 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::graph::Graph;
 use crate::plan::Step;
-use crate::render::{notes, numbers_text, Action, InFlight, COLUMN_GAP, MIN_LABEL_WIDTH};
-use crate::report::{Report, States};
+use crate::render::{
+    notes, numbers_text, ready_steps, Action, InFlight, COLUMN_GAP, MIN_LABEL_WIDTH,
+};
+use crate::report::{Entry, Report, States};
 use crate::StartCommand;
 
 /// The header over the labels of the streams.
@@ -200,16 +202,28 @@ impl Row {
             };
         };
         let action = Action::of(entry, in_flight);
-        Self {
+        let step = Self {
             stream,
+            ..Self::of_ready(entry, &action, start)
+        };
+        if line.report.is_ready(position) {
+            return step;
+        }
+        Self {
+            waits: numbers_text(line.report.waits_for(position)),
+            start: String::new(),
+            ..step
+        }
+    }
+
+    /// The row of the step `entry`, which somebody can take now, with no
+    /// stream.
+    fn of_ready(entry: &Entry, action: &Action, start: &StartCommand) -> Self {
+        Self {
             next: action.name(),
             title: entry.title.clone(),
-            waits: numbers_text(line.report.waits_for(position)),
-            start: if line.report.is_ready(position) {
-                action.instruction(start)
-            } else {
-                String::new()
-            },
+            start: action.instruction(start),
+            ..Self::default()
         }
     }
 
@@ -391,7 +405,6 @@ pub fn render_table(lines: &[Line], repo: &str, width: usize, start: &StartComma
         .iter()
         .map(|line| Row::of(line, &in_flight, start))
         .collect();
-    let mut text = paint(&rows, width);
 
     let labels: Vec<&str> = lines.iter().map(|line| line.label.as_str()).collect();
     let said: Vec<String> = lines
@@ -407,11 +420,36 @@ pub fn render_table(lines: &[Line], repo: &str, width: usize, start: &StartComma
             })
         })
         .collect();
-    if !said.is_empty() {
-        text.push(String::new());
-        text.extend(said);
+    page(paint(&rows, width), said)
+}
+
+/// Paint a plan drawn as a picture as one table, with one row for each step
+/// somebody can take now, and the notes that the picture earns under it.
+///
+/// A picture has no streams, so no column names one, and no name stands in
+/// front of a note. `repo`, `width`, and `start` mean what they mean in
+/// [`crate::render::render`].
+#[must_use]
+pub fn render_ready_steps(
+    report: &Report,
+    repo: &str,
+    width: usize,
+    start: &StartCommand,
+) -> String {
+    let rows: Vec<Row> = ready_steps(report)
+        .iter()
+        .map(|(entry, action)| Row::of_ready(entry, action, start))
+        .collect();
+    page(paint(&rows, width), notes(report, repo))
+}
+
+/// The lines of a table and the notes under them, as one text.
+fn page(mut table: Vec<String>, notes: Vec<String>) -> String {
+    if !notes.is_empty() {
+        table.push(String::new());
+        table.extend(notes);
     }
-    text.join("\n")
+    table.join("\n")
 }
 
 /// The name that a note writes for the stream `label` of a plan whose streams

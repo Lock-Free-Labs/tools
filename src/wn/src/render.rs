@@ -633,15 +633,15 @@ pub(crate) fn numbers_text(numbers: &[IssueNumber]) -> String {
     written.join(NUMBER_SEPARATOR)
 }
 
-/// The answer of a picture: one line for each step somebody can take now. See
-/// [`next_line`].
+/// Each step of a picture somebody can take now, with what to do with it.
 ///
-/// The lines stand in the order of the rows, so a reader who read the rows
-/// reads the answers in the same order and finds the row of each of them. Two
-/// ready rows that give one action give one line, at the place of the first.
-fn graph_answer(report: &Report, start: &StartCommand) -> Vec<String> {
+/// The steps stand in the order of the rows. Two ready rows that give one
+/// action give one step, at the place of the first: a row that names an issue
+/// and a row that names the open pull request that closes it are one piece of
+/// work.
+pub(crate) fn ready_steps(report: &Report) -> Vec<(&Entry, Action)> {
     let in_flight = InFlight::of(report.entries());
-    let mut actions: Vec<Action> = Vec::new();
+    let mut steps: Vec<(&Entry, Action)> = Vec::new();
     let ready = report
         .entries()
         .iter()
@@ -649,16 +649,27 @@ fn graph_answer(report: &Report, start: &StartCommand) -> Vec<String> {
         .filter(|(position, _)| report.is_ready(*position));
     for (_, entry) in ready {
         let action = Action::of(entry, &in_flight);
-        if !actions.contains(&action) {
-            actions.push(action);
+        if !steps.iter().any(|(_, held)| *held == action) {
+            steps.push((entry, action));
         }
     }
-    if actions.is_empty() {
+    steps
+}
+
+/// The answer of a picture: one line for each step somebody can take now. See
+/// [`next_line`].
+///
+/// The lines stand in the order of the rows, so a reader who read the rows
+/// reads the answers in the same order and finds the row of each of them.
+/// [`ready_steps`] says when two rows give one line.
+fn graph_answer(report: &Report, start: &StartCommand) -> Vec<String> {
+    let steps = ready_steps(report);
+    if steps.is_empty() {
         return vec![nothing_to_start(report)];
     }
-    actions
+    steps
         .iter()
-        .map(|action| next_line(action, start))
+        .map(|(_, action)| next_line(action, start))
         .collect()
 }
 

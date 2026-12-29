@@ -832,7 +832,8 @@ fn answer_plan(
 /// The table asks the question of the blocks and reads the same report, so the
 /// two shapes name the same steps. A plan whose streams stand apart, and a
 /// chain, are answered one stream at a time. Every other answer is one graph,
-/// and each stream of it then waits for the work of the others.
+/// and each stream of it then waits for the work of the others. A picture has
+/// no streams, so each step of it that is ready gets a row.
 fn answer_table(
     reading: &Reading,
     graph: &graph::Graph,
@@ -841,36 +842,14 @@ fn answer_table(
     width: usize,
     start: &StartCommand,
 ) -> ExitCode {
-    let streams: Vec<table::Stream> = match reading {
-        Reading::Plan(plan) | Reading::Joined(plan, _) => plan
-            .streams()
-            .iter()
-            .map(|stream| table::Stream {
-                label: stream.label(),
-                steps: stream.steps(),
-            })
-            .collect(),
-        // A chain is one stream with no name.
-        Reading::Chain(_) => vec![table::Stream {
-            label: "",
-            steps: graph.steps(),
-        }],
-        Reading::Document(document) => document
-            .streams()
-            .iter()
-            .map(|stream| table::Stream {
-                label: stream.label(),
-                steps: stream.steps(),
-            })
-            .collect(),
-        Reading::Picture(_) => Vec::new(),
-    };
-
+    let repo = repo.to_string();
+    let streams = streams_of(reading, graph);
     let (graph, report) = match settled {
         Settled::Agrees(states) => {
             if matches!(reading, Reading::Plan(_) | Reading::Chain(_)) {
                 let lines = table::Line::apart(&streams, states);
-                return print_table(&lines, repo, width, start);
+                println!("{}", table::render_table(&lines, &repo, width, start));
+                return exit_status(lines.iter().all(table::Line::every_number_is_known));
             }
             (graph, Report::of_graph(graph, states))
         }
@@ -883,18 +862,44 @@ fn answer_table(
             Report::of_graph(graph, states).with_left_out(left_out.clone()),
         ),
     };
-    let lines = table::Line::joined(&streams, graph, &report);
-    print_table(&lines, repo, width, start)
+    let text = if matches!(reading, Reading::Picture(_)) {
+        table::render_ready_steps(&report, &repo, width, start)
+    } else {
+        let lines = table::Line::joined(&streams, graph, &report);
+        table::render_table(&lines, &repo, width, start)
+    };
+    println!("{text}");
+    exit_status(report.missing().is_empty())
 }
 
-/// Print one table with a row for each of `lines`, and give the status the run
-/// exits with.
-fn print_table(lines: &[table::Line], repo: &Repo, width: usize, start: &StartCommand) -> ExitCode {
-    println!(
-        "{}",
-        table::render_table(lines, &repo.to_string(), width, start)
-    );
-    exit_status(lines.iter().all(table::Line::every_number_is_known))
+/// The streams `reading` writes, in the order it writes them.
+///
+/// `graph` is the order `reading` writes. A chain is one stream with no name. A
+/// picture has none, because its wires join steps and name no stream.
+fn streams_of<'a>(reading: &'a Reading, graph: &'a graph::Graph) -> Vec<table::Stream<'a>> {
+    match reading {
+        Reading::Plan(plan) | Reading::Joined(plan, _) => plan
+            .streams()
+            .iter()
+            .map(|stream| table::Stream {
+                label: stream.label(),
+                steps: stream.steps(),
+            })
+            .collect(),
+        Reading::Document(document) => document
+            .streams()
+            .iter()
+            .map(|stream| table::Stream {
+                label: stream.label(),
+                steps: stream.steps(),
+            })
+            .collect(),
+        Reading::Chain(_) => vec![table::Stream {
+            label: "",
+            steps: graph.steps(),
+        }],
+        Reading::Picture(_) => Vec::new(),
+    }
 }
 
 /// Print the rows of one chain and the step to take, and give the status the
