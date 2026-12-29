@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::os::fd::AsFd;
-use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, ExitStatus, Stdio};
 
@@ -99,20 +99,7 @@ fn run_command(mut command: Command, dir: &Path) -> Result<Ended> {
         .current_dir(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout));
-    // SAFETY: the closure runs in the child between the fork and the exec, and
-    // it calls one function. `setsid` is async-signal-safe and touches no
-    // memory of this process. The child is never a process group leader in
-    // that window, because the fork gave it a new process id and its process
-    // group is still the one of the parent, so the one documented failure of
-    // `setsid` (EPERM) cannot happen.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    ttydetach::detach_from_terminal(&mut command);
     let mut child = command.spawn()?;
     // A session leader leads its own process group, thus the group id of the
     // child is the pid of the child.

@@ -28,6 +28,7 @@ pub mod dev_profile;
 pub mod doc_links;
 pub mod doc_placement;
 pub mod git_env_sweep;
+pub mod interactive_shell;
 pub mod kani_harnesses;
 pub mod library_users;
 pub mod manifest_dir_read;

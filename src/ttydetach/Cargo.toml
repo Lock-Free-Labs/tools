@@ -1,0 +1,18 @@
+[package]
+name = "ttydetach"
+version = "0.1.0"
+edition.workspace = true
+description = "Starts a child process that cannot reach the terminal of the person, also an interactive shell"
+license = "MIT"
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+childenv.workspace = true
+gitscratch = { workspace = true, features = ["testing"] }
+tempfile.workspace = true
+testwait.workspace = true
+
+[lints]
+workspace = true
