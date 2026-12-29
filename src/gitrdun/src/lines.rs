@@ -3,7 +3,7 @@
 //! The unit is the row of `git log --numstat`. The rules of `cdva` divide the
 //! added rows between the tests and the production code.
 
-use crate::git::CommitInfo;
+use crate::git::{self, CommitInfo};
 use cdva::{Counter, Language, PathRules, Span, TreeMode, TreeRules};
 use git2::{
     Delta, Diff, DiffFile, DiffFindOptions, DiffLineType, DiffOptions, FileMode, Oid, Patch,
@@ -95,6 +95,10 @@ impl Default for LineCounter {
 impl LineCounter {
     /// Count the rows of each commit of `commits` that counts.
     ///
+    /// A commit with two or more parents does not count. A squash commit counts
+    /// only when its branch is gone, because it repeats the commits of that
+    /// branch. With `claude_only`, a commit needs a trailer that names Claude.
+    ///
     /// # Errors
     ///
     /// Returns an error if git cannot read a branch or an object of a commit.
@@ -103,18 +107,38 @@ impl LineCounter {
         repo: &Repository,
         path: PathBuf,
         commits: Vec<CommitInfo>,
-        _claude_only: bool,
+        claude_only: bool,
     ) -> Result<RepositoryLines, git2::Error> {
-        let mut counted = Vec::new();
-        for commit in commits {
-            let rows = self.count_commit(repo, commit.oid)?;
-            counted.push(CountedCommit { commit, rows });
-        }
-        Ok(RepositoryLines {
+        let branches = git::branch_names(repo)?;
+        let mut lines = RepositoryLines {
             path,
-            commits: counted,
+            commits: Vec::new(),
             not_counted: NotCounted::default(),
-        })
+        };
+        let not_counted = &mut lines.not_counted;
+        for commit in commits {
+            if commit.parent_count > 1 {
+                continue;
+            }
+            let squashed_branch = commit.squashed_branch();
+            if squashed_branch.is_some_and(|branch| branches.contains(branch)) {
+                not_counted.branch_exists = not_counted.branch_exists.saturating_add(1);
+                continue;
+            }
+            let no_trailer = claude_only && !commit.names_claude();
+            if no_trailer && squashed_branch.is_none() {
+                continue;
+            }
+            let rows = self.count_commit(repo, commit.oid)?;
+            if no_trailer {
+                not_counted.no_trailer = not_counted.no_trailer.saturating_add(1);
+                not_counted.no_trailer_rows =
+                    not_counted.no_trailer_rows.saturating_add(rows.added());
+            } else {
+                lines.commits.push(CountedCommit { commit, rows });
+            }
+        }
+        Ok(lines)
     }
 
     /// Count the rows that `commit` changed against its first parent.

@@ -3,7 +3,7 @@ use chrono::{DateTime, Local, TimeZone};
 use git2::{BranchType, Commit, ErrorCode, Oid, Repository, Sort, Time};
 use globset::GlobMatcher;
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use walkdir::WalkDir;
@@ -28,7 +28,8 @@ pub struct ScanOptions {
     pub ignore_failures: bool,
     /// Whether to keep only the commits with a trailer that names Claude
     pub claude_only: bool,
-    /// Whether to count the rows of each commit
+    /// Whether to count the rows of each commit. The search then starts from each
+    /// local branch and from each remote-tracking branch
     pub count_lines: bool,
     /// Leaves out each repository whose directory name one of these matches
     pub exclude_repos: Vec<GlobMatcher>,
@@ -41,6 +42,9 @@ impl ScanOptions {
         self.exclude_repos.iter().any(|glob| glob.is_match(name))
     }
 }
+
+/// The committer of each commit that GitHub makes, for example a squash commit.
+const GITHUB_COMMITTER: &str = "noreply@github.com";
 
 /// Directories to skip while walking the filesystem
 const SKIP_DIRS: &[&str] = &[
@@ -110,7 +114,9 @@ pub struct CommitInfo {
     pub message: String,
     pub author_name: String,
     pub author_email: String,
+    pub committer_email: String,
     pub date: DateTime<Local>,
+    pub parent_count: usize,
     pub full_message: String,
 }
 
@@ -125,7 +131,9 @@ impl CommitInfo {
             message: format!("{} {}", commit.id(), get_first_line(&message)),
             author_name: author.name().unwrap_or("").to_string(),
             author_email: author.email().unwrap_or("").to_string(),
+            committer_email: commit.committer().email().unwrap_or("").to_string(),
             date,
+            parent_count: commit.parent_count(),
             full_message: message.into_owned(),
         }
     }
@@ -139,6 +147,18 @@ impl CommitInfo {
     pub fn names_claude(&self) -> bool {
         self.trailers("Co-Authored-By")
             .any(|name| name.to_ascii_lowercase().contains("claude"))
+    }
+
+    /// The branch that this commit repeats, if GitHub squashed one into it.
+    ///
+    /// The body of such a commit has a line `Branch: <name>`.
+    pub fn squashed_branch(&self) -> Option<&str> {
+        if self.committer_email != GITHUB_COMMITTER {
+            return None;
+        }
+        self.trailers("Branch")
+            .last()
+            .filter(|name| !name.is_empty())
     }
 
     /// The value of each line `<key>: <value>` after the subject, in any case of
@@ -361,8 +381,12 @@ impl Scan<'_> {
         let timer = Timer::new();
         let mut walk = repo.revwalk()?;
         walk.set_sorting(Sort::TIME)?;
-        if self.options.search_all_branches {
+        if self.options.search_all_branches || self.options.count_lines {
             starts.extend(branch_tips(repo, BranchType::Local)?);
+        }
+        // A branch that a cleanup removed locally is often still here.
+        if self.options.count_lines {
+            starts.extend(branch_tips(repo, BranchType::Remote)?);
         }
         for start in starts {
             walk.push(start)?;
@@ -436,4 +460,34 @@ fn branch_tips(repo: &Repository, kind: BranchType) -> Result<Vec<Oid>, git2::Er
         .filter_map(|(branch, _)| branch.get().peel_to_commit().ok())
         .map(|commit| commit.id())
         .collect())
+}
+
+/// The name of each local branch and of each remote-tracking branch. The name of
+/// a remote-tracking branch comes without its remote.
+///
+/// # Errors
+///
+/// Returns an error if git cannot list the branches.
+pub fn branch_names(repo: &Repository) -> Result<HashSet<String>, git2::Error> {
+    let mut names = HashSet::new();
+    for (branch, kind) in repo.branches(None)?.flatten() {
+        let name = String::from_utf8_lossy(branch.name_bytes()?);
+        names.insert(match kind {
+            BranchType::Local => name.into_owned(),
+            BranchType::Remote => without_remote(repo, &name).to_string(),
+        });
+    }
+    Ok(names)
+}
+
+/// `name`, for example `origin/issue-1`, without the name of its remote.
+fn without_remote<'a>(repo: &Repository, name: &'a str) -> &'a str {
+    // The name of a remote can hold a slash, thus git finds it.
+    let remote = repo.branch_remote_name(&format!("refs/remotes/{name}"));
+    remote
+        .ok()
+        .and_then(|remote| name.strip_prefix(remote.as_str().ok()?)?.strip_prefix('/'))
+        // The remote is gone from the configuration, but its branch stays.
+        .or_else(|| name.split_once('/').map(|(_, branch)| branch))
+        .unwrap_or(name)
 }
