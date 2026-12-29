@@ -539,6 +539,27 @@ mod tests {
         assert!(working_line.contains("dir10"));
     }
 
+    /// The time of a row has the form that each tool of this workspace writes.
+    /// From 100 days, the text has no count.
+    #[test]
+    fn the_table_shows_the_time_in_the_shared_form() {
+        for (elapsed, text) in [
+            (59_999, "59s"),
+            (HOUR + 5 * MINUTE, "1h 05m"),
+            (2 * DAY + 4 * HOUR, "2d 04h"),
+            (100 * DAY, ">99d"),
+        ] {
+            let mut app = App::new();
+            app.board_mut()
+                .load(file(10, "dir10", PaneState::Working, 1_000), None);
+            let (_, line) = line_with(&render(&app, 1_000 + elapsed), "working");
+            assert!(
+                line.contains(&format!(" {text} ")),
+                "{elapsed} ms gave {line:?}"
+            );
+        }
+    }
+
     #[test]
     fn the_table_has_a_header() {
         let buffer = render(&two_session_app(), 127_000);
