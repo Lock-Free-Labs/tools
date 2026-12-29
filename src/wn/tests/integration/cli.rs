@@ -3170,10 +3170,10 @@ fn the_run_asks_for_the_stream_of_events_it_reads() {
 }
 
 #[test]
-fn the_plan_of_a_stream_is_the_result_of_its_last_line() {
+fn the_plan_of_a_stream_is_the_result_of_its_envelope() {
     // Standard output carries one JSON object for each event of the run, and
-    // the plan is the `result` of the last of them. A reader handed the whole
-    // stream gets JSON that is no plan at all.
+    // the plan is the `result` of the one envelope that this stream holds. A
+    // reader handed the whole stream gets JSON that is no plan at all.
     let gh = FakeGh::new(JSON_ISSUES).with_claude(&writes_the_stream(&undated(JSON_PLAN)));
     let output = run_building(&gh, &["--repo", REPO], &[]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
