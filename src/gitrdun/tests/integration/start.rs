@@ -500,7 +500,6 @@ fn a_start_with_a_number_that_is_too_large_is_refused() {
         "1 may.4294967290pm",
         "1 jan.4294967295pm",
         "2026-01-01T12:00:00+4294967295:00",
-        "may 00015:30",
     ] {
         let message = refusal(text, sunday_afternoon());
         assert!(
@@ -513,6 +512,12 @@ fn a_start_with_a_number_that_is_too_large_is_refused() {
 #[test]
 fn an_end_with_a_number_that_is_too_large_is_refused() {
     assert_end_is_refused(&["-2000000000d", "-2147483648d", "may.4294967290pm"]);
+}
+
+/// `interim` reads `00015` as two numbers, thus this text was May 1 at 5:30 AM.
+#[test]
+fn a_number_of_more_than_four_digits_is_refused() {
+    assert_both_are_refused(&["may 00015:30"]);
 }
 
 /// The digits directly after a `.` are the fraction of a second.
