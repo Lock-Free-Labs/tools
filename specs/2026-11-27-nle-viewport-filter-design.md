@@ -146,8 +146,8 @@ sets the state of the terminal back to the state of the emulator:
 2. The scrolling region, with DECSTBM.
 3. The autowrap mode (mode 7): `CSI ? 7 h` or `CSI ? 7 l`.
 4. The look of the cursor: a DECSCUSR for the shape and the blink, OSC 12
-   for the color, and the private OSC 7990 for the blink rate. Each part that
-   is the default gets no bytes.
+   for the color, and the private OSC 7990 for each setting that it holds. Each
+   part that is the default gets no bytes.
 5. The pen, with one SGR.
 6. The saved cursor position: CUP to it, then `ESC 7`.
 7. The pending wrap, when the emulator has one: the cell at the cursor again,

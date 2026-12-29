@@ -106,6 +106,17 @@ fn a_value_that_an_option_does_not_know_is_refused_and_named() {
         (json!({ "blink_rate": 0.05 }), "it is 0.05"),
         (json!({ "blink_rate": 10.5 }), "it is 10.5"),
         (json!({ "blink_rate": 1e300 }), "it is 1"),
+        (json!({ "shape": "standard" }), "standard"),
+        (json!({ "size": "huge" }), "\"huge\""),
+        (json!({ "size": "日本語" }), "日本語"),
+        (json!({ "fill": "Outline" }), "\"Outline\""),
+        (json!({ "effect": "glow " }), "\"glow \""),
+        (json!({ "effect": 3 }), "3"),
+        (json!({ "blink_style": "soft" }), "\"soft\""),
+        (json!({ "animation": "" }), "\"\""),
+        (json!({ "opacity": "0.5" }), "0.5"),
+        (json!({ "opacity": -0.1 }), "it is -0.1"),
+        (json!({ "opacity": 1.01 }), "it is 1.01"),
     ] {
         let message = refusal(value.clone());
 
@@ -145,6 +156,51 @@ fn a_blink_rate_is_refused_for_a_cursor_that_does_not_blink() {
     let message = refusal(json!({ "blink": false, "blink_rate": 2 }));
 
     assert!(message.contains("blink_rate"), "{message}");
+    assert!(message.contains("blink is false"), "{message}");
+}
+
+#[test]
+fn the_refusal_of_a_setting_names_the_option_and_the_values_that_it_has() {
+    for (option, value, values) in [
+        ("size", json!("huge"), &["thin", "half", "full"][..]),
+        ("fill", json!("empty"), &["filled", "outline"]),
+        ("effect", json!("fire"), &["none", "glow", "shadow"]),
+        ("blink_style", json!("soft"), &["hard", "smooth"]),
+        ("animation", json!("spin"), &["none", "pulse", "bounce"]),
+        ("opacity", json!(2.5), &["from 0 to 1", "2.5"]),
+    ] {
+        let message = refusal(json!({ option: value }));
+
+        for word in values.iter().chain([&option]) {
+            assert!(message.contains(word), "{word:?}: {message}");
+        }
+    }
+}
+
+#[test]
+fn a_size_is_refused_for_a_shape_that_is_no_line() {
+    for shape in ["block", "rounded-block", "circle"] {
+        let message = refusal(json!({ "shape": shape, "size": "half" }));
+
+        for word in ["size", shape, "underline", "bar"] {
+            assert!(message.contains(word), "{word:?}: {message}");
+        }
+    }
+    for options in [
+        json!({ "shape": "underline", "size": "half" }),
+        json!({ "shape": "bar", "size": "full" }),
+        json!({ "size": "thin" }),
+    ] {
+        let got = run(vec![out(0.0, "a")], options.clone(), FilterRegion::All);
+        assert!(got.is_ok(), "{options}: {got:?}");
+    }
+}
+
+#[test]
+fn a_blink_style_is_refused_for_a_cursor_that_does_not_blink() {
+    let message = refusal(json!({ "blink": false, "blink_style": "smooth" }));
+
+    assert!(message.contains("blink_style"), "{message}");
     assert!(message.contains("blink is false"), "{message}");
 }
 
@@ -437,6 +493,12 @@ fn a_dropped_sequence_that_restarts_an_open_one_keeps_an_end_for_it() {
 
 // Tests of the shape and the blink.
 
+/// What the filter writes first for a shape that DECSCUSR has: the DECSCUSR
+/// `style`, and the field that sets a custom shape of the recording back.
+fn set_shape(style: u16) -> String {
+    format!("\x1b[{style} q\x1b]7990;shape=standard\x1b\\")
+}
+
 #[test]
 fn a_shape_sets_decscusr_and_keeps_the_blink_of_the_recording() {
     let events = vec![
@@ -453,7 +515,7 @@ fn a_shape_sets_decscusr_and_keeps_the_blink_of_the_recording() {
     assert_eq!(
         got,
         vec![
-            out(0.0, "\x1b[6 q"),
+            out(0.0, &set_shape(6)),
             out(0.0, "a"),
             out(1.0, "\x1b[5 qb"),
             out(2.0, "\x1b[6 qc"),
@@ -492,7 +554,7 @@ fn a_shape_and_a_blink_together_ignore_the_shape_of_the_recording() {
     )
     .unwrap();
 
-    assert_eq!(got, vec![out(0.0, "\x1b[3 q"), out(0.0, "abc")]);
+    assert_eq!(got, vec![out(0.0, &set_shape(3)), out(0.0, "abc")]);
 }
 
 #[test]
@@ -508,7 +570,7 @@ fn a_decscusr_whose_first_parameter_is_not_a_number_is_dropped_too() {
     )
     .unwrap();
 
-    assert_eq!(got, vec![out(0.0, "\x1b[3 q"), out(0.0, "ab")]);
+    assert_eq!(got, vec![out(0.0, &set_shape(3)), out(0.0, "ab")]);
 }
 
 #[test]
@@ -517,7 +579,7 @@ fn a_shape_alone_keeps_the_blink_mode_of_the_recording() {
 
     let got = run(events, json!({ "shape": "block" }), FilterRegion::All).unwrap();
 
-    assert_eq!(got, vec![out(0.0, "\x1b[2 q"), out(0.0, "\x1b[?12la")]);
+    assert_eq!(got, vec![out(0.0, &set_shape(2)), out(0.0, "\x1b[?12la")]);
 }
 
 #[test]
@@ -534,7 +596,7 @@ fn the_shape_of_the_recording_comes_back_at_the_end_of_a_range() {
         run(events, steady_bar.clone(), range(0.5, 2.0)).unwrap(),
         vec![
             out(0.0, "a"),
-            out(0.5, "\x1b[6 q"),
+            out(0.5, &set_shape(6)),
             out(1.0, "b"),
             out(1.5, "c"),
             out(2.0, "\x1b[3 q\x1b[?12l"),
@@ -551,7 +613,7 @@ fn the_shape_of_the_recording_comes_back_at_the_end_of_a_range() {
         )
         .unwrap(),
         vec![
-            out(0.5, "\x1b[6 q"),
+            out(0.5, &set_shape(6)),
             out(1.0, "b"),
             out(2.0, "\x1b[0 q\x1b[?12l"),
             out(3.0, "d"),
@@ -568,7 +630,7 @@ fn a_reset_of_the_terminal_gets_the_shape_again() {
     assert_eq!(
         got,
         vec![
-            out(0.0, "\x1b[6 q"),
+            out(0.0, &set_shape(6)),
             out(0.0, "a"),
             out(1.0, "\x1bc\x1b[6 qb")
         ]
@@ -579,10 +641,14 @@ fn a_reset_of_the_terminal_gets_the_shape_again() {
 fn a_soft_reset_of_the_terminal_gets_the_shape_and_the_blink_again() {
     // As RIS, DECSTR and DECSCL set the shape and the blink back in xterm.
     for reset in ["\x1b[!p", "\x1b[62\"p"] {
-        for (options, style) in [
-            (json!({ "shape": "bar" }), 6),
-            (json!({ "shape": "underline", "blink": false }), 4),
-            (json!({ "blink": false }), 2),
+        for (options, start, style) in [
+            (json!({ "shape": "bar" }), set_shape(6), 6),
+            (
+                json!({ "shape": "underline", "blink": false }),
+                set_shape(4),
+                4,
+            ),
+            (json!({ "blink": false }), "\x1b[2 q".to_string(), 2),
         ] {
             let events = vec![out(0.0, "a"), out(1.0, &format!("{reset}b"))];
 
@@ -591,7 +657,7 @@ fn a_soft_reset_of_the_terminal_gets_the_shape_and_the_blink_again() {
             assert_eq!(
                 got,
                 vec![
-                    out(0.0, &format!("\x1b[{style} q")),
+                    out(0.0, &start),
                     out(0.0, "a"),
                     out(1.0, &format!("{reset}\x1b[{style} qb")),
                 ],
@@ -610,7 +676,7 @@ fn a_range_with_a_soft_reset_ends_in_the_style_of_the_reset() {
     assert_eq!(
         got,
         vec![
-            out(0.0, "\x1b[6 q"),
+            out(0.0, &set_shape(6)),
             out(0.0, "a"),
             out(1.0, "\x1b[!p\x1b[6 qb"),
             out(2.0, "\x1b[0 q\x1b[?12l"),
@@ -634,7 +700,16 @@ fn look_after(events: &[Event]) -> CursorLook {
 fn at_rate(blinks: f64) -> CursorSettings {
     CursorSettings {
         blink_rate: BlinkRate::new(blinks).expect("a rate"),
+        ..CursorSettings::default()
     }
+}
+
+/// `settings` after the private sequence with `fields`.
+fn with(mut settings: CursorSettings, fields: &str) -> CursorSettings {
+    Change::parse(&format!("7990;{fields}"))
+        .expect("the private sequence")
+        .apply_to(&mut settings);
+    settings
 }
 
 #[test]
@@ -722,6 +797,8 @@ fn cursor_recordings() -> Vec<String> {
         "\x1b]7990;opacity=0.5;blink-rate=5\x1b\\",
         "\x1b]7990;blink-rate=5\x07\x1b]7990\x07",
         "\x1b]7990;blink-rate=5\x07\x1b[!p",
+        "\x1b]7990;shape=circle;size=half;fill=outline;opacity=0.5\x07",
+        "\x1b]7990;effect=glow;blink-style=smooth;animation=pulse\x07",
     ];
     let sequences = ["", "\x1b[?12h", "\x1b[?12l"]
         .into_iter()
@@ -744,6 +821,32 @@ fn an_option_alone_keeps_the_other_part_of_the_look_of_the_recording() {
                 json!({ "shape": "bar" }),
                 CursorLook {
                     shape: CursorShape::Bar,
+                    settings: with(original.settings, "shape=standard"),
+                    ..original
+                },
+            ),
+            (
+                json!({ "shape": "rounded-block" }),
+                CursorLook {
+                    shape: CursorShape::Block,
+                    settings: with(original.settings, "shape=rounded-block"),
+                    ..original
+                },
+            ),
+            (
+                json!({ "size": "full", "fill": "outline", "effect": "shadow" }),
+                CursorLook {
+                    settings: with(original.settings, "size=full;fill=outline;effect=shadow"),
+                    ..original
+                },
+            ),
+            (
+                json!({ "opacity": 0.75, "blink_style": "hard", "animation": "bounce" }),
+                CursorLook {
+                    settings: with(
+                        original.settings,
+                        "opacity=0.75;blink-style=hard;animation=bounce",
+                    ),
                     ..original
                 },
             ),
@@ -764,7 +867,7 @@ fn an_option_alone_keeps_the_other_part_of_the_look_of_the_recording() {
             (
                 json!({ "blink_rate": 2 }),
                 CursorLook {
-                    settings: at_rate(2.0),
+                    settings: with(original.settings, "blink-rate=2"),
                     ..original
                 },
             ),
@@ -799,6 +902,11 @@ fn the_look_of_the_recording_comes_back_after_a_range() {
             json!({ "color": "#ff0000" }),
             json!({ "blink_rate": 2 }),
             json!({ "shape": "bar", "blink": true, "color": "#ff0000", "blink_rate": 2 }),
+            json!({ "shape": "circle", "opacity": 0.25, "effect": "glow" }),
+            json!({
+                "size": "half", "fill": "outline", "blink_style": "smooth",
+                "animation": "bounce",
+            }),
         ] {
             let got = run(events.clone(), options.clone(), range(0.5, 2.0)).unwrap();
 
@@ -1073,12 +1181,150 @@ fn a_range_with_a_reset_ends_at_the_default_blink_rate() {
 }
 
 #[test]
-fn a_filter_with_no_blink_rate_keeps_the_private_sequence() {
-    let events = vec![out(0.0, "\x1b]7990;blink-rate=5\x07a\x1b]7990\x07b")];
+fn a_filter_keeps_each_private_field_that_its_options_do_not_set() {
+    let events = vec![out(
+        0.0,
+        "\x1b]7990;blink-rate=5;effect=glow\x07a\x1b]7990\x07b",
+    )];
 
     let got = run(events.clone(), json!({ "shape": "bar" }), FilterRegion::All).unwrap();
 
-    assert_eq!(got, vec![out(0.0, "\x1b[6 q"), events[0].clone()]);
+    assert_eq!(got, vec![out(0.0, &set_shape(6)), events[0].clone()]);
+}
+
+// Tests of the other settings of the private sequence.
+
+#[test]
+fn each_setting_goes_into_the_private_sequence_and_drops_that_setting_of_the_recording() {
+    for (options, field) in [
+        (json!({ "size": "thin" }), "size=thin"),
+        (json!({ "size": "half" }), "size=half"),
+        (json!({ "size": "full" }), "size=full"),
+        (json!({ "fill": "filled" }), "fill=filled"),
+        (json!({ "fill": "outline" }), "fill=outline"),
+        (json!({ "opacity": 0 }), "opacity=0"),
+        (json!({ "opacity": 0.35 }), "opacity=0.35"),
+        (json!({ "opacity": 1 }), "opacity=1"),
+        (json!({ "effect": "none" }), "effect=none"),
+        (json!({ "effect": "glow" }), "effect=glow"),
+        (json!({ "effect": "shadow" }), "effect=shadow"),
+        (json!({ "blink_style": "hard" }), "blink-style=hard"),
+        (json!({ "blink_style": "smooth" }), "blink-style=smooth"),
+        (json!({ "animation": "none" }), "animation=none"),
+        (json!({ "animation": "pulse" }), "animation=pulse"),
+        (json!({ "animation": "bounce" }), "animation=bounce"),
+    ] {
+        let (name, _) = field.split_once('=').unwrap();
+        let events = vec![
+            out(
+                0.0,
+                &format!("a\x1b]7990;blink-rate=3;{name}=other\x07b\x1b[5 q"),
+            ),
+            out(1.0, "\x1bcc"),
+        ];
+
+        let got = run(events, options.clone(), FilterRegion::All).unwrap();
+
+        let set = format!("\x1b]7990;{field}\x1b\\");
+        // The full reset gives the default, thus the filter sets only another
+        // value again.
+        let is_default = ["thin", "filled", "=1", "none", "hard"]
+            .iter()
+            .any(|value| field.ends_with(value));
+        let again = if is_default { "" } else { &set };
+        assert_eq!(
+            got,
+            vec![
+                out(0.0, &set),
+                out(0.0, "a\x1b]7990;blink-rate=3\x07b\x1b[5 q"),
+                out(1.0, &format!("\x1bc{again}c")),
+            ],
+            "{options}"
+        );
+    }
+}
+
+#[test]
+fn one_private_sequence_holds_all_of_the_settings_of_the_options() {
+    let options = json!({
+        "shape": "bar", "size": "half", "fill": "outline", "opacity": 0.5,
+        "effect": "glow", "blink": true, "blink_rate": 2, "blink_style": "smooth",
+        "animation": "pulse",
+    });
+
+    let got = run(vec![out(1.0, "a"), out(3.0, "b")], options, range(0.5, 2.0)).unwrap();
+
+    assert_eq!(
+        got,
+        vec![
+            out(
+                0.5,
+                "\x1b[5 q\x1b]7990;shape=standard;size=half;fill=outline;opacity=0.5;\
+                 effect=glow;blink-rate=2;blink-style=smooth;animation=pulse\x1b\\"
+            ),
+            out(1.0, "a"),
+            // The filter wrote the default shape at the start, thus it stays.
+            out(
+                2.0,
+                "\x1b[0 q\x1b[?12l\x1b]7990;size=thin;fill=filled;opacity=1;effect=none;\
+                 blink-rate=1;blink-style=hard;animation=none\x1b\\"
+            ),
+            out(3.0, "b"),
+        ]
+    );
+}
+
+#[test]
+fn a_custom_shape_is_a_block_for_each_reader_that_does_not_know_it() {
+    // A terminal ignores the private sequence, thus DECSCUSR gives it a block.
+    for shape in ["rounded-block", "circle"] {
+        let events = vec![out(0.0, "a\x1b[5 qb\x1b]7990;shape=circle;size=half\x07")];
+
+        let got = run(events, json!({ "shape": shape }), FilterRegion::All).unwrap();
+
+        assert_eq!(
+            got,
+            vec![
+                out(0.0, &format!("\x1b[2 q\x1b]7990;shape={shape}\x1b\\")),
+                out(0.0, "a\x1b[1 qb\x1b]7990;size=half\x07"),
+            ],
+            "{shape}"
+        );
+    }
+}
+
+#[test]
+fn a_shape_on_a_range_replaces_the_custom_shape_that_an_earlier_filter_set() {
+    let mut registry = FilterRegistry::new();
+    register(&mut registry);
+    let filter = |options, region| AppliedFilter {
+        kind: FilterKind::new(CURSOR),
+        region,
+        options: self::options(options),
+    };
+    let filters = [
+        filter(json!({ "shape": "circle" }), range(0.0, 10.0)),
+        filter(json!({ "shape": "bar" }), range(5.0, 15.0)),
+    ];
+    let events = [0.0, 4.0, 6.0, 12.0, 20.0].map(|time| out(time, "a"));
+
+    let got = registry.run(events.to_vec(), &filters).unwrap();
+
+    for (time, shape, custom) in [
+        (4.0, CursorShape::Block, "shape=circle"),
+        (6.0, CursorShape::Bar, "shape=standard"),
+        (12.0, CursorShape::Bar, "shape=standard"),
+        (20.0, CursorShape::Block, "shape=standard"),
+    ] {
+        let shown: Vec<Event> = got.iter().filter(|e| e.time <= time).cloned().collect();
+        let look = look_after(&shown);
+        assert_eq!(look.shape, shape, "at {time} s");
+        assert_eq!(
+            look.settings,
+            with(CursorSettings::default(), custom),
+            "at {time} s"
+        );
+    }
 }
 
 // Tests of smart.
@@ -1285,7 +1531,7 @@ fn the_restore_keeps_a_decscusr_that_comes_after_mode_12() {
     assert_eq!(
         got,
         vec![
-            out(0.5, "\x1b[5 q"),
+            out(0.5, &set_shape(5)),
             out(1.0, "bc"),
             out(2.0, "\x1b[1 q"),
             out(3.0, "d"),
@@ -1304,7 +1550,7 @@ fn a_shape_alone_sets_mode_12_of_the_recording_again_after_the_restore() {
     assert_eq!(
         got,
         vec![
-            out(0.5, "\x1b[6 q"),
+            out(0.5, &set_shape(6)),
             out(1.0, "\x1b[?12lb"),
             out(2.0, "\x1b[0 q\x1b[?12l"),
             out(3.0, "d"),
@@ -1322,7 +1568,7 @@ fn a_shape_alone_follows_a_decscusr_after_mode_12_of_the_recording() {
 
     assert_eq!(
         got,
-        vec![out(0.0, "\x1b[6 q"), out(0.0, "\x1b[?12la\x1b[5 qb")]
+        vec![out(0.0, &set_shape(6)), out(0.0, "\x1b[?12la\x1b[5 qb")]
     );
 }
 
@@ -1345,7 +1591,7 @@ fn an_xtsave_of_mode_12_saves_the_blink_that_a_decscusr_set() {
     assert_eq!(
         got,
         vec![
-            out(0.5, "\x1b[5 q"),
+            out(0.5, &set_shape(5)),
             out(1.0, "bcd"),
             out(2.0, "\x1b[2 q\x1b[?12h"),
             out(3.0, "e"),

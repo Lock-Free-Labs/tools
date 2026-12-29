@@ -4,7 +4,8 @@
 use std::ops::RangeInclusive;
 
 use ab_glyph::PxScale;
-use termstate::CursorShape;
+use termstate::cursor_settings::{CustomShape, Size};
+use termstate::{CursorLook, CursorShape};
 
 use crate::video::Grid;
 
@@ -34,7 +35,7 @@ const UNDERLINE_HEIGHT: u32 = SCALE;
 /// The distance from the top of an underline to the bottom of its cell.
 const UNDERLINE_RISE: u32 = 2 * SCALE;
 
-/// The thickness of an underline cursor and of a bar cursor, in pixels.
+/// The thickness of a thin underline cursor and of a thin bar cursor, in pixels.
 const CURSOR_LINE: u32 = SCALE;
 
 /// The space above and below the annotation box of a band, in pixels.
@@ -309,24 +310,46 @@ impl FrameLayout {
         }
     }
 
-    /// The box of a cursor of `shape` on the cell at `column` and `row`. A
-    /// block fills the cell. An underline is a line at the bottom of the cell,
-    /// and a bar is a line at its left. A line is at least 1 pixel thick, and
-    /// no shape goes outside the cell.
-    pub fn cursor(&self, column: usize, row: usize, shape: CursorShape) -> PixelBox {
+    /// The box of a cursor with `look` on the cell at `column` and `row`. A block
+    /// and a rounded block fill the cell. A circle has the largest square in the
+    /// middle of the cell. An underline is a line at the bottom of the cell, and a
+    /// bar is a line at its left, with the thickness of the size. A line is at least
+    /// 1 pixel thick, and no shape goes outside the cell.
+    pub fn cursor(&self, column: usize, row: usize, look: &CursorLook) -> PixelBox {
         let cell = self.cell(column, row);
-        let line = to_pixels(f64::from(CURSOR_LINE) * self.scale).max(1);
-        match shape {
-            CursorShape::Block => cell,
-            CursorShape::Underline => PixelBox {
-                top: cell.bottom.saturating_sub(line).max(cell.top),
+        let (width, height) = cell.size();
+        let line = |side: u32| match look.settings.size {
+            Size::Thin => self.cursor_line(),
+            Size::Half => side.div_ceil(2),
+            Size::Full => side,
+        };
+        match (look.settings.shape, look.shape) {
+            (CustomShape::RoundedBlock, _) | (CustomShape::Standard, CursorShape::Block) => cell,
+            (CustomShape::Circle, _) => {
+                let side = width.min(height);
+                let left = cell.left.saturating_add((width - side) / 2);
+                let top = cell.top.saturating_add((height - side) / 2);
+                PixelBox {
+                    left,
+                    top,
+                    right: left.saturating_add(side),
+                    bottom: top.saturating_add(side),
+                }
+            }
+            (CustomShape::Standard, CursorShape::Underline) => PixelBox {
+                top: cell.bottom.saturating_sub(line(height)).max(cell.top),
                 ..cell
             },
-            CursorShape::Bar => PixelBox {
-                right: cell.left.saturating_add(line).min(cell.right),
+            (CustomShape::Standard, CursorShape::Bar) => PixelBox {
+                right: cell.left.saturating_add(line(width)).min(cell.right),
                 ..cell
             },
         }
+    }
+
+    /// The thickness of a thin line of a cursor, in pixels. It is at least 1.
+    pub fn cursor_line(&self) -> u32 {
+        to_pixels(f64::from(CURSOR_LINE) * self.scale).max(1)
     }
 
     /// The box of an annotation of `width` and `height` pixels at `place`. A

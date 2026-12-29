@@ -293,15 +293,21 @@ impl Canvas {
 /// the pixel that the color covers, and 255 is all of it. A place outside the
 /// image changes nothing.
 pub(crate) fn blend_pixel(image: &mut RgbImage, (x, y): (u32, u32), color: Color, coverage: u8) {
+    if let Some(pixel) = image.get_pixel_mut_checked(x, y) {
+        *pixel = blend(*pixel, color, coverage);
+    }
+}
+
+/// The color of a pixel of the color `below` after `color` covers the part
+/// `coverage` of it, and 255 is all of it.
+pub(crate) fn blend(Rgb(mut pixel): Rgb<u8>, color: Color, coverage: u8) -> Rgb<u8> {
     const FULL: u32 = u8::MAX as u32 * u8::MAX as u32;
-    let Some(Rgb(pixel)) = image.get_pixel_mut_checked(x, y) else {
-        return;
-    };
     let opacity = u32::from(color.alpha) * u32::from(coverage);
     for (target, source) in pixel.iter_mut().zip([color.red, color.green, color.blue]) {
         let sum = u32::from(source) * opacity + u32::from(*target) * (FULL - opacity);
         *target = u8::try_from((sum + FULL / 2) / FULL).unwrap_or(u8::MAX);
     }
+    Rgb(pixel)
 }
 
 #[cfg(test)]

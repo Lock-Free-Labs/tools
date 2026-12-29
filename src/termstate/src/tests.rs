@@ -2547,9 +2547,7 @@ fn the_cursor_of_a_new_terminal_is_a_steady_block_with_no_color_of_its_own() {
             shape: CursorShape::Block,
             blink: false,
             color: None,
-            settings: CursorSettings {
-                blink_rate: BlinkRate::default()
-            },
+            settings: CursorSettings::default(),
         }
     );
 }
@@ -2737,6 +2735,7 @@ const BLINK_TWICE: &str = "\x1b]7990;blink-rate=2\x1b\\";
 fn blink_rate(blinks: f64) -> CursorSettings {
     CursorSettings {
         blink_rate: BlinkRate::new(blinks).expect("a rate"),
+        ..CursorSettings::default()
     }
 }
 
@@ -2750,7 +2749,7 @@ fn the_blink_rate_is_the_rate_of_the_last_private_sequence_until_its_reset() {
         // A value that is no rate, and a setting that the emulator does not
         // know, keep the rate.
         ("\x1b]7990;blink-rate=fast\x07", blink_rate(0.5)),
-        ("\x1b]7990;opacity=0.5\x07", blink_rate(0.5)),
+        ("\x1b]7990;tilt=45\x07", blink_rate(0.5)),
         // The standard sequences of the look keep the rate.
         (
             "\x1b[5 q\x1b[?12l\x1b[?12h\x1b]12;red\x07\x1b]112\x07",

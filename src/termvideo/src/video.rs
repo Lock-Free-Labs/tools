@@ -1,11 +1,9 @@
 use super::annotation_layer::AnnotationLayer;
 use super::canvas::Canvas;
+use super::cursor_layer::Cursor;
 use super::layout::{pixel_coord, FrameLayout, PixelBox};
 use super::source::{Chapter, EventType, Source};
-use super::tmux::{
-    adjust_coordinates_for_tmux, debug_status_bar, detect_tmux_layout, is_status_bar_row,
-    is_valid_cursor_position, protect_status_bar_area,
-};
+use super::tmux::{debug_status_bar, is_status_bar_row, protect_status_bar_area};
 use super::zoom_layer;
 use crate::zoom::ZoomTrack;
 use ab_glyph::{Font, FontVec};
@@ -20,10 +18,10 @@ use std::path::Path;
 use std::process::{Child, Stdio};
 use std::str::FromStr;
 use std::thread::{self, JoinHandle};
-use termstate::{CursorShape, TerminalState, TerminalTheme};
+use termstate::{TerminalState, TerminalTheme};
 
 // Helper functions for color analysis
-fn color_similarity(color1: (u8, u8, u8), color2: (u8, u8, u8)) -> u32 {
+pub(super) fn color_similarity(color1: (u8, u8, u8), color2: (u8, u8, u8)) -> u32 {
     // Calculate Manhattan distance between colors
     let dr = (color1.0 as i32 - color2.0 as i32).unsigned_abs();
     let dg = (color1.1 as i32 - color2.1 as i32).unsigned_abs();
@@ -394,17 +392,17 @@ impl FramePainter {
         })
     }
 
-    /// Draws the frame at `time`, with the cursor of `terminal` when `with_cursor`
-    /// is true. It also gives the place of the terminal in that frame. Give the
-    /// times in ascending order.
+    /// Draws the frame at `time`, with `cursor` when the frame shows one. It also
+    /// gives the place of the terminal in that frame. Give the times in ascending
+    /// order.
     fn draw(
         &mut self,
         terminal: &TerminalState,
         fonts: &mut FontManager,
         time: f64,
-        with_cursor: bool,
+        cursor: Option<&Cursor>,
     ) -> Result<(RgbImage, Grid)> {
-        let mut image = render_terminal_to_image(terminal, &self.picture, fonts, with_cursor)?;
+        let mut image = render_terminal_to_image(terminal, &self.picture, fonts, cursor)?;
         let view = self.zooms.view_at(time);
         zoom_layer::dim(&mut image, &self.picture, &view);
         self.annotations.draw(
@@ -488,12 +486,12 @@ fn generate_and_encode_video(
         }
 
         // Render frame
-        let with_cursor = shows_cursor(&terminal_state, current_time - last_output, output_fps);
+        let cursor = Cursor::at(&terminal_state, current_time - last_output, output_fps);
         let (mut frame, grid) = painter.draw(
             &terminal_state,
             &mut font_manager,
             current_time,
-            with_cursor,
+            cursor.as_ref(),
         )?;
 
         if let Some(hook) = &mut hook {
@@ -536,38 +534,17 @@ fn fill_box(image: &mut RgbImage, area: PixelBox, (red, green, blue): (u8, u8, u
     draw_filled_rect_mut(image, rect, Rgb([red, green, blue]));
 }
 
-/// A part of a blink that is much larger than the rounding error in the time of a
-/// frame, and much smaller than the part between two frames. It holds a frame at
-/// the start of a half of a blink in that half.
-const BLINK_ROUNDING: f64 = 1e-6;
-
 /// The frame rate of each GIF. The GIF has this rate also when the input of
 /// FFmpeg has a different one.
 const GIF_FPS: u32 = 15;
 
-/// Tells if a frame shows the cursor, `since_output` seconds after the last
-/// output event, in a video that shows `fps` frames each second. For a GIF, `fps`
-/// is not more than [`GIF_FPS`]. A blinking cursor is on for the first half of
-/// each blink. Each output event starts the blink again, thus the cursor stays on
-/// while a program writes, as in a terminal.
-///
-/// A video with less than 2 frames for each blink cannot show the blink, and each
-/// frame can read the same half of it. The cursor then stays on.
-fn shows_cursor(terminal_state: &TerminalState, since_output: f64, fps: u32) -> bool {
-    let look = terminal_state.cursor_look();
-    let rate = look.settings.blink_rate.get();
-    let blinks = look.blink && f64::from(fps) >= 2.0 * rate;
-    let is_on = (since_output * rate + BLINK_ROUNDING).rem_euclid(1.0) < 0.5;
-    terminal_state.is_cursor_visible() && (is_on || !blinks)
-}
-
-/// Draws one frame: the cells of `terminal_state`, and its cursor when
-/// `with_cursor` is true.
-fn render_terminal_to_image(
+/// Draws one frame: the cells of `terminal_state`, and `cursor` when the frame
+/// shows one.
+pub(super) fn render_terminal_to_image(
     terminal_state: &TerminalState,
     layout: &FrameLayout,
     font_manager: &mut FontManager,
-    with_cursor: bool,
+    cursor: Option<&Cursor>,
 ) -> Result<RgbImage> {
     let (width, height) = layout.size();
     let mut image = ImageBuffer::new(width, height);
@@ -589,6 +566,11 @@ fn render_terminal_to_image(
             let (_, bg_color) = terminal_state.resolve_cell_colors(cell);
             fill_box(&mut image, layout.cell(x, y), bg_color);
         }
+    }
+
+    // The glow, the shadow, or the ground of a light cursor goes below the text.
+    if let Some(cursor) = cursor {
+        cursor.draw_below_text(&mut image, layout);
     }
 
     // Pass 2: Render all text on top of backgrounds (including status bar)
@@ -638,56 +620,11 @@ fn render_terminal_to_image(
     }
 
     // Pass 3: Render the cursor
-    if with_cursor {
-        draw_cursor(&mut image, terminal_state, layout, font_manager);
+    if let Some(cursor) = cursor {
+        cursor.draw_above_text(&mut image, layout, font_manager);
     }
 
     Ok(image)
-}
-
-/// Draws the cursor of `terminal_state` onto `image`, with the shape and the
-/// color that the terminal gives it. A cursor with no color of its own has the
-/// text color of its cell.
-///
-/// A block covers the character of its cell, thus the character shows in the
-/// background color of the cell. The line of an underline or of a bar goes over
-/// the character, which keeps its color.
-fn draw_cursor(
-    image: &mut RgbImage,
-    terminal_state: &TerminalState,
-    layout: &FrameLayout,
-    font_manager: &mut FontManager,
-) {
-    let tmux_layout = detect_tmux_layout(terminal_state);
-    if !is_valid_cursor_position(terminal_state, tmux_layout.as_ref()) {
-        return;
-    }
-    let (cursor_x, cursor_y) = terminal_state.get_cursor_position();
-    let (column, row) = adjust_coordinates_for_tmux(cursor_x, cursor_y, tmux_layout.as_ref());
-    let Some(cell) = terminal_state
-        .get_grid()
-        .get(row)
-        .and_then(|cells| cells.get(column))
-    else {
-        return;
-    };
-
-    let look = terminal_state.cursor_look();
-    let (fg_color, bg_color) = terminal_state.resolve_cell_colors(cell);
-    let cursor_box = layout.cursor(column, row, look.shape);
-    fill_box(image, cursor_box, look.color.unwrap_or(fg_color));
-
-    if look.shape == CursorShape::Block && cell.ch != ' ' && cell.ch != '\x00' {
-        draw_text_mut(
-            image,
-            Rgb([bg_color.0, bg_color.1, bg_color.2]),
-            pixel_coord(cursor_box.left),
-            pixel_coord(cursor_box.top),
-            layout.text_size(),
-            font_manager.get_best_font_for_char(cell.ch),
-            &cell.ch.to_string(),
-        );
-    }
 }
 
 /// Tells whether the output path names a GIF (case-insensitive `gif` extension).

@@ -15,7 +15,14 @@
 //!
 //! | Name | Value | Default |
 //! | --- | --- | --- |
+//! | `shape` | `standard`, `rounded-block`, or `circle`. | `standard` |
+//! | `size` | `thin`, `half`, or `full`. | `thin` |
+//! | `fill` | `filled` or `outline`. | `filled` |
+//! | `opacity` | A number from 0 to 1. | 1 |
+//! | `effect` | `none`, `glow`, or `shadow`. | `none` |
 //! | `blink-rate` | The number of blinks in each second, from 0.1 to 10. | 1 |
+//! | `blink-style` | `hard` or `smooth`. | `hard` |
+//! | `animation` | `none`, `pulse`, or `bounce`. | `none` |
 //!
 //! A value is a word or a decimal number: digits, and then at most one point
 //! with digits after it. A value holds no `;`. A reader ignores a field with a
@@ -24,9 +31,11 @@
 //! Thus a new setting needs only a new name. The last field of a name counts.
 //!
 //! The HTML player of `beta export web` has a reader of its own, in JavaScript.
-//! It gets the number, the names, and the limits from this module.
+//! It gets the number, the names, and the limits from this module. It obeys only
+//! `blink-rate`.
 
 use std::fmt;
+use std::str::FromStr;
 
 /// The number of the private OSC sequence, as the sequence holds it.
 pub const OSC_NUMBER: &str = "7990";
@@ -37,78 +46,300 @@ pub const RESET: &str = "\x1b]7990\x1b\\";
 /// The name of the field that holds the [`BlinkRate`].
 pub const BLINK_RATE: &str = "blink-rate";
 
-/// How often a blinking cursor blinks: the number of blinks in each second. In
-/// each blink, the cursor is on for the first half of the time, and then it is
-/// off. The rate has no effect on a steady cursor.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BlinkRate(f64);
+/// Defines a setting whose value is one of some words. The first word is the
+/// default.
+macro_rules! word_setting {
+    (
+        $(#[$doc:meta])*
+        $name:ident { $(#[$first_doc:meta])* $first:ident = $first_word:literal,
+            $($(#[$value_doc:meta])* $value:ident = $word:literal,)+ }
+    ) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+        pub enum $name {
+            $(#[$first_doc])*
+            #[default]
+            $first,
+            $($(#[$value_doc])* $value,)+
+        }
 
-/// A rate is never NaN, because [`BlinkRate::new`] refuses it. Thus each rate is
-/// equal to itself.
-impl Eq for BlinkRate {}
+        impl fmt::Display for $name {
+            /// Writes the word of the value.
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(match self {
+                    Self::$first => $first_word,
+                    $(Self::$value => $word,)+
+                })
+            }
+        }
 
-impl BlinkRate {
-    /// The lowest rate, in blinks for each second.
-    pub const MIN: f64 = 0.1;
-    /// The highest rate, in blinks for each second.
-    pub const MAX: f64 = 10.0;
+        impl FromStr for $name {
+            type Err = String;
 
-    /// The rate of `blinks` for each second, or `None` when it is not from
-    /// [`BlinkRate::MIN`] to [`BlinkRate::MAX`].
-    pub fn new(blinks: f64) -> Option<Self> {
-        (Self::MIN..=Self::MAX)
-            .contains(&blinks)
-            .then_some(Self(blinks))
-    }
+            fn from_str(text: &str) -> Result<Self, String> {
+                match text {
+                    $first_word => Ok(Self::$first),
+                    $($word => Ok(Self::$value),)+
+                    _ => Err(format!(
+                        "\"{text}\" is not one of {}",
+                        [$first_word, $($word),+].join(", ")
+                    )),
+                }
+            }
+        }
+    };
+}
 
-    /// The number of blinks in each second.
-    pub fn get(self) -> f64 {
-        self.0
-    }
-
-    /// The sequence that sets this rate, and no other setting.
-    pub fn sequence(self) -> String {
-        sequence_of(&[self.field()], ST)
-    }
-
-    /// The field of the sequence that holds this rate.
-    fn field(self) -> String {
-        format!("{BLINK_RATE}={self}")
+word_setting! {
+    /// A shape of the cursor that DECSCUSR does not have.
+    CustomShape {
+        /// The shape that DECSCUSR sets.
+        Standard = "standard",
+        /// A block with round corners. It fills its cell.
+        RoundedBlock = "rounded-block",
+        /// A circle in the middle of its cell. It is as wide as the cell.
+        Circle = "circle",
     }
 }
 
-impl Default for BlinkRate {
-    /// One blink for each second, which is the rate of xterm.js.
-    fn default() -> Self {
-        Self(1.0)
+word_setting! {
+    /// How thick the line of an underline or of a bar is. It has no effect on
+    /// each other shape.
+    Size {
+        /// A thin line.
+        Thin = "thin",
+        /// Half of the cell: its lower half for an underline, and its left half for
+        /// a bar.
+        Half = "half",
+        /// The full cell.
+        Full = "full",
     }
 }
 
-impl fmt::Display for BlinkRate {
-    /// Writes the number of blinks for each second as a decimal number, which
-    /// each reader of the sequence can read back with no loss.
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(f)
+word_setting! {
+    /// Which part of its shape the cursor paints.
+    Fill {
+        /// All of the shape.
+        Filled = "filled",
+        /// Only a line along the edge of the shape.
+        Outline = "outline",
     }
 }
 
-/// The value of each cursor setting. The default is that of a new terminal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct CursorSettings {
+word_setting! {
+    /// What the cursor puts around its shape.
+    Effect {
+        /// Nothing.
+        None = "none",
+        /// A light in the color of the cursor.
+        Glow = "glow",
+        /// A black shadow to the right of the cursor and below it.
+        Shadow = "shadow",
+    }
+}
+
+word_setting! {
+    /// How a blinking cursor changes between on and off. It has no effect on a
+    /// steady cursor.
+    BlinkStyle {
+        /// The cursor is on for the first half of each blink, and then it is off.
+        Hard = "hard",
+        /// The cursor fades out in the first half of each blink, and then it fades
+        /// in.
+        Smooth = "smooth",
+    }
+}
+
+word_setting! {
+    /// How the cursor moves in its cell.
+    Animation {
+        /// It does not move.
+        None = "none",
+        /// The size changes around the center of the cell.
+        Pulse = "pulse",
+        /// The cursor is smaller, and it moves up and down.
+        Bounce = "bounce",
+    }
+}
+
+/// Defines a setting whose value is a decimal number between two limits.
+macro_rules! decimal_setting {
+    (
+        $(#[$doc:meta])*
+        $name:ident, from $min:literal to $max:literal, default $default:literal
+    ) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        pub struct $name(f64);
+
+        /// A value is never NaN, because `new` refuses it. Thus each value is equal
+        /// to itself.
+        impl Eq for $name {}
+
+        impl $name {
+            /// The lowest value.
+            pub const MIN: f64 = $min;
+            /// The highest value.
+            pub const MAX: f64 = $max;
+
+            /// The setting with this value, or `None` when the value is not from
+            /// `MIN` to `MAX`.
+            pub fn new(value: f64) -> Option<Self> {
+                // The sum changes only -0.0, which no reader can read, to 0.0.
+                (Self::MIN..=Self::MAX)
+                    .contains(&value)
+                    .then_some(Self(value + 0.0))
+            }
+
+            /// The value.
+            pub fn get(self) -> f64 {
+                self.0
+            }
+        }
+
+        impl Default for $name {
+            fn default() -> Self {
+                Self($default)
+            }
+        }
+
+        impl fmt::Display for $name {
+            /// Writes the value as a decimal number, which each reader of the
+            /// sequence can read back with no loss.
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                self.0.fmt(f)
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, String> {
+                read_decimal(text).and_then(Self::new).ok_or_else(|| {
+                    format!(
+                        "\"{text}\" is not a decimal number from {} to {}",
+                        Self::MIN,
+                        Self::MAX
+                    )
+                })
+            }
+        }
+    };
+}
+
+decimal_setting! {
+    /// How often a blinking cursor blinks: the number of blinks in each second. The
+    /// rate has no effect on a steady cursor. The default is the rate of xterm.js.
+    BlinkRate, from 0.1 to 10.0, default 1.0
+}
+
+decimal_setting! {
+    /// How much the cursor hides what is below it, together with its effect. A
+    /// cursor with an opacity of 0 does not show.
+    Opacity, from 0.0 to 1.0, default 1.0
+}
+
+/// Defines the settings: the field of [`CursorSettings`], the type of its value,
+/// and its name in the sequence. This table is the one list of the settings, thus a
+/// new setting is one more line of it.
+macro_rules! settings {
+    ($($(#[$doc:meta])* $field:ident: $kind:ident, $name:expr;)+) => {
+        /// The value of each cursor setting. The default is that of a new terminal.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+        pub struct CursorSettings {
+            $($(#[$doc])* pub $field: $kind,)+
+        }
+
+        /// One cursor setting with its value.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Setting {
+            $($(#[$doc])* $kind($kind),)+
+        }
+
+        impl Setting {
+            /// The name of the field of the sequence that holds this setting.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$kind(_) => $name,)+
+                }
+            }
+
+            /// The setting of the field `name=value`, or `None` when no setting has
+            /// this name or the setting does not have this value.
+            fn read(name: &str, value: &str) -> Option<Self> {
+                $(if name == $name {
+                    return value.parse().ok().map(Self::$kind);
+                })+
+                None
+            }
+
+            /// The field of the sequence that holds this setting.
+            fn field(self) -> String {
+                match self {
+                    $(Self::$kind(value) => format!("{}={value}", $name),)+
+                }
+            }
+        }
+
+        impl CursorSettings {
+            /// Each setting, in the order of the fields of a sequence.
+            fn all(self) -> impl Iterator<Item = Setting> {
+                [$(Setting::$kind(self.$field),)+].into_iter()
+            }
+
+            /// Changes one setting. Each other one stays.
+            pub fn set(&mut self, setting: Setting) {
+                match setting {
+                    $(Setting::$kind(value) => self.$field = value,)+
+                }
+            }
+
+            /// The value that these settings have for the setting of `setting`.
+            pub fn counterpart(self, setting: Setting) -> Setting {
+                match setting {
+                    $(Setting::$kind(_) => Setting::$kind(self.$field),)+
+                }
+            }
+        }
+    };
+}
+
+settings! {
+    /// The shape, when it is not a shape of DECSCUSR.
+    shape: CustomShape, "shape";
+    /// How thick an underline or a bar is.
+    size: Size, "size";
+    /// Which part of the shape the cursor paints.
+    fill: Fill, "fill";
+    /// How much the cursor hides what is below it.
+    opacity: Opacity, "opacity";
+    /// What the cursor puts around its shape.
+    effect: Effect, "effect";
     /// How often the cursor blinks.
-    pub blink_rate: BlinkRate,
+    blink_rate: BlinkRate, BLINK_RATE;
+    /// How the cursor changes between on and off.
+    blink_style: BlinkStyle, "blink-style";
+    /// How the cursor moves in its cell.
+    animation: Animation, "animation";
 }
 
 impl CursorSettings {
     /// The sequence that brings a terminal with the default settings to these
     /// settings. It is empty when each setting is the default.
     pub fn sequence(self) -> String {
-        let mut fields = Vec::new();
-        if self.blink_rate != BlinkRate::default() {
-            fields.push(self.blink_rate.field());
-        }
-        sequence_of(&fields, ST)
+        let changed: Vec<Setting> = self
+            .all()
+            .filter(|setting| Self::default().counterpart(*setting) != *setting)
+            .collect();
+        sequence(&changed)
     }
+}
+
+/// The sequence that sets `settings`, and no other setting. It is empty when
+/// `settings` is empty.
+pub fn sequence(settings: &[Setting]) -> String {
+    let fields: Vec<String> = settings.iter().map(|setting| setting.field()).collect();
+    sequence_of(&fields, ST)
 }
 
 /// What one private OSC sequence does to the cursor settings.
@@ -145,26 +376,24 @@ impl<'a> Change<'a> {
             Self::Set(fields) => fields,
         };
         for (name, value) in fields.iter().filter_map(|field| field.split_once('=')) {
-            if name == BLINK_RATE {
-                if let Some(rate) = read_decimal(value).and_then(BlinkRate::new) {
-                    settings.blink_rate = rate;
-                }
+            if let Some(setting) = Setting::read(name, value) {
+                settings.set(setting);
             }
         }
     }
 
-    /// The sequence of this change without the fields that have the name `name`,
+    /// The sequence of this change without the fields that have one of `names`,
     /// with `terminator` at its end. It is `None` when the change has no such
     /// field, and it is empty when the change has no other field. An empty field
     /// does not stay, because alone it is the text of the reset.
-    pub fn without(&self, name: &str, terminator: &str) -> Option<String> {
+    pub fn without(&self, names: &[&str], terminator: &str) -> Option<String> {
         let Self::Set(fields) = self else {
             return None;
         };
         let has_name = |field: &str| {
             field
                 .split_once('=')
-                .is_some_and(|(other, _)| other == name)
+                .is_some_and(|(name, _)| names.contains(&name))
         };
         if !fields.iter().any(|field| has_name(field)) {
             return None;

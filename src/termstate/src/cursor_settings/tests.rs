@@ -1,6 +1,8 @@
 //! Tests of the private OSC sequence of the cursor settings.
 
-use super::{BlinkRate, Change, CursorSettings, BLINK_RATE, OSC_NUMBER, RESET};
+use super::{
+    sequence, BlinkRate, Change, CursorSettings, Opacity, Setting, BLINK_RATE, OSC_NUMBER, RESET,
+};
 
 /// The rate of `blinks` for each second.
 fn rate(blinks: f64) -> BlinkRate {
@@ -11,6 +13,7 @@ fn rate(blinks: f64) -> BlinkRate {
 fn settings_after(text: &str) -> CursorSettings {
     let mut settings = CursorSettings {
         blink_rate: rate(3.0),
+        ..CursorSettings::default()
     };
     Change::parse(text)
         .unwrap_or_else(|| panic!("{text:?} is the private sequence"))
@@ -53,11 +56,12 @@ fn the_default_rate_is_one_blink_for_each_second() {
 
 #[test]
 fn the_sequence_of_a_rate_gives_that_rate_back() {
-    assert_eq!(rate(2.5).sequence(), "\x1b]7990;blink-rate=2.5\x1b\\");
+    let sequence_at = |blinks| sequence(&[Setting::BlinkRate(rate(blinks))]);
+    assert_eq!(sequence_at(2.5), "\x1b]7990;blink-rate=2.5\x1b\\");
     // The default is written too, because it replaces a rate before it.
-    assert_eq!(rate(1.0).sequence(), "\x1b]7990;blink-rate=1\x1b\\");
+    assert_eq!(sequence_at(1.0), "\x1b]7990;blink-rate=1\x1b\\");
     for blinks in [0.1, 1.0 / 3.0, 1.0, 2.5, 9.999_999_999, 10.0] {
-        let sequence = rate(blinks).sequence();
+        let sequence = sequence_at(blinks);
         assert_eq!(
             settings_after(text_of(&sequence)).blink_rate,
             rate(blinks),
@@ -71,6 +75,7 @@ fn the_sequence_of_the_settings_holds_each_setting_that_is_not_the_default() {
     assert_eq!(CursorSettings::default().sequence(), "");
     let settings = CursorSettings {
         blink_rate: rate(0.5),
+        ..CursorSettings::default()
     };
     assert_eq!(settings.sequence(), "\x1b]7990;blink-rate=0.5\x1b\\");
 }
@@ -128,10 +133,9 @@ fn a_value_that_is_not_a_rate_changes_nothing() {
 
 #[test]
 fn a_field_that_the_reader_does_not_know_does_not_stop_the_other_fields() {
-    // The settings of issue #991 fit into the same sequence.
+    // A later version can add a setting to the same sequence.
     for text in [
-        "7990;shape=rounded-block;size=half;opacity=0.5;effect=glow;fill=outline;\
-         blink-rate=2;blink=smooth;animation=pulse",
+        "7990;tilt=45;opacity;blink-rate=2;trail=long;日本=語",
         "7990;;blink-rate;blink-rate=2",
         "7990;blink-rate=2;blink-rate=fast",
         // The last field of a name counts.
@@ -139,7 +143,7 @@ fn a_field_that_the_reader_does_not_know_does_not_stop_the_other_fields() {
     ] {
         assert_eq!(settings_after(text).blink_rate, rate(2.0), "{text:?}");
     }
-    assert_eq!(settings_after("7990;opacity=0.5").blink_rate, rate(3.0));
+    assert_eq!(settings_after("7990;tilt=45"), settings_after("7990;tilt"));
 }
 
 #[test]
@@ -166,9 +170,101 @@ fn a_removed_field_leaves_the_other_fields_and_never_a_reset() {
     ] {
         let change = Change::parse(text).unwrap_or_else(|| panic!("{text:?} is a change"));
         assert_eq!(
-            change.without(BLINK_RATE, "\x07").as_deref(),
+            change.without(&[BLINK_RATE], "\x07").as_deref(),
             expected,
             "{text:?}"
         );
     }
+}
+
+/// Each word setting and each number setting with the values that it has. The
+/// first value is the default.
+const VALUES: [(&str, &[&str]); 7] = [
+    ("shape", &["standard", "rounded-block", "circle"]),
+    ("size", &["thin", "half", "full"]),
+    ("fill", &["filled", "outline"]),
+    ("opacity", &["1", "0", "0.25"]),
+    ("effect", &["none", "glow", "shadow"]),
+    ("blink-style", &["hard", "smooth"]),
+    ("animation", &["none", "pulse", "bounce"]),
+];
+
+/// The sequence that brings a new terminal to the settings after `text`.
+fn sequence_after(text: &str) -> String {
+    let mut settings = CursorSettings::default();
+    Change::parse(text)
+        .unwrap_or_else(|| panic!("{text:?} is the private sequence"))
+        .apply_to(&mut settings);
+    settings.sequence()
+}
+
+#[test]
+fn each_setting_keeps_its_value_and_no_field_holds_a_default() {
+    for (name, values) in VALUES {
+        for (index, value) in values.iter().enumerate() {
+            let field = format!("{name}={value}");
+            let expected = if index == 0 {
+                String::new()
+            } else {
+                format!("\x1b]7990;{field}\x1b\\")
+            };
+            assert_eq!(sequence_after(&format!("7990;{field}")), expected);
+        }
+    }
+}
+
+#[test]
+fn an_opacity_of_minus_zero_is_an_opacity_of_zero() {
+    // No reader knows a number with a sign, thus the sequence must not hold one.
+    let zero = Opacity::new(-0.0).expect("an opacity");
+    let sequence = sequence(&[Setting::Opacity(zero)]);
+    assert_eq!(sequence, "\x1b]7990;opacity=0\x1b\\");
+    assert_eq!(settings_after(text_of(&sequence)).opacity, zero);
+}
+
+#[test]
+fn a_value_that_a_setting_does_not_have_changes_nothing() {
+    for (name, values) in VALUES {
+        let last = values.last().expect("a value");
+        for value in [
+            "",
+            "x",
+            "THIN",
+            " none",
+            "日本語",
+            "-0.5",
+            "1.5",
+            ".5",
+            "NaN",
+        ] {
+            assert_eq!(
+                sequence_after(&format!("7990;{name}={last};{name}={value}")),
+                format!("\x1b]7990;{name}={last}\x1b\\"),
+                "{name}={value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn one_sequence_holds_all_of_the_settings_and_the_reset_sets_each_one_back() {
+    let fields: Vec<String> = VALUES
+        .iter()
+        .map(|(name, values)| format!("{name}={}", values.last().expect("a value")))
+        .chain([String::from("blink-rate=2")])
+        .collect();
+    let all = format!("7990;{}", fields.join(";"));
+    let mut settings = CursorSettings::default();
+    let mut apply = |text: &str| {
+        Change::parse(text)
+            .expect("the private sequence")
+            .apply_to(&mut settings);
+        settings.sequence()
+    };
+
+    let sequence = apply(&all);
+    for field in &fields {
+        assert!(sequence.contains(field.as_str()), "{field}: {sequence:?}");
+    }
+    assert_eq!(apply("7990"), "");
 }

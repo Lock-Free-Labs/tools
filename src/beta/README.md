@@ -303,22 +303,23 @@ A video shows the cursor that the recording sets:
 | `CSI Ps SP q` (DECSCUSR) | `0` and `1` give a blinking block, and `2` a steady one. `3` and `4` give an underline, and `5` and `6` a bar. An odd number blinks. |
 | `CSI ? 12 h`, `CSI ? 12 l` | A blinking cursor, or a steady one. The shape stays. |
 | `OSC 12`, `OSC 112` | A cursor of that color, or a cursor in the text color of its cell. |
-| `OSC 7990` | A cursor that blinks at a different rate. [The private cursor sequence](#the-private-cursor-sequence) gives its form. |
+| `OSC 7990` | A cursor with a look that no standard sequence sets, for example a circle or a glow. [The private cursor sequence](#the-private-cursor-sequence) gives each setting. |
 
 For `OSC 12`, the video knows `#rrggbb`, `rgb:rr/gg/bb`, `rgb:rrrr/gggg/bbbb`,
 and a color name of X11 with no number in it, for example `orange`. Another
 value changes nothing.
 
 A recording with none of these sequences has a steady block. A reset of the
-terminal (RIS, DECSTR, or DECSCL) also gives a visible, steady block and the
-default blink rate, and it keeps the color, as in xterm.
+terminal (RIS, DECSTR, or DECSCL) also gives a visible, steady block with each
+setting of `OSC 7990` at its default, and it keeps the color, as in xterm.
 
 A block fills its cell, and the character below it shows in the background color
 of the cell. An underline is a line at the bottom of the cell, and a bar is a
 line at its left. A blinking cursor is on for the first half of each blink, and
 then off. With no rate in the recording, it is on for 0.5 s and then off for
-0.5 s, as in the HTML player. Each output event starts the blink again, thus the
-cursor stays on while a program writes.
+0.5 s, as in the HTML player. With the blink style `smooth`, the cursor fades out in
+the first half of each blink, and it fades in again in the second half. Each output
+event starts the blink again, thus the cursor stays on while a program writes.
 
 A video needs 2 frames or more for each blink. If `--fps` gives less, the cursor
 stays on. For example, an MP4 with a rate of 10 needs `--fps 20`. A GIF has at
@@ -326,11 +327,12 @@ most 15 frames each second, thus its cursor stays on at each rate above 7.5.
 
 ### The private cursor sequence
 
-No standard escape sequence sets the blink rate of a cursor. `beta` reads a
-private OSC sequence for it, and the
+No standard escape sequence sets the blink rate, the opacity, or a round shape of
+a cursor. `beta` reads a private OSC sequence for these settings, and the
 [cursor filter of `nle`](../nle/README.md#the-cursor-filter) writes that sequence
-into a recording. The video export and the HTML player obey it. A terminal
-ignores it, thus `beta play` shows the blink rate of your terminal.
+into a recording. The video export obeys each setting. The HTML player obeys only
+`blink-rate`. A terminal ignores the sequence, thus `beta play` shows the cursor
+of your terminal.
 
 | Sequence | Effect |
 |---|---|
@@ -338,16 +340,23 @@ ignores it, thus `beta play` shows the blink rate of your terminal.
 | `OSC 7990 ST` | Sets each setting back to its default. |
 
 `OSC` is `ESC ]`, and `ST` is `ESC \` or `BEL`. RIS, DECSTR, and DECSCL also set
-each setting back to its default. The sequence has one setting now:
+each setting back to its default. The sequence has these settings:
 
 | Name | Value | Default |
 |---|---|---|
+| `shape` | `standard` is the shape that DECSCUSR sets. `rounded-block` fills the cell, but it has round corners. `circle` is in the middle of the cell, and it is as wide as the cell. | `standard` |
+| `size` | The thickness of an underline or of a bar: `thin`, `half` of the cell, or the `full` cell. Each other shape ignores it. | `thin` |
+| `fill` | `filled`, or `outline` for only a line along the edge of the shape. | `filled` |
+| `opacity` | A number from 0 to 1. A cursor with an opacity of 0 does not show. | 1 |
+| `effect` | `none`, `glow` for a light in the color of the cursor, or `shadow` for a black shadow to the right of the cursor and below it. | `none` |
 | `blink-rate` | The number of blinks in each second, from 0.1 to 10. | 1 |
+| `blink-style` | `hard`, or `smooth` for a cursor that fades out and in again in each blink. | `hard` |
+| `animation` | `none`, `pulse`, or `bounce`. | `none` |
 
-This example gives a blinking bar that blinks two times in each second:
+This example gives a circle with a glow that fades two times in each second:
 
 ```bash
-printf '\033[5 q\033]7990;blink-rate=2\033\\'
+printf '\033[1 q\033]7990;shape=circle;effect=glow;blink-rate=2;blink-style=smooth\033\\'
 ```
 
 - **Value**: a value is a word or a decimal number, for example `2` or `0.5`. A
@@ -357,7 +366,23 @@ printf '\033[5 q\033]7990;blink-rate=2\033\\'
   the same sequence. Thus a recording with a setting of a later version still
   plays.
 - **Two fields of one name**: the last one counts.
-- **A steady cursor**: the rate starts no blink. DECSCUSR or mode 12 starts it.
+- **A steady cursor**: the rate and the style start no blink. DECSCUSR or mode 12
+  starts it.
+- **A shape and DECSCUSR**: while `shape` is not `standard`, a DECSCUSR sets only
+  the blink. For a reader that does not know `shape`, write a DECSCUSR for a block
+  too.
+- **The cell**: no shape leaves its cell, also during an animation. Only an effect
+  goes outside the cell, and it goes below the text of the other cells.
+- **The character of the cell**: the part below the cursor shows in the background
+  color of the cell. When the opacity is below 0.75, also in the fade of a smooth
+  blink, that part shows in the text color or in the background color of the cell:
+  the one with more contrast to the cursor. The underline of the character has the
+  same color as the character. A thin line and an outline go over the character,
+  which keeps its color.
+- **The animations**: each one takes 1 s, and each output event starts it again. A
+  `pulse` decreases the size of the cursor to 0.6 around the center of the cell, and
+  increases it again. A `bounce` gives the cursor 0.75 of its size, and moves it from
+  the bottom of the cell to its top and back.
 - **The HTML player**: the cursor blinks only while the terminal of the page has
   the focus. Click the terminal to give it the focus. Without the focus, the
   player shows the outline of the cursor.

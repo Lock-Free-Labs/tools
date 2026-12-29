@@ -12,25 +12,44 @@
 //!   before it, with no input event between them.
 //! - `burst_gap`: for `smart` only, in seconds, above zero. The default is
 //!   `DEFAULT_BURST_GAP`.
-//! - `shape`: `block`, `underline`, or `bar`, through DECSCUSR
-//!   (`CSI Ps SP q`). The blink of the recording stays, from DECSCUSR or from
-//!   mode 12. A recording that sets no blink has a steady cursor.
+//! - `shape`: `block`, `underline`, `bar`, `rounded-block`, or `circle`,
+//!   through DECSCUSR (`CSI Ps SP q`) and the field `shape` of the private OSC
+//!   sequence below. The filter drops that field of the recording. For the last
+//!   two, DECSCUSR gives a block, which a terminal shows. The blink of the
+//!   recording stays, from DECSCUSR or from mode 12. A recording that sets no
+//!   blink has a steady cursor.
 //! - `blink`: `true` or `false`, through DECSCUSR. The shape of the recording
 //!   stays. The filter also drops mode 12, which starts and stops the blink.
 //! - `color`: `#rrggbb`, through OSC 12. The filter drops OSC 12, OSC 112,
 //!   and the cursor slot of an OSC 10 or 11 list of the recording. A query
 //!   stays.
-//! - `blink_rate`: the number of blinks in each second, from 0.1 to 10, through
-//!   the private OSC sequence of `termstate::cursor_settings`. Only the
-//!   exporters of `beta` read that sequence. The rate has no effect while the
-//!   cursor does not blink, thus `blink` cannot be `false`. The filter drops
-//!   each rate of the recording, and the other fields of that sequence stay.
+//!
+//! No standard escape sequence sets the other options. Each one goes into its
+//! field of the private OSC sequence of `termstate::cursor_settings`, which only
+//! the exporters of `beta` read. The filter drops each such field of the
+//! recording, and the other fields of that sequence stay:
+//!
+//! - `size`: `thin`, `half`, or `full`, the thickness of an underline or of a
+//!   bar. With another `shape`, the filter refuses it.
+//! - `fill`: `filled` or `outline`.
+//! - `opacity`: from 0 to 1.
+//! - `effect`: `none`, `glow`, or `shadow`.
+//! - `blink_rate`: the number of blinks in each second, from 0.1 to 10. The rate
+//!   has no effect while the cursor does not blink, thus `blink` cannot be
+//!   `false`.
+//! - `blink_style`: `hard` or `smooth`. As for the rate, `blink` cannot be
+//!   `false`.
+//! - `animation`: `none`, `pulse`, or `bounce`.
 //!
 //! An option that the options do not name obeys the recording. An unknown
 //! key or value fails the render.
 
+use std::str::FromStr;
+
 use serde::Deserialize;
-use termstate::cursor_settings::{BlinkRate, Change, CursorSettings, BLINK_RATE};
+use termstate::cursor_settings::{
+    self, BlinkRate, Change, CursorSettings, CustomShape, Opacity, Setting,
+};
 use termstate::paint::cursor_style;
 use termstate::CursorShape;
 
@@ -41,6 +60,13 @@ use crate::types::{Event, EventType, FilterKind, FilterOptions, Seconds};
 
 /// The kind of the filter that sets how the cursor looks.
 pub const CURSOR: &str = "cursor";
+
+/// The key of the option for the thickness of an underline or of a bar.
+const SIZE_KEY: &str = "size";
+/// The key of the option for the number of blinks in each second.
+const BLINK_RATE_KEY: &str = "blink_rate";
+/// The key of the option for the change between on and off.
+const BLINK_STYLE_KEY: &str = "blink_style";
 
 /// The burst gap of the visibility `smart` when the options do not name
 /// one, in seconds.
@@ -83,8 +109,9 @@ const DYNAMIC_COLORS: std::ops::RangeInclusive<usize> = 10..=19;
 /// the restore writes the DECSCUSR of the recording, then its mode 12. For a
 /// recording that sets no blink, that is `CSI 0 SP q` and then `CSI ? 12 l`.
 /// With `color`, the restore writes OSC 112 before the OSC 12 of the recording.
-/// With `blink_rate`, it writes the rate of the recording, or the default rate
-/// when the recording sets none.
+/// For each option of the private OSC sequence, it writes the value of the
+/// recording, or the default when the recording sets none. It does not write a
+/// value that the output already shows.
 ///
 /// The filter sees only its region. A sequence that the start of the region
 /// splits is not seen, and the state of the recording before the region is
@@ -153,19 +180,25 @@ enum Visibility {
 
 /// A shape of the cursor, in the form of the project file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 enum Shape {
     Block,
     Underline,
     Bar,
+    RoundedBlock,
+    Circle,
 }
 
-impl From<Shape> for CursorShape {
-    fn from(shape: Shape) -> Self {
-        match shape {
-            Shape::Block => CursorShape::Block,
-            Shape::Underline => CursorShape::Underline,
-            Shape::Bar => CursorShape::Bar,
+impl Shape {
+    /// The shape of the DECSCUSR and the shape of the private sequence. The two
+    /// together give this shape. A terminal reads only the first one.
+    fn parts(self) -> (CursorShape, CustomShape) {
+        match self {
+            Shape::Block => (CursorShape::Block, CustomShape::Standard),
+            Shape::Underline => (CursorShape::Underline, CustomShape::Standard),
+            Shape::Bar => (CursorShape::Bar, CustomShape::Standard),
+            Shape::RoundedBlock => (CursorShape::Block, CustomShape::RoundedBlock),
+            Shape::Circle => (CursorShape::Block, CustomShape::Circle),
         }
     }
 }
@@ -215,7 +248,93 @@ struct CursorFile {
     shape: Option<Shape>,
     blink: Option<bool>,
     color: Option<Color>,
+    size: Option<String>,
+    fill: Option<String>,
+    opacity: Option<f64>,
+    effect: Option<String>,
     blink_rate: Option<f64>,
+    blink_style: Option<String>,
+    animation: Option<String>,
+}
+
+impl CursorFile {
+    /// Refuse an option that has no effect together with another option.
+    fn check_pairs(&self) -> Result<(), String> {
+        if self.blink == Some(false) {
+            for (key, is_set) in [
+                (BLINK_RATE_KEY, self.blink_rate.is_some()),
+                (BLINK_STYLE_KEY, self.blink_style.is_some()),
+            ] {
+                if is_set {
+                    return Err(format!(
+                        "{key} applies only to a cursor that blinks, and blink is false"
+                    ));
+                }
+            }
+        }
+        let shape = match self.shape.map(Shape::parts) {
+            Some((CursorShape::Block, CustomShape::Standard)) => "block".to_string(),
+            Some((CursorShape::Block, custom)) => custom.to_string(),
+            Some((CursorShape::Underline | CursorShape::Bar, _)) | None => return Ok(()),
+        };
+        if self.size.is_some() {
+            return Err(format!(
+                "{SIZE_KEY} applies only to the shapes underline and bar, and shape is {shape}"
+            ));
+        }
+        Ok(())
+    }
+
+    /// The settings of the private OSC sequence that the options set, in the order
+    /// of the fields of that sequence.
+    fn settings(&self) -> Result<Vec<Setting>, String> {
+        let shape = self
+            .shape
+            .map(|shape| Setting::CustomShape(shape.parts().1));
+        let opacity = number("opacity", self.opacity, Opacity::new, || {
+            format!("from {} to {}", Opacity::MIN, Opacity::MAX)
+        })?;
+        let blink_rate = number(BLINK_RATE_KEY, self.blink_rate, BlinkRate::new, || {
+            format!(
+                "from {} to {} blinks for each second",
+                BlinkRate::MIN,
+                BlinkRate::MAX
+            )
+        })?;
+        let settings = [
+            shape,
+            word(SIZE_KEY, self.size.as_deref())?.map(Setting::Size),
+            word("fill", self.fill.as_deref())?.map(Setting::Fill),
+            opacity.map(Setting::Opacity),
+            word("effect", self.effect.as_deref())?.map(Setting::Effect),
+            blink_rate.map(Setting::BlinkRate),
+            word(BLINK_STYLE_KEY, self.blink_style.as_deref())?.map(Setting::BlinkStyle),
+            word("animation", self.animation.as_deref())?.map(Setting::Animation),
+        ];
+        Ok(settings.into_iter().flatten().collect())
+    }
+}
+
+/// The value that the word of the option `key` names. The error names the option,
+/// the word, and the words that the option has.
+fn word<T: FromStr<Err = String>>(key: &str, text: Option<&str>) -> Result<Option<T>, String> {
+    text.map(|text| text.parse().map_err(|error| format!("{key}: {error}")))
+        .transpose()
+}
+
+/// The value that `new` gives for the number of the option `key`. The error names
+/// the option, the number, and its `limits`.
+fn number<T>(
+    key: &str,
+    value: Option<f64>,
+    new: impl Fn(f64) -> Option<T>,
+    limits: impl Fn() -> String,
+) -> Result<Option<T>, String> {
+    value
+        .map(|value| {
+            new(value).ok_or_else(|| format!("{key} must be {}, and it is {value}", limits()))
+        })
+        .transpose()
 }
 
 /// What the filter does with the visibility of the cursor.
@@ -238,7 +357,8 @@ struct Cursor {
     shape: Option<CursorShape>,
     blink: Option<bool>,
     color: Option<String>,
-    blink_rate: Option<BlinkRate>,
+    /// The settings of the private OSC sequence that the options set.
+    settings: Vec<Setting>,
 }
 
 impl TryFrom<CursorFile> for Cursor {
@@ -262,29 +382,14 @@ impl TryFrom<CursorFile> for Cursor {
             (Visibility::AlwaysVisible, None) => Show::Always(true),
             (Visibility::AlwaysHidden, None) => Show::Always(false),
         };
-        if file.blink == Some(false) && file.blink_rate.is_some() {
-            return Err(
-                "blink_rate applies only to a cursor that blinks, and blink is false".to_string(),
-            );
-        }
-        let blink_rate = file
-            .blink_rate
-            .map(|blinks| {
-                BlinkRate::new(blinks).ok_or_else(|| {
-                    format!(
-                        "blink_rate must be from {} to {} blinks for each second, and it is {blinks}",
-                        BlinkRate::MIN,
-                        BlinkRate::MAX
-                    )
-                })
-            })
-            .transpose()?;
+        file.check_pairs()?;
+        let settings = file.settings()?;
         Ok(Self {
             show,
-            shape: file.shape.map(CursorShape::from),
+            shape: file.shape.map(|shape| shape.parts().0),
             blink: file.blink,
             color: file.color.map(|color| color.0),
-            blink_rate,
+            settings,
         })
     }
 }
@@ -295,7 +400,7 @@ impl Cursor {
         self.show == Show::Honor
             && !self.owns_style()
             && self.color.is_none()
-            && self.blink_rate.is_none()
+            && self.settings.is_empty()
     }
 
     /// True when the options set the shape or the blink, thus DECSCUSR.
@@ -399,8 +504,9 @@ struct CursorEditor<'a> {
     shown_style: Option<u16>,
     /// The color that the answer set last, or `None` when it is not known.
     shown_color: Option<CursorColor>,
-    /// The blink rate that the answer set last, or `None` when it is not known.
-    shown_blink_rate: Option<BlinkRate>,
+    /// The settings of the private OSC sequence that the answer set last, or
+    /// `None` when they are not known. Only the settings of the options count.
+    shown_settings: Option<CursorSettings>,
     /// True from the start of the first event of a burst to the end of its
     /// last event.
     in_burst: bool,
@@ -419,7 +525,7 @@ impl<'a> CursorEditor<'a> {
             },
             shown_style: None,
             shown_color: None,
-            shown_blink_rate: None,
+            shown_settings: None,
             in_burst: false,
         }
     }
@@ -525,20 +631,22 @@ impl<'a> CursorEditor<'a> {
         Some(rest)
     }
 
-    /// Drop the blink rate from the private OSC sequence with `text`, and follow
-    /// what the sequence does to the recording. Returns the sequence with its
-    /// other fields and the same `terminator`, or `None` when the sequence stays.
+    /// Drop each setting of the options from the private OSC sequence with `text`,
+    /// and follow what the sequence does to the recording. Returns the sequence
+    /// with its other fields and the same `terminator`, or `None` when the sequence
+    /// stays.
     ///
     /// The reset of the private sequence stays, because it also resets the
     /// settings that the filter does not own. The answer then shows the default
-    /// rate, thus the next settle sets the rate of the options again.
+    /// settings, thus the next settle sets those of the options again.
     fn private_settings(&mut self, text: &str, terminator: &str) -> Option<String> {
         let change = Change::parse(text)?;
         change.apply_to(&mut self.recording.settings);
         if change == Change::Reset {
-            self.shown_blink_rate = Some(BlinkRate::default());
+            self.shown_settings = Some(CursorSettings::default());
         }
-        change.without(BLINK_RATE, terminator)
+        let owned: Vec<&str> = self.cursor.settings.iter().map(|own| own.name()).collect();
+        change.without(&owned, terminator)
     }
 
     /// The sequences that bring the answer to `target`, for each part that
@@ -575,23 +683,29 @@ impl<'a> CursorEditor<'a> {
                 text.push_str(&format!("\x1b[?{BLINK_MODE}{final_char}"));
             }
         }
-        if let Some(rate) = self.wanted_blink_rate(target) {
-            if self.shown_blink_rate != Some(rate) {
-                text.push_str(&rate.sequence());
-                self.shown_blink_rate = Some(rate);
-            }
-        }
+        text.push_str(&self.settings_sequence(target));
         text
     }
 
-    /// The blink rate that `target` asks for, or `None` when the filter does not
-    /// own it.
-    fn wanted_blink_rate(&self, target: Target) -> Option<BlinkRate> {
-        let rate = self.cursor.blink_rate?;
-        Some(match target {
-            Target::Recording => self.recording.settings.blink_rate,
-            Target::Wanted => rate,
-        })
+    /// The private OSC sequence that brings each setting of the options to
+    /// `target`. It holds only the settings that the answer does not show.
+    fn settings_sequence(&mut self, target: Target) -> String {
+        let shown = self.shown_settings;
+        let changed: Vec<Setting> = self
+            .cursor
+            .settings
+            .iter()
+            .map(|own| match target {
+                Target::Recording => self.recording.settings.counterpart(*own),
+                Target::Wanted => *own,
+            })
+            .filter(|want| shown.is_none_or(|shown| shown.counterpart(*want) != *want))
+            .collect();
+        let shown = self.shown_settings.get_or_insert_default();
+        for setting in &changed {
+            shown.set(*setting);
+        }
+        cursor_settings::sequence(&changed)
     }
 
     /// The color that `target` asks for, or `None` when the filter does not
@@ -663,7 +777,7 @@ impl SequenceEditor for CursorEditor<'_> {
                 self.recording.settings = reset.settings;
                 self.shown_visible = Some(true);
                 self.shown_style = Some(0);
-                self.shown_blink_rate = Some(reset.settings.blink_rate);
+                self.shown_settings = Some(reset.settings);
                 None
             }
             // DECSCUSR.
@@ -690,14 +804,12 @@ impl SequenceEditor for CursorEditor<'_> {
                 }
                 Some(controls.clone())
             }
-            Sequence::Osc { text, terminator } => self
-                .cursor
-                .blink_rate
-                .and_then(|_| self.private_settings(text, terminator))
-                .or_else(|| {
+            Sequence::Osc { text, terminator } => {
+                self.private_settings(text, terminator).or_else(|| {
                     self.cursor.color.as_ref()?;
                     self.osc_colors(text, terminator)
-                }),
+                })
+            }
             // RIS, the full reset. The emulator keeps the color, as xterm
             // does, but a different terminal can reset it. Thus the color
             // that the answer shows is not known.
@@ -709,7 +821,7 @@ impl SequenceEditor for CursorEditor<'_> {
                 self.shown_visible = Some(true);
                 self.shown_style = Some(0);
                 self.shown_color = None;
-                self.shown_blink_rate = Some(self.recording.settings.blink_rate);
+                self.shown_settings = Some(self.recording.settings);
                 None
             }
             _ => None,

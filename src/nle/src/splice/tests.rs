@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use termstate::cursor_settings::{BlinkRate, CursorSettings};
+use termstate::cursor_settings::{
+    Animation, BlinkRate, BlinkStyle, CursorSettings, CustomShape, Effect, Fill, Opacity, Size,
+};
 use termstate::{ColorSource, CursorLook, TerminalState, TerminalTheme};
 
 use super::cut_text;
@@ -296,7 +298,7 @@ fn the_next_clip_starts_with_the_default_look_of_the_cursor() {
 }
 
 #[test]
-fn the_blink_rate_of_a_cursor_filter_stays_through_each_cut_and_a_crop() {
+fn the_settings_of_a_cursor_filter_stay_through_each_cut_and_a_crop() {
     let clips = [
         recording(4, 2, vec![output(0.0, "\x1b[5 qa0")], 1.0),
         look_of_earlier_clip(4, 2, 0.5, 1.0),
@@ -308,7 +310,13 @@ fn the_blink_rate_of_a_cursor_filter_stays_through_each_cut_and_a_crop() {
         clip(3, clips[2].clone(), 0.0, 2.0),
     ]);
     project.filters = [
-        ("cursor", serde_json::json!({ "blink_rate": 2 })),
+        (
+            "cursor",
+            serde_json::json!({
+                "shape": "circle", "fill": "outline", "opacity": 0.5, "effect": "glow",
+                "blink_rate": 2, "blink_style": "smooth", "animation": "bounce",
+            }),
+        ),
         ("viewport", serde_json::json!({ "hide_rows": [1] })),
     ]
     .map(|(kind, options)| AppliedFilter {
@@ -321,7 +329,14 @@ fn the_blink_rate_of_a_cursor_filter_stays_through_each_cut_and_a_crop() {
     let rendered = crate::filters::registry().render(&project).unwrap();
 
     let want = CursorSettings {
+        shape: CustomShape::Circle,
+        size: Size::Thin,
+        fill: Fill::Outline,
+        opacity: Opacity::new(0.5).unwrap(),
+        effect: Effect::Glow,
         blink_rate: BlinkRate::new(2.0).unwrap(),
+        blink_style: BlinkStyle::Smooth,
+        animation: Animation::Bounce,
     };
     for time in [0.0, 0.75, 1.0, 1.75, 2.0, 2.75] {
         let screen = screen_of(rendered.width, rendered.height, &rendered.events, |at| {
