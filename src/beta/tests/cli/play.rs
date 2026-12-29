@@ -148,13 +148,19 @@ impl Run {
             .to_owned()
     }
 
-    /// The rows that the alternate screen shows now, with no blank at the end
-    /// of a row and no blank row at the end.
-    fn rows(&self) -> Vec<String> {
+    /// The alternate screen as it is now.
+    fn screen(&self) -> TerminalState {
         let (columns, rows) = self.size;
         let mut screen = TerminalState::new(columns.into(), rows.into(), TerminalTheme::auto());
         screen.process_output(&self.playback()).expect("a feed");
-        let mut rows: Vec<String> = screen
+        screen
+    }
+
+    /// The rows that the alternate screen shows now, with no blank at the end
+    /// of a row and no blank row at the end.
+    fn rows(&self) -> Vec<String> {
+        let mut rows: Vec<String> = self
+            .screen()
             .get_grid()
             .iter()
             .map(|row| row.iter().map(|cell| cell.ch).collect::<String>())
@@ -168,24 +174,24 @@ impl Run {
 
     /// Waits until the alternate screen shows `expected`.
     fn wait_for_rows(&mut self, expected: &[&str]) {
-        let start = Instant::now();
-        while self.rows() != expected {
-            assert!(
-                start.elapsed() < EVENT_BOUND,
-                "the rows {expected:?} did not come. The screen shows {:?}",
-                self.rows()
-            );
-            std::thread::sleep(POLL);
-        }
+        self.wait_until(&format!("the rows {expected:?}"), |run| {
+            run.rows() == expected
+        });
     }
 
     /// Waits until `is_there` accepts the text of the terminal.
     fn wait_for(&mut self, what: &str, is_there: impl Fn(&str) -> bool) {
+        self.wait_until(what, |run| is_there(&run.text()));
+    }
+
+    /// Waits until `is_there` accepts this run.
+    fn wait_until(&self, what: &str, is_there: impl Fn(&Self) -> bool) {
         let start = Instant::now();
-        while !is_there(&self.text()) {
+        while !is_there(self) {
             assert!(
                 start.elapsed() < EVENT_BOUND,
-                "{what} did not come. The terminal got {:?}",
+                "{what} did not come. The screen shows {:?}, and the terminal got {:?}",
+                self.rows(),
                 self.text()
             );
             std::thread::sleep(POLL);
@@ -290,18 +296,32 @@ fn an_annotation_of_each_position_shows_at_its_time() {
 /// The JSON of an annotation above the terminal from 0 s to 1 s.
 const NOTE_ABOVE: &str = r##"[{"start":0.0,"duration":1.0,"text":"NOTE","position":{"kind":"above"},"style":{"background":"#ffd75f","foreground":"#1e1e1e","font_scale":1.0,"corner_radius":0.5},"transition":{"kind":"instant"}}]"##;
 
+/// The JSON of a zoom into the last two rows from 0 s to 1 s, with no transition.
+const ZOOM: &str = r#"[{"start":0.0,"duration":1.0,"level":2.0,"region":{"first_row":2,"last_row":3,"first_column":0,"last_column":19},"transition_duration":0.0}]"#;
+
+/// The JSON of the `recording` with `zooms`.
+fn with_zooms(recording: &str, zooms: &str) -> String {
+    let keys = recording.strip_suffix('}').expect("a JSON object");
+    format!(r#"{keys},"zooms":{zooms}}}"#)
+}
+
 #[test]
-fn a_terminal_smaller_than_an_annotated_recording_gets_a_notice() {
+fn a_terminal_smaller_than_a_recording_with_marks_gets_a_notice() {
     let notice = "The terminal is smaller than the recording";
     let events = r#"[{"time":0.0,"type":"o","data":"text"}]"#;
-    for (annotations, size, expected) in [
-        (NOTE_ABOVE, (19, 10), true),
-        (NOTE_ABOVE, (40, 3), true),
-        (NOTE_ABOVE, (20, 4), false),
+    let raw = recording(events, "[]");
+    let annotated = recording(events, NOTE_ABOVE);
+    let zoomed = with_zooms(&raw, ZOOM);
+    for (json, size, expected) in [
+        (&annotated, (19, 10), true),
+        (&annotated, (40, 3), true),
+        (&annotated, (20, 4), false),
+        (&zoomed, (19, 4), true),
+        (&zoomed, (20, 4), false),
         // Raw bytes do not go through the emulator, thus nothing cuts them.
-        ("[]", (19, 3), false),
+        (&raw, (19, 3), false),
     ] {
-        let mut run = Run::open(&recording(events, annotations), &[], size);
+        let mut run = Run::open(json, &[], size);
 
         run.wait_for("the start prompt", |text| text.contains(START_PROMPT));
 
@@ -366,20 +386,73 @@ fn a_text_after_the_playback_has_the_default_colors() {
 }
 
 #[test]
-fn an_annotated_recording_with_too_many_cells_gives_an_error_before_the_start() {
-    let json = recording("[]", NOTE_ABOVE)
-        .replace(r#""width":20,"height":4"#, r#""width":2000,"height":1000"#);
-    let mut run = Run::open(&json, &[], (40, 10));
+fn a_recording_with_marks_and_too_many_cells_gives_an_error_before_the_start() {
+    for json in [
+        recording("[]", NOTE_ABOVE),
+        with_zooms(&recording("[]", "[]"), ZOOM),
+    ] {
+        let json = json.replace(r#""width":20,"height":4"#, r#""width":2000,"height":1000"#);
+        let mut run = Run::open(&json, &[], (40, 10));
 
-    // The program can write the error in parts, thus the wait is for its end.
-    run.wait_for("the error", |text| {
-        text.contains("to play it without them") || text.contains(START_PROMPT)
+        // The program can write the error in parts, thus the wait is for its end.
+        run.wait_for("the error", |text| {
+            text.contains("to play it without them") || text.contains(START_PROMPT)
+        });
+
+        let text = run.text();
+        assert!(!text.contains(START_PROMPT), "the playback starts: {text}");
+        // The lines before the error also show the size.
+        let (_, error) = text.split_once("Error:").expect("an error");
+        assert!(error.contains("2000x1000"), "{text}");
+        assert!(error.contains("`width` and `height`"), "{text}");
+        assert!(error.contains("`annotations` and `zooms`"), "{text}");
+    }
+}
+
+/// The colors of the first cell of the first row and of the third row, which is in
+/// the region of [`ZOOM`].
+fn colors_outside_and_inside(run: &Run) -> [(ColorSource, ColorSource); 2] {
+    let screen = run.screen();
+    [0, 2].map(|row: usize| {
+        let cell = &screen.get_grid()[row][0];
+        (cell.fg_source, cell.bg_source)
+    })
+}
+
+/// The red text with the default background, which a cell with no dim shows.
+const RED_TEXT: (ColorSource, ColorSource) = (ColorSource::Base(1), ColorSource::Default);
+
+/// Starts a paused playback, at 10 times the speed, of a recording with red text on
+/// each row and [`ZOOM`]. Then waits for the dim. No event comes after the text.
+fn start_with_a_dim() -> Run {
+    let events = r#"[{"time":0.0,"type":"o","data":"\u001b[31maaaa\r\nbbbb\r\ncccc\r\ndddd"}]"#;
+    let json = with_zooms(&recording(events, "[]"), ZOOM);
+    let mut run = Run::start(&json, &["--paused", "--speed", "10"], (40, 10));
+
+    run.wait_for_rows(&["aaaa", "bbbb", "cccc", "dddd"]);
+    // The red of the theme is (255, 85, 85), and the dim keeps 0.4 of it.
+    let dim = (ColorSource::Rgb(102, 34, 34), ColorSource::Rgb(0, 0, 0));
+    assert_eq!(colors_outside_and_inside(&run), [dim, RED_TEXT]);
+    run
+}
+
+#[test]
+fn a_seek_past_a_zoom_gives_the_usual_colors() {
+    let mut run = start_with_a_dim();
+
+    run.press(RIGHT);
+
+    run.wait_until("the usual colors", |run| {
+        colors_outside_and_inside(run) == [RED_TEXT; 2]
     });
+}
 
-    let text = run.text();
-    assert!(!text.contains(START_PROMPT), "the playback starts: {text}");
-    // The lines before the error also show the size.
-    let (_, error) = text.split_once("Error:").expect("an error");
-    assert!(error.contains("2000x1000"), "{text}");
-    assert!(error.contains("`width` and `height`"), "{text}");
+#[test]
+fn a_playback_ends_with_the_usual_colors_after_a_zoom() {
+    let mut run = start_with_a_dim();
+
+    run.press(" ");
+
+    run.wait_for("the end", |text| text.contains("Playback complete!"));
+    assert_eq!(colors_outside_and_inside(&run), [RED_TEXT; 2]);
 }

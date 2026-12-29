@@ -116,6 +116,16 @@ The guard `repo_guards::duration_wall` refuses a second parser in this workspace
 
 Used by `cwt`, `diskhog`, `faulte`, `glance`, `ha`, `krt`, `portcul`, and `seescc`.
 
+### timeseries
+A shared Rust library that keeps the samples of a time window for a live view, and puts them into the columns of a
+picture. It gives:
+- `History`, which holds samples of each type. A push removes each sample older than the window
+- Columns on a grid that an epoch anchors, thus a sample stays in its column from one frame to the next
+- `History::columns`, which gives each sample of a column, and `History::bucket_last`, which gives only the last one
+- No clock of its own: the caller gives each instant, thus a test needs no sleep
+
+Used by `seescc`.
+
 ### termvideo
 A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
 - One entry point, `export_video()`, which hides the fonts, the draw of each frame, the annotations, the zooms, the
@@ -228,7 +238,7 @@ The guest side of a plugin of `nle`: the crate that the author of a plugin uses.
 - [whyslow](src/whyslow/README.md) — Why slow — one 1 s sample names the likely cause when a Mac is slow: which resource is short, and which groups of processes use it.
 - [wifiqr](src/wifiqr/README.md) — Generates WiFi QR codes (with optional logo) for automatic device connection.
 - [wl](src/wl/README.md) — Shows which process is listening on a given port, and says so when it cannot see the owner.
-- [wn](src/wn/README.md) — What's next — walks a chain of GitHub issues, or each stream of a parallel-work plan, in order and names the first one still open.
+- [wn](src/wn/README.md) — What's next — names the first open issue of a GitHub issue chain, or of each stream of a parallel-work plan, as blocks or one table.
 - [wolly](src/wolly/README.md) — Wake-on-LAN tool that sends magic packets with auto subnet broadcast detection.
 - [workit](src/workit/README.md) — Builds a Cargo workspace manifest from a directory tree, and audits each workspace of a tree against the build rules.
 - [wu](src/wu/README.md) — Cross-platform "who's using" a file/directory/device (process name, PID, user, mode).

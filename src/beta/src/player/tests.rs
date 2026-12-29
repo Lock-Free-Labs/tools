@@ -892,3 +892,5 @@ fn a_draw_of_the_same_time_writes_nothing() {
 
     assert_eq!(drawn(&mut viewer.player), "");
 }
+
+mod zooms;

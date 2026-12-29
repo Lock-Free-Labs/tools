@@ -1,0 +1,9 @@
+[package]
+name = "timeseries"
+version = "0.1.0"
+edition.workspace = true
+description = "The samples of a time window, in columns that stay in place from one frame to the next"
+license = "MIT"
+
+[lints]
+workspace = true

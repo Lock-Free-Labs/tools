@@ -22,11 +22,6 @@ use std::str::FromStr;
 use std::thread::{self, JoinHandle};
 use termstate::{CursorShape, TerminalState, TerminalTheme};
 
-/// How long a blinking cursor is on, and then how long it is off, in seconds.
-/// It is the time of xterm.js, which the web export uses. No escape sequence
-/// sets it.
-const BLINK_PHASE: f64 = 0.5;
-
 // Helper functions for color analysis
 fn color_similarity(color1: (u8, u8, u8), color2: (u8, u8, u8)) -> u32 {
     // Calculate Manhattan distance between colors
@@ -461,6 +456,13 @@ fn generate_and_encode_video(
     let mut event_index = 0;
     let mut last_output = 0.0;
 
+    // The frame rate that a person sees. A GIF drops frames to get its rate.
+    let output_fps = if is_gif(settings.output) {
+        settings.fps.min(GIF_FPS)
+    } else {
+        settings.fps
+    };
+
     // Generate and stream frames one at a time
     for frame_num in 0..total_frames {
         let current_time = frame_num as f64 * frame_duration;
@@ -486,7 +488,7 @@ fn generate_and_encode_video(
         }
 
         // Render frame
-        let with_cursor = shows_cursor(&terminal_state, current_time - last_output);
+        let with_cursor = shows_cursor(&terminal_state, current_time - last_output, output_fps);
         let (mut frame, grid) = painter.draw(
             &terminal_state,
             &mut font_manager,
@@ -534,12 +536,29 @@ fn fill_box(image: &mut RgbImage, area: PixelBox, (red, green, blue): (u8, u8, u
     draw_filled_rect_mut(image, rect, Rgb([red, green, blue]));
 }
 
+/// A part of a blink that is much larger than the rounding error in the time of a
+/// frame, and much smaller than the part between two frames. It holds a frame at
+/// the start of a half of a blink in that half.
+const BLINK_ROUNDING: f64 = 1e-6;
+
+/// The frame rate of each GIF. The GIF has this rate also when the input of
+/// FFmpeg has a different one.
+const GIF_FPS: u32 = 15;
+
 /// Tells if a frame shows the cursor, `since_output` seconds after the last
-/// output event. Each output event starts the blink again, thus the cursor
-/// stays on while a program writes, as in a terminal.
-fn shows_cursor(terminal_state: &TerminalState, since_output: f64) -> bool {
-    let is_on = since_output.rem_euclid(2.0 * BLINK_PHASE) < BLINK_PHASE;
-    terminal_state.is_cursor_visible() && (is_on || !terminal_state.cursor_look().blink)
+/// output event, in a video that shows `fps` frames each second. For a GIF, `fps`
+/// is not more than [`GIF_FPS`]. A blinking cursor is on for the first half of
+/// each blink. Each output event starts the blink again, thus the cursor stays on
+/// while a program writes, as in a terminal.
+///
+/// A video with less than 2 frames for each blink cannot show the blink, and each
+/// frame can read the same half of it. The cursor then stays on.
+fn shows_cursor(terminal_state: &TerminalState, since_output: f64, fps: u32) -> bool {
+    let look = terminal_state.cursor_look();
+    let rate = look.settings.blink_rate.get();
+    let blinks = look.blink && f64::from(fps) >= 2.0 * rate;
+    let is_on = (since_output * rate + BLINK_ROUNDING).rem_euclid(1.0) < 0.5;
+    terminal_state.is_cursor_visible() && (is_on || !blinks)
 }
 
 /// Draws one frame: the cells of `terminal_state`, and its cursor when
@@ -794,7 +813,7 @@ fn ffmpeg_args(
 
     if is_gif(output_path) {
         push("-vf");
-        push("fps=15,scale=-1:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle");
+        push(&format!("fps={GIF_FPS},scale=-1:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"));
     } else {
         push("-c:v");
         push("libx265");

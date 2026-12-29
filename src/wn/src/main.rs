@@ -40,6 +40,10 @@
 //! put #170 before #168 while #170 said #168 blocked it, and the reader it sent
 //! to #170 found that out by opening the issue.
 //!
+//! `--table` writes the same answer in a second shape: one table, with one row
+//! for each stream. The blocks fit a reader who walks one stream, and the table
+//! fits a reader who picks one of them.
+//!
 //! The reader who has no plan at all has a repository full of open issues
 //! instead. That plan is one `claude` run away, and `wn` already knows the
 //! repository, so `wn` builds it: the run is the fourth input, after the
@@ -61,8 +65,10 @@ mod plan;
 mod progress;
 mod render;
 mod report;
+mod shown;
 mod stream;
 mod strike;
+mod table;
 
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
@@ -181,6 +187,13 @@ pair named, because an answer to it sends somebody to work that cannot start. A 
 leaves out joins the answer instead, and a note says the issue named that wait and the plan did \
 not. A blocker that stands nowhere in the plan costs one more query, and a finished one changes \
 nothing.\n\n\
+`wn --table` writes the answer as one table, with one row for each stream of the plan: its label, \
+its first open step, the title of that step, and the command that starts it. A stream that waits \
+for other work names that work in a `Waits for` column and names no command. A stream with nothing \
+to start keeps its row and says why. A chain gives one row, and a picture, which has no streams, \
+gives one row for each step that is ready. The notes stand under the table, each one with the name \
+of its stream in front. The titles are cut to the window, and a window with no room for them drops \
+their column. A long list of blockers in that table shows its first numbers and counts the rest.\n\n\
 Quote the chain. A shell reads an unquoted `#` as the start of a comment.\n\n\
 The chain comes out of the first input that holds one: the argument, then standard input, then \
 the system clipboard, then a run of claude that builds a plan. So `wn` alone answers the chain \
@@ -249,9 +262,24 @@ struct Cli {
     #[arg(long)]
     refresh: bool,
 
+    /// Write the answer as one table, with one row for each stream of a plan.
+    /// The default is one block for each stream, which shows every step.
+    #[arg(long)]
+    table: bool,
+
     /// Write no color.
     #[arg(long)]
     no_color: bool,
+}
+
+/// The shape `wn` writes the answer in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// A row for each step, and the answer under the rows. A plan of streams
+    /// gets one block for each stream.
+    Blocks,
+    /// One table, with one row for each stream.
+    Table,
 }
 
 /// What the environment said about the two inputs `wn` reaches for on its own.
@@ -416,6 +444,11 @@ fn run(
         &chain,
         &reading,
         &repo,
+        if cli.table {
+            Shape::Table
+        } else {
+            Shape::Blocks
+        },
         width,
         start,
         &|wanted: &[IssueNumber]| github::fetch(&repo, wanted),
@@ -444,14 +477,17 @@ fn run(
 ///
 /// A plan of streams arrives as one of two of them. A plan whose `Waits for`
 /// cells join one stream to another draws the graph a picture of the same plan
-/// draws, so it arrives as a picture. A plan whose cells join no stream to
+/// draws, so it arrives with that graph. A plan whose cells join no stream to
 /// another is a plan of streams that stand apart, and it arrives as a plan.
 enum Reading {
     /// A plan written as JSON.
     Document(json::Document),
     /// A plan of streams that stand apart.
     Plan(plan::Plan),
-    /// A plan drawn as a picture, and a plan of streams that join.
+    /// A plan of streams that join, and the graph they draw. The blocks answer
+    /// the graph, and the table writes a row for each stream of the plan.
+    Joined(plan::Plan, graph::Graph),
+    /// A plan drawn as a picture.
     Picture(graph::Graph),
     /// One chain of numbers.
     Chain(Vec<chain::IssueNumber>),
@@ -528,11 +564,12 @@ impl ReadError {
 /// states the whole rule.
 ///
 /// A plan is read twice: once as a set of streams, and once as the graph its
-/// `Waits for` cells draw. A plan that draws one cross-stream edge or more
-/// answers as a picture answers, because one step of one stream then blocks
-/// another stream and a block for each stream says nothing about that. A plan
-/// that draws none keeps the reader of streams, and that is every plan a
-/// reader wrote before the column stood.
+/// `Waits for` cells draw. The blocks answer a plan that draws one cross-stream
+/// edge or more as they answer a picture, because one step of one stream then
+/// blocks another stream and a block for each stream says nothing about that.
+/// The table still writes a row for each stream of such a plan, so the reading
+/// keeps its streams beside the graph. A plan that draws none keeps the reader
+/// of streams, and that is every plan a reader wrote before the column stood.
 ///
 /// The picture is read after the plan and before the chain. A box-drawn table
 /// of a plan reaches its own reader first, and a chain that holds an arrow on
@@ -554,7 +591,7 @@ fn reading_of(text: &str) -> Result<Reading, ReadError> {
     if plan::looks_like_a_plan(text) {
         let plan = plan::parse(text)?;
         return Ok(match graph::of_plan(&plan).transpose()? {
-            Some(graph) => Reading::Picture(graph),
+            Some(graph) => Reading::Joined(plan, graph),
             None => Reading::Plan(plan),
         });
     }
@@ -655,7 +692,7 @@ fn repo_of(named: Option<&Repo>) -> Result<Repo> {
 fn named_repository(reading: &Reading) -> Option<&Repo> {
     match reading {
         Reading::Document(document) => document.repo(),
-        Reading::Plan(_) | Reading::Picture(_) | Reading::Chain(_) => None,
+        Reading::Plan(_) | Reading::Joined(..) | Reading::Picture(_) | Reading::Chain(_) => None,
     }
 }
 
@@ -682,12 +719,13 @@ fn respond(
     chain: &input::Chain,
     reading: &Reading,
     repo: &Repo,
+    shape: Shape,
     width: usize,
     start: &StartCommand,
     fetch: &dyn Fn(&[IssueNumber]) -> Result<Vec<Entry>>,
 ) -> Result<ExitCode> {
     chain.refuse_another_repository(named_repository(reading), repo)?;
-    answer(reading, repo, width, start, fetch)
+    answer(reading, repo, shape, width, start, fetch)
 }
 
 /// Ask GitHub about the work `reading` names, hold its order to what the issues
@@ -710,6 +748,9 @@ fn respond(
 /// joins one step to another, and that is what a graph says and a chain or a
 /// set of streams that stand apart does not.
 ///
+/// `shape` picks how the answer is written, and it changes nothing about what
+/// the answer says.
+///
 /// # Errors
 ///
 /// Fails for the reasons `fetch` fails. For [`github::fetch`] these are: `gh`
@@ -720,6 +761,7 @@ fn respond(
 fn answer(
     reading: &Reading,
     repo: &Repo,
+    shape: Shape,
     width: usize,
     start: &StartCommand,
     fetch: &dyn Fn(&[IssueNumber]) -> Result<Vec<Entry>>,
@@ -730,7 +772,7 @@ fn answer(
     // answers on its own, and nothing for a text that reader does not answer.
     let (graph, numbers, each_stream): (_, _, Vec<&[plan::Step]>) = match reading {
         Reading::Document(document) => (document.graph(), document.graph().numbers(), Vec::new()),
-        Reading::Picture(graph) => (graph, graph.numbers(), Vec::new()),
+        Reading::Joined(_, graph) | Reading::Picture(graph) => (graph, graph.numbers(), Vec::new()),
         Reading::Plan(plan) => {
             streams = graph::of_streams(plan);
             let each_stream = plan
@@ -749,22 +791,24 @@ fn answer(
     };
 
     let states = States::of(fetch(&numbers)?);
-    Ok(
-        match declared::settle(graph, &each_stream, states, fetch)? {
-            Settled::Agrees(states) => match reading {
-                Reading::Plan(plan) => answer_plan(plan, &states, repo, width, start),
-                Reading::Chain(chain) => answer_chain(chain, &states, repo, width, start),
-                Reading::Document(_) | Reading::Picture(_) => {
-                    answer_graph(graph, &states, Vec::new(), repo, width, start)
-                }
-            },
-            Settled::Adds {
-                graph,
-                states,
-                left_out,
-            } => answer_graph(&graph, &states, left_out, repo, width, start),
+    let settled = declared::settle(graph, &each_stream, states, fetch)?;
+    if shape == Shape::Table {
+        return Ok(answer_table(reading, graph, &settled, repo, width, start));
+    }
+    Ok(match settled {
+        Settled::Agrees(states) => match reading {
+            Reading::Plan(plan) => answer_plan(plan, &states, repo, width, start),
+            Reading::Chain(chain) => answer_chain(chain, &states, repo, width, start),
+            Reading::Document(_) | Reading::Joined(..) | Reading::Picture(_) => {
+                answer_graph(graph, &states, Vec::new(), repo, width, start)
+            }
         },
-    )
+        Settled::Adds {
+            graph,
+            states,
+            left_out,
+        } => answer_graph(&graph, &states, left_out, repo, width, start),
+    })
 }
 
 /// Print one block for each stream of `plan`, and give the status the run
@@ -794,6 +838,85 @@ fn answer_plan(
             .iter()
             .all(|stream| stream.report.missing().is_empty()),
     )
+}
+
+/// Print one table with a row for each stream of `reading`, and give the
+/// status the run exits with.
+///
+/// `graph` is the order `reading` writes, and `settled` is that order once the
+/// issues said what comes first.
+///
+/// The table asks the question of the blocks and reads the same report, so the
+/// two shapes name the same steps. A plan whose streams stand apart, and a
+/// chain, are answered one stream at a time. Every other answer is one graph,
+/// and each stream of it then waits for the work of the others. A picture has
+/// no streams, so each step of it that is ready gets a row.
+fn answer_table(
+    reading: &Reading,
+    graph: &graph::Graph,
+    settled: &Settled,
+    repo: &Repo,
+    width: usize,
+    start: &StartCommand,
+) -> ExitCode {
+    let repo = repo.to_string();
+    let streams = streams_of(reading, graph);
+    let (graph, report) = match settled {
+        Settled::Agrees(states) => {
+            if matches!(reading, Reading::Plan(_) | Reading::Chain(_)) {
+                let lines = table::Line::apart(&streams, states);
+                println!("{}", table::render_table(&lines, &repo, width, start));
+                return exit_status(lines.iter().all(table::Line::every_number_is_known));
+            }
+            (graph, Report::of_graph(graph, states))
+        }
+        Settled::Adds {
+            graph,
+            states,
+            left_out,
+        } => (
+            graph,
+            Report::of_graph(graph, states).with_left_out(left_out.clone()),
+        ),
+    };
+    let text = if matches!(reading, Reading::Picture(_)) {
+        table::render_ready_steps(&report, &repo, width, start)
+    } else {
+        let lines = table::Line::joined(&streams, graph, &report);
+        table::render_table(&lines, &repo, width, start)
+    };
+    println!("{text}");
+    exit_status(report.missing().is_empty())
+}
+
+/// The streams `reading` writes, in the order it writes them.
+///
+/// `graph` is the order `reading` writes. A chain is one stream with no name. A
+/// picture has none, because its wires join steps and name no stream.
+fn streams_of<'a>(reading: &'a Reading, graph: &'a graph::Graph) -> Vec<table::Stream<'a>> {
+    match reading {
+        Reading::Plan(plan) | Reading::Joined(plan, _) => plan
+            .streams()
+            .iter()
+            .map(|stream| table::Stream {
+                label: Some(stream.label()),
+                steps: stream.steps(),
+            })
+            .collect(),
+        Reading::Document(document) => document
+            .streams()
+            .iter()
+            .map(|stream| table::Stream {
+                label: Some(stream.label()),
+                steps: stream.steps(),
+            })
+            .collect(),
+        Reading::Chain(_) => vec![table::Stream {
+            label: None,
+            steps: graph.steps(),
+        }],
+        Reading::Picture(_) => Vec::new(),
+    }
 }
 
 /// Print the rows of one chain and the step to take, and give the status the
@@ -1128,7 +1251,15 @@ mod tests {
         fetch: &dyn Fn(&[IssueNumber]) -> Result<Vec<Entry>>,
     ) -> Result<ExitCode> {
         let reading = reading_of(chain.text()).expect("the text reads");
-        respond(chain, &reading, repo, 80, &StartCommand::new(None), fetch)
+        respond(
+            chain,
+            &reading,
+            repo,
+            Shape::Blocks,
+            80,
+            &StartCommand::new(None),
+            fetch,
+        )
     }
 
     #[test]

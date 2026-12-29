@@ -1,6 +1,7 @@
 //! Tests of the cursor filter.
 
 use serde_json::json;
+use termstate::cursor_settings::{BlinkRate, CursorSettings};
 use termstate::{CursorLook, CursorShape, TerminalState, TerminalTheme};
 
 use super::*;
@@ -99,6 +100,12 @@ fn a_value_that_an_option_does_not_know_is_refused_and_named() {
         (json!({ "color": "#12345" }), "#12345"),
         (json!({ "color": "#12345g" }), "#12345g"),
         (json!({ "color": "#日本語日本" }), "#日本語日本"),
+        (json!({ "blink_rate": "fast" }), "fast"),
+        (json!({ "blink_rate": 0 }), "it is 0"),
+        (json!({ "blink_rate": -2.5 }), "it is -2.5"),
+        (json!({ "blink_rate": 0.05 }), "it is 0.05"),
+        (json!({ "blink_rate": 10.5 }), "it is 10.5"),
+        (json!({ "blink_rate": 1e300 }), "it is 1"),
     ] {
         let message = refusal(value.clone());
 
@@ -122,6 +129,23 @@ fn a_burst_gap_must_be_above_zero() {
 
         assert!(message.contains("\"cursor\""), "{gap}: {message}");
     }
+}
+
+#[test]
+fn the_refusal_of_a_blink_rate_names_the_option_and_its_limits() {
+    let message = refusal(json!({ "blink_rate": 20 }));
+
+    for word in ["blink_rate", "0.1", "10", "20"] {
+        assert!(message.contains(word), "{word}: {message}");
+    }
+}
+
+#[test]
+fn a_blink_rate_is_refused_for_a_cursor_that_does_not_blink() {
+    let message = refusal(json!({ "blink": false, "blink_rate": 2 }));
+
+    assert!(message.contains("blink_rate"), "{message}");
+    assert!(message.contains("blink is false"), "{message}");
 }
 
 // Tests of always-visible and always-hidden.
@@ -606,6 +630,13 @@ fn look_after(events: &[Event]) -> CursorLook {
     terminal.cursor_look()
 }
 
+/// The cursor settings with a rate of `blinks` for each second.
+fn at_rate(blinks: f64) -> CursorSettings {
+    CursorSettings {
+        blink_rate: BlinkRate::new(blinks).expect("a rate"),
+    }
+}
+
 #[test]
 fn the_emulator_shows_the_shape_the_blink_and_the_color_of_the_options() {
     let recording = "\x1b[3 q\x1b[?12l\x1b]12;#00ff00\x07";
@@ -626,6 +657,7 @@ fn the_emulator_shows_the_shape_the_blink_and_the_color_of_the_options() {
                     shape,
                     blink,
                     color: Some((0xff, 0xcc, 0)),
+                    settings: CursorSettings::default(),
                 };
                 for end in 1..=got.len() {
                     assert_eq!(
@@ -634,6 +666,35 @@ fn the_emulator_shows_the_shape_the_blink_and_the_color_of_the_options() {
                         "{options}, {reset:?}, after {end} events"
                     );
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn the_emulator_shows_the_blink_rate_of_the_options() {
+    let recording = "\x1b[3 q\x1b]7990;blink-rate=5\x07";
+    for rate in [0.5, 1.0, 2.0] {
+        for change in [
+            "",
+            "\x1bc",
+            "\x1b[!p",
+            "\x1b[62\"p",
+            // This reset sets back only the cursor settings.
+            "\x1b]7990\x07",
+            // The empty field that stays after the rate must not become that reset.
+            "\x1b]7990;blink-rate=5;\x07",
+        ] {
+            let events = vec![out(0.0, recording), out(1.0, change), out(2.0, recording)];
+
+            let got = run(events, json!({ "blink_rate": rate }), FilterRegion::All).unwrap();
+
+            for end in 1..=got.len() {
+                assert_eq!(
+                    look_after(&got[..end]).settings,
+                    at_rate(rate),
+                    "{rate}, {change:?}, after {end} events"
+                );
             }
         }
     }
@@ -656,8 +717,15 @@ fn cursor_recordings() -> Vec<String> {
         );
     }
 
+    let private = [
+        "\x1b]7990;blink-rate=5\x07",
+        "\x1b]7990;opacity=0.5;blink-rate=5\x1b\\",
+        "\x1b]7990;blink-rate=5\x07\x1b]7990\x07",
+        "\x1b]7990;blink-rate=5\x07\x1b[!p",
+    ];
     let sequences = ["", "\x1b[?12h", "\x1b[?12l"]
         .into_iter()
+        .chain(private)
         .map(String::from)
         .chain(changing);
     sequences
@@ -693,6 +761,13 @@ fn an_option_alone_keeps_the_other_part_of_the_look_of_the_recording() {
                     ..original
                 },
             ),
+            (
+                json!({ "blink_rate": 2 }),
+                CursorLook {
+                    settings: at_rate(2.0),
+                    ..original
+                },
+            ),
         ] {
             let got = run(events.clone(), options.clone(), FilterRegion::All).unwrap();
 
@@ -722,6 +797,8 @@ fn the_look_of_the_recording_comes_back_after_a_range() {
             json!({ "blink": true }),
             json!({ "shape": "underline", "blink": false }),
             json!({ "color": "#ff0000" }),
+            json!({ "blink_rate": 2 }),
+            json!({ "shape": "bar", "blink": true, "color": "#ff0000", "blink_rate": 2 }),
         ] {
             let got = run(events.clone(), options.clone(), range(0.5, 2.0)).unwrap();
 
@@ -871,6 +948,137 @@ fn a_reset_of_the_terminal_gets_the_color_again() {
             out(1.0, &format!("\x1bc{}b", set_color("#00ff00"))),
         ]
     );
+}
+
+// Tests of the blink rate.
+
+/// The private sequence that the filter writes for a rate of `blinks`.
+fn set_rate(blinks: &str) -> String {
+    format!("\x1b]7990;blink-rate={blinks}\x1b\\")
+}
+
+#[test]
+fn a_blink_rate_sets_the_private_sequence_and_drops_each_rate_of_the_recording() {
+    // The second sequence has a different terminator, and the third one starts
+    // in one event and ends in the next one.
+    let events = vec![
+        out(0.0, "a\x1b]7990;blink-rate=5\x07b"),
+        out(1.0, "\u{9d}7990;blink-rate=fast\u{9c}c"),
+        out(2.0, "日\x1b]7990;blink-"),
+        input(2.5, "q"),
+        out(3.0, "rate=4\x1b\\本"),
+    ];
+
+    let got = run(events, json!({ "blink_rate": 2.5 }), FilterRegion::All).unwrap();
+
+    assert_eq!(
+        got,
+        vec![
+            out(0.0, &set_rate("2.5")),
+            out(0.0, "ab"),
+            out(1.0, "c"),
+            out(2.0, "日"),
+            input(2.5, "q"),
+            out(3.0, "本"),
+        ]
+    );
+}
+
+#[test]
+fn a_blink_rate_keeps_each_other_setting_of_the_private_sequence() {
+    let kept = "\x1b]7990;opacity=0.5\x07\x1b]12;#ff0000\x07\x1b]79901;blink-rate=5\x07";
+    let events = vec![
+        out(0.0, kept),
+        out(1.0, "\x1b]7990;opacity=1;blink-rate=5;shape=circle\x07"),
+    ];
+
+    let got = run(events, json!({ "blink_rate": 2 }), FilterRegion::All).unwrap();
+
+    assert_eq!(
+        got,
+        vec![
+            out(0.0, &set_rate("2")),
+            out(0.0, kept),
+            out(1.0, "\x1b]7990;opacity=1;shape=circle\x07"),
+        ]
+    );
+}
+
+#[test]
+fn each_reset_gets_the_blink_rate_again() {
+    // The last one is the reset of the private sequence. It stays, because it
+    // also resets the settings that the filter does not set.
+    for reset in ["\x1bc", "\x1b[!p", "\x1b[62\"p", "\x1b]7990\x07"] {
+        let events = vec![out(0.0, "a"), out(1.0, &format!("{reset}b"))];
+
+        let got = run(events, json!({ "blink_rate": 2 }), FilterRegion::All).unwrap();
+
+        assert_eq!(
+            got,
+            vec![
+                out(0.0, &set_rate("2")),
+                out(0.0, "a"),
+                out(1.0, &format!("{reset}{}b", set_rate("2"))),
+            ],
+            "{reset:?}"
+        );
+    }
+}
+
+#[test]
+fn the_blink_rate_of_the_recording_comes_back_at_the_end_of_a_range() {
+    for (data, restore) in [
+        ("\x1b]7990;blink-rate=5\x07b", "5"),
+        // The terminal of the recording ignores a value that is no rate.
+        ("\x1b]7990;blink-rate=5;blink-rate=fast\x07b", "5"),
+        (
+            "\x1b]7990;blink-rate=5\x07\x1b]7990;blink-rate=0.5\x07b",
+            "0.5",
+        ),
+        ("b", "1"),
+    ] {
+        let got = run(
+            vec![out(1.0, data), out(3.0, "d")],
+            json!({ "blink_rate": 2 }),
+            range(0.5, 2.0),
+        )
+        .unwrap();
+
+        assert_eq!(
+            got,
+            vec![
+                out(0.5, &set_rate("2")),
+                out(1.0, "b"),
+                out(2.0, &set_rate(restore)),
+                out(3.0, "d"),
+            ],
+            "{data:?}"
+        );
+    }
+}
+
+#[test]
+fn a_range_with_a_reset_ends_at_the_default_blink_rate() {
+    for reset in ["\x1bc", "\x1b[!p", "\x1b[62\"p", "\x1b]7990\x07"] {
+        let data = format!("\x1b]7990;blink-rate=5\x07{reset}b");
+        let got = run(
+            vec![out(1.0, &data), out(3.0, "d")],
+            json!({ "blink_rate": 2 }),
+            range(0.5, 2.0),
+        )
+        .unwrap();
+
+        assert_eq!(got[2], out(2.0, &set_rate("1")), "{reset:?}");
+    }
+}
+
+#[test]
+fn a_filter_with_no_blink_rate_keeps_the_private_sequence() {
+    let events = vec![out(0.0, "\x1b]7990;blink-rate=5\x07a\x1b]7990\x07b")];
+
+    let got = run(events.clone(), json!({ "shape": "bar" }), FilterRegion::All).unwrap();
+
+    assert_eq!(got, vec![out(0.0, "\x1b[6 q"), events[0].clone()]);
 }
 
 // Tests of smart.

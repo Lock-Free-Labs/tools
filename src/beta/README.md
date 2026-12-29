@@ -207,7 +207,8 @@ leaves them out.
 
 A recording can hold zooms. During a zoom, the view moves into a region of the
 screen, and the other cells become dim. The HTML player, an MP4, and a GIF show the
-zooms. `beta play` leaves them out.
+zooms by the rules of this section. `beta play` only dims the cells, by the rules of
+[Zooms in `beta play`](#zooms-in-beta-play).
 
 - **Move**: the view moves in after the start, and it is back at the full screen at
   the end. Each move starts and stops slowly, and it lasts at most half the
@@ -302,20 +303,67 @@ A video shows the cursor that the recording sets:
 | `CSI Ps SP q` (DECSCUSR) | `0` and `1` give a blinking block, and `2` a steady one. `3` and `4` give an underline, and `5` and `6` a bar. An odd number blinks. |
 | `CSI ? 12 h`, `CSI ? 12 l` | A blinking cursor, or a steady one. The shape stays. |
 | `OSC 12`, `OSC 112` | A cursor of that color, or a cursor in the text color of its cell. |
+| `OSC 7990` | A cursor that blinks at a different rate. [The private cursor sequence](#the-private-cursor-sequence) gives its form. |
 
 For `OSC 12`, the video knows `#rrggbb`, `rgb:rr/gg/bb`, `rgb:rrrr/gggg/bbbb`,
 and a color name of X11 with no number in it, for example `orange`. Another
 value changes nothing.
 
 A recording with none of these sequences has a steady block. A reset of the
-terminal (RIS, DECSTR, or DECSCL) also gives a visible, steady block, and it
-keeps the color, as in xterm.
+terminal (RIS, DECSTR, or DECSCL) also gives a visible, steady block and the
+default blink rate, and it keeps the color, as in xterm.
 
 A block fills its cell, and the character below it shows in the background color
 of the cell. An underline is a line at the bottom of the cell, and a bar is a
-line at its left. A blinking cursor is on for 0.5 s and then off for 0.5 s, as
-in the HTML player. Each output event starts the blink again, thus the cursor
-stays on while a program writes.
+line at its left. A blinking cursor is on for the first half of each blink, and
+then off. With no rate in the recording, it is on for 0.5 s and then off for
+0.5 s, as in the HTML player. Each output event starts the blink again, thus the
+cursor stays on while a program writes.
+
+A video needs 2 frames or more for each blink. If `--fps` gives less, the cursor
+stays on. For example, an MP4 with a rate of 10 needs `--fps 20`. A GIF has at
+most 15 frames each second, thus its cursor stays on at each rate above 7.5.
+
+### The private cursor sequence
+
+No standard escape sequence sets the blink rate of a cursor. `beta` reads a
+private OSC sequence for it, and the
+[cursor filter of `nle`](../nle/README.md#the-cursor-filter) writes that sequence
+into a recording. The video export and the HTML player obey it. A terminal
+ignores it, thus `beta play` shows the blink rate of your terminal.
+
+| Sequence | Effect |
+|---|---|
+| `OSC 7990 ; name=value ; … ST` | Sets each setting that a field names. Each other setting stays. |
+| `OSC 7990 ST` | Sets each setting back to its default. |
+
+`OSC` is `ESC ]`, and `ST` is `ESC \` or `BEL`. RIS, DECSTR, and DECSCL also set
+each setting back to its default. The sequence has one setting now:
+
+| Name | Value | Default |
+|---|---|---|
+| `blink-rate` | The number of blinks in each second, from 0.1 to 10. | 1 |
+
+This example gives a blinking bar that blinks two times in each second:
+
+```bash
+printf '\033[5 q\033]7990;blink-rate=2\033\\'
+```
+
+- **Value**: a value is a word or a decimal number, for example `2` or `0.5`. A
+  number has no sign and no exponent. A value holds no `;`.
+- **Fields that `beta` ignores**: a field with an unknown name, with no `=`, or
+  with a value that the setting does not have. `beta` reads the other fields of
+  the same sequence. Thus a recording with a setting of a later version still
+  plays.
+- **Two fields of one name**: the last one counts.
+- **A steady cursor**: the rate starts no blink. DECSCUSR or mode 12 starts it.
+- **The HTML player**: the cursor blinks only while the terminal of the page has
+  the focus. Click the terminal to give it the focus. Without the focus, the
+  player shows the outline of the cursor.
+
+The module `cursor_settings` of `src/termstate` holds the number, the fields, and
+the reset of the sequence.
 
 ### Annotations in `beta play`
 
@@ -336,8 +384,9 @@ does not draw a highlight.
 - **Fade**: a terminal cell has no opacity. Thus the two colors of the
   annotation move from the default background to their full values, and back
   before the end. The default background is the color that the recording sets
-  with OSC 11, or else black. Each fade lasts at most half the duration of the
-  annotation, as in the exports.
+  with OSC 11, or else black. On a cell that a zoom dims, the fade starts from
+  that background with the dim of the cell. Each fade lasts at most half the
+  duration of the annotation, as in the exports.
 - **Size**: `font_scale` and `corner_radius` do not apply to terminal cells.
   Each character has the size of the terminal text, and each box has square
   corners.
@@ -346,8 +395,8 @@ The annotations stay correct after a pause, a seek, a change of speed, and a
 change of the size of your terminal. The playback continues after the last event
 until the last annotation ends, but not after the `duration` of the recording.
 
-For a recording that shows a text annotation, `beta play` runs the output through
-the terminal emulator of the video export, and it draws the cells of that
+For a recording that shows a text annotation or a zoom, `beta play` runs the output
+through the terminal emulator of the video export, and it draws the cells of that
 emulator. Thus a sequence that is not in the cells, for example a window title
 or a hyperlink, does not get to your terminal. If your terminal is smaller than
 the recording, it shows only the top-left part, and `beta play` says so before
@@ -355,8 +404,9 @@ the start. Such a recording can have at most 1,000,000 cells. For each other
 recording, also one that has only highlights, `beta play` writes the recorded
 bytes directly.
 
-The emulator does not do all that a real terminal does. Thus one annotation can
-change how the recording looks, and a video has the same limits. For example:
+The emulator does not do all that a real terminal does. Thus one annotation or one
+zoom can change how the recording looks, and a video has the same limits. For
+example:
 
 - Each blank cell that an erase, an insert, a delete, or a scroll makes gets the
   default background, not the current one. A colored bar can thus lose its fill.
@@ -367,6 +417,34 @@ change how the recording looks, and a video has the same limits. For example:
 - Insert mode (`CSI 4 h`) does nothing. New text replaces the text at the cursor
   and does not move it to the right.
 - `CSI b`, which repeats the last character, does nothing.
+
+### Zooms in `beta play`
+
+A terminal cannot draw its cells larger. Thus `beta play` does not move or scale the
+screen during a [zoom](#zooms), and it does not use the `level`. It makes the cells
+outside the region dim at their place, and the cells in the region do not change.
+
+- **Dim**: the two colors of a cell get a mix with black. The dim follows the move of
+  the other players: it starts slowly, gets to the opacity 0.6 at the end of the
+  transition, and goes away in the same way before the end of the zoom.
+- **Two zooms at the same time**: the dim goes from the outside of the first region to
+  the outside of the second one. A cell outside the two regions stays dim.
+- **Colors of your terminal**: `beta play` does not know the RGB values of the default
+  colors and of the 16 base colors of your terminal. For a dim cell, it starts from
+  white text on black and from the 16 colors of the export theme `auto`. If your
+  terminal has other colors, such a cell jumps to these colors when the dim starts,
+  and it jumps back when the dim ends. A color that the recording sets does not jump.
+  Each cell that is not dim keeps the colors of your terminal.
+- **Wide characters**: a terminal draws the two cells of a wide character with the same
+  colors. Thus a wide character with one cell in the region does not become dim.
+- **Annotations**: a text annotation goes over the dim cells, and it is not dim.
+  Its fade starts from the dim background.
+
+The dim stays correct after a pause, a seek, a change of speed, and a change of the
+size of your terminal. The playback continues after the last event until the last zoom
+ends, but not after the `duration` of the recording. The emulator then draws the
+recording, thus the limits of [Annotations in `beta play`](#annotations-in-beta-play)
+apply.
 
 ### Playback Controls
 
@@ -479,6 +557,7 @@ of their start.
 - `start` and `duration`: the time in seconds from the start of the recording when
   the view starts to move, and the time until it is back at the full screen.
 - `level`: the largest scale of the terminal. The player limits it to 1 through 8.
+  `beta play` does not use this key.
 - `region`: the rows and the columns that stay clear. Row 0 is the top row, and
   column 0 is the left column. The last row and the last column are in the region.
 - `transition_duration`: the length in seconds of the move in, and of the move

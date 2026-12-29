@@ -376,7 +376,7 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `wb` - the help and usage-error tests of the binary, and the end-to-end
   tests that read the status line of a limit run on a pseudo-terminal
 - `whyslow` - the end-to-end tests that read the output of the binary
-- `wn` - row, plan, and graph render tests, and the end-to-end tests that read
+- `wn` - row, plan, graph, and table render tests, and the end-to-end tests that read
   the rows through a wrapper and the progress line on a terminal
 
 ## Shell Quoting
@@ -1267,7 +1267,7 @@ let frames = termvideo::export_video(&source, &settings, &mut report, Some(&mut 
   can `downcast` it. After an error or a panic, no FFmpeg process stays.
 - `termvideo::annotation` holds the rules of an annotation that a video and
   `beta play` share. `termvideo::zoom::ZoomTrack` holds the rules of the view of a
-  zoom at a time.
+  zoom at a time, and `beta play` uses the dim of that view.
 
 A test gives a fake `ffmpeg` in `Settings::ffmpeg`, thus it does not change the
 `PATH` of the test process. `src/termvideo/tests/export.rs` holds such tests.
@@ -1290,7 +1290,8 @@ A test gives a fake `ffmpeg` in `Settings::ffmpeg`, thus it does not change the
 
 ### Tools Currently Using termvideo
 
-- `beta` - `beta export video`, with no hook, and the annotations of `beta play`
+- `beta` - `beta export video`, with no hook, and the annotations and the zooms of
+  `beta play`
 - `nle` - the MP4 and GIF export, with a hook that gives each frame to the
   renderers of the project
 - `nle-plugins` - the `Canvas`, which is the resource `frame` of a renderer plugin
