@@ -312,10 +312,9 @@ impl Scan<'_> {
 
         let mut commits = Vec::new();
         for oid in walk {
-            // A commit that git cannot read does not stop the others.
-            let Ok(commit) = oid.and_then(|oid| repo.find_commit(oid)) else {
-                continue;
-            };
+            // The first `next` reads the whole history. If a commit is missing, it
+            // gives this error one time, and then the walk ends with no commit.
+            let commit = repo.find_commit(oid?)?;
             // The walk goes from the newest commit time to the oldest. The author
             // time has no such order, because a rebase keeps it.
             if commit.time().seconds() < result.threshold.timestamp() {
