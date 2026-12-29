@@ -11,7 +11,6 @@ use crate::graph;
 use crate::record::{NameRecord, RoundRecord};
 use crate::stats::HopTable;
 use crate::ui;
-use crate::ui::render_duration;
 use crate::{counted, HOP, NEVER_REACHED, REACHED, ROUND, ROW, SUMMARY_SEPARATOR};
 use crossterm::cursor::MoveTo;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -963,7 +962,7 @@ pub(crate) fn status_line(round: &RoundRecord) -> String {
         format!("{ROUND} {}", round.seq),
         counted(round.hops.len(), HOP),
         reached.to_owned(),
-        render_duration(Duration::from_millis(round.dur_ms)),
+        durations::write(Duration::from_millis(round.dur_ms)),
     ]
     .join(SUMMARY_SEPARATOR)
 }

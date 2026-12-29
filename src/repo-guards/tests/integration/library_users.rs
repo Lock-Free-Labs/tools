@@ -705,6 +705,7 @@ const LISTS: [(Document, &[&str]); 2] = [
         Document::Claude,
         &[
             "altscreen",
+            "durations",
             "ghrest",
             "proven",
             "shellquote",
@@ -722,6 +723,7 @@ const LISTS: [(Document, &[&str]); 2] = [
         Document::Readme,
         &[
             "clipboardmon",
+            "durations",
             "filewalker",
             "gitscratch",
             "modtree",

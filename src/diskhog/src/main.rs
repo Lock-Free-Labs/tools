@@ -18,39 +18,25 @@ use collector::iops::IOPSCollector;
 use model::{BytesPerSec, OpsPerSec, ProcessIOStats};
 use ui::{AppState, IopsMode};
 
-/// Minimum allowed refresh rate in seconds.
-const MIN_REFRESH_SECS: f64 = 0.1;
+/// The shortest refresh interval. A shorter one makes the loop collect and
+/// redraw with almost no pause.
+const MIN_REFRESH: Duration = Duration::from_millis(100);
 
-/// Maximum allowed refresh rate in seconds.
-const MAX_REFRESH_SECS: f64 = 60.0;
+/// The longest refresh interval.
+const MAX_REFRESH: Duration = Duration::from_secs(60);
 
-/// Parses and validates the refresh rate argument.
+/// Refuses a refresh interval above [`MAX_REFRESH`].
 ///
-/// Ensures the value is:
-/// - A valid finite positive number
-/// - Within the allowed range (0.1 to 60 seconds)
-///
-/// This validation prevents panics from `Duration::from_secs_f64()` which
-/// would occur with negative, NaN, or infinite values.
-fn parse_refresh_rate(s: &str) -> Result<f64, String> {
-    let rate: f64 = s
-        .parse()
-        .map_err(|_| format!("'{s}' is not a valid number"))?;
-
-    if !rate.is_finite() {
-        return Err("refresh rate must be a finite number".to_string());
-    }
-    if rate < MIN_REFRESH_SECS {
+/// `durations::parse_seconds` holds the grammar and the minimum of the flag, but
+/// it has no maximum.
+fn at_most_the_maximum(refresh: Duration) -> Result<Duration, String> {
+    if refresh > MAX_REFRESH {
         return Err(format!(
-            "refresh rate must be at least {MIN_REFRESH_SECS} seconds"
+            "the refresh interval must be at most {} seconds",
+            MAX_REFRESH.as_secs()
         ));
     }
-    if rate > MAX_REFRESH_SECS {
-        return Err(format!(
-            "refresh rate must be at most {MAX_REFRESH_SECS} seconds"
-        ));
-    }
-    Ok(rate)
+    Ok(refresh)
 }
 
 #[derive(Parser)]
@@ -62,8 +48,15 @@ fn parse_refresh_rate(s: &str) -> Result<f64, String> {
 )]
 struct Args {
     /// Refresh interval in seconds (supports decimals, e.g., 0.5). Range: 0.1-60.
-    #[arg(short, long, default_value = "1.0", value_parser = parse_refresh_rate)]
-    refresh: f64,
+    #[arg(
+        short,
+        long,
+        default_value = "1.0",
+        value_parser = |text: &str| durations::parse_seconds(text, MIN_REFRESH)
+            .map_err(|error| error.to_string())
+            .and_then(at_most_the_maximum),
+    )]
+    refresh: Duration,
 
     /// Number of processes to show per pane
     #[arg(short = 'n', long, default_value = "10")]
@@ -120,7 +113,7 @@ async fn run_app(
     args: Args,
     iops_mode: IopsMode,
 ) -> Result<Option<String>> {
-    let tick_rate = Duration::from_secs_f64(args.refresh);
+    let tick_rate = args.refresh;
 
     // Initialize collectors
     let mut bandwidth_collector = BandwidthCollector::new();
@@ -267,82 +260,69 @@ fn convert_iops_to_stats(
 mod tests {
     use super::*;
 
-    #[test]
-    fn test_parse_refresh_rate_valid() {
-        assert_eq!(parse_refresh_rate("1.0").unwrap(), 1.0);
-        assert_eq!(parse_refresh_rate("0.5").unwrap(), 0.5);
-        assert_eq!(parse_refresh_rate("0.1").unwrap(), 0.1);
-        assert_eq!(parse_refresh_rate("60").unwrap(), 60.0);
-        assert_eq!(parse_refresh_rate("30.5").unwrap(), 30.5);
+    /// Reads a command line that gives `text` to `--refresh`.
+    fn args_with_refresh(text: &str) -> Result<Args, clap::Error> {
+        Args::try_parse_from(["diskhog", &format!("--refresh={text}")])
+    }
+
+    /// Asserts that `--refresh` takes `text` as `expected`.
+    fn assert_takes(text: &str, expected: Duration) {
+        let args = args_with_refresh(text).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(args.refresh, expected, "{text}");
+    }
+
+    /// The message of the refusal of `text`.
+    fn refusal_of(text: &str) -> String {
+        match args_with_refresh(text) {
+            Ok(args) => panic!("{text:?} must be refused, but it gives {:?}", args.refresh),
+            Err(error) => error.to_string(),
+        }
     }
 
     #[test]
-    fn test_parse_refresh_rate_below_minimum() {
-        let result = parse_refresh_rate("0.05");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("at least"));
+    fn test_refresh_takes_a_decimal_number_of_seconds() {
+        assert_takes("1.0", Duration::from_secs(1));
+        assert_takes("0.5", Duration::from_millis(500));
+        assert_takes("30.5", Duration::from_millis(30_500));
     }
 
     #[test]
-    fn test_parse_refresh_rate_above_maximum() {
-        let result = parse_refresh_rate("100");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("at most"));
+    fn test_refresh_is_one_second_by_default() {
+        let args = Args::try_parse_from(["diskhog"]).expect("no flag is necessary");
+        assert_eq!(args.refresh, Duration::from_secs(1));
     }
 
     #[test]
-    fn test_parse_refresh_rate_negative() {
-        let result = parse_refresh_rate("-1");
-        assert!(result.is_err());
-        // Negative values are below minimum, so they get that error
-        assert!(result.unwrap_err().contains("at least"));
+    fn test_refresh_takes_the_minimum_and_the_maximum() {
+        assert_takes("0.1", Duration::from_millis(100));
+        assert_takes("60", Duration::from_secs(60));
     }
 
     #[test]
-    fn test_parse_refresh_rate_zero() {
-        let result = parse_refresh_rate("0");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("at least"));
+    fn test_refresh_refuses_a_value_below_the_minimum() {
+        for text in ["0.09", "0.05", "0", "-1"] {
+            let message = refusal_of(text);
+            assert!(
+                message.contains("below the minimum of 0.1 seconds"),
+                "{message}"
+            );
+        }
     }
 
     #[test]
-    fn test_parse_refresh_rate_infinity() {
-        let result = parse_refresh_rate("inf");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("finite"));
+    fn test_refresh_refuses_a_value_above_the_maximum() {
+        for text in ["60.1", "100"] {
+            let message = refusal_of(text);
+            assert!(message.contains("at most 60 seconds"), "{message}");
+        }
     }
 
     #[test]
-    fn test_parse_refresh_rate_nan() {
-        let result = parse_refresh_rate("NaN");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("finite"));
-    }
-
-    #[test]
-    fn test_parse_refresh_rate_invalid_string() {
-        let result = parse_refresh_rate("abc");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("not a valid number"));
-    }
-
-    #[test]
-    fn test_parse_refresh_rate_empty() {
-        let result = parse_refresh_rate("");
-        assert!(result.is_err());
-        assert!(result.unwrap_err().contains("not a valid number"));
-    }
-
-    #[test]
-    fn test_parse_refresh_rate_boundary_values() {
-        // Exact minimum should pass
-        assert!(parse_refresh_rate("0.1").is_ok());
-        // Exact maximum should pass
-        assert!(parse_refresh_rate("60").is_ok());
-        // Just below minimum should fail
-        assert!(parse_refresh_rate("0.09").is_err());
-        // Just above maximum should fail
-        assert!(parse_refresh_rate("60.1").is_err());
+    fn test_refresh_refuses_a_value_that_is_not_a_finite_number() {
+        for text in ["", "abc", "NaN", "inf"] {
+            let message = refusal_of(text);
+            assert!(message.contains("write a number of seconds"), "{message}");
+        }
     }
 
     #[test]

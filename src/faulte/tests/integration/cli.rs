@@ -224,12 +224,14 @@ fn version_names_the_tool_the_release_and_the_build() {
 
 /// Each flag that takes a duration reads it with the parser of the library.
 /// A bad duration is a usage error that names the flag and the bad text, and
-/// no command starts.
+/// no command starts. The message of the refusal gives the text as the person
+/// gave it.
 #[test]
 fn a_bad_duration_in_any_flag_is_a_usage_error_that_names_the_text() {
-    let cases: [(&[&str], &str, &str); 6] = [
+    let cases: [(&[&str], &str, &str); 7] = [
         (&["--interval", "0s"], "--interval", "0s"),
         (&["--interval", "5x"], "--interval", "5x"),
+        (&["--interval", "500ms"], "--interval", "500ms"),
         (&["kill", "--interval", "0"], "--interval", "0"),
         (&["kill", "--older-than=-7d"], "--older-than", "-7d"),
         (&["kill", "--older-than", "7日"], "--older-than", "7日"),
@@ -249,8 +251,8 @@ fn a_bad_duration_in_any_flag_is_a_usage_error_that_names_the_text() {
             "clap names the flag {flag} and the text {text:?}: {stderr:?}"
         );
         assert!(
-            stderr.contains(&format!("{text:?}")),
-            "the message of the parser names the text {text:?}: {stderr:?}"
+            stderr.contains(&format!("`{text}`")),
+            "the message of the refusal names the text {text:?}: {stderr:?}"
         );
     }
 }

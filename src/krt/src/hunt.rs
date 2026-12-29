@@ -1940,7 +1940,7 @@ impl Summary {
         ]
         .into_iter()
         .chain(mines.into_iter().flatten())
-        .chain(std::iter::once(ui::render_duration(self.elapsed)))
+        .chain(std::iter::once(durations::write(self.elapsed)))
         .collect::<Vec<String>>()
         .join(ui::FIELD_SEPARATOR)
     }

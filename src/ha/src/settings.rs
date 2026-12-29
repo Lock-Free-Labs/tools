@@ -21,19 +21,34 @@ pub const DEFAULT_WINDOW: Duration = Duration::from_hours(8);
 /// The refresh interval `ha` uses when nothing sets one: 60 seconds.
 pub const DEFAULT_INTERVAL: Duration = Duration::from_mins(1);
 
+/// The shortest refresh interval that `ha` accepts: 1 second.
+///
+/// Each refresh sends requests to GitHub. A shorter interval uses the hourly
+/// quota that all tools of the account share.
+pub const MIN_INTERVAL: Duration = Duration::from_secs(1);
+
+/// The error for a refresh interval below [`MIN_INTERVAL`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the interval must be at least `{}`", durations::write(MIN_INTERVAL))]
+pub struct IntervalTooShort;
+
+/// Refuses a refresh interval below [`MIN_INTERVAL`].
+///
+/// # Errors
+///
+/// Returns [`IntervalTooShort`] when `interval` is shorter than
+/// [`MIN_INTERVAL`].
+pub fn at_least_the_minimum(interval: Duration) -> Result<Duration, IntervalTooShort> {
+    if interval < MIN_INTERVAL {
+        return Err(IntervalTooShort);
+    }
+    Ok(interval)
+}
+
 /// The reasons why `ha` cannot build its settings. Each message names the
 /// input that caused the error.
 #[derive(Debug, thiserror::Error)]
 pub enum SettingsError {
-    /// A duration text is not a whole number above zero with a unit.
-    #[error(
-        "invalid duration \"{input}\": write a whole number above zero and a unit, \
-         s, m, h, or d (for example 30s, 15m, 8h, or 2d)"
-    )]
-    InvalidDuration {
-        /// The text as given, after the trim.
-        input: String,
-    },
     /// The config file is not valid TOML, or it holds a key that `ha` does not
     /// know, or a value of the wrong type.
     #[error("{path}: {source}")]
@@ -59,7 +74,17 @@ pub enum SettingsError {
         /// The config file.
         path: String,
         /// Why the duration is not valid.
-        source: Box<SettingsError>,
+        source: durations::ParseError,
+    },
+    /// The interval in the config file is shorter than [`MIN_INTERVAL`].
+    #[error("interval \"{text}\" in {path}: {source}")]
+    FileInterval {
+        /// The value as the file holds it.
+        text: String,
+        /// The config file.
+        path: String,
+        /// The limit that the value breaks.
+        source: IntervalTooShort,
     },
     /// A repository or owner in the config file is not valid.
     #[error("{key} in {path}: {source}")]
@@ -190,15 +215,21 @@ fn resolve_with(
     let shown_path = path.clone().unwrap_or_default();
     let file_duration = |key: &'static str, value: Option<&String>, default: Duration| {
         value.map_or(Ok(default), |text| {
-            parse_duration(text).map_err(|source| SettingsError::FileDuration {
+            durations::parse(text).map_err(|source| SettingsError::FileDuration {
                 key,
                 path: shown_path.clone(),
-                source: Box::new(source),
+                source,
             })
         })
     };
     let file_window = file_duration("window", parsed.window.as_ref(), DEFAULT_WINDOW)?;
     let file_interval = file_duration("interval", parsed.interval.as_ref(), DEFAULT_INTERVAL)?;
+    let file_interval =
+        at_least_the_minimum(file_interval).map_err(|source| SettingsError::FileInterval {
+            text: parsed.interval.clone().unwrap_or_default(),
+            path: shown_path.clone(),
+            source,
+        })?;
     let targets = if cli.targets.is_empty() {
         file_targets(&parsed, &shown_path)?
     } else {
@@ -282,6 +313,7 @@ pub fn help_after(config_path: Option<&Path>) -> String {
             )
         },
     );
+    let shortest = durations::write(MIN_INTERVAL);
     format!(
         "{location}\n\
          \n\
@@ -296,7 +328,8 @@ pub fn help_after(config_path: Option<&Path>) -> String {
          \x20   [billing_enterprises]\n\
          \x20   \"some-org\" = \"some-enterprise\"\n\
          \n\
-         A window or interval is a whole number and a unit: s, m, h, or d.\n\
+         A window or interval is a whole number and a unit: ms, s, m, h, or d.\n\
+         The shortest interval is {shortest}.\n\
          An organization in [billing_enterprises] reads the billing of its enterprise."
     )
 }
@@ -388,58 +421,6 @@ struct FileConfig {
     billing_enterprises: BTreeMap<String, String>,
 }
 
-/// Reads a duration such as `30s`, `15m`, `8h`, or `2d`.
-///
-/// The text is a whole number above zero and one unit: `s` for seconds, `m`
-/// for minutes, `h` for hours, or `d` for days. Spaces around the text do not
-/// count.
-///
-/// # Errors
-///
-/// Returns [`SettingsError::InvalidDuration`] when the text has another shape,
-/// when the number is zero, or when the result does not fit in a duration.
-pub fn parse_duration(input: &str) -> Result<Duration, SettingsError> {
-    let text = input.trim();
-    let invalid = || SettingsError::InvalidDuration {
-        input: text.to_owned(),
-    };
-    let unit = text.chars().next_back().ok_or_else(invalid)?;
-    let seconds_per_unit: u64 = match unit {
-        's' => 1,
-        'm' => 60,
-        'h' => 3_600,
-        'd' => 86_400,
-        _ => return Err(invalid()),
-    };
-    let digits = text.strip_suffix(unit).ok_or_else(invalid)?;
-    if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
-        return Err(invalid());
-    }
-    let count: u64 = digits.parse().map_err(|_| invalid())?;
-    let seconds = count.checked_mul(seconds_per_unit).ok_or_else(invalid)?;
-    if seconds == 0 {
-        return Err(invalid());
-    }
-    Ok(Duration::from_secs(seconds))
-}
-
-/// Writes a duration the way a person writes it in a setting.
-///
-/// The text uses the largest unit that divides the duration exactly, for
-/// example `8h`, `90m`, `45s`, or `2d`. A zero duration gives `0s`. Parts of
-/// a second do not show.
-#[must_use]
-pub fn format_duration_setting(d: Duration) -> String {
-    let seconds = d.as_secs();
-    let units = [(86_400, 'd'), (3_600, 'h'), (60, 'm')];
-    for (seconds_per_unit, suffix) in units {
-        if seconds > 0 && seconds.is_multiple_of(seconds_per_unit) {
-            return format!("{}{suffix}", seconds / seconds_per_unit);
-        }
-    }
-    format!("{seconds}s")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,73 +433,6 @@ mod tests {
 
     fn resolve_file(cli: &CommandLine, text: &str) -> Result<Settings, SettingsError> {
         resolve(cli, Some((Path::new(CONFIG_PATH), text)))
-    }
-
-    #[test]
-    fn parse_duration_reads_each_unit() {
-        assert_eq!(parse_duration("30s").unwrap(), Duration::from_secs(30));
-        assert_eq!(parse_duration("15m").unwrap(), Duration::from_mins(15));
-        assert_eq!(parse_duration("8h").unwrap(), Duration::from_hours(8));
-        assert_eq!(parse_duration("2d").unwrap(), Duration::from_hours(48));
-    }
-
-    #[test]
-    fn parse_duration_trims_whitespace() {
-        assert_eq!(parse_duration("  8h\t").unwrap(), Duration::from_hours(8));
-    }
-
-    #[test]
-    fn parse_duration_rejects_a_bad_text_and_quotes_it() {
-        let bad = [
-            "0s",
-            "0d",
-            "8x",
-            "h",
-            "",
-            "   ",
-            "-1h",
-            "+5s",
-            "1.5h",
-            "8 h",
-            "99999999999999999999d",
-            "18446744073709551615d",
-            "日本語h",
-        ];
-        for input in bad {
-            let error = parse_duration(input).expect_err(input).to_string();
-            assert!(
-                error.contains(&format!("\"{}\"", input.trim())),
-                "{input:?}: the message does not quote the input: {error}"
-            );
-            assert!(
-                error.contains("s, m, h, or d"),
-                "{input:?}: the message does not name the units: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn format_duration_setting_uses_the_largest_exact_unit() {
-        let cases = [
-            (Duration::from_hours(8), "8h"),
-            (Duration::from_mins(90), "90m"),
-            (Duration::from_secs(45), "45s"),
-            (Duration::from_hours(48), "2d"),
-            (Duration::from_secs(86_401), "86401s"),
-            (Duration::from_hours(36), "36h"),
-            (Duration::ZERO, "0s"),
-        ];
-        for (duration, expected) in cases {
-            assert_eq!(format_duration_setting(duration), expected);
-        }
-    }
-
-    #[test]
-    fn format_duration_setting_round_trips_through_parse_duration() {
-        for text in ["30s", "90m", "8h", "2d", "7d"] {
-            let duration = parse_duration(text).unwrap();
-            assert_eq!(format_duration_setting(duration), text);
-        }
     }
 
     #[test]
@@ -540,6 +454,14 @@ mod tests {
         );
         assert_eq!(settings.window, Duration::from_hours(48));
         assert_eq!(settings.interval, Duration::from_mins(15));
+    }
+
+    #[test]
+    fn the_file_takes_a_number_of_milliseconds() {
+        let text = "owners = [\"a\"]\nwindow = \"1500ms\"\ninterval = \"2500ms\"";
+        let settings = resolve_file(&CommandLine::default(), text).unwrap();
+        assert_eq!(settings.window, Duration::from_millis(1_500));
+        assert_eq!(settings.interval, Duration::from_millis(2_500));
     }
 
     #[test]
@@ -706,9 +628,9 @@ mod tests {
     #[test]
     fn a_bad_window_or_interval_names_the_key_the_value_and_the_file() {
         let error = resolve_file(&CommandLine::default(), "window = \"8x\"").unwrap_err();
-        assert_names(&error, &["window", "\"8x\"", CONFIG_PATH]);
+        assert_names(&error, &["window", "`8x`", CONFIG_PATH]);
         let error = resolve_file(&CommandLine::default(), "interval = \"0s\"").unwrap_err();
-        assert_names(&error, &["interval", "\"0s\"", CONFIG_PATH]);
+        assert_names(&error, &["interval", "`0s`", CONFIG_PATH]);
     }
 
     #[test]
@@ -719,7 +641,38 @@ mod tests {
             ..CommandLine::default()
         };
         let error = resolve_file(&cli, "window = \"8x\"").unwrap_err();
-        assert_names(&error, &["window", "\"8x\"", CONFIG_PATH]);
+        assert_names(&error, &["window", "`8x`", CONFIG_PATH]);
+    }
+
+    #[test]
+    fn an_interval_below_one_second_in_the_file_is_refused() {
+        let text = "owners = [\"a\"]\ninterval = \"999ms\"";
+        let needles = ["interval", "999ms", CONFIG_PATH, "at least `1s`"];
+        let error = resolve_file(&CommandLine::default(), text)
+            .expect_err("an interval below 1 s must be refused");
+        assert_names(&error, &needles);
+        let cli = CommandLine {
+            interval: Some(Duration::from_secs(30)),
+            ..CommandLine::default()
+        };
+        let error = resolve_file(&cli, text)
+            .expect_err("the command line does not hide a short interval of the file");
+        assert_names(&error, &needles);
+    }
+
+    #[test]
+    fn an_interval_of_one_second_or_more_and_a_short_window_are_accepted() {
+        for (value, expected) in [("1s", 1_000), ("1500ms", 1_500)] {
+            let text = format!("owners = [\"a\"]\ninterval = \"{value}\"");
+            let settings = resolve_file(&CommandLine::default(), &text).unwrap();
+            assert_eq!(settings.interval, Duration::from_millis(expected));
+        }
+        let settings = resolve_file(
+            &CommandLine::default(),
+            "owners = [\"a\"]\nwindow = \"1ms\"",
+        )
+        .unwrap();
+        assert_eq!(settings.window, Duration::from_millis(1));
     }
 
     #[test]
@@ -839,6 +792,7 @@ mod tests {
             "window = \"8h\"",
             "interval = \"60s\"",
             "--config",
+            "The shortest interval is 1s.",
         ] {
             assert!(text.contains(needle), "missing {needle:?} in:\n{text}");
         }

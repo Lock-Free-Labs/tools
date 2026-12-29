@@ -8,48 +8,19 @@ use colored::{ColoredString, Colorize};
 use serde::ser::SerializeMap;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-/// Format a history `window` as a compact human string using the largest unit
-/// that divides it *exactly*.
-///
-/// The window is reported with the coarsest whole unit: `900s -> "15m"`,
-/// `3600s -> "1h"`, `5400s -> "90m"`. A duration that is not a whole number of
-/// the next coarser unit stays at the finer one, so `90s -> "90s"` (never
-/// `"1.5m"`) and `Duration::from_millis(500) -> "500ms"`. A zero window renders
-/// as `"0s"`.
-pub(crate) fn format_window(window: Duration) -> String {
-    let total_millis = window.as_millis();
-    if total_millis == 0 {
-        return "0s".to_string();
-    }
-
-    const MILLIS_PER_SECOND: u128 = 1_000;
-    const MILLIS_PER_MINUTE: u128 = 60 * MILLIS_PER_SECOND;
-    const MILLIS_PER_HOUR: u128 = 60 * MILLIS_PER_MINUTE;
-
-    if total_millis.is_multiple_of(MILLIS_PER_HOUR) {
-        format!("{}h", total_millis / MILLIS_PER_HOUR)
-    } else if total_millis.is_multiple_of(MILLIS_PER_MINUTE) {
-        format!("{}m", total_millis / MILLIS_PER_MINUTE)
-    } else if total_millis.is_multiple_of(MILLIS_PER_SECOND) {
-        format!("{}s", total_millis / MILLIS_PER_SECOND)
-    } else {
-        format!("{total_millis}ms")
-    }
-}
-
 /// Build the watch-mode footer line content (without the leading space the
 /// frame adds): `cache <size> / <max> · <window> window`.
 ///
 /// Both byte counts are formatted through [`crate::aggregate::format_size`] — the
 /// single source of truth for size formatting — so the footer's units always
 /// match the table's `cache size` / `max cache size` rows. The window segment is
-/// produced by [`format_window`]. For the captured fixture
+/// produced by [`durations::write`]. For the captured fixture
 /// (`809_212_237` / `10_737_418_240` / 15m) this yields
 /// `cache 771.7 MiB / 10 GiB · 15m window`.
 pub(crate) fn build_footer(cache_size: u64, max_cache_size: u64, window: Duration) -> String {
     let size = crate::aggregate::format_size(cache_size);
     let max = crate::aggregate::format_size(max_cache_size);
-    let window = format_window(window);
+    let window = durations::write(window);
     format!("cache {size} / {max} · {window} window")
 }
 
@@ -525,36 +496,10 @@ mod tests {
     }
 
     #[test]
-    fn format_window_uses_largest_exact_unit() {
-        // 900 s is an exact 15 minutes -> "15m", not "900s".
-        assert_eq!(format_window(Duration::from_secs(900)), "15m");
-        // 3600 s is an exact hour -> "1h".
-        assert_eq!(format_window(Duration::from_secs(3600)), "1h");
-        // 5400 s is 90 exact minutes but not a whole hour -> "90m".
-        assert_eq!(format_window(Duration::from_secs(5400)), "90m");
-    }
-
-    #[test]
-    fn format_window_falls_back_to_seconds_when_not_whole_minutes() {
-        // 90 s is not a whole number of minutes -> "90s", never "1.5m".
-        assert_eq!(format_window(Duration::from_secs(90)), "90s");
-    }
-
-    #[test]
-    fn format_window_sub_second_uses_milliseconds() {
-        assert_eq!(format_window(Duration::from_millis(500)), "500ms");
-    }
-
-    #[test]
-    fn format_window_zero_is_zero_seconds() {
-        assert_eq!(format_window(Duration::from_secs(0)), "0s");
-    }
-
-    #[test]
     fn build_footer_uses_shared_size_formatter_and_window() {
         // Fixture values: cache_size 809_212_237, max_cache_size 10_737_418_240,
         // window 15m. The sizes must match the shared size formatter byte-for-byte
-        // (computed here, never hardcoded), and the window uses format_window.
+        // (computed here, never hardcoded), and the window uses durations::write.
         let size = crate::aggregate::format_size(809_212_237);
         let max = crate::aggregate::format_size(10_737_418_240);
         let expected = format!("cache {size} / {max} · 15m window");
@@ -565,12 +510,18 @@ mod tests {
     }
 
     #[test]
-    fn build_footer_window_unit_follows_format_window() {
-        // The window segment is whatever format_window produces, e.g. "1h".
+    fn build_footer_window_unit_follows_durations_write() {
+        // The window segment is whatever durations::write produces, e.g. "1h".
         let size = crate::aggregate::format_size(0);
         let max = crate::aggregate::format_size(0);
         let expected = format!("cache {size} / {max} · 1h window");
         assert_eq!(build_footer(0, 0, Duration::from_secs(3600)), expected);
+    }
+
+    #[test]
+    fn build_footer_writes_a_window_of_48_hours_as_2_days() {
+        let footer = build_footer(0, 0, Duration::from_hours(48));
+        assert!(footer.ends_with(" · 2d window"), "{footer}");
     }
 
     #[test]

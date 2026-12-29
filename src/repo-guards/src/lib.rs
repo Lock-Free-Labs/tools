@@ -27,6 +27,7 @@ pub mod dependency_wall;
 pub mod dev_profile;
 pub mod doc_links;
 pub mod doc_placement;
+pub mod duration_wall;
 pub mod git_env_sweep;
 pub mod interactive_shell;
 pub mod kani_harnesses;

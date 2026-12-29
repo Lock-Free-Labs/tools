@@ -3,7 +3,7 @@
 - Shows each process that listens on a TCP port or has a UDP port in a table in the terminal. Move with the
   arrow keys or `j`/`k`. Press `d` or Enter to send SIGTERM to the selected process after a confirmation, and
   press `r` to read the table again. The table refreshes each 2 s, and `--refresh <seconds>` changes the
-  interval (0.1 s or more).
+  interval. It takes a decimal number, for example `0.5`, and the minimum is 0.1 s.
 - The `Proto` column shows the protocol of the port: `TCP` or `UDP`. A TCP socket has a row only while it
   listens. UDP has no state that tells a server from a client, thus each UDP socket with a port other than 0
   has a row, and a client such as a web browser has rows too. A process with TCP port 53 and UDP port 53 has two

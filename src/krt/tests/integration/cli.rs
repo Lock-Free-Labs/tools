@@ -440,7 +440,7 @@ fn a_ttl_above_what_the_tracer_takes_stops_the_run() {
 fn an_interval_that_is_not_a_duration_fails_and_names_the_accepted_forms() {
     let stderr = failure(&["--interval", "bogus", "example.com"]);
     assert!(
-        stderr.contains("as in `500ms`, `1s`, or `2m`"),
+        stderr.contains("`ms`, `s`, `m`, `h`, or `d`, as in `1500ms`"),
         "the message names the accepted forms: {stderr}"
     );
 }

@@ -21,7 +21,6 @@ use crate::estimate::Remaining;
 use crate::job::{Job, RunnerName};
 use crate::queue::{Departure, EntryState, Outcome, PullNumber, QueueEntry};
 use crate::run::{span, Run, RunState};
-use crate::settings::format_duration_setting;
 use crate::status::{OwnerProblem, Status, MESSAGE_LIFETIME};
 
 /// The mark before the repository name of a stale run row: the sleeping
@@ -839,9 +838,9 @@ impl Spans {
             Some(reach) => format!(
                 "{} of {}",
                 format_elapsed(reach),
-                format_duration_setting(self.window)
+                durations::write(self.window)
             ),
-            None => format_duration_setting(self.window),
+            None => durations::write(self.window),
         }
     }
 
@@ -849,7 +848,7 @@ impl Spans {
     /// reach of a cut history, or else the window.
     fn history_reach_text(self) -> String {
         self.history_reach
-            .map_or_else(|| format_duration_setting(self.window), format_elapsed)
+            .map_or_else(|| durations::write(self.window), format_elapsed)
     }
 }
 
@@ -994,7 +993,7 @@ fn header_line(
         ..
     } = *header;
     let history = spans.history_text();
-    let window = format_duration_setting(spans.window);
+    let window = durations::write(spans.window);
     let text = match (section, loaded) {
         (Section::Queue, false) => "Merge queue".to_owned(),
         (Section::Queue, true) => format!("Merge queue · {count}"),
@@ -1037,7 +1036,7 @@ fn empty_line(section: Section, spans: Spans, loaded: bool) -> String {
         Section::Active => in_repo_column("No runs in progress or in the queue."),
         Section::Recent => in_repo_column(&format!(
             "No runs finished in the last {}.",
-            format_duration_setting(spans.window)
+            durations::write(spans.window)
         )),
         Section::Queue => in_repo_column("No pull requests in the merge queue."),
         Section::History => in_repo_column(&format!(

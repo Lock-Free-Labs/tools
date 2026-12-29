@@ -12,6 +12,7 @@ buildinfo.workspace = true
 childenv.workspace = true
 clap.workspace = true
 colored.workspace = true
+durations.workspace = true
 ghrest.workspace = true
 repowalker.workspace = true
 runlimit.workspace = true

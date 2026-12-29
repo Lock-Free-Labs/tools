@@ -162,7 +162,7 @@
   | Flag | Default | Meaning |
   | ---- | ------- | ------- |
   | `-o`, `--output <FILE>` | derived | The path of the recorded file. It overrides the derived name. |
-  | `-i`, `--interval <DUR>` | `1s` | The round period. It takes `500ms`, `1s`, or `2m`. |
+  | `-i`, `--interval <DUR>` | `1s` | The round period, for example `500ms`, `1s`, or `2m`. |
   | `--first-ttl <N>` | `1` | The first TTL that a round probes. |
   | `--max-ttl <N>` | `30` | The last TTL that a round probes. |
   | `--protocol <P>` | `icmp` | `icmp`, `udp`, or `tcp`. |
@@ -176,6 +176,8 @@
   | `--rounds <N>` | none | Stop the run after this many rounds. One round is one sweep of the TTLs. |
   | `-V`, `--version` | | Print the version, the git hash, and whether the build was clean. |
   | `-h`, `--help` | | Print the usage. |
+- Each `<DUR>` is a whole number above 0 and one unit: `ms`, `s`, `m`, `h`, or `d`. `krt`
+  prints a duration in the largest unit that divides it exactly, thus 24 hours are `1d`.
 - The interval sets what a run costs on disk. A round writes one record for each hop. The
   round period and the length of the path together set the growth of the file. The default is
   `1s`, which is the default of `mtr` too. A run that must last for days takes a longer

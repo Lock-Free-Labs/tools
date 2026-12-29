@@ -1132,6 +1132,91 @@ signature, or the prompt of a model. Such a call says so at its site with
 - `ufa` - the `Last Seen` column of the cloud hosts, the `Connected At` column
   of the clients, and the `Created At` column of the vouchers
 
+## Durations
+
+Every tool in this repository that reads a duration from text **must** read it
+through the `durations` library crate at `src/durations/`, and it **must** write
+that form back through the same crate. A second parser fails the guard.
+
+### Why
+
+Eight tools each had a parser, and four of them had a writer. The units did not
+agree: `2d` was an error for `seescc` and `krt`, and `500ms` was an error for
+`ha`. A person learns one form, and then a different tool refuses it. Issue #925
+moved the copies into one crate.
+
+### Usage
+
+Take the crate with `durations.workspace = true`. It has two grammars and one
+writer:
+
+| Function | Text |
+| --- | --- |
+| `parse(text)` | a whole number above 0 and one unit: `ms`, `s`, `m`, `h` or `d` |
+| `parse_seconds(text, min)` | a decimal number of seconds, at least `min` |
+| `write(duration)` | the largest unit that divides the duration exactly: `2d`, `90m`, `500ms` |
+
+```rust
+#[arg(long, default_value = "15m", value_parser = durations::parse)]
+window: Duration,
+
+#[arg(long, default_value = "2", value_parser = |text: &str| durations::parse_seconds(text, MIN_REFRESH))]
+refresh: Duration,
+```
+
+- **Use `parse` for a new flag.** `parse_seconds` is for a flag that takes a
+  number of seconds already.
+- `parse` reads each text of `write` back, except `0s`. `write` drops a part below
+  1 ms.
+- `ParseError` names the text, the fault, and the accepted forms. A tool with an
+  error type of its own wraps it. But a tool that accepts different forms builds its
+  message from `ParseError::fault()`, as `Span` of `faulte` does.
+- A maximum, and a minimum for `parse`, stay in the tool. Put each one in a function
+  that takes the `Duration`, as `at_most_the_maximum` of `diskhog` and
+  `at_least_the_minimum` of `ha` do.
+
+### The Guard
+
+`repo_guards::duration_wall` parses each file that cargo compiles, except the
+files of `src/durations/`. It refuses a function or a method that has one
+parameter of the type `&str` and that returns `Result<Duration, _>` or
+`Option<Duration>`. A `self` does not count as a parameter. The rule includes test
+code and the body of a macro call.
+
+A file that does not parse is a refusal and not a clean report.
+
+`repo_guards::duration_wall::EXEMPTIONS` keys each entry on (file, function), and
+one entry excuses one function. An entry that matches nothing fails too. The list
+is empty.
+
+### What the Guard Does Not Prove
+
+- A parser that gives a type of its own, for example an `impl FromStr`, or a number
+  of seconds. `diskhog`, `faulte` and `glance` had such copies.
+- A parser with a different parameter, such as the `Option<&str>` of `seconds` in
+  `src/wn/src/build.rs`, or with a second parameter.
+- A closure, a `Duration` with a different name, and a `Duration` that is deeper in
+  the return type, for example `Result<Option<Duration>, _>`.
+- A second writer.
+
+### Guards Enforcing This
+
+- `repo_guards::duration_wall` (`src/repo-guards/src/duration_wall.rs`) — no file
+  that cargo compiles holds a parser of a duration outside the crate `durations`.
+  `src/repo-guards/tests/integration/duration_wall.rs` holds one fixture for each
+  form, and one test that audits this workspace.
+
+### Tools Currently Using durations
+
+- `cwt` - the time limits `CWT_PR_TIMEOUT` and `CWT_STATUS_TIMEOUT`, in seconds
+- `diskhog` - `--refresh`, in seconds
+- `faulte` - each flag of a `Span`, which also reads a bare number as seconds
+- `glance` - `--interval`, in seconds
+- `ha` - `window` and `interval`, and the window in the titles
+- `krt` - each flag of a duration, and each period that it prints
+- `portcul` - `--refresh`, in seconds
+- `seescc` - `poll_interval` and `window`, and the window in the footer
+
 ## Video Frames
 
 Every tool in this repository that makes a video of a terminal recording
