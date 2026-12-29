@@ -161,7 +161,11 @@ impl<'a> Change<'a> {
         let Self::Set(fields) = self else {
             return None;
         };
-        let has_name = |field: &str| field.split_once('=').is_some_and(|(other, _)| other == name);
+        let has_name = |field: &str| {
+            field
+                .split_once('=')
+                .is_some_and(|(other, _)| other == name)
+        };
         if !fields.iter().any(|field| has_name(field)) {
             return None;
         }
