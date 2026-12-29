@@ -306,6 +306,10 @@ const STATUS_TIME_LIMIT: TimeLimit = TimeLimit {
     default: Duration::from_secs(5),
 };
 
+/// The shortest time limit that a person can set. A limit of 0 gives no read the
+/// time to end.
+const SHORTEST_TIME_LIMIT: Duration = Duration::from_nanos(1);
+
 impl TimeLimit {
     /// Reads the time limit from the environment.
     ///
@@ -325,9 +329,9 @@ impl TimeLimit {
         let default = self.default;
         match value {
             None | Some("") => (default, None),
-            Some(value) => match parse_seconds(value) {
-                Some(limit) => (limit, None),
-                None => (
+            Some(value) => match durations::parse_seconds(value, SHORTEST_TIME_LIMIT) {
+                Ok(limit) => (limit, None),
+                Err(_) => (
                     default,
                     Some(format!(
                         "{variable}={value:?} is not a number of seconds greater than 0. The limit stays at {default:?}"
@@ -336,16 +340,6 @@ impl TimeLimit {
             },
         }
     }
-}
-
-/// Reads a time limit in seconds. Decimals are allowed.
-///
-/// Returns `None` for text that is not a number, for a number that a `Duration`
-/// cannot hold, and for a number that gives a `Duration` of zero.
-fn parse_seconds(value: &str) -> Option<Duration> {
-    let seconds = value.trim().parse().ok()?;
-    let limit = Duration::try_from_secs_f64(seconds).ok()?;
-    (!limit.is_zero()).then_some(limit)
 }
 
 /// The shell code to add to shell config files.
@@ -576,17 +570,30 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_seconds_accepts_whole_and_decimal_seconds() {
-        assert_eq!(parse_seconds("3"), Some(Duration::from_secs(3)));
-        assert_eq!(parse_seconds("10"), Some(Duration::from_secs(10)));
-        assert_eq!(parse_seconds("0.5"), Some(Duration::from_millis(500)));
-        assert_eq!(parse_seconds(" 2 \n"), Some(Duration::from_secs(2)));
+    fn test_pr_time_limit_takes_whole_and_decimal_seconds() {
+        for (value, expected) in [
+            ("3", Duration::from_secs(3)),
+            ("10", Duration::from_secs(10)),
+            ("0.5", Duration::from_millis(500)),
+            (" 2 \n", Duration::from_secs(2)),
+        ] {
+            assert_eq!(
+                PR_TIME_LIMIT.read_from(Some(value)),
+                (expected, None),
+                "{value:?}"
+            );
+        }
     }
 
     #[test]
-    fn test_parse_seconds_refuses_what_is_not_a_positive_finite_number() {
-        for value in ["0", "-1", "1e-12", "abc", "", "inf", "NaN", "1e30"] {
-            assert_eq!(parse_seconds(value), None, "{value:?} must be refused");
+    fn test_pr_time_limit_refuses_what_is_not_a_positive_finite_number() {
+        for value in ["0", "-1", "1e-12", "abc", " ", "inf", "NaN", "1e30"] {
+            let (limit, warning) = PR_TIME_LIMIT.read_from(Some(value));
+            assert_eq!(limit, PR_TIME_LIMIT.default, "{value:?} must be refused");
+            assert!(
+                warning.is_some_and(|warning| warning.contains(&format!("{value:?}"))),
+                "the warning names {value:?}"
+            );
         }
     }
 
