@@ -291,6 +291,8 @@ Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is a
 Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, and it holds no work of yours, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
 ```
 
+A run that starts a new branch at a `HEAD` with no commit does not print this line, and it can try a new name, because git runs no hook there.
+
 When the run made the branch, and the branch is still there, nwt also prints this line. It prints the same line each time such a run makes no worktree:
 
 ```text

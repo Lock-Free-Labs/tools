@@ -1949,6 +1949,9 @@ POST-CHECKOUT HOOK:
 
         Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, and it holds no work of yours, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
 
+    A run that starts a new branch at a 'HEAD' with no commit does not print this line,
+    and it can try a new name, because git runs no hook there.
+
     When the run made the branch, and the branch is still there, nwt also prints this
     line. It prints the same line each time such a run makes no worktree:
 
@@ -3089,7 +3092,8 @@ fn had_checked_out(repo_root: &Path, worktree: &Path, branch: &str) -> bool {
 /// result is [`WorktreeResult::PostCheckoutHookFailed`]. When the answer is
 /// [`AddLeftover::NoListing`], the result is [`WorktreeResult::GitError`] with
 /// the line of [`unconfirmed_worktree_message`] after the reason of git, and
-/// the run does not try a new name.
+/// the run does not try a new name. After an exit code, a new branch at a `HEAD`
+/// that names no commit does not ask [`what_a_failed_add_left`].
 ///
 /// When `sparse_excludes` is not empty, the add runs with `--no-checkout`, and
 /// [`apply_sparse_checkout`] then writes the files without those directories.
