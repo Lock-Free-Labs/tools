@@ -12,7 +12,9 @@ use std::fs;
 use std::path::Path;
 
 use crate::support::repository_root;
-use repo_guards::dependency_wall::{DependencyWallError, Offender, Wall, CLIPBOARD, VIDEO_FRAME};
+use repo_guards::dependency_wall::{
+    DependencyWallError, Offender, Wall, CLIPBOARD, VERUS, VIDEO_FRAME,
+};
 use tempfile::TempDir;
 
 /// A guarded package, with its wall and its owner.
@@ -22,7 +24,7 @@ struct Guarded {
     package: &'static str,
 }
 
-static GUARDED: [Guarded; 3] = [
+static GUARDED: [Guarded; 4] = [
     Guarded {
         wall: &CLIPBOARD,
         owner: "sysclip",
@@ -37,6 +39,11 @@ static GUARDED: [Guarded; 3] = [
         wall: &VIDEO_FRAME,
         owner: "termvideo",
         package: "imageproc",
+    },
+    Guarded {
+        wall: &VERUS,
+        owner: "proven",
+        package: "vstd",
     },
 ];
 

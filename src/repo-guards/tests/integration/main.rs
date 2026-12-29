@@ -36,6 +36,7 @@ mod target_lint_parity;
 mod test_targets;
 mod tool_index_coverage;
 mod trippy_wall;
+mod verus_crates;
 mod wait_bounds;
 mod workspace_lint_inheritance;
 mod zellij_install;

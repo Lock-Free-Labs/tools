@@ -41,17 +41,23 @@
 //! `-z` form each field ends with NUL, so a path with a newline stays in one
 //! field.
 //!
+//! `git worktree list` fails while a `git worktree add` makes its entry. Thus
+//! `list` reads a registry that failed one more time, under the worktree lock.
+//!
 //! A child is an entry whose branch names the current branch as its parent.
 //! The parent is the text between `swt/` and the last `/` of the branch, and it
 //! must be equal to the current branch. A prefix is not sufficient: the
 //! children of `feat/foo` are not children of `feat`. A branch in the older
 //! format `swt/<name>-<token>` names no parent, so `list` never shows it.
 
+use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use crate::create::parent_branch_of;
 use crate::git::{git, head_branch, local_branch, BranchName, HeadBranch};
+use crate::green_check::Outcome;
+use crate::lock::with_worktree_lock_if_free_in_time;
 
 /// The query that reads the worktree registry of git. `--porcelain` gives the
 /// format that git keeps stable for tools. `-z` ends each field with NUL
@@ -223,6 +229,23 @@ fn children_of(registry: Vec<RegisteredWorktree>, parent: &BranchName) -> Vec<Ch
     children
 }
 
+/// Reads the worktree registry of git, with [`WORKTREE_LIST_ARGS`].
+///
+/// The first read takes no lock, because an add holds the worktree lock for its
+/// checkout and its `post-checkout` hook. That hook can run `swt list` too. If
+/// git fails, an add of a different run can be the cause (issue #666). A second
+/// read then runs under the lock, and its answer counts. It runs also when the
+/// lock does not come free.
+fn read_registry() -> Outcome {
+    let first = git(WORKTREE_LIST_ARGS, None);
+    if first.ok {
+        return first;
+    }
+    // Absolute if possible, so a notice of a wait gives an absolute path.
+    let here = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    with_worktree_lock_if_free_in_time(&here, || git(WORKTREE_LIST_ARGS, None))
+}
+
 /// Prints the children of the branch that is checked out in the current
 /// worktree, one line each, sorted by path.
 ///
@@ -253,7 +276,7 @@ pub fn list() -> ExitCode {
         }
     };
 
-    let registry = git(WORKTREE_LIST_ARGS, None);
+    let registry = read_registry();
     if !registry.ok {
         eprint!("{}", registry.out);
         return ExitCode::FAILURE;

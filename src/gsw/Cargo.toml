@@ -22,6 +22,7 @@ gix.workspace = true
 ignore.workspace = true
 notify.workspace = true
 proctree.workspace = true
+proven.workspace = true
 runlimit.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -200,8 +200,8 @@ fn a_green_check_yields_a_worktree_a_branch_and_only_the_path_on_stdout() {
 // resource two concurrent `swt create <same-name>` calls shared was the worktree
 // directory — the only name that was not keyed for uniqueness. In parallel the
 // second `git worktree add` either fails outright or, worse, two agents believe
-// they own one directory. No merge lock applies to `create`, so this really is
-// two runs at once.
+// they own one directory. Only the two adds are serial (issue #666). The rest
+// of the two runs, with the check, overlaps.
 #[test]
 fn concurrent_creates_of_one_name_each_get_their_own_worktree_and_branch() {
     let repo = TestRepo::new();

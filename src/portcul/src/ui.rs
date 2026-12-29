@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Row, Table, TableState},
+    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState},
     Frame,
 };
 use unicode_width::UnicodeWidthChar;
@@ -326,6 +326,22 @@ fn table_title(state: &AppState, columns: u16) -> Line<'static> {
     title
 }
 
+/// Gives the style that shows the range of `port`: yellow for a privileged port,
+/// the default for a registered port, and the default, dimmed, for an ephemeral
+/// port.
+///
+/// These are the three ranges of RFC 6335, and each port is in one of them.
+///
+/// The gray of an ephemeral port is not `Color::DarkGray`, because some palettes,
+/// for example Solarized Dark, give that color and the background the same value.
+fn port_style(port: u16) -> Style {
+    match port {
+        0..=1023 => Style::default().fg(Color::Yellow),
+        1024..=49_151 => Style::default(),
+        49_152..=u16::MAX => Style::default().add_modifier(Modifier::DIM),
+    }
+}
+
 /// Tells why the table has no row, or gives `None` when it has one.
 fn empty_table_message(state: &AppState) -> Option<&'static [&'static str]> {
     if state.listeners.is_empty() {
@@ -386,10 +402,10 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .visible_listeners()
         .map(|listener| {
             Row::new(vec![
-                listener.port.to_string(),
-                listener.pid.as_u32().to_string(),
-                truncate_to_width(&listener.name, 30),
-                format_address_cell(&listener.addresses),
+                Cell::from(listener.port.to_string()).style(port_style(listener.port)),
+                Cell::from(listener.pid.as_u32().to_string()),
+                Cell::from(truncate_to_width(&listener.name, 30)),
+                Cell::from(format_address_cell(&listener.addresses)),
             ])
             .height(address_cell_height(listener.addresses.len()))
         })
@@ -405,7 +421,8 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let highlight_style = Style::default()
         .bg(Color::DarkGray)
         .fg(Color::White)
-        .add_modifier(Modifier::BOLD);
+        .add_modifier(Modifier::BOLD)
+        .remove_modifier(Modifier::DIM);
 
     let table = Table::new(rows, widths)
         .header(header)
@@ -847,6 +864,89 @@ mod tests {
             .collect();
         colors.dedup();
         colors
+    }
+
+    /// The first and the last port of each range, with the color and the modifier
+    /// of the range.
+    const PORT_STYLES: [(u16, Color, Modifier); 6] = [
+        (1, Color::Yellow, Modifier::empty()),
+        (1023, Color::Yellow, Modifier::empty()),
+        (1024, Color::Reset, Modifier::empty()),
+        (49_151, Color::Reset, Modifier::empty()),
+        (49_152, Color::Reset, Modifier::DIM),
+        (65_535, Color::Reset, Modifier::DIM),
+    ];
+
+    /// The text, the colors, and the modifier of the row of `port` in the table,
+    /// with one entry for each word. When `selected` is `false`, a different row
+    /// has the selection.
+    fn words_of_the_row(port: u16, selected: bool) -> Vec<(String, Color, Color, Modifier)> {
+        const PID: u32 = 4321;
+        let mut state = AppState::new(vec![row(1, 2000), row(PID, port)]);
+        if selected {
+            state.select_next();
+        }
+        let buffer = draw(&mut state);
+        let name = format!("proc-{PID}");
+        let y = (0..ROWS)
+            .find(|y| {
+                let line: String = (0..COLUMNS).map(|x| buffer[(x, *y)].symbol()).collect();
+                line.contains(&name)
+            })
+            .expect("the table shows the row");
+
+        // The first and the last column hold the border.
+        let cells: Vec<_> = (1..COLUMNS - 1).map(|x| buffer[(x, y)].clone()).collect();
+        cells
+            .chunk_by(|a, b| {
+                (a.symbol() == " ", a.fg, a.bg, a.modifier)
+                    == (b.symbol() == " ", b.fg, b.bg, b.modifier)
+            })
+            .filter(|word| word[0].symbol() != " ")
+            .map(|word| {
+                let text = word.iter().map(ratatui::buffer::Cell::symbol).collect();
+                (text, word[0].fg, word[0].bg, word[0].modifier)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_the_color_of_a_port_shows_its_range() {
+        for (port, color, modifier) in PORT_STYLES {
+            // Only the port has the style. The rest of the row keeps the default.
+            let plain = |text: &str| {
+                (
+                    text.to_string(),
+                    Color::Reset,
+                    Color::Reset,
+                    Modifier::empty(),
+                )
+            };
+            assert_eq!(
+                words_of_the_row(port, false),
+                [
+                    (port.to_string(), color, Color::Reset, modifier),
+                    plain("4321"),
+                    plain("proc-4321"),
+                    plain("0.0.0.0"),
+                ],
+                "port {port}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_the_selected_row_is_white_on_gray_for_each_range() {
+        // A dimmed port on the gray background of the selection is hard to read.
+        for (port, _, _) in PORT_STYLES {
+            for (text, fg, bg, modifier) in words_of_the_row(port, true) {
+                assert_eq!(
+                    (fg, bg, modifier),
+                    (Color::White, Color::DarkGray, Modifier::BOLD),
+                    "{text} in the row of port {port}"
+                );
+            }
+        }
     }
 
     #[test]

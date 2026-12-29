@@ -444,6 +444,21 @@ impl ControllerCredential {
     }
 }
 
+/// What the user gave when setup asked for the Site Manager (cloud) credential.
+///
+/// The kind of the answer travels with it, so [`Config::set_site_manager`]
+/// never has to find the kind from the text.
+#[derive(Debug, Clone)]
+enum SiteManagerAnswer {
+    /// Keep the credential that is configured now, if there is one.
+    Skip,
+    /// The key is in 1Password, at this reference. The type holds only a
+    /// reference that op-cache accepts, so no other text gets here.
+    Reference(op_cache::OpPath),
+    /// The key itself. It goes into the config file.
+    Key(Secret),
+}
+
 #[derive(Debug, Default, Serialize, Deserialize, Clone)]
 pub struct Config {
     pub url: Option<String>,
@@ -602,22 +617,20 @@ impl Config {
 
     /// Record the Site Manager answer gathered during interactive setup.
     ///
-    /// An `op://` reference is stored as a 1Password path; anything else is
-    /// treated as the key itself. An empty answer means "skip", so the
-    /// currently configured credential — if any — is left untouched.
-    fn set_site_manager(&mut self, answer: &str) {
-        let answer = answer.trim();
-
-        if answer.is_empty() {
-            return;
-        }
-
-        if answer.starts_with(OP_REFERENCE_PREFIX) {
-            self.sm_op_path = Some(answer.to_string());
-            self.site_manager_api_key = None;
-        } else {
-            self.sm_op_path = None;
-            self.site_manager_api_key = Some(Secret::from(answer));
+    /// A reference and a key replace each other, so the config file names one
+    /// source. A skip leaves the currently configured credential, if any,
+    /// untouched.
+    fn set_site_manager(&mut self, answer: SiteManagerAnswer) {
+        match answer {
+            SiteManagerAnswer::Skip => {}
+            SiteManagerAnswer::Reference(reference) => {
+                self.sm_op_path = Some(reference.to_string());
+                self.site_manager_api_key = None;
+            }
+            SiteManagerAnswer::Key(key) => {
+                self.sm_op_path = None;
+                self.site_manager_api_key = Some(key);
+            }
         }
     }
 
@@ -872,7 +885,7 @@ impl Config {
         // Save configuration
         let config = Self::edit(|config| {
             config.set_controller(controller_url, &credential, insecure);
-            config.set_site_manager(&sm_answer);
+            config.set_site_manager(sm_answer);
         })?;
 
         println!("\n🎉 Configuration complete!");
@@ -906,7 +919,7 @@ impl Config {
         println!("Setting up UniFi Site Manager (Cloud) API credentials...\n");
 
         let answer = prompt_for_site_manager_key(&mut Stdio)?;
-        let config = Self::edit(|config| config.set_site_manager(&answer))?;
+        let config = Self::edit(|config| config.set_site_manager(answer))?;
 
         if config.has_site_manager_key() {
             println!("\nCloud commands are available: try 'ufa cloud hosts'");
@@ -1063,16 +1076,115 @@ fn decide_after_connection_test(
     }
 }
 
-/// The question that reads the Site Manager (cloud) credential.
-const SITE_MANAGER_KEY_QUESTION: &str = "Site Manager API key or 1Password reference [skip]: ";
+/// The ways to give the Site Manager (cloud) credential.
+#[derive(Debug, Clone, Copy)]
+enum SiteManagerSource {
+    /// The user types the 1Password reference of the key.
+    Reference,
+    /// The user pastes the key itself.
+    Key,
+    /// The user gives nothing.
+    Skip,
+}
+
+/// The question that the menu of [`SITE_MANAGER_SOURCES`] answers.
+const SITE_MANAGER_SOURCE_QUESTION: &str = "How do you want to give the Site Manager API key?";
+
+/// The menu that setup shows before it asks for the Site Manager credential.
+const SITE_MANAGER_SOURCES: [(&str, SiteManagerSource); 3] = [
+    (
+        "A 1Password reference (recommended: the key stays out of the config file)",
+        SiteManagerSource::Reference,
+    ),
+    ("The key itself", SiteManagerSource::Key),
+    ("Skip", SiteManagerSource::Skip),
+];
+
+/// An example of a 1Password reference that holds the Site Manager key.
+const SITE_MANAGER_REFERENCE_EXAMPLE: &str = "op://Private/ufa/site manager key";
+
+/// The question that reads the 1Password reference of the Site Manager key.
+const SITE_MANAGER_REFERENCE_QUESTION: &str = "1Password reference [skip]: ";
+
+/// The question that reads the Site Manager key itself.
+const SITE_MANAGER_KEY_QUESTION: &str = "Site Manager API key [skip]: ";
 
 /// The question that reads the controller key the user pastes.
 const API_KEY_QUESTION: &str = "\nPaste your API key here: ";
 
 /// Prompt for the Site Manager (cloud) credential.
 ///
-/// The answer is either an `op://` reference, the key itself, or empty to skip.
-/// The answer does not show on the screen, because it can be the key.
+/// The user first chooses how to give the credential, because the two kinds
+/// need two different questions: a reference shows on the screen while the
+/// user types it, and the key does not.
+///
+/// # Arguments
+///
+/// * `console` - Where the questions are put.
+///
+/// # Returns
+///
+/// What the user gave. An empty answer to any of the questions is a skip.
+///
+/// # Errors
+///
+/// Returns an error when the answers do not come from a terminal, and if an
+/// answer cannot be read.
+fn prompt_for_site_manager_key(console: &mut impl Console) -> Result<SiteManagerAnswer> {
+    let source =
+        prompt::select_or_skip(console, SITE_MANAGER_SOURCE_QUESTION, &SITE_MANAGER_SOURCES)?;
+
+    match source.unwrap_or(SiteManagerSource::Skip) {
+        SiteManagerSource::Reference => read_site_manager_reference(console),
+        SiteManagerSource::Key => read_site_manager_key(console),
+        SiteManagerSource::Skip => Ok(SiteManagerAnswer::Skip),
+    }
+}
+
+/// The 1Password reference that a typed answer holds.
+///
+/// [`op_path`] also accepts a reference that names no field, because a
+/// reference can name a whole item. A key is in one field, so the answer must
+/// name the vault, the item and the field.
+///
+/// # Arguments
+///
+/// * `answer` - What the user typed, without the space around it.
+///
+/// # Returns
+///
+/// The reference, or `None` when the answer does not name a field.
+fn field_reference(answer: &str) -> Option<op_cache::OpPath> {
+    let parts: Vec<&str> = answer
+        .strip_prefix(OP_REFERENCE_PREFIX)?
+        .split('/')
+        .collect();
+    if parts.len() < 3 || parts.into_iter().any(is_blank) {
+        return None;
+    }
+
+    op_path(answer).ok()
+}
+
+/// Said when an answer is not a 1Password reference.
+///
+/// The answer can be a key that the user pasted by mistake. So this text gives
+/// the necessary form, and it has no parameter that can take the answer. The
+/// error of [`op_path`] repeats the answer, so setup does not show that error.
+fn not_a_reference() -> String {
+    format!(
+        "That answer is not a 1Password reference. The necessary form is \
+         {OP_REFERENCE_PREFIX}<vault>/<item>/<field>, for example \
+         {SITE_MANAGER_REFERENCE_EXAMPLE}. \
+         It cannot hold a shell metacharacter, for example ; or $."
+    )
+}
+
+/// Read the 1Password reference of the Site Manager key, and show it on the
+/// screen while the user types it. A reference is not a secret, and a user who
+/// sees it can find a typing error in it.
+///
+/// An answer that is not a reference is refused, and the question comes again.
 ///
 /// # Arguments
 ///
@@ -1082,16 +1194,58 @@ const API_KEY_QUESTION: &str = "\nPaste your API key here: ";
 ///
 /// Returns an error when the answers do not come from a terminal, and if the
 /// answer cannot be read.
-#[expect(
-    clippy::print_stdout,
-    reason = "the setup wizard is a conversation at a terminal, and it has no --output format"
-)]
-fn prompt_for_site_manager_key(console: &mut impl Console) -> Result<String> {
-    println!(
-        "Paste the key from the unifi.ui.com API section, or a 1Password reference \
-         ({OP_REFERENCE_PREFIX}Private/ufa/site manager key) to keep it out of the config file."
-    );
-    prompt::ask_hidden_line(console, SITE_MANAGER_KEY_QUESTION)
+fn read_site_manager_reference(console: &mut impl Console) -> Result<SiteManagerAnswer> {
+    console.tell(&format!(
+        "Type the 1Password reference of the key, for example {SITE_MANAGER_REFERENCE_EXAMPLE}"
+    ));
+
+    loop {
+        let answer = prompt::ask_line(console, SITE_MANAGER_REFERENCE_QUESTION)?;
+        if answer.is_empty() {
+            return Ok(SiteManagerAnswer::Skip);
+        }
+        if let Some(reference) = field_reference(&answer) {
+            return Ok(SiteManagerAnswer::Reference(reference));
+        }
+
+        console.tell(&format!(
+            "{}\nTo give the key itself, press Enter to skip, then run 'ufa config cloud'.",
+            not_a_reference()
+        ));
+    }
+}
+
+/// Read the Site Manager key the user pastes, and do not show it on the
+/// screen.
+///
+/// An answer that starts with `op://` is never the key. A reference counts as
+/// the reference, and a bad one is refused, and the question comes again.
+///
+/// # Arguments
+///
+/// * `console` - Where the question is put.
+///
+/// # Errors
+///
+/// Returns an error when the answers do not come from a terminal, and if the
+/// answer cannot be read.
+fn read_site_manager_key(console: &mut impl Console) -> Result<SiteManagerAnswer> {
+    console.tell("Paste the key from the API section of unifi.ui.com.");
+
+    loop {
+        let answer = prompt::ask_hidden_line(console, SITE_MANAGER_KEY_QUESTION)?;
+        if answer.is_empty() {
+            return Ok(SiteManagerAnswer::Skip);
+        }
+        if !answer.starts_with(OP_REFERENCE_PREFIX) {
+            return Ok(SiteManagerAnswer::Key(Secret::from(answer)));
+        }
+        if let Some(reference) = field_reference(&answer) {
+            return Ok(SiteManagerAnswer::Reference(reference));
+        }
+
+        console.tell(&not_a_reference());
+    }
 }
 
 /// The mode of a file that only its owner can read and write.
@@ -2245,7 +2399,9 @@ mod tests {
             .expect("saving the existing config must succeed");
 
         Config::edit_at(&temp.config_file(), |config| {
-            config.set_site_manager("op://Private/ufa/site manager key");
+            config.set_site_manager(SiteManagerAnswer::Reference(
+                op_path("op://Private/ufa/site manager key").expect("the reference is valid"),
+            ));
         })
         .expect("configuring the cloud key must succeed");
 
@@ -2282,8 +2438,10 @@ mod tests {
             .save_to(&temp.config_file())
             .expect("saving the existing config must succeed");
 
-        Config::edit_at(&temp.config_file(), |config| config.set_site_manager(""))
-            .expect("skipping the prompt must succeed");
+        Config::edit_at(&temp.config_file(), |config| {
+            config.set_site_manager(SiteManagerAnswer::Skip);
+        })
+        .expect("skipping the prompt must succeed");
 
         let loaded = Config::load_from(&temp.config_file())
             .expect("loading the config must succeed")
@@ -2439,7 +2597,9 @@ later_setting = \"kept\"
         write_file(&temp.config_file(), HAND_WRITTEN_CONFIG);
 
         Config::edit_at(&temp.config_file(), |config| {
-            config.set_site_manager("op://Private/ufa/site manager key");
+            config.set_site_manager(SiteManagerAnswer::Reference(
+                op_path("op://Private/ufa/site manager key").expect("the reference is valid"),
+            ));
         })
         .expect("configuring the cloud key must succeed");
 
@@ -3540,7 +3700,7 @@ mod connection_test_tests {
 mod key_prompt_tests {
     use super::*;
     use crate::prompt::Scripted;
-    use crate::test_support::FAKE_CONTROLLER_KEY;
+    use crate::test_support::{FAKE_CLOUD_KEY, FAKE_CONTROLLER_KEY};
 
     /// The controller key the user pastes does not show on the screen. A key
     /// that shows stays in the scrollback, in a screen share and in a
@@ -3583,37 +3743,343 @@ mod key_prompt_tests {
         );
     }
 
-    /// The Site Manager answer does not show on the screen, whether it is the
-    /// key itself, a 1Password reference, or an empty line that skips.
+    /// The two Site Manager fields of a config file, after a save.
+    #[derive(Debug, Default, PartialEq, Eq)]
+    struct Saved {
+        /// The field `sm_op_path`.
+        reference: Option<String>,
+        /// The field `site_manager_api_key`.
+        key: Option<String>,
+    }
+
+    impl Saved {
+        /// A config file that names the key by its 1Password reference.
+        fn reference(reference: &str) -> Self {
+            Self {
+                reference: Some(reference.to_string()),
+                key: None,
+            }
+        }
+
+        /// A config file that holds the key itself.
+        fn key(key: &str) -> Self {
+            Self {
+                reference: None,
+                key: Some(key.to_string()),
+            }
+        }
+    }
+
+    /// The Site Manager fields of `config` after setup records `answer` in it.
+    fn saved_over(mut config: Config, answer: SiteManagerAnswer) -> Saved {
+        config.set_site_manager(answer);
+        Saved {
+            reference: config.sm_op_path,
+            key: config
+                .site_manager_api_key
+                .map(|key| key.expose().to_string()),
+        }
+    }
+
+    /// The Site Manager fields of a config with no Site Manager credential,
+    /// after setup records `answer` in it.
+    fn saved_over_nothing(answer: SiteManagerAnswer) -> Saved {
+        saved_over(Config::default(), answer)
+    }
+
+    /// The answer to the menu that chooses a 1Password reference.
+    const CHOOSE_REFERENCE: &str = "1\n";
+
+    /// The answer to the menu that chooses the key itself.
+    const CHOOSE_KEY: &str = "2\n";
+
+    /// The answer to the menu that chooses to skip.
+    const CHOOSE_SKIP: &str = "3\n";
+
+    /// A valid 1Password reference of a Site Manager key.
+    const SITE_MANAGER_REFERENCE: &str = "op://Private/ufa/site manager key";
+
+    /// Setup asks how the user gives the credential, and the next question
+    /// depends on that answer. An answer that names no choice is asked again.
     #[test]
-    fn the_site_manager_answer_is_read_without_showing_it() {
-        for (typed, answer) in [
+    fn the_choice_comes_before_the_site_manager_credential() {
+        let reference_line = format!("  {SITE_MANAGER_REFERENCE}  \n");
+        let key_line = format!("  {FAKE_CLOUD_KEY}  \n");
+
+        // The answers, what setup saves, and the count of the questions that
+        // show the answer and of the questions that hide it.
+        for (answers, saved, shown, hidden) in [
             (
-                "  sm-key-from-the-clipboard  \n",
-                "sm-key-from-the-clipboard",
+                vec![CHOOSE_REFERENCE, &reference_line],
+                Saved::reference(SITE_MANAGER_REFERENCE),
+                2,
+                0,
             ),
             (
-                "op://Private/ufa/site manager key\n",
-                "op://Private/ufa/site manager key",
+                vec![CHOOSE_KEY, &key_line],
+                Saved::key(FAKE_CLOUD_KEY),
+                1,
+                1,
             ),
-            ("\n", ""),
+            (vec![CHOOSE_SKIP], Saved::default(), 1, 0),
+            (vec!["\n"], Saved::default(), 1, 0),
+            (
+                vec!["0\n", "4\n", "key\n", CHOOSE_KEY, &key_line],
+                Saved::key(FAKE_CLOUD_KEY),
+                4,
+                1,
+            ),
         ] {
-            let mut console = Scripted::terminal(&[typed]);
+            let mut console = Scripted::terminal(&answers);
 
-            let read = prompt_for_site_manager_key(&mut console)
-                .expect("a scripted answer must be readable");
+            let answer = prompt_for_site_manager_key(&mut console)
+                .unwrap_or_else(|error| panic!("{answers:?} must be sufficient, got {error:#}"));
 
-            assert_eq!(read, answer, "{typed:?} must arrive as {answer:?}");
             assert_eq!(
-                console.asked(),
-                "",
-                "the Site Manager answer must not be read with a question that shows it"
+                saved_over_nothing(answer),
+                saved,
+                "{answers:?} must be saved as {saved:?}"
             );
             assert_eq!(
-                console.asked_hidden(),
-                SITE_MANAGER_KEY_QUESTION,
-                "the Site Manager answer must be read with a hidden question"
+                (
+                    console.asked().lines().count(),
+                    console.asked_hidden().lines().count()
+                ),
+                (shown, hidden),
+                "{answers:?} must get {shown} shown and {hidden} hidden questions"
+            );
+            for option in ["1. A 1Password reference", "2. The key itself", "3. Skip"] {
+                assert!(
+                    console.told().contains(option),
+                    "the menu must offer {option:?}, got {}",
+                    console.told()
+                );
+            }
+        }
+    }
+
+    /// The key does not show on the screen: only the hidden question reads it,
+    /// and no message repeats it.
+    #[test]
+    fn the_site_manager_key_is_read_without_showing_it() {
+        let mut console = Scripted::terminal(&[CHOOSE_KEY, FAKE_CLOUD_KEY]);
+
+        prompt_for_site_manager_key(&mut console).expect("the scripted answers are sufficient");
+
+        assert_eq!(
+            console.asked_hidden(),
+            SITE_MANAGER_KEY_QUESTION,
+            "the key must be read with a hidden question"
+        );
+        assert_eq!(
+            console.asked().lines().count(),
+            1,
+            "only the menu can show its answer, got {}",
+            console.asked()
+        );
+        assert!(
+            !console.told().contains(FAKE_CLOUD_KEY),
+            "no message can repeat the key"
+        );
+    }
+
+    /// A 1Password reference is not a secret, so the user sees it while they
+    /// type it, and the text in front of the question gives an example.
+    #[test]
+    fn the_site_manager_reference_is_read_with_a_question_that_shows_it() {
+        let mut console = Scripted::terminal(&[CHOOSE_REFERENCE, SITE_MANAGER_REFERENCE]);
+
+        prompt_for_site_manager_key(&mut console).expect("the scripted answers are sufficient");
+
+        assert_eq!(
+            console.asked_hidden(),
+            "",
+            "the reference must not be read with a hidden question"
+        );
+        assert!(
+            console
+                .asked()
+                .lines()
+                .last()
+                .is_some_and(|question| question.contains("1Password reference")),
+            "the last question must ask for the reference, got {}",
+            console.asked()
+        );
+        assert!(
+            console.told().contains(SITE_MANAGER_REFERENCE),
+            "the text must give an example, got {}",
+            console.told()
+        );
+    }
+
+    /// The form that a refusal of a reference must give.
+    const REFERENCE_FORM: &str = "op://<vault>/<item>/<field>";
+
+    /// Answers to the reference question that name no field of 1Password. No
+    /// answer is a part of the example that setup shows, thus a test can look
+    /// for the answer in the messages.
+    const NOT_REFERENCES: [&str; 6] = [
+        // A typing error in the prefix.
+        "op:/Typo/ufa/site manager key",
+        // A key that the user pasted by mistake.
+        FAKE_CLOUD_KEY,
+        // Characters that op-cache refuses.
+        "op://Typo/ufa/site manager key; ls",
+        "op://Typo/ufa/$KEY",
+        // A missing part, and an empty part.
+        "op://Typo/ufa",
+        "op://Typo//site manager key",
+    ];
+
+    /// An answer that is not a 1Password reference is refused and asked again.
+    /// The answer can be a key that the user pasted by mistake, thus it never
+    /// becomes the saved key, and the refusal does not repeat it.
+    #[test]
+    fn a_bad_site_manager_reference_is_refused_and_asked_again() {
+        for typed in NOT_REFERENCES {
+            for (next, saved) in [
+                (
+                    SITE_MANAGER_REFERENCE,
+                    Saved::reference(SITE_MANAGER_REFERENCE),
+                ),
+                ("\n", Saved::default()),
+            ] {
+                let mut console = Scripted::terminal(&[CHOOSE_REFERENCE, typed, next]);
+
+                let answer = prompt_for_site_manager_key(&mut console)
+                    .expect("the scripted answers are sufficient");
+
+                assert_eq!(
+                    saved_over_nothing(answer),
+                    saved,
+                    "{typed:?} must be refused, and {next:?} must count"
+                );
+                assert_eq!(
+                    console.asked().lines().count(),
+                    3,
+                    "setup must ask for the reference again after {typed:?}"
+                );
+                assert!(
+                    console.told().contains(REFERENCE_FORM),
+                    "the refusal of {typed:?} must give the form, got {}",
+                    console.told()
+                );
+                assert!(
+                    !console.told().contains(typed) && !console.asked().contains(typed),
+                    "the refusal must not repeat {typed:?}, got {}",
+                    console.told()
+                );
+            }
+        }
+    }
+
+    /// A user can paste a 1Password reference into the question for the key.
+    /// Setup saves it as the reference, and never as the key.
+    #[test]
+    fn a_reference_pasted_as_the_site_manager_key_is_saved_as_the_reference() {
+        let mut console = Scripted::terminal(&[CHOOSE_KEY, SITE_MANAGER_REFERENCE]);
+
+        let answer =
+            prompt_for_site_manager_key(&mut console).expect("the scripted answers are sufficient");
+
+        assert_eq!(
+            saved_over_nothing(answer),
+            Saved::reference(SITE_MANAGER_REFERENCE),
+            "a reference must not become the key"
+        );
+    }
+
+    /// A bad `op://` reference in the question for the key is not a key, and
+    /// it is not a reference that `ufa` can read. Setup refuses it, and asks
+    /// for the key again with a hidden question.
+    #[test]
+    fn a_bad_reference_pasted_as_the_site_manager_key_is_refused_and_asked_again() {
+        for typed in NOT_REFERENCES
+            .into_iter()
+            .filter(|typed| typed.starts_with(OP_REFERENCE_PREFIX))
+        {
+            let mut console = Scripted::terminal(&[CHOOSE_KEY, typed, FAKE_CLOUD_KEY]);
+
+            let answer = prompt_for_site_manager_key(&mut console)
+                .expect("the scripted answers are sufficient");
+
+            assert_eq!(
+                saved_over_nothing(answer),
+                Saved::key(FAKE_CLOUD_KEY),
+                "{typed:?} must be refused, and the next answer must count"
+            );
+            assert_eq!(
+                console.asked_hidden().lines().count(),
+                2,
+                "setup must ask for the key again after {typed:?}"
+            );
+            assert!(
+                console.told().contains(REFERENCE_FORM),
+                "the refusal of {typed:?} must give the form, got {}",
+                console.told()
+            );
+            assert!(
+                !console.told().contains(typed),
+                "the refusal must not repeat {typed:?}, got {}",
+                console.told()
             );
         }
+    }
+
+    /// Each way to skip keeps the credential that the config file has.
+    #[test]
+    fn a_skip_keeps_the_current_site_manager_credential() {
+        for answers in [
+            vec![CHOOSE_SKIP],
+            vec!["\n"],
+            vec![CHOOSE_REFERENCE, "\n"],
+            vec![CHOOSE_KEY, "\n"],
+        ] {
+            for current in [
+                Saved::reference(SITE_MANAGER_REFERENCE),
+                Saved::key(FAKE_CLOUD_KEY),
+            ] {
+                let mut console = Scripted::terminal(&answers);
+                let config = Config {
+                    sm_op_path: current.reference.clone(),
+                    site_manager_api_key: current.key.as_deref().map(Secret::from),
+                    ..Config::default()
+                };
+
+                let answer = prompt_for_site_manager_key(&mut console).unwrap_or_else(|error| {
+                    panic!("{answers:?} must be sufficient, got {error:#}")
+                });
+
+                assert_eq!(
+                    saved_over(config, answer),
+                    current,
+                    "{answers:?} must keep the current credential"
+                );
+            }
+        }
+    }
+
+    /// A pipe cannot answer, so setup refuses before it shows the menu, and
+    /// the refusal says that a terminal is missing.
+    #[test]
+    fn a_pipe_is_not_asked_for_the_site_manager_credential() {
+        let mut console = Scripted::not_a_terminal();
+
+        let error = prompt_for_site_manager_key(&mut console)
+            .expect_err("a pipe cannot give the credential");
+
+        assert!(
+            format!("{error:#}").contains("terminal"),
+            "the refusal must say a terminal is what is missing, got {error:#}"
+        );
+        assert!(
+            !console.was_asked(),
+            "nothing can be asked when there is no terminal"
+        );
+        assert_eq!(
+            console.told(),
+            "",
+            "a menu that nobody can answer must not be shown"
+        );
     }
 }

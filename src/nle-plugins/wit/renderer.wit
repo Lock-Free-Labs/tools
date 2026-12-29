@@ -40,7 +40,12 @@ interface renderer {
     /// `row` has its top-left corner at `left + column * cell-width` and
     /// `top + row * cell-height`. Each value can have a fraction, because a small
     /// resolution can make the cells smaller. The editor rounds each edge of a
-    /// cell to a whole pixel.
+    /// cell to a whole pixel before the zoom. Thus in a zoom, an edge can differ
+    /// from the grid by half a pixel multiplied by the scale of the zoom.
+    ///
+    /// The grid moves with a zoom, thus it can be different in each frame. Then
+    /// `left` and `top` can be below 0, and a cell can be outside the part of the
+    /// terminal that shows. For a fixed place, use the size of the frame.
     record grid {
         left: f64,
         top: f64,
@@ -62,7 +67,7 @@ interface renderer {
         recent-input: list<event>,
     }
 
-    /// The renderer. It draws on `frame`, which holds the terminal, the
+    /// The renderer. It draws on `frame`, which holds the terminal, the zoom, the
     /// annotations, and what each renderer before it drew.
     ///
     /// The editor calls it one time for each frame, in the order of their time,
