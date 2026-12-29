@@ -1012,11 +1012,12 @@ rate.
 On a range, the filter sets the cursor at the start of the range, and it sets
 the state of the recording back at the end. The filter sees only its range, thus
 it takes the state before the range to be a visible, steady cursor with the
-default shape, the default color, and the default blink rate. For a recording that
-sets no blink, the end of the range writes `CSI 0 SP q` and then `CSI ? 12 l`. For
-a recording that sets no rate, it writes `OSC 7990 ; blink-rate=1 ST`. After a
-full reset (RIS) or a soft reset (DECSTR or DECSCL) of the terminal in the
-recording, the filter sets the cursor again.
+default shape, the default color, and the default blink rate. With `shape` or
+`blink`, for a recording that sets no blink, the end of the range writes
+`CSI 0 SP q` and then `CSI ? 12 l`. With `blink_rate`, for a recording that sets
+no rate, it writes `OSC 7990 ; blink-rate=1 ST`. After a full reset (RIS) or a
+soft reset (DECSTR or DECSCL) of the terminal in the recording, the filter sets
+the cursor again.
 
 ## The color scheme filter
 

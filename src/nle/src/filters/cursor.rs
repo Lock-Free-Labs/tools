@@ -79,11 +79,12 @@ const DYNAMIC_COLORS: std::ops::RangeInclusive<usize> = 10..=19;
 /// is rewritten in the event where it completes. Each other byte stays in
 /// its event. At the end of a region that is not open, it sets the state of
 /// the recording back: the state that the last sequence of the region gave,
-/// or else the default state (`CursorState::default`). The restore writes the
-/// DECSCUSR of the recording, then its mode 12. For a recording that sets no
-/// blink, that is `CSI 0 SP q` and then `CSI ? 12 l`. The restore writes OSC
-/// 112 before the OSC 12 of the recording. A blink rate that the recording does
-/// not set is the default rate.
+/// or else the default state (`CursorState::default`). With `shape` or `blink`,
+/// the restore writes the DECSCUSR of the recording, then its mode 12. For a
+/// recording that sets no blink, that is `CSI 0 SP q` and then `CSI ? 12 l`.
+/// With `color`, the restore writes OSC 112 before the OSC 12 of the recording.
+/// With `blink_rate`, it writes the rate of the recording, or the default rate
+/// when the recording sets none.
 ///
 /// The filter sees only its region. A sequence that the start of the region
 /// splits is not seen, and the state of the recording before the region is
