@@ -1595,6 +1595,7 @@ entry that matches nothing fails too.
 - `gsw` - the shell that runs each command of the person, and the `git` children
   of a push, of an abort, and of a switch of the branch
 - `ic` - the children of the tests, on a pseudo-terminal or with no terminal
+- `portcul` - the test that a run with no terminal gives the list
 - `prcp` - the tests of the limit of open files and of the stop signals
 - `wdid` - the shell that reads the functions and the aliases of the person
 
@@ -1727,6 +1728,7 @@ Each crate but `repo-guards` takes `testwait` as a dev-dependency.
 - `nle-plugins`
 - `op-cache`
 - `popstop`
+- `portcul`
 - `prcp`
 - `prgz`
 - `repo-guards` - the value of `testwait::EVENT_BOUND`, for the guard

@@ -23,8 +23,12 @@ unicode-width.workspace = true
 
 [dev-dependencies]
 childenv.workspace = true
+# Gives a terminal to the test of the interactive table.
+portable-pty.workspace = true
 # Starts a child that ignores SIGTERM, for the tests of the two signals.
 stopsignals = { workspace = true, features = ["testing"] }
+testwait.workspace = true
+ttydetach.workspace = true
 
 [lints]
 workspace = true
