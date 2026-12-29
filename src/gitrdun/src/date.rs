@@ -1,5 +1,7 @@
 use anyhow::{anyhow, Result};
-use chrono::{DateTime, Datelike, Days, Duration, Local, Months, NaiveDate, TimeZone, Weekday};
+use chrono::{
+    DateTime, Datelike, Days, Duration, Local, Months, NaiveDate, Offset, TimeZone, Weekday,
+};
 use chrono_english::{parse_date_string, Dialect};
 
 /// Format a local time for a person, for example
@@ -50,7 +52,7 @@ impl Unit {
         match self {
             Self::Seconds(seconds) => {
                 let seconds = seconds.checked_mul(i64::from(count))?;
-                now.checked_sub_signed(Duration::try_seconds(seconds)?)
+                with_local_form(now.checked_sub_signed(Duration::try_seconds(seconds)?)?)
             }
             Self::Months(months) => {
                 let months = Months::new(months.checked_mul(count)?);
@@ -83,6 +85,51 @@ fn start_of_day(day: NaiveDate) -> Option<DateTime<Local>> {
     })
 }
 
+/// The largest count of digits of a number that goes to `chrono-english`. A count
+/// of weeks or of years with this many digits stays in the range of `chrono`.
+const MAX_DIGITS: usize = 6;
+
+/// Whether `chrono-english` can read `text` without a panic.
+///
+/// - It cuts words at a byte index, thus each character must be one byte.
+/// - It calculates with a number before it looks at its size.
+/// - It takes the character after a `.` as the fraction of a second. A fraction
+///   can have more digits.
+fn is_safe_to_read(text: &str) -> bool {
+    let is_digit = |c: char| c.is_ascii_digit();
+    let has_small_numbers = |text: &str| {
+        text.split(|c: char| !is_digit(c))
+            .all(|digits| digits.len() <= MAX_DIGITS)
+    };
+    let mut parts = text.split('.');
+    text.is_ascii()
+        && parts.next().is_some_and(has_small_numbers)
+        && parts.all(|part| {
+            let rest = part.trim_start_matches(is_digit);
+            rest.len() < part.len() && has_small_numbers(rest)
+        })
+}
+
+/// `at`, if `chrono` can also hold its local form. Without that form, the text of
+/// the time panics.
+fn with_local_form(at: DateTime<Local>) -> Option<DateTime<Local>> {
+    let local = at.naive_utc().checked_add_offset(at.offset().fix());
+    local.map(|_| at)
+}
+
+/// Read a date with `chrono-english`. This is the only caller of that crate.
+///
+/// Gives `None` for a text that is not a date, or that can panic the crate, and
+/// for a time with no local form.
+fn read_date(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
+    if !is_safe_to_read(text) {
+        return None;
+    }
+    parse_date_string(text, now, Dialect::Uk)
+        .ok()
+        .and_then(with_local_form)
+}
+
 /// Find the start of a search from the text of `--start`.
 ///
 /// - `today` and `yesterday` are 12:00 AM of that day.
@@ -100,12 +147,6 @@ fn start_of_day(day: NaiveDate) -> Option<DateTime<Local>> {
 pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> {
     let unknown =
         || anyhow!("Could not read the start `{text}`. Write, for example, {START_FORMS}.");
-
-    // `chrono-english` cuts words at a byte index, thus a character of more than
-    // one byte can cause a panic there.
-    if !text.is_ascii() {
-        return Err(unknown());
-    }
 
     let text = text.trim();
     let lower = text.to_ascii_lowercase();
@@ -127,13 +168,12 @@ pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> 
         return unit.go_back(count, now).ok_or_else(unknown);
     }
 
-    let read = |text: &str| parse_date_string(text, now, Dialect::Uk).ok();
-    let start = read(text).ok_or_else(unknown)?;
+    let start = read_date(text, now).ok_or_else(unknown)?;
     if start <= now {
         return Ok(start);
     }
     // In January, `february` is the February of this year, which did not come yet.
-    read(&format!("last {text}"))
+    read_date(&format!("last {text}"), now)
         .filter(|start| *start <= now)
         .ok_or_else(|| {
             anyhow!(
@@ -153,7 +193,7 @@ pub fn parse_time_string(time_str: &str) -> Result<DateTime<Local>> {
     let now = Local::now();
 
     // Try parsing with chrono-english first
-    if let Ok(parsed_date) = parse_date_string(time_str, now, Dialect::Uk) {
+    if let Some(parsed_date) = read_date(time_str, now) {
         return Ok(parsed_date);
     }
 
