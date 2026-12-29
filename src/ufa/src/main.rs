@@ -10,6 +10,7 @@ mod chooser;
 mod client;
 mod commands;
 mod config;
+mod config_check;
 mod device_helper;
 mod discovery;
 mod http;
@@ -66,7 +67,7 @@ fn parse_bool_env(s: &str) -> Result<bool, String> {
 /// A credential `ufa` needs, resolvable from a CLI flag, an environment
 /// variable, or the configuration file.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Credential {
+pub(crate) enum Credential {
     /// The UniFi controller API key.
     Controller,
     /// The UniFi Site Manager (cloud) API key.
@@ -157,7 +158,7 @@ impl Credential {
 ///
 /// Returns an error if no source names the credential, and if the source that
 /// names it cannot be read.
-fn resolve_credential(
+pub(crate) fn resolve_credential(
     credential: Credential,
     supplied: Option<Secret>,
     config: Option<&Config>,
@@ -223,7 +224,7 @@ fn resolve_credential(
 ///
 /// Returns the error of the last run. When the command does not run again
 /// after a refusal, that is the error of the first run.
-async fn run_with_the_current_key<F, Fut>(
+pub(crate) async fn run_with_the_current_key<F, Fut>(
     credential: Credential,
     resolved: ResolvedKey,
     keys: &impl KeyStore,
@@ -371,7 +372,7 @@ const MISSING_URL_MESSAGE: &str = "UniFi URL not provided. Set it via --url, UNI
 /// # Errors
 ///
 /// Returns the advice of [`MISSING_URL_MESSAGE`] if no source names a URL.
-fn resolve_url(supplied: Option<String>, config: Option<&Config>) -> Result<String> {
+pub(crate) fn resolve_url(supplied: Option<String>, config: Option<&Config>) -> Result<String> {
     let names_a_url = |url: &String| !config::is_blank(url);
     supplied
         .filter(names_a_url)
@@ -553,6 +554,11 @@ enum ConfigCommand {
     Setup,
     /// Show current configuration file path
     Path,
+    /// Check the current configuration
+    Check {
+        #[clap(long, env = "UNIFI_SITE_MANAGER_API_KEY", hide_env_values = true)]
+        site_manager_api_key: Option<Secret>,
+    },
     /// Setup cloud/Site Manager API credentials
     Cloud,
 }
@@ -605,6 +611,33 @@ async fn main() -> Result<()> {
             }
             ConfigCommand::Path => {
                 config_path_report(&Config::config_file_path()?).print();
+                return Ok(());
+            }
+            ConfigCommand::Check {
+                site_manager_api_key,
+            } => {
+                let path = Config::config_file_path()?;
+                let file_config = match Config::load_from(&path) {
+                    Ok(config) => config,
+                    Err(_) => None,
+                };
+                let keys = CachedOnePassword::beside_the_configuration()?;
+                let (report, failed) = config_check::check(
+                    &path,
+                    file_config.as_ref(),
+                    &keys,
+                    args.url.clone(),
+                    args.api_key.clone(),
+                    site_manager_api_key.clone(),
+                    args.insecure,
+                    None,
+                    args.output,
+                )
+                .await?;
+                report.print();
+                if failed {
+                    anyhow::bail!("configuration check found one or more problems");
+                }
                 return Ok(());
             }
             ConfigCommand::Cloud => {
@@ -1187,7 +1220,7 @@ mod sort_flag_tests {
 
     /// A command line of each command that does not sort. `ID` stands for
     /// [`ID`].
-    const OTHER_COMMANDS: [&str; 18] = [
+    const OTHER_COMMANDS: [&str; 19] = [
         "ufa devices get ID",
         "ufa devices stats",
         "ufa devices stats ID",
@@ -1204,6 +1237,7 @@ mod sort_flag_tests {
         "ufa info",
         "ufa config setup",
         "ufa config path",
+        "ufa config check",
         "ufa config cloud",
         "ufa cloud host ID",
     ];
