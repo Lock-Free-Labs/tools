@@ -50,7 +50,7 @@ pub struct IntervalError(durations::ParseError);
 
 impl fmt::Display for IntervalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the interval is not correct: {}", self.0)
+        self.0.fmt(f)
     }
 }
 
