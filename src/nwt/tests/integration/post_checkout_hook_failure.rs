@@ -1145,8 +1145,7 @@ fn a_git_hook_run_that_a_signal_stops_names_the_signal() {
 /// A branch that was there before the run is still named as such, in a
 /// repository whose `post-checkout` hook fails.
 ///
-/// Git refuses such an add before it makes a worktree, so the hook does not
-/// run.
+/// `git branch` refuses the name, so no add starts and no hook runs.
 #[test]
 fn a_branch_that_was_there_before_the_run_is_not_a_failed_hook() {
     let (temp, repo) = init_repo();
@@ -1161,7 +1160,7 @@ fn a_branch_that_was_there_before_the_run_is_not_a_failed_hook() {
     let worktree = worktrees_dir(temp.path()).join(&branch);
     assert!(
         !worktree.exists(),
-        "the refused add makes no worktree: {}",
+        "a refused branch name makes no worktree: {}",
         worktree.display()
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
