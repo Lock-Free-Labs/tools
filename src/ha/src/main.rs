@@ -47,16 +47,16 @@ struct Cli {
     #[arg(long, value_name = "PATH")]
     config: Option<PathBuf>,
 
-    /// How far back finished runs show: a number and a unit (s, m, h, d).
+    /// How far back finished runs show: a number and a unit (ms, s, m, h, d).
     ///
     /// The default is 8h. The config key is `window`.
-    #[arg(long, value_name = "DURATION", value_parser = settings::parse_duration)]
+    #[arg(long, value_name = "DURATION", value_parser = durations::parse)]
     window: Option<Duration>,
 
-    /// How long to wait between two refreshes: a number and a unit (s, m, h, d).
+    /// How long to wait between two refreshes: a number and a unit (ms, s, m, h, d).
     ///
     /// The default is 60s. The config key is `interval`.
-    #[arg(long, value_name = "DURATION", value_parser = settings::parse_duration)]
+    #[arg(long, value_name = "DURATION", value_parser = durations::parse)]
     interval: Option<Duration>,
 
     /// Hide the Actions billing box and send no billing requests.

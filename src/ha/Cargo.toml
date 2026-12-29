@@ -18,6 +18,7 @@ clap.workspace = true
 clocktext.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
+durations.workspace = true
 ghrest.workspace = true
 open.workspace = true
 ratatui.workspace = true
