@@ -989,22 +989,43 @@ mod tests {
         );
     }
 
-    /// The longest port, the longest PID of Linux, the longest process name of
-    /// Linux (15 characters), and an IPv6 address of a UDP client.
-    #[test]
-    fn test_no_column_loses_text_in_80_columns() {
-        const NAME: &str = "systemd-resolve";
-        const ADDRESS: &str = "2001:1db8:1111:2222:3333:4444:5555:6666";
+    /// The words of the row with the longest port, the longest PID of Linux, the
+    /// longest process name of Linux (15 characters), and a full IPv6 address, on a
+    /// screen of `columns` columns.
+    fn longest_row(columns: u16) -> Vec<String> {
         let longest = ListeningProcess {
             pid: Pid::try_from(4_194_304_u32).unwrap(),
-            name: NAME.to_string(),
+            name: "systemd-resolve".to_string(),
             port: Port::udp(65_535),
-            addresses: vec![ADDRESS.to_string()],
+            addresses: vec![LONG_ADDRESS.to_string()],
         };
+        table_words(columns, vec![longest]).swap_remove(1)
+    }
+
+    /// An IPv6 address of 39 characters, which a UDP client often has.
+    const LONG_ADDRESS: &str = "2001:1db8:1111:2222:3333:4444:5555:6666";
+
+    #[test]
+    fn test_no_column_loses_text_in_80_columns() {
         assert_eq!(
-            table_words(COLUMNS, vec![longest])[1],
-            ["65535", "UDP", "4194304", NAME, ADDRESS]
+            longest_row(COLUMNS),
+            ["65535", "UDP", "4194304", "systemd-resolve", LONG_ADDRESS]
         );
+    }
+
+    /// A port with a lost digit is a different port. Thus the address loses its
+    /// end first.
+    #[test]
+    fn test_only_the_address_loses_text_on_a_narrow_screen() {
+        for columns in 45..COLUMNS {
+            let row = longest_row(columns);
+            assert_eq!(
+                row[..4],
+                ["65535", "UDP", "4194304", "systemd-resolve"],
+                "{columns} columns"
+            );
+            assert!(LONG_ADDRESS.starts_with(&row[4]), "{columns}: {}", row[4]);
+        }
     }
 
     #[test]
