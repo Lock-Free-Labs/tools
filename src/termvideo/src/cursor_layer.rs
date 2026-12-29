@@ -2,7 +2,7 @@
 
 use image::{Rgb, RgbImage};
 use imageproc::drawing::draw_text_mut;
-use termstate::cursor_settings::{CustomShape, Fill, Size};
+use termstate::cursor_settings::{BlinkStyle, CustomShape, Fill, Size};
 use termstate::{CursorLook, CursorShape, TerminalState};
 
 use super::canvas::blend_pixel;
@@ -33,6 +33,8 @@ pub struct Cursor {
     /// The color of the cursor. A cursor with no color of its own has the text
     /// color of its cell.
     color: (u8, u8, u8),
+    /// How much the cursor hides what is below it. It is above 0.
+    opacity: f64,
     look: CursorLook,
 }
 
@@ -42,7 +44,8 @@ impl Cursor {
     /// GIF, `fps` is the rate of the GIF. `None` when the frame shows no cursor.
     pub fn at(terminal: &TerminalState, since_output: f64, fps: u32) -> Option<Self> {
         let look = terminal.cursor_look();
-        if !terminal.is_cursor_visible() || !is_on(look, since_output, fps) {
+        let opacity = look.settings.opacity.get() * blink_level(look, since_output, fps);
+        if !terminal.is_cursor_visible() || opacity <= 0.0 {
             return None;
         }
         let tmux = detect_tmux_layout(terminal);
@@ -59,6 +62,7 @@ impl Cursor {
             character: cell.ch,
             background,
             color: look.color.unwrap_or(text_color),
+            opacity,
             look,
         })
     }
@@ -75,7 +79,8 @@ impl Cursor {
         for (x, y, Rgb([red, green, blue])) in covered.enumerate_pixels() {
             let place = (cell.left.saturating_add(x), cell.top.saturating_add(y));
             let part = part_of_255(coverage(ink.distance(place)));
-            blend_pixel(image, place, with_opacity((*red, *green, *blue), 1.0), part);
+            let color = with_opacity((*red, *green, *blue), self.opacity);
+            blend_pixel(image, place, color, part);
         }
     }
 
@@ -153,17 +158,32 @@ impl Ink {
     }
 }
 
-/// Tells if a cursor with `look` is on, `since_output` seconds after the last
-/// output event, in a video that shows `fps` frames each second. A blinking cursor
-/// is on for the first half of each blink. Each output event starts the blink
-/// again, thus the cursor stays on while a program writes, as in a terminal.
+/// How much of a cursor with `look` the blink shows, from 0 to 1, `since_output`
+/// seconds after the last output event, in a video that shows `fps` frames each
+/// second. A hard blink is on for the first half of each blink, and then off. A
+/// smooth blink fades out in the first half, and then it fades in. Each output event
+/// starts the blink again, thus the cursor stays on while a program writes, as in a
+/// terminal.
 ///
 /// A video with less than 2 frames for each blink cannot show the blink, and each
-/// frame can read the same half of it. The cursor then stays on.
-fn is_on(look: CursorLook, since_output: f64, fps: u32) -> bool {
+/// frame can read the same part of it. The cursor then stays on.
+fn blink_level(look: CursorLook, since_output: f64, fps: u32) -> f64 {
     let rate = look.settings.blink_rate.get();
-    let blinks = look.blink && f64::from(fps) >= 2.0 * rate;
-    !blinks || (since_output * rate + BLINK_ROUNDING).rem_euclid(1.0) < 0.5
+    if !look.blink || f64::from(fps) < 2.0 * rate {
+        return 1.0;
+    }
+    let part = (since_output * rate + BLINK_ROUNDING).rem_euclid(1.0);
+    match look.settings.blink_style {
+        BlinkStyle::Hard if part < 0.5 => 1.0,
+        BlinkStyle::Hard => 0.0,
+        BlinkStyle::Smooth => wave(part),
+    }
+}
+
+/// A smooth wave from 1 at the start of a turn to 0 in the middle of it, and back to
+/// 1 at its end. `part` is the part of the turn.
+fn wave(part: f64) -> f64 {
+    (1.0 + (part * std::f64::consts::TAU).cos()) / 2.0
 }
 
 #[cfg(test)]
