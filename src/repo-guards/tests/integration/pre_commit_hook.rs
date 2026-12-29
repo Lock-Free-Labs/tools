@@ -2632,6 +2632,76 @@ fn a_machine_that_cannot_install_verus_stops_the_run() {
     }
 }
 
+/// The shell scripts of this repository that a hook, CI, or a person starts.
+fn shell_scripts() -> Vec<PathBuf> {
+    let root = repository_root();
+    let in_scripts = names_in(&root.join("scripts"))
+        .into_iter()
+        .filter(|name| name.ends_with(".sh"))
+        .map(|name| root.join("scripts").join(name));
+    [".husky/pre-commit", ".husky/pre-push", "test.sh"]
+        .into_iter()
+        .map(|name| root.join(name))
+        .chain(in_scripts)
+        .collect()
+}
+
+/// True when `line` holds a variable with no braces directly before a character
+/// that is not ASCII, for example `$ROOT…`.
+fn joins_a_variable_to_a_multibyte_character(line: &str) -> bool {
+    line.split('$').skip(1).any(|after| {
+        after.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+            && after
+                .chars()
+                .find(|next| !next.is_ascii_alphanumeric() && *next != '_')
+                .is_some_and(|next| !next.is_ascii())
+    })
+}
+
+/// In a UTF-8 locale, bash 3.2 of macOS reads the bytes of `…` in `$ROOT…` as a
+/// part of the name. `set -u` then stops the script with an unbound variable.
+/// The bash of Linux reads the name correctly, thus only a Mac shows the defect.
+/// This test shows it on each platform.
+#[test]
+fn no_shell_script_joins_a_variable_to_a_multibyte_character() {
+    for (line, joined) in [
+        ("echo \"$A $ROOT…\"", true),
+        ("echo \"$_a1日\"", true),
+        ("echo \"${ROOT}…\"", false),
+        ("echo \"($ROOT)…\"", false),
+        ("echo \"$ROOT …\"", false),
+        ("echo \"$ROOT\"", false),
+    ] {
+        assert_eq!(
+            joins_a_variable_to_a_multibyte_character(line),
+            joined,
+            "{line}"
+        );
+    }
+
+    let scripts = shell_scripts();
+    assert!(
+        scripts.contains(&repository_root().join(RUST_CHECKS_SCRIPT)),
+        "the test must read the check script: {scripts:?}"
+    );
+    let mut joined = Vec::new();
+    for script in scripts {
+        let text = fs::read_to_string(&script)
+            .unwrap_or_else(|e| panic!("read {}: {e}", script.display()));
+        for (index, line) in text.lines().enumerate() {
+            if joins_a_variable_to_a_multibyte_character(line) {
+                joined.push(format!("{}:{}: {line}", script.display(), index + 1));
+            }
+        }
+    }
+    assert!(
+        joined.is_empty(),
+        "bash 3.2 of macOS reads the multi-byte character as a part of the name of the \
+         variable. Put braces around the name, for example `${{ROOT}}…`:\n{}",
+        joined.join("\n")
+    );
+}
+
 /// CI must run the same list as a push. A workflow that starts the script with
 /// no option passes on code whose proofs fail.
 #[test]
