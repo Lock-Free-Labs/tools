@@ -11,6 +11,10 @@
 
 use std::io::{self, Write};
 
+use crossterm::cursor::MoveTo;
+use crossterm::queue;
+use crossterm::terminal::{Clear, ClearType};
+
 /// Tells if a tool prints one frame or shows a live frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
@@ -64,14 +68,24 @@ impl Painter {
     ///
     /// Gives the error of `out`. The next call then paints, also an equal frame,
     /// because the screen can hold a part of this one.
-    pub fn paint(&mut self, _out: &mut impl Write, _frame: &str) -> io::Result<bool> {
-        Ok(false)
+    pub fn paint(&mut self, out: &mut impl Write, frame: &str) -> io::Result<bool> {
+        if self.displayed.as_deref() == Some(frame) {
+            return Ok(false);
+        }
+        self.displayed = None;
+        queue!(out, MoveTo(0, 0), Clear(ClearType::All))?;
+        out.write_all(frame.replace('\n', "\r\n").as_bytes())?;
+        out.flush()?;
+        self.displayed = Some(frame.to_owned());
+        Ok(true)
     }
 
     /// Makes the next [`paint`](Self::paint) paint, also when its frame is equal to
     /// the frame on the screen. Call it after a resize, because the terminal then
     /// moved the text that was there.
-    pub fn force_next(&mut self) {}
+    pub fn force_next(&mut self) {
+        self.displayed = None;
+    }
 }
 
 #[cfg(test)]
