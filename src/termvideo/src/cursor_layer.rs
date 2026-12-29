@@ -61,6 +61,8 @@ pub struct Cursor {
     row: usize,
     /// The character of its cell.
     character: char,
+    /// Tells if the character of its cell has an underline.
+    underline: bool,
     /// The text color of its cell.
     text: (u8, u8, u8),
     /// The background color of its cell.
@@ -99,6 +101,7 @@ impl Cursor {
             column,
             row,
             character: cell.ch,
+            underline: cell.underline,
             text: text_color,
             background,
             color: look.color.unwrap_or(text_color),
@@ -153,9 +156,9 @@ impl Cursor {
     /// shows the cells of the terminal.
     ///
     /// A thin line and an outline go over the character. Each other cursor shows
-    /// its part of the character in one color. That color is the text color of
-    /// the cell when [`Self::keeps_text_color`] tells so, and then this draws
-    /// nothing. Else it is the background color of the cell.
+    /// its part of the character and of its underline in one color. That color is
+    /// the text color of the cell when [`Self::keeps_text_color`] tells so, and
+    /// then this draws nothing. Else it is the background color of the cell.
     pub fn draw_above_text(
         &self,
         image: &mut RgbImage,
@@ -246,9 +249,9 @@ impl Cursor {
         }
     }
 
-    /// The picture of `cell` under a filled cursor that shows the character in the
-    /// background color. The draw of the cursor takes the pixels of its shape out
-    /// of this picture.
+    /// The picture of `cell` under a filled cursor that shows the character and its
+    /// underline in the background color. The draw of the cursor takes the pixels of
+    /// its shape out of this picture.
     fn covered_cell(
         &self,
         cell: PixelBox,
@@ -267,6 +270,18 @@ impl Cursor {
             fonts.get_best_font_for_char(self.character),
             &self.character.to_string(),
         );
+        if self.underline {
+            let line = layout.underline(self.column, self.row);
+            // The place of the line in the picture, which holds only the cell.
+            let line = PixelBox {
+                left: line.left.saturating_sub(cell.left),
+                top: line.top.saturating_sub(cell.top),
+                right: line.right.saturating_sub(cell.left),
+                bottom: line.bottom.saturating_sub(cell.top),
+            };
+            let color = with_opacity(self.background, 1.0);
+            cover(&mut picture, line, color, |_, _| 1.0);
+        }
         picture
     }
 
