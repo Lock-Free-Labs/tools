@@ -67,6 +67,10 @@ impl Cursor {
         })
     }
 
+    /// Draws the effect of the cursor onto `image`, which shows the backgrounds of
+    /// the cells. The text goes over the effect, thus draw the text after it.
+    pub fn draw_effect(&self, _image: &mut RgbImage, _layout: &FrameLayout) {}
+
     /// Draws the cursor onto `image`, which shows the cells of the terminal.
     ///
     /// The cursor covers its part of the character of the cell, and that part shows

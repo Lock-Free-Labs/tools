@@ -568,6 +568,11 @@ pub(super) fn render_terminal_to_image(
         }
     }
 
+    // The glow or the shadow of the cursor goes below the text.
+    if let Some(cursor) = cursor {
+        cursor.draw_effect(&mut image, layout);
+    }
+
     // Pass 2: Render all text on top of backgrounds (including status bar)
     for (y, row) in grid.iter().enumerate() {
         for (x, cell) in row.iter().enumerate() {

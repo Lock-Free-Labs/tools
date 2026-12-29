@@ -435,3 +435,125 @@ fn a_smooth_blink_needs_a_cursor_that_blinks_and_two_frames_for_each_blink() {
     }
     assert_opacity(&fast, 0.125, 8, 0.0);
 }
+
+/// The pixels `distance` pixels outside each side of the cell of the cursor, at
+/// the middle of that side: left, right, above, and below.
+fn beside(frame: &RgbImage, distance: u32) -> [Rgb<u8>; 4] {
+    let cell = cell();
+    let (middle_x, middle_y) = (cell.left + 11, cell.top + 26);
+    [
+        (cell.left - distance, middle_y),
+        (cell.right - 1 + distance, middle_y),
+        (middle_x, cell.top - distance),
+        (middle_x, cell.bottom - 1 + distance),
+    ]
+    .map(|(x, y)| *frame.get_pixel(x, y))
+}
+
+#[test]
+fn a_glow_puts_the_color_of_the_cursor_around_it() {
+    let glow = frame("\x1b[2 q|effect=glow");
+    let mut last = f64::from(CURSOR.0[0]);
+    for distance in [1, 4, 8, 11] {
+        let sides = beside(&glow, distance);
+        assert!(
+            sides.iter().all(|side| *side == sides[0]),
+            "at {distance} px: {sides:?}"
+        );
+        let red = f64::from(sides[0].0[0]);
+        assert!(red < last, "{red} at {distance} px is not below {last}");
+        // The glow is a mix of the background and the cursor.
+        let part = (red - 60.0) / 190.0;
+        assert_mix(sides[0], BACKGROUND, CURSOR, part);
+        last = red;
+    }
+    assert!(last > 60.0, "no glow at 11 px");
+    assert_eq!(beside(&glow, 13), [BACKGROUND; 4]);
+}
+
+#[test]
+fn a_shadow_is_black_and_to_the_right_of_the_cursor_and_below_it() {
+    let shadow = frame("\x1b[2 q|effect=shadow");
+    for distance in [1, 4, 7] {
+        let [left, right, above, below] = beside(&shadow, distance);
+        assert_eq!([left, above], [BACKGROUND; 2], "at {distance} px");
+        assert_eq!(right, below, "at {distance} px");
+        let part = 1.0 - f64::from(right.0[0]) / 60.0;
+        assert!(part > 0.0, "no shadow at {distance} px");
+        assert_mix(right, BACKGROUND, Rgb([0, 0, 0]), part);
+    }
+    assert_eq!(beside(&shadow, 9), [BACKGROUND; 4]);
+}
+
+#[test]
+fn an_effect_changes_no_pixel_of_the_cursor_and_no_character_of_another_cell() {
+    let plain = plain('g');
+    for look in [
+        "\x1b[2 q|",
+        "\x1b[2 q|shape=circle;",
+        "\x1b[6 q|",
+        "\x1b[2 q|fill=outline;",
+    ] {
+        let none = frame_at(look, 'g', 0.0, FPS);
+        let ink: Vec<(u32, u32)> = painted(&frame(look))
+            .into_iter()
+            .filter(|(.., part)| *part == 1.0)
+            .map(|(x, y, _)| (x, y))
+            .collect();
+        assert!(!ink.is_empty(), "{look:?}");
+        for effect in ["glow", "shadow"] {
+            let look = format!("{look}effect={effect}");
+            let frame = frame_at(&look, 'g', 0.0, FPS);
+            assert!(frame != none, "{look:?} shows no effect");
+            for (x, y) in &ink {
+                assert_eq!(frame.get_pixel(*x, *y), none.get_pixel(*x, *y), "{look:?}");
+            }
+            let text = plain
+                .enumerate_pixels()
+                .filter(|(.., pixel)| **pixel == TEXT);
+            for (x, y, _) in text.filter(|(x, y, _)| !is_in(cell(), *x, *y)) {
+                assert_eq!(*frame.get_pixel(x, y), TEXT, "{look:?}: at {x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_effect_has_the_opacity_of_the_cursor() {
+    let plain = plain(' ');
+    for effect in ["glow", "shadow"] {
+        for fill in ["filled", "outline"] {
+            let look = format!("{BLINKING_BLOCK}|fill={fill};effect={effect}");
+            let full = frame(&look);
+            let half = frame(&format!("{look};opacity=0.5"));
+            assert_mix_of_frames(&half, &plain, &full, 0.5);
+            let off = frame_at(&look, ' ', 0.5, FPS);
+            assert!(off == plain, "{look:?} shows while the blink is off");
+        }
+    }
+}
+
+#[test]
+fn an_effect_at_the_edge_of_the_frame_shows_only_its_part_in_the_frame() {
+    // The frame ends in the cell of the cursor, or directly after it.
+    let cell = cell();
+    for size in [
+        (cell.left + 3, cell.top + 3),
+        (cell.right + 2, cell.bottom + 2),
+    ] {
+        let mut terminal = TerminalState::new(5, 3, TerminalTheme::dracula());
+        terminal
+            .process_output("\x1b[2;3H\x1b]7990;effect=glow\x07")
+            .expect("a feed");
+        let no_band = Bands {
+            above: 0.0,
+            below: 0.0,
+        };
+        let layout = FrameLayout::new(COLUMNS, ROWS, no_band, Some(size));
+        let cursor = Cursor::at(&terminal, 0.0, FPS).expect("a cursor");
+        let mut image = RgbImage::new(size.0, size.1);
+        cursor.draw_effect(&mut image, &layout);
+        let lit = image.pixels().filter(|pixel| **pixel != Rgb([0, 0, 0]));
+        assert!(lit.count() > 0, "{size:?}");
+    }
+}
