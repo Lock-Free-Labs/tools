@@ -415,6 +415,7 @@ fn each_setting_of_the_private_sequence_changes_the_cursor_of_a_video() {
         (STEADY_BLOCK, "effect=shadow"),
         (STEADY_UNDERLINE, "size=thin"),
         (STEADY_UNDERLINE, "size=half"),
+        (STEADY_BAR, "size=thin"),
         (STEADY_BAR, "size=half"),
         (STEADY_BLOCK, "animation=bounce"),
     ];
