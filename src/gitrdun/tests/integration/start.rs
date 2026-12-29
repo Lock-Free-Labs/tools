@@ -415,6 +415,7 @@ fn a_unit_with_no_count_and_an_hour_after_the_day_are_refused() {
 fn a_text_with_a_part_that_has_no_effect_is_refused() {
     assert_both_are_refused(&["5pm yesterday", "5pm 6pm", "5:30 am 1/12/2026"]);
     assert_both_are_refused(&["2 weeks 5pm ago", "may z", "4 july z", "may +02:00"]);
+    assert_both_are_refused(&["may -05:00", "4 july - 5pm", "-5:30"]);
 }
 
 /// The hour of the day that a clock text names, if a clock shows it.
