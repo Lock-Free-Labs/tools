@@ -1,8 +1,9 @@
 //! Repositories with fixed dates and a fixed identity, for the other modules.
 //!
 //! Each repository is made with `git2` in a temporary directory of its test. No
-//! fixture starts a `git` child or reads the configuration of the person who
-//! runs the tests.
+//! fixture starts a `git` child or copies the template of the person who runs the
+//! tests, and each commit has the fixed identity. `git2` still loads the global
+//! configuration of that person when it opens a repository.
 
 use chrono::{DateTime, Local, TimeZone};
 use git2::{build::TreeUpdateBuilder, FileMode, Oid, Repository, Signature, Time};
@@ -47,7 +48,8 @@ impl Workspace {
     /// Makes an empty repository at `name`, which can hold more than one level.
     pub fn repository(&self, name: &str) -> Fixture {
         let mut options = git2::RepositoryInitOptions::new();
-        options.initial_head("main");
+        // The template is on by default, and `init.templatedir` names it.
+        options.initial_head("main").external_template(false);
         let repo = Repository::init_opts(self.path().join(name), &options)
             .expect("the fixture repository must initialize");
         Fixture { repo }

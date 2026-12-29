@@ -17,7 +17,8 @@ use tempfile::TempDir;
 /// Makes a repository whose `HEAD` is the branch `branch`, with no commit.
 fn init_on_branch(dir: &Path, branch: &str) -> Repository {
     let mut options = RepositoryInitOptions::new();
-    options.initial_head(branch);
+    // The template of the person who runs the tests is on by default.
+    options.initial_head(branch).external_template(false);
     Repository::init_opts(dir, &options).expect("the fixture repository must initialize")
 }
 
