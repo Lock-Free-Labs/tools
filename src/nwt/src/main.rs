@@ -1537,19 +1537,34 @@ fn add_stopped_without_worktree_message(status: ExitStatus, made_branch: Option<
 
 /// The one stderr line after a run whose `git worktree add` a signal stops,
 /// with `status`, when something is at `worktree` and git did not confirm that
-/// it is the new worktree.
+/// it is the new worktree. It names the signal, and then gives
+/// [`unconfirmed_worktree_message`].
 ///
-/// The line cannot say that a worktree stays, or that none stays. It gives the
-/// command that removes a worktree there, for the case that git lists one that
-/// holds no work of the user. A different run can have made that worktree.
 /// `--help` and the README of this crate show this line as a sample. `main`
 /// prints it for [`WorktreeResult::AddStoppedBySignal`].
 fn add_stopped_unconfirmed_message(status: ExitStatus, worktree: &Path) -> String {
+    format!(
+        "Error: a signal stopped 'git worktree add' ({status}). {}",
+        unconfirmed_worktree_message(worktree)
+    )
+}
+
+/// The words about something at `worktree` that git did not confirm as the new
+/// worktree.
+///
+/// They cannot say that a worktree stays, or that none stays. They give the
+/// command that removes a worktree there, for the case that git lists one that
+/// holds no work of the user. A different run can have made that worktree.
+/// `--help` and the README of this crate show this line as a sample. It is a
+/// line of its own after the reason of git when a failed add has an exit code
+/// and the result is [`AddLeftover::NoListing`]. After a signal, it ends the
+/// line of [`add_stopped_unconfirmed_message`].
+fn unconfirmed_worktree_message(worktree: &Path) -> String {
     let path = worktree.display().to_string();
     format!(
-        "Error: a signal stopped 'git worktree add' ({status}). Something is at '{path}', and \
-         git did not confirm that it is the new worktree. If 'git worktree list' shows it, \
-         and it holds no work of yours, remove it with: git worktree remove --force --force {}",
+        "Something is at '{path}', and git did not confirm that it is the new worktree. If \
+         'git worktree list' shows it, and it holds no work of yours, remove it with: \
+         git worktree remove --force --force {}",
         shellquote::shell_quote(&path)
     )
 }
@@ -1926,6 +1941,12 @@ POST-CHECKOUT HOOK:
     nwt then prints this line:
 
         Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, and it holds no work of yours, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
+
+    'git worktree add' can also fail with an exit code. If something is at the path then,
+    and git cannot list the worktrees, nwt gives the reason of git and then this line. It
+    does not try a new name:
+
+        Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, and it holds no work of yours, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
 
     When the run made the branch, and the branch is still there, nwt also prints this
     line. It prints the same line each time such a run makes no worktree:
@@ -2332,9 +2353,10 @@ enum WorktreeResult {
     /// Ref is already checked out in another worktree
     RefInUse(String),
     /// Other git error. `stderr` holds what git wrote, or the reason of
-    /// [`branch_failure_reason`]. It can also hold the line of
-    /// [`unsure_branch_stays_message`] after that reason. `made_branch` names
-    /// the branch that the failed run made and left.
+    /// [`branch_failure_reason`]. After that reason, it can also hold the line
+    /// of [`unsure_branch_stays_message`], or the line of
+    /// [`unconfirmed_worktree_message`]. `made_branch` names the branch that
+    /// the failed run made and left.
     GitError {
         stderr: String,
         made_branch: Option<String>,
@@ -2385,11 +2407,14 @@ enum AddLeftover {
     /// Git confirms that the new worktree is at the path.
     Worktree,
     /// Something is at the path, and git did not confirm that it is the new
-    /// worktree. Git gave no listing, or it does not list the path. Or git
-    /// refused the add or a signal stopped it, and the path never had the branch
-    /// of the run checked out. Or a signal stopped the add of a run that made
-    /// no branch.
+    /// worktree. Git does not list the path. Or git refused the add or a signal
+    /// stopped it, and the path never had the branch of the run checked out. Or
+    /// a signal stopped the add of a run that made no branch.
     Unconfirmed,
+    /// Something is at the path, and git gave no listing of the worktrees, or
+    /// the path cannot be read. Thus nothing tells if a worktree of this run
+    /// stays there.
+    NoListing,
 }
 
 /// True when `branch` is already a branch of the repository at `repo_root`.
@@ -2966,9 +2991,10 @@ const GIT_DIE_EXIT_CODE: i32 = 128;
 /// That is sufficient after an exit code, but not after a signal. Then the
 /// answer is [`AddLeftover::Unconfirmed`].
 ///
-/// A git that does not give the listing, or one of those facts after that code
-/// or a signal, makes the answer [`AddLeftover::Unconfirmed`] when something is
-/// at the path.
+/// A git that does not give one of those facts after that code or a signal makes
+/// the answer [`AddLeftover::Unconfirmed`]. A git that does not give the
+/// listing, or a path that cannot be read, makes the answer
+/// [`AddLeftover::NoListing`].
 fn what_a_failed_add_left(
     repo_root: &Path,
     worktree_path: &Path,
@@ -2978,14 +3004,15 @@ fn what_a_failed_add_left(
     let kept = match fs::canonicalize(worktree_path) {
         Ok(kept) => kept,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return AddLeftover::Nothing,
-        Err(_) => return AddLeftover::Unconfirmed,
+        Err(_) => return AddLeftover::NoListing,
     };
 
-    let listed = children::worktree_paths(repo_root).is_ok_and(|listed| {
-        listed
-            .iter()
-            .any(|path| children::canonical_or_raw(path) == kept)
-    });
+    let Ok(listing) = children::worktree_paths(repo_root) else {
+        return AddLeftover::NoListing;
+    };
+    let listed = listing
+        .iter()
+        .any(|path| children::canonical_or_raw(path) == kept);
 
     let hook_exited = status.code().is_some_and(|code| code != GIT_DIE_EXIT_CODE);
     let of_this_run = || match made_branch {
@@ -3051,7 +3078,10 @@ fn had_checked_out(repo_root: &Path, worktree: &Path, branch: &str) -> bool {
 /// result is [`WorktreeResult::AddStoppedBySignal`]. A plain add runs the
 /// `post-checkout` hook itself. When a failed add has an exit code and
 /// [`what_a_failed_add_left`] finds the worktree, the hook failed, and the
-/// result is [`WorktreeResult::PostCheckoutHookFailed`].
+/// result is [`WorktreeResult::PostCheckoutHookFailed`]. When the answer is
+/// [`AddLeftover::NoListing`], the result is [`WorktreeResult::GitError`] with
+/// the line of [`unconfirmed_worktree_message`] after the reason of git, and
+/// the run does not try a new name.
 ///
 /// When `sparse_excludes` is not empty, the add runs with `--no-checkout`, and
 /// [`apply_sparse_checkout`] then writes the files without those directories.
@@ -3226,14 +3256,24 @@ fn try_create_worktree(
         // A kept worktree means that the hook failed. This question comes
         // before each read of the stderr. The stderr of git holds what the hook
         // wrote, so a hook can write the words that the checks below look for.
-        // An orphan add runs no hook.
-        if !orphan
-            && matches!(
-                what_a_failed_add_left(repo_root, Path::new(worktree_path), made_branch, status),
-                AddLeftover::Worktree
-            )
-        {
-            return WorktreeResult::PostCheckoutHookFailed(failed);
+        // An orphan add runs no hook. With no listing, a new name can leave a
+        // second worktree, so the run stops and names the path.
+        if !orphan {
+            let worktree = Path::new(worktree_path);
+            match what_a_failed_add_left(repo_root, worktree, made_branch, status) {
+                AddLeftover::Worktree => return WorktreeResult::PostCheckoutHookFailed(failed),
+                AddLeftover::NoListing => {
+                    return WorktreeResult::GitError {
+                        stderr: format!(
+                            "{}\n{}",
+                            stderr.trim_end(),
+                            unconfirmed_worktree_message(worktree)
+                        ),
+                        made_branch: branch_that_stays,
+                    };
+                }
+                AddLeftover::Nothing | AddLeftover::Unconfirmed => {}
+            }
         }
 
         // An orphan add makes no ref, so a branch that is there is not of this
@@ -4203,7 +4243,7 @@ fn main() {
                 // A worktree that stays is as after a failed hook.
                 let line = match left {
                     AddLeftover::Worktree => add_stopped_by_signal_message(status, &worktree_path),
-                    AddLeftover::Unconfirmed => {
+                    AddLeftover::Unconfirmed | AddLeftover::NoListing => {
                         add_stopped_unconfirmed_message(status, &worktree_path)
                     }
                     AddLeftover::Nothing => {
@@ -6250,15 +6290,16 @@ mod tests {
     }
 
     /// The error line of a failed `post-checkout` hook, the three error lines
-    /// of an add that a signal stops, and the line about a branch that the run made
-    /// show as samples in two documents. The POST-CHECKOUT HOOK section of `--help`
+    /// of an add that a signal stops, the line about something at the path, and
+    /// the line about a branch that the run made show as samples in two documents. The POST-CHECKOUT HOOK section of `--help`
     /// holds them, and so does the `## Post-Checkout Hook` section of the README.
     ///
     /// The samples are copies, and only the functions run. So this test builds
     /// the lines with [`post_checkout_hook_failed_message`],
     /// [`add_stopped_by_signal_message`],
     /// [`add_stopped_without_worktree_message`],
-    /// [`add_stopped_unconfirmed_message`], and
+    /// [`add_stopped_unconfirmed_message`],
+    /// [`unconfirmed_worktree_message`], and
     /// [`made_branch_stays_message`], and each document must hold each line as a
     /// line of its own. Change the wording in the code alone, and this test fails
     /// and names the document that did not change.
@@ -6278,6 +6319,7 @@ mod tests {
             add_stopped_by_signal_message(ExitStatus::from_raw(9), worktree),
             add_stopped_without_worktree_message(ExitStatus::from_raw(15), Some("issue-42")),
             add_stopped_unconfirmed_message(ExitStatus::from_raw(9), worktree),
+            unconfirmed_worktree_message(worktree),
             made_branch_stays_message("issue-42"),
         ];
 

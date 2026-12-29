@@ -285,6 +285,12 @@ nwt then prints this line:
 Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, and it holds no work of yours, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
 ```
 
+`git worktree add` can also fail with an exit code. If something is at the path then, and git cannot list the worktrees, nwt gives the reason of git and then this line. It does not try a new name:
+
+```text
+Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, and it holds no work of yours, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
+```
+
 When the run made the branch, and the branch is still there, nwt also prints this line. It prints the same line each time such a run makes no worktree:
 
 ```text
