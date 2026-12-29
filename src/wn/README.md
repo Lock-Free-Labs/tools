@@ -590,7 +590,8 @@
   ```
 
   The column stands only when a stream waits. A blocker that stands in no stream gets no row, so
-  the cell of the stream that waits is the place that names it.
+  the cell of the stream that waits is the place in the table that names it. A long list in that
+  cell counts its last numbers, and `wn` without `--table` writes each number.
 - The label of a stream in a JSON plan joins its `id` and its `name`, as in `S1 — lifecycle`. In a
   label of each plan shape, a control character prints as text, such as `\u{1b}`, and a tab prints as
   one space. A chain is one stream with no name, so `wn --table "#277 → #278"` writes one row and no
@@ -602,8 +603,11 @@
   `A — visualizers`. A label with no such id, such as `A second pass`, writes the whole label, and
   so does an id that two streams share. The exit status is the exit status of the blocks.
 - The window decides the width of the table. The titles take the columns that the other cells leave,
-  and a window that leaves them fewer than 5 columns drops the `Title` column. A label that is too
-  long is cut as well, but it keeps 8 columns, because a row that names no stream answers nothing.
+  and they give way first, down to 18 columns or to the widest title when that is less. Then a long
+  list of blockers keeps its first numbers and counts the rest, as in `#100, #101 +4`. The cut is
+  always between two numbers, and `wn` without `--table` writes each number. A window that then
+  leaves the titles fewer than 5 columns drops the `Title` column. A label that is too long is cut
+  last, but it keeps 8 columns, because a row that names no stream answers nothing.
 - Usage: `wn "#277 → #278 ∥ #279"`, `wn` (reads the clipboard, and builds a plan when it holds
   none), `wn --refresh`, `wn --table`, `wn -R timmattison/tools "#1 → #2"`, `pbpaste | wn` (a chain, a whole
   plan, a plan drawn as a picture, or a plan written as JSON),

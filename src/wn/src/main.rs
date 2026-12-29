@@ -193,7 +193,7 @@ for other work names that work in a `Waits for` column and names no command. A s
 to start keeps its row and says why. A chain gives one row, and a picture, which has no streams, \
 gives one row for each step that is ready. The notes stand under the table, each one with the name \
 of its stream in front. The titles are cut to the window, and a window with no room for them drops \
-their column.\n\n\
+their column. A long list of blockers in that table shows its first numbers and counts the rest.\n\n\
 Quote the chain. A shell reads an unquoted `#` as the start of a comment.\n\n\
 The chain comes out of the first input that holds one: the argument, then standard input, then \
 the system clipboard, then a run of claude that builds a plan. So `wn` alone answers the chain \

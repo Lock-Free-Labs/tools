@@ -18,11 +18,20 @@
 //!
 //! # The width
 //!
-//! The titles give way first. Each other column is as wide as its widest cell,
-//! and the titles are cut to the columns that are left. A window that leaves
-//! less than the word `Title` needs drops the column of the titles.
+//! The columns give way in a fixed order.
 //!
-//! The labels give way next, because a label is written by hand and has no
+//! The titles give way first. They are cut to the columns that are left, down
+//! to [`KEPT_TITLE_WIDTH`] columns, or to the widest title when that is less.
+//!
+//! The lists of blockers give way next. A list that does not fit keeps its
+//! first numbers and counts the rest, as in `#100, #101 +4`. The cut is always
+//! between two numbers, because a part of a number names a different issue. A
+//! list keeps its first number and the count.
+//!
+//! Then the titles give way again. A window that leaves less than the word
+//! `Title` needs drops the column of the titles.
+//!
+//! The labels give way last, because a label is written by hand and has no
 //! bound on its length. They keep [`MIN_LABEL_WIDTH`] columns, as they do in
 //! the summary of the blocks. In a window too narrow for that, a line runs past
 //! the edge, because a row that names no stream answers nothing.
@@ -49,6 +58,7 @@ use colored::{ColoredString, Colorize};
 use textfit::truncate_to_budget;
 use unicode_width::UnicodeWidthStr;
 
+use crate::chain::IssueNumber;
 use crate::graph::Graph;
 use crate::plan::Step;
 use crate::render::{
@@ -76,6 +86,12 @@ const START_HEADER: &str = "Start";
 
 /// The title cell of a stream where every step is finished.
 const EVERY_ISSUE_CLOSED: &str = "every issue closed";
+
+/// The columns the titles keep while a list of blockers can still give way.
+///
+/// The reason of a closed stream stays readable at this width. The text is
+/// ASCII, so its length is its width.
+const KEPT_TITLE_WIDTH: usize = EVERY_ISSUE_CLOSED.len();
 
 /// The title cell of a stream where nothing is open and the stream is not
 /// finished.
@@ -184,7 +200,7 @@ struct Row {
     /// The title of that step.
     title: String,
     /// The work that step waits for. Empty for a step somebody can take now.
-    waits: String,
+    waits: Vec<IssueNumber>,
     /// What to do with that step. Empty for a step that waits.
     start: String,
 }
@@ -216,7 +232,7 @@ impl Row {
             return step;
         }
         Self {
-            waits: numbers_text(line.report.waits_for(position)),
+            waits: line.report.waits_for(position).to_vec(),
             start: String::new(),
             ..step
         }
@@ -276,10 +292,10 @@ struct Column {
 impl Column {
     /// The column that writes `cell` of each row under `header`, in the color
     /// of the terminal.
-    fn new(header: &str, rows: &[Row], cell: fn(&Row) -> &str) -> Self {
+    fn new(header: &str, rows: &[Row], cell: impl Fn(&Row) -> String) -> Self {
         Self {
             header: header.to_string(),
-            cells: rows.iter().map(|row| cell(row).to_string()).collect(),
+            cells: rows.iter().map(cell).collect(),
             paint: |text| text.normal(),
         }
     }
@@ -330,17 +346,44 @@ fn room_beside<'a>(columns: impl IntoIterator<Item = &'a Column>, width: usize) 
     width.saturating_sub(taken)
 }
 
+/// The list of `numbers` in `budget` columns.
+///
+/// A list that does not fit keeps as many of its first numbers as fit, and
+/// counts the rest, as in `#100, #101 +4`. The first number always stays, also
+/// when it does not fit. A list of one number is always written whole.
+fn numbers_within(numbers: &[IssueNumber], budget: usize) -> String {
+    let mut text = numbers_text(numbers);
+    for kept in (1..numbers.len()).rev() {
+        if UnicodeWidthStr::width(text.as_str()) <= budget {
+            break;
+        }
+        let (named, rest) = numbers.split_at(kept);
+        text = format!("{} +{}", numbers_text(named), rest.len());
+    }
+    text
+}
+
 /// The table of `rows`, one line of text for the header and one for each row.
 ///
 /// Two columns stand only when a row writes something in them. A chain has no
 /// label, and most plans hold no stream that waits.
 fn paint(rows: &[Row], width: usize) -> Vec<String> {
-    let stream = Column::new(STREAM_HEADER, rows, |row| &row.stream).if_written();
-    let next = Column::new(NEXT_HEADER, rows, |row| &row.next).painted(|text| text.bold());
-    let title = Column::new(TITLE_HEADER, rows, |row| &row.title);
-    let waits = Column::new(WAITS_HEADER, rows, |row| &row.waits).if_written();
+    let stream = Column::new(STREAM_HEADER, rows, |row| row.stream.clone()).if_written();
+    let next = Column::new(NEXT_HEADER, rows, |row| row.next.clone()).painted(|text| text.bold());
+    let title = Column::new(TITLE_HEADER, rows, |row| row.title.clone());
     let start =
-        Column::new(START_HEADER, rows, |row| &row.start).painted(|text| text.cyan().bold());
+        Column::new(START_HEADER, rows, |row| row.start.clone()).painted(|text| text.cyan().bold());
+
+    // The room of the lists and the titles beside the whole labels.
+    let room = room_beside(stream.iter().chain([&next, &start]), width);
+    let kept_title = title.width().min(KEPT_TITLE_WIDTH);
+    let list_budget = room
+        .saturating_sub(kept_title.saturating_add(COLUMN_GAP))
+        .max(UnicodeWidthStr::width(WAITS_HEADER));
+    let waits = Column::new(WAITS_HEADER, rows, |row| {
+        numbers_within(&row.waits, list_budget)
+    })
+    .if_written();
 
     let after_the_title: Vec<Column> = waits.into_iter().chain([start]).collect();
     let label_room = room_beside([&next].into_iter().chain(&after_the_title), width);
