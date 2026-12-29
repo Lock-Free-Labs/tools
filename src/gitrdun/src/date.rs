@@ -292,7 +292,8 @@ fn read_date(text: &str, now: DateTime<Local>) -> Option<(DateTime<Local>, DateT
 /// - The name of a weekday is 12:00 AM of the most recent such day, and today
 ///   counts.
 /// - A count and a unit go back from `now`: `30m`, `24h`, `7d`, `2w`, `2 weeks
-///   ago`. `last week` is `1 week`.
+///   ago`. `last week` is `1 week`. A count of months or years, and `last month`,
+///   start at 12:00 AM of the same day of that month.
 /// - Each other text is a date for `interim`, for example `2026-01-31` or
 ///   `february`. The name of a month is the most recent one. A clock time that
 ///   comes two times is the first one.
