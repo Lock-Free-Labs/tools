@@ -395,24 +395,38 @@ fn git_that_gives_no_worktree_listing() -> FakeGit {
     })
 }
 
+/// The file that the fake of [`git_with_no_z_for_the_worktree_listing`] writes
+/// when it refuses a call.
+const REFUSED_Z_MARKER: &str = "refused-z";
+
 /// A fake git that refuses `git worktree list --porcelain -z`, as git before
 /// 2.36.0 does for a switch that it does not know. It gives the listing with no
 /// `-z`.
 ///
 /// Other git calls of `nwt` also take `-z`, so the fake refuses only that one
-/// call.
+/// call. It then writes [`REFUSED_Z_MARKER`].
 fn git_with_no_z_for_the_worktree_listing() -> FakeGit {
     let refusal = shellquote::shell_quote(REFUSED_LISTING_LINE);
-    FakeGit::scripted(|real, _dir| {
+    FakeGit::scripted(|real, dir| {
+        let marker = shellquote::shell_quote(&format!("{dir}/{REFUSED_Z_MARKER}"));
         format!(
             "#!/bin/sh\n\
              case \"$*\" in\n\
-             \x20 'worktree list --porcelain -z') echo {refusal} >&2; \
-             exit {GIT_UNKNOWN_SWITCH_EXIT_CODE} ;;\n\
+             \x20 'worktree list --porcelain -z') : > {marker}; \
+             echo {refusal} >&2; exit {GIT_UNKNOWN_SWITCH_EXIT_CODE} ;;\n\
              esac\n\
              exec '{real}' \"$@\"\n"
         )
     })
+}
+
+/// Demand that `fake` refused the listing with `-z`. The refusal shows in no
+/// output of `nwt`.
+fn assert_refused_the_z(fake: &FakeGit) {
+    assert!(
+        fake.wrote(REFUSED_Z_MARKER),
+        "nwt must ask the fake git for the listing with -z"
+    );
 }
 
 /// Run `nwt` as [`run_nwt`] does, with `fake` first on the `PATH` of the child.
@@ -802,6 +816,7 @@ fn a_git_with_no_z_for_the_listing_still_names_the_failed_hook() {
 
     let branch = unique_branch("no-z-hook-fails");
     let output = run_nwt_with_fake(&repo, &fake, &["-b", &branch]);
+    assert_refused_the_z(&fake);
 
     let worktree = worktrees_dir(temp.path()).join(&branch);
     assert_the_failed_hook_kept(&repo, &worktree, &output);
@@ -816,6 +831,7 @@ fn a_git_with_no_z_for_the_listing_does_not_try_a_new_name_after_a_failed_hook()
     let fake = git_with_no_z_for_the_worktree_listing();
 
     let output = run_nwt_with_fake(&repo, &fake, &["-c", &tag]);
+    assert_refused_the_z(&fake);
 
     let worktree = only_worktree(&worktrees_dir(temp.path()));
     assert_the_failed_hook_kept(&repo, &worktree, &output);

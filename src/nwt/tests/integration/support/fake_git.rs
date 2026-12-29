@@ -127,6 +127,12 @@ impl FakeGit {
         Self { dir }
     }
 
+    /// True when a script of [`FakeGit::scripted`] wrote the file `name` into the
+    /// directory of the fake.
+    pub fn wrote(&self, name: &str) -> bool {
+        self.dir.path().join(name).exists()
+    }
+
     /// A `PATH` value that holds only the directory of the fake.
     ///
     /// Each git child of `nwt` finds the fake and no other `git`. The real git
