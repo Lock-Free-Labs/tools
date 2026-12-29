@@ -877,6 +877,17 @@ mod tests {
     }
 
     #[test]
+    fn a_label_stays_on_one_line_and_holds_no_control_character() {
+        // A JSON escape puts a line feed or the ESC character into a name. A
+        // line feed breaks the row of the stream in two, and an ESC gives the
+        // terminal a command, so the label writes the ESC as text.
+        assert_eq!(
+            labels_of(r#"[{ "id": "S1", "name": "two\nlines \u001b[31mred", "order": [] }]"#),
+            [r"S1 — two lines \u{1b}[31mred"]
+        );
+    }
+
+    #[test]
     fn a_document_that_names_no_moment_names_none() {
         // Every written form of a plan carries no moment at all, and a
         // document a reader wrote by hand need not carry one either. The plan
