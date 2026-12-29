@@ -56,6 +56,12 @@ const URL_SUPPLY: Supply = Supply {
     variable: "UNIFI_URL",
 };
 
+/// What supplies the `insecure` setting of the controller.
+const INSECURE_SUPPLY: Supply = Supply {
+    flag: "--insecure",
+    variable: "UNIFI_INSECURE",
+};
+
 /// One of the two keys, with the names that a report uses for it.
 struct KeySetting {
     /// The credential, which holds the order of its sources.
@@ -485,7 +491,7 @@ pub async fn check_configuration(
                 format!("{url_source}, and {key_source}"),
                 &place,
                 &format!("Make sure that {url_source} gives the URL of a UniFi controller."),
-                Some(path),
+                &controller_tls_step(settings.insecure, insecure, path),
                 result,
             )
         }
@@ -510,7 +516,7 @@ pub async fn check_configuration(
                 source,
                 &place,
                 "Make sure that this machine can open https://api.ui.com.",
-                None,
+                "Make sure that no proxy changes the TLS connections of this machine.",
                 result,
             )
         }
@@ -842,6 +848,38 @@ fn place_of_the_key(key: &ResolvedKey, source: &str) -> String {
     }
 }
 
+/// The step for a TLS connection to the controller that failed.
+///
+/// The step follows the value of `insecure` that ufa uses. The flag and the
+/// variable win over the config file, so a change of the file then has no
+/// effect. With `true`, ufa does no check of the certificate, so the
+/// certificate is not the cause.
+///
+/// # Arguments
+///
+/// * `supplied` - What the flag or the environment variable gives.
+/// * `insecure` - The value that ufa uses.
+/// * `path` - The path of the config file.
+///
+/// # Returns
+///
+/// The step.
+fn controller_tls_step(supplied: Option<bool>, insecure: bool, path: &Path) -> String {
+    let no_tls = "If the controller does not use TLS, start the URL with http://.";
+    if insecure {
+        return no_tls.to_string();
+    }
+
+    let change = match supplied {
+        Some(_) => format!("change {} to `true`", supplied_by(&INSECURE_SUPPLY)),
+        None => format!(
+            "set `insecure = true` in {}, or give `--insecure true`",
+            path.display()
+        ),
+    };
+    format!("If the certificate is self-signed and you trust the network, {change}. {no_tls}")
+}
+
 /// The entry of a connection, from the result of its request.
 ///
 /// The entry gives the status of an answer, and never its text, because a
@@ -855,8 +893,7 @@ fn place_of_the_key(key: &ResolvedKey, source: &str) -> String {
 /// * `source` - Where the settings of the request came from.
 /// * `place` - Where a person puts a new key.
 /// * `address` - The step that makes sure that the request goes to the API.
-/// * `insecure_path` - The path of the config file, when its `insecure`
-///   setting applies to this API.
+/// * `tls_step` - The step for a TLS connection that failed.
 /// * `result` - The result of the request.
 ///
 /// # Returns
@@ -867,7 +904,7 @@ fn check_connection(
     source: String,
     place: &str,
     address: &str,
-    insecure_path: Option<&Path>,
+    tls_step: &str,
     result: Result<()>,
 ) -> Entry {
     let error = match result {
@@ -910,18 +947,7 @@ fn check_connection(
         ),
         (FailedAnswer::Missing, Some(NoAnswer::Tls)) => (
             format!("{name} gave no answer, because the TLS connection failed."),
-            match insecure_path {
-                Some(path) => format!(
-                    "If the certificate is self-signed and you trust the network, set \
-                     `insecure = true` in {}, or give `--insecure true`. If the controller does \
-                     not use TLS, start the URL with http://. {whole_error}",
-                    path.display()
-                ),
-                None => format!(
-                    "Make sure that no proxy changes the TLS connections of this machine. \
-                     {whole_error}"
-                ),
-            },
+            format!("{tls_step} {whole_error}"),
         ),
         (FailedAnswer::Missing, Some(NoAnswer::Connection)) => (
             format!("{name} gave no answer."),
