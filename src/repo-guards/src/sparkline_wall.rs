@@ -53,15 +53,24 @@
 //! - A `const` in the body of a macro call in test code, when that body is not a
 //!   list of items.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use proc_macro2::{Delimiter, Group, TokenStream, TokenTree};
+use syn::visit::{self, Visit};
+use syn::{Attribute, Item, Lit, MacroDelimiter, Meta};
 use thiserror::Error;
 
 use crate::git_env_sweep::{self, GitEnvSweepError};
+use crate::test_code;
+use crate::workspace_lints;
 
 /// The directory of the one crate that holds the table.
 const OWNER: &str = "src/sparkline";
+
+/// The name of a directory whose files are test code.
+const TESTS: &str = "tests";
 
 /// The count of glyphs that makes a table.
 pub const MINIMUM: usize = 3;
@@ -87,6 +96,16 @@ pub enum Form {
     Constant,
     /// A string of glyphs in product code.
     Text,
+}
+
+impl fmt::Display for Form {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Array => "an array of glyphs",
+            Self::Constant => "a constant with a string of glyphs",
+            Self::Text => "a string of glyphs in product code",
+        })
+    }
 }
 
 /// One glyph table outside the crate `sparkline`.
@@ -146,7 +165,28 @@ impl Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Read {} Rust source files.", self.files.len())
+        write!(f, "Read {} Rust source files; ", self.files.len())?;
+        if self.offenders.is_empty() {
+            return write!(f, "no glyph table is outside the crate `sparkline`.");
+        }
+        writeln!(
+            f,
+            "{} glyph tables are outside the crate `sparkline`.",
+            self.offenders.len()
+        )?;
+        writeln!(
+            f,
+            "A second table and its scale draw the same series differently in two tools."
+        )?;
+        writeln!(
+            f,
+            "Take the glyphs from `sparkline::GLYPHS` and the scale from `sparkline::Scale`. In \
+             a test, write an expected row in a function or a `let`, and not in a constant."
+        )?;
+        for Offender { path, line, form } in &self.offenders {
+            write!(f, "\n{}:{line}: {form}", path.display())?;
+        }
+        Ok(())
     }
 }
 
@@ -160,8 +200,209 @@ impl fmt::Display for Report {
 pub fn audit(repo_root: &Path) -> Result<Report, SparklineWallError> {
     let mut files = git_env_sweep::source_files(repo_root)?;
     files.retain(|file| !file.starts_with(OWNER));
-    Ok(Report {
-        files,
-        offenders: Vec::new(),
-    })
+
+    let mut offenders = Vec::new();
+    for member in workspace_lints::members(repo_root).map_err(GitEnvSweepError::from)? {
+        let member = member.strip_prefix(repo_root).unwrap_or(&member);
+        let trees = files
+            .iter()
+            .filter(|file| file.starts_with(member))
+            .map(|file| Ok((file.clone(), git_env_sweep::tree_of(&repo_root.join(file))?)))
+            .collect::<Result<Vec<_>, GitEnvSweepError>>()?;
+        let test_only = test_code::test_only_files(repo_root, &trees)?;
+        for (path, tree) in &trees {
+            let in_tests = path.iter().any(|part| part == TESTS);
+            let mut walk = Walk {
+                in_test: in_tests || test_only.contains(path),
+                ..Walk::default()
+            };
+            walk.visit_file(tree);
+            offenders.extend(walk.found.into_iter().map(|(line, form)| Offender {
+                path: path.clone(),
+                line,
+                form,
+            }));
+        }
+    }
+    offenders.sort_by(|a, b| (&a.path, a.line, a.form).cmp(&(&b.path, b.line, b.form)));
+    Ok(Report { files, offenders })
+}
+
+/// The walk of one file.
+#[derive(Default)]
+struct Walk {
+    /// True inside code that only a test build compiles.
+    in_test: bool,
+    /// True inside a `const` or a `static`.
+    in_constant: bool,
+    /// The count of the `char` literals that are glyphs, up to this point. An
+    /// array reads how much its elements add.
+    glyphs: usize,
+    /// The line and the form of each table.
+    found: Vec<(usize, Form)>,
+}
+
+impl Walk {
+    /// Runs `walk` for an item with `attributes`.
+    fn item(&mut self, attributes: &[Attribute], walk: impl FnOnce(&mut Self)) {
+        let outside = self.in_test;
+        self.in_test |= test_code::is_test_only(attributes);
+        walk(self);
+        self.in_test = outside;
+    }
+
+    /// Runs `walk` for the value of a constant.
+    fn constant(&mut self, walk: impl FnOnce(&mut Self)) {
+        let outside = std::mem::replace(&mut self.in_constant, true);
+        walk(self);
+        self.in_constant = outside;
+    }
+
+    /// Runs `walk` for the elements of an array that starts on `line`.
+    fn array(&mut self, line: usize, walk: impl FnOnce(&mut Self)) {
+        let before = self.glyphs;
+        walk(self);
+        if self.glyphs - before >= MINIMUM {
+            self.found.push((line, Form::Array));
+            // An array around this one does not report the same glyphs again.
+            self.glyphs = before;
+        }
+    }
+
+    /// Reads one literal.
+    fn literal(&mut self, literal: &Lit) {
+        let text = match literal {
+            Lit::Char(glyph) => {
+                self.glyphs += usize::from(is_glyph(glyph.value()));
+                return;
+            }
+            Lit::Str(text) => text.value(),
+            Lit::ByteStr(bytes) => String::from_utf8_lossy(&bytes.value()).into_owned(),
+            Lit::CStr(text) => text.value().to_string_lossy().into_owned(),
+            _ => return,
+        };
+        let different: BTreeSet<char> = text.chars().filter(|glyph| is_glyph(*glyph)).collect();
+        if different.len() < MINIMUM {
+            return;
+        }
+        let form = match (self.in_constant, self.in_test) {
+            (true, _) => Form::Constant,
+            (false, false) => Form::Text,
+            (false, true) => return,
+        };
+        self.found.push((literal.span().start().line, form));
+    }
+
+    /// Reads the tokens of a macro call or of an attribute, which `syn` leaves
+    /// unparsed.
+    fn tokens(&mut self, tokens: TokenStream) {
+        // True after the `#` or the `#!` of an attribute.
+        let mut attribute = false;
+        for tree in tokens {
+            let after_hash = std::mem::take(&mut attribute);
+            match tree {
+                TokenTree::Punct(punct) => {
+                    attribute = punct.as_char() == '#' || (after_hash && punct.as_char() == '!');
+                }
+                TokenTree::Group(group) if after_hash && is_doc(&group) => {}
+                TokenTree::Group(group) if group.delimiter() == Delimiter::Bracket => {
+                    let line = group.span_open().start().line;
+                    self.array(line, |walk| walk.tokens(group.stream()));
+                }
+                TokenTree::Group(group) => self.tokens(group.stream()),
+                TokenTree::Literal(literal) => self.literal(&Lit::new(literal)),
+                TokenTree::Ident(_) => {}
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Walk {
+    fn visit_item(&mut self, node: &'ast Item) {
+        self.item(attributes_of(node), |walk| visit::visit_item(walk, node));
+    }
+
+    fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
+        self.item(&node.attrs, |walk| visit::visit_impl_item_fn(walk, node));
+    }
+
+    fn visit_item_const(&mut self, node: &'ast syn::ItemConst) {
+        self.constant(|walk| visit::visit_item_const(walk, node));
+    }
+
+    fn visit_item_static(&mut self, node: &'ast syn::ItemStatic) {
+        self.constant(|walk| visit::visit_item_static(walk, node));
+    }
+
+    fn visit_impl_item_const(&mut self, node: &'ast syn::ImplItemConst) {
+        self.constant(|walk| visit::visit_impl_item_const(walk, node));
+    }
+
+    fn visit_trait_item_const(&mut self, node: &'ast syn::TraitItemConst) {
+        self.constant(|walk| visit::visit_trait_item_const(walk, node));
+    }
+
+    fn visit_expr_array(&mut self, node: &'ast syn::ExprArray) {
+        let line = node.bracket_token.span.open().start().line;
+        self.array(line, |walk| visit::visit_expr_array(walk, node));
+    }
+
+    fn visit_lit(&mut self, node: &'ast Lit) {
+        self.literal(node);
+    }
+
+    fn visit_macro(&mut self, node: &'ast syn::Macro) {
+        // The body of `thread_local!` is a list of items.
+        if let Ok(items) = syn::parse2::<syn::File>(node.tokens.clone()) {
+            self.visit_file(&items);
+        } else if matches!(node.delimiter, MacroDelimiter::Bracket(_)) || node.path.is_ident("vec")
+        {
+            let line = node.bang_token.span.start().line;
+            self.array(line, |walk| walk.tokens(node.tokens.clone()));
+        } else {
+            self.tokens(node.tokens.clone());
+        }
+    }
+
+    fn visit_attribute(&mut self, node: &'ast Attribute) {
+        // A doc comment is prose.
+        if node.path().is_ident("doc") {
+            return;
+        }
+        match &node.meta {
+            Meta::List(list) => self.tokens(list.tokens.clone()),
+            meta => visit::visit_meta(self, meta),
+        }
+    }
+}
+
+/// Tells if `character` is a block glyph that a sparkline draws with, `█`
+/// included.
+fn is_glyph(character: char) -> bool {
+    ('\u{2581}'..='\u{2588}').contains(&character)
+}
+
+/// Tells if the group after a `#` is the group of a doc comment.
+fn is_doc(group: &Group) -> bool {
+    matches!(
+        group.stream().into_iter().next(),
+        Some(TokenTree::Ident(name)) if name == "doc"
+    )
+}
+
+/// The attributes of `item`.
+fn attributes_of(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(item) => &item.attrs,
+        Item::Enum(item) => &item.attrs,
+        Item::Fn(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
+        Item::Macro(item) => &item.attrs,
+        Item::Mod(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Struct(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        // No other item holds a literal.
+        _ => &[],
+    }
 }
