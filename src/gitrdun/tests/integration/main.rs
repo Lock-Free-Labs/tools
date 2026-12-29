@@ -4,7 +4,9 @@
 //! the environment or the directory of that process. See "Test Targets" in
 //! CLAUDE.md.
 
+mod commit_set;
 mod current_branch;
 mod library;
 mod start;
+mod support;
 mod vendored_libgit2;

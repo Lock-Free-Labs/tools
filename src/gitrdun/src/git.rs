@@ -14,7 +14,7 @@ use crate::stats::{GitStats, Timer};
 pub type ProgressCallback<'a> = dyn Fn(usize, usize, &str) + Send + Sync + 'a;
 
 /// Options for scanning repositories
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ScanOptions {
     /// Whether to search all branches
     pub search_all_branches: bool,
