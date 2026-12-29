@@ -835,7 +835,7 @@ struct Api {
     name: &'static str,
     /// Where a person makes a new key.
     new_key: &'static str,
-    /// The command that shows the full error of a request.
+    /// The words of a next step that name the command for the full error.
     command: &'static str,
 }
 
@@ -845,7 +845,7 @@ const CONTROLLER: Api = Api {
     flag: "--api-key",
     name: "controller",
     new_key: "Settings -> Control Plane -> Integrations",
-    command: "`ufa info`",
+    command: "run `ufa info` with the same flags",
 };
 
 /// The Site Manager API.
@@ -854,7 +854,7 @@ const SITE_MANAGER: Api = Api {
     flag: "--site-manager-api-key",
     name: "Site Manager API",
     new_key: "unifi.ui.com",
-    command: "`ufa cloud hosts`",
+    command: "run `ufa cloud hosts` with the same flags",
 };
 
 /// The entries of a check that sends one request of each API to `server`.
@@ -1122,7 +1122,7 @@ async fn a_key_that_no_header_can_hold_is_a_problem_of_the_key() {
         Outcome::Problem,
         &["--api-key"],
         &["could not send"],
-        &["line break", "`ufa info`"],
+        &["line break", CONTROLLER.command],
     );
 }
 
