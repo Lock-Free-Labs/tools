@@ -4,8 +4,8 @@
 use std::ops::RangeInclusive;
 
 use ab_glyph::PxScale;
-use termstate::cursor_settings::Size;
-use termstate::CursorShape;
+use termstate::cursor_settings::{CustomShape, Size};
+use termstate::{CursorLook, CursorShape};
 
 use crate::video::Grid;
 
@@ -310,25 +310,37 @@ impl FrameLayout {
         }
     }
 
-    /// The box of a cursor of `shape` on the cell at `column` and `row`. A
-    /// block fills the cell. An underline is a line at the bottom of the cell,
-    /// and a bar is a line at its left. `size` gives the thickness of the line. A
-    /// line is at least 1 pixel thick, and no shape goes outside the cell.
-    pub fn cursor(&self, column: usize, row: usize, shape: CursorShape, size: Size) -> PixelBox {
+    /// The box of a cursor with `look` on the cell at `column` and `row`. A block
+    /// and a rounded block fill the cell. A circle has the largest square in the
+    /// middle of the cell. An underline is a line at the bottom of the cell, and a
+    /// bar is a line at its left, with the thickness of the size. A line is at least
+    /// 1 pixel thick, and no shape goes outside the cell.
+    pub fn cursor(&self, column: usize, row: usize, look: &CursorLook) -> PixelBox {
         let cell = self.cell(column, row);
         let (width, height) = cell.size();
-        let line = |side: u32| match size {
+        let line = |side: u32| match look.settings.size {
             Size::Thin => self.cursor_line(),
             Size::Half => side.div_ceil(2),
             Size::Full => side,
         };
-        match shape {
-            CursorShape::Block => cell,
-            CursorShape::Underline => PixelBox {
+        match (look.settings.shape, look.shape) {
+            (CustomShape::RoundedBlock, _) | (CustomShape::Standard, CursorShape::Block) => cell,
+            (CustomShape::Circle, _) => {
+                let side = width.min(height);
+                let left = cell.left.saturating_add((width - side) / 2);
+                let top = cell.top.saturating_add((height - side) / 2);
+                PixelBox {
+                    left,
+                    top,
+                    right: left.saturating_add(side),
+                    bottom: top.saturating_add(side),
+                }
+            }
+            (CustomShape::Standard, CursorShape::Underline) => PixelBox {
                 top: cell.bottom.saturating_sub(line(height)).max(cell.top),
                 ..cell
             },
-            CursorShape::Bar => PixelBox {
+            (CustomShape::Standard, CursorShape::Bar) => PixelBox {
                 right: cell.left.saturating_add(line(width)).min(cell.right),
                 ..cell
             },

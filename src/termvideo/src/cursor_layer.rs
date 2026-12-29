@@ -2,12 +2,12 @@
 
 use image::{Rgb, RgbImage};
 use imageproc::drawing::draw_text_mut;
-use termstate::cursor_settings::Size;
+use termstate::cursor_settings::{CustomShape, Size};
 use termstate::{CursorLook, CursorShape, TerminalState};
 
 use super::canvas::blend_pixel;
 use super::highlight_layer::{part_of_255, with_opacity};
-use super::layout::{FrameLayout, PixelBox};
+use super::layout::{FrameLayout, PixelBox, SCALE};
 use super::rounded_box::RoundedBox;
 use super::tmux::{adjust_coordinates_for_tmux, detect_tmux_layout, is_valid_cursor_position};
 use super::video::FontManager;
@@ -16,6 +16,9 @@ use super::video::FontManager;
 /// frame, and much smaller than the part between two frames. It holds a frame at
 /// the start of a half of a blink in that half.
 const BLINK_ROUNDING: f64 = 1e-6;
+
+/// The radius of the corners of a rounded block, in pixels.
+const BLOCK_RADIUS: f64 = 1.5 * SCALE as f64;
 
 /// The cursor of one frame that shows it.
 pub struct Cursor {
@@ -77,9 +80,14 @@ impl Cursor {
 
     /// The shape of the cursor in the frame.
     fn shape(&self, layout: &FrameLayout) -> RoundedBox {
-        let Self { column, row, .. } = *self;
-        let area = layout.cursor(column, row, self.look.shape, self.look.settings.size);
-        RoundedBox::new(area, 0.0)
+        let area = layout.cursor(self.column, self.row, &self.look);
+        let radius = match self.look.settings.shape {
+            CustomShape::Standard => 0.0,
+            CustomShape::RoundedBlock => BLOCK_RADIUS * layout.scale(),
+            // The box makes it half of its side.
+            CustomShape::Circle => f64::INFINITY,
+        };
+        RoundedBox::new(area, radius)
     }
 
     /// The picture of `cell` under a cursor that fills it. The draw of the cursor
@@ -111,7 +119,9 @@ impl Cursor {
     /// Tells if the cursor is only a thin line, which hides too little of the
     /// character to show it in a different color.
     fn is_line(&self) -> bool {
-        self.look.shape != CursorShape::Block && self.look.settings.size == Size::Thin
+        self.look.settings.shape == CustomShape::Standard
+            && self.look.shape != CursorShape::Block
+            && self.look.settings.size == Size::Thin
     }
 }
 
