@@ -17,8 +17,12 @@ use serde::Deserialize;
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ConfigError {
     /// A duration of the config file or of the command line is not valid.
+    ///
+    /// The message holds the whole text of the [`durations::ParseError`]. Thus
+    /// that error is not the source of this one, because the report of `main`
+    /// prints each source too.
     #[error("invalid duration: {0}")]
-    InvalidDuration(#[from] durations::ParseError),
+    InvalidDuration(durations::ParseError),
 
     /// A config string did not name any known metric in the catalog.
     ///
@@ -69,6 +73,12 @@ pub(crate) enum ConfigError {
         #[source]
         source: std::io::Error,
     },
+}
+
+impl From<durations::ParseError> for ConfigError {
+    fn from(error: durations::ParseError) -> Self {
+        Self::InvalidDuration(error)
+    }
 }
 
 /// The classification of a metric's value, which controls how it renders.
