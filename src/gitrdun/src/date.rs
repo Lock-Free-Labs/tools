@@ -186,7 +186,7 @@ fn offset_from_utc(text: &str) -> Option<FixedOffset> {
 /// - A number of more than four digits is two numbers, thus `may 00015:30` is May 1
 ///   at 5:30 AM.
 /// - An offset of two digits is minutes, thus `+02` is 2 minutes.
-/// - All text after `pm` has no effect, also an offset.
+/// - All text after `am` or `pm` has no effect, and a `z` after a month has none.
 /// - A space can come between a point and its fraction of a second.
 /// - Two letters are sufficient for a unit, thus `weds` is a week.
 /// - A unit with no count is the current time.
@@ -194,8 +194,8 @@ fn offset_from_utc(text: &str) -> Option<FixedOffset> {
 /// - A count with no `ago` and no `-` goes forward, thus `last 2 weeks` is 2 weeks
 ///   after now.
 ///
-/// Thus `interim` never gets an offset that comes after a clock time: this function
-/// cuts it off the end.
+/// `interim` never gets an offset: this function cuts it off the clock time, and
+/// refuses it after a date.
 fn readable(text: &str) -> Option<(String, Option<FixedOffset>)> {
     let is_digit = |c: char| c.is_ascii_digit();
     let text: Vec<char> = text.trim().to_ascii_lowercase().chars().collect();
@@ -242,6 +242,14 @@ fn readable(text: &str) -> Option<(String, Option<FixedOffset>)> {
         Some(at) => Some(offset_from_utc(&readable.split_off(clock + at))?),
         None => None,
     };
+
+    let has_text_after = |half| {
+        let parts = readable.split_once(half);
+        parts.is_some_and(|(_, after)| !after.trim().is_empty())
+    };
+    if readable.contains(['+', 'z']) || has_text_after("am") || has_text_after("pm") {
+        return None;
+    }
 
     // Each clock time has a colon or a point here, also `5pm`.
     let has_half = ["am", "pm"].iter().any(|half| readable.contains(half));
