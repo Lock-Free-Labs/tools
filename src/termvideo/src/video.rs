@@ -22,11 +22,6 @@ use std::str::FromStr;
 use std::thread::{self, JoinHandle};
 use termstate::{CursorShape, TerminalState, TerminalTheme};
 
-/// How long a blinking cursor is on, and then how long it is off, in seconds.
-/// It is the time of xterm.js, which the web export uses. No escape sequence
-/// sets it.
-const BLINK_PHASE: f64 = 0.5;
-
 // Helper functions for color analysis
 fn color_similarity(color1: (u8, u8, u8), color2: (u8, u8, u8)) -> u32 {
     // Calculate Manhattan distance between colors
@@ -535,11 +530,14 @@ fn fill_box(image: &mut RgbImage, area: PixelBox, (red, green, blue): (u8, u8, u
 }
 
 /// Tells if a frame shows the cursor, `since_output` seconds after the last
-/// output event. Each output event starts the blink again, thus the cursor
-/// stays on while a program writes, as in a terminal.
+/// output event. A blinking cursor is on for the first half of each blink. Each
+/// output event starts the blink again, thus the cursor stays on while a program
+/// writes, as in a terminal.
 fn shows_cursor(terminal_state: &TerminalState, since_output: f64) -> bool {
-    let is_on = since_output.rem_euclid(2.0 * BLINK_PHASE) < BLINK_PHASE;
-    terminal_state.is_cursor_visible() && (is_on || !terminal_state.cursor_look().blink)
+    let look = terminal_state.cursor_look();
+    let period = look.settings.blink_rate.period();
+    let is_on = since_output.rem_euclid(period) < period / 2.0;
+    terminal_state.is_cursor_visible() && (is_on || !look.blink)
 }
 
 /// Draws one frame: the cells of `terminal_state`, and its cursor when
