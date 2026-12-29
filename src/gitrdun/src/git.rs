@@ -215,10 +215,12 @@ impl SearchResult {
 /// One repository that a scan found.
 #[derive(Debug)]
 struct FoundRepository {
-    /// The main worktree, or the directory of a bare repository.
+    /// The main worktree. The common directory for a bare repository, and if no
+    /// main worktree is known.
     path: PathBuf,
-    /// Whether the scan went to `path`. If not, `path` comes from the common
-    /// directory of a linked worktree.
+    /// Whether the scan went to `path`, and `path` is a bare repository or a
+    /// worktree with a `.git` entry. If not, `path` comes from the common
+    /// directory.
     scanned: bool,
     /// The commit that `HEAD` names in each worktree that the scan found.
     heads: Vec<Oid>,
@@ -375,7 +377,9 @@ impl Scan<'_> {
                 heads: Vec::new(),
             });
         found.heads.extend(head);
-        if !repo.is_worktree() && !found.scanned {
+        // The scan can also go into a git directory, for example through a link
+        // with a different name. That path is not the main worktree.
+        if !repo.is_worktree() && !found.scanned && (repo.is_bare() || has_git_entry(path)) {
             found.path = canonical(path);
             found.scanned = true;
         }
@@ -498,13 +502,22 @@ fn has_git_entry(path: &Path) -> bool {
     path.join(".git").symlink_metadata().is_ok()
 }
 
-/// The main worktree of the repository at `common_dir`, or `common_dir` itself
-/// for a bare repository.
+/// The main worktree of the repository at `common_dir`, which is canonical. The
+/// result is `common_dir` itself for a bare repository, and when git does not
+/// open this repository at the worktree that it names.
+///
+/// For a separate git directory, `libgit2` names the parent of that directory,
+/// which is not a worktree. A worktree that only `core.worktree` names has no
+/// `.git` entry, thus git cannot open the repository there.
 fn main_worktree(common_dir: &Path) -> PathBuf {
-    match Repository::open(common_dir) {
-        Ok(repo) => canonical(repo.workdir().unwrap_or(common_dir)),
-        Err(_) => common_dir.to_path_buf(),
-    }
+    let opens_here = |worktree: &Path| {
+        Repository::open(worktree).is_ok_and(|repo| canonical(repo.commondir()) == common_dir)
+    };
+    Repository::open(common_dir)
+        .ok()
+        .and_then(|repo| repo.workdir().map(canonical))
+        .filter(|worktree| opens_here(worktree))
+        .unwrap_or_else(|| common_dir.to_path_buf())
 }
 
 /// The name of each local branch and of each remote-tracking branch. The name of
