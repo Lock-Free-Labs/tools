@@ -180,7 +180,8 @@ Not counted:
   implies `--all`.
 - A commit with two or more parents does not count.
 - With `--claude`, only a commit with a `Co-Authored-By:` trailer that names Claude
-  counts.
+  counts: the first word of the name is `Claude`, in any case. A person with that
+  first name counts too.
 - A squash commit repeats the commits of its branch, thus only one of the two
   counts. If the branch still exists, locally or as a remote-tracking branch, its
   commits count. If the branch is gone, the squash commit counts. With `--claude`,

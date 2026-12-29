@@ -143,10 +143,14 @@ impl CommitInfo {
         get_first_line(&self.full_message)
     }
 
-    /// Whether a `Co-Authored-By:` trailer names Claude, in any case.
+    /// Whether a `Co-Authored-By:` trailer names Claude: the first word of its name
+    /// is `Claude`, in any case.
     pub fn names_claude(&self) -> bool {
-        self.trailers("Co-Authored-By")
-            .any(|name| name.to_ascii_lowercase().contains("claude"))
+        self.trailers("Co-Authored-By").any(|name| {
+            name.split(|c: char| !c.is_alphanumeric())
+                .find(|word| !word.is_empty())
+                .is_some_and(|word| word.eq_ignore_ascii_case("claude"))
+        })
     }
 
     /// The branch that this commit repeats, if GitHub squashed one into it.
