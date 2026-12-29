@@ -129,7 +129,15 @@ fn read_date(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
     if !is_safe_to_read(text) {
         return None;
     }
-    parse_date_string(text, now, Dialect::Uk)
+    // The crate knows `last` and `next` only in lower case. The other words keep
+    // their case, because the `T` and the `Z` of a time need it.
+    let text = match text.split_once(' ') {
+        Some((word, rest)) if ["last", "next"].contains(&word.to_ascii_lowercase().as_str()) => {
+            format!("{} {rest}", word.to_ascii_lowercase())
+        }
+        _ => text.to_string(),
+    };
+    parse_date_string(&text, now, Dialect::Uk)
         .ok()
         .and_then(with_local_form)
 }
