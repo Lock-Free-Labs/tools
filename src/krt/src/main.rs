@@ -2466,7 +2466,7 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     /// The accepted forms, as the message of `durations::parse` names them.
-    const FORMS_IN_THE_MESSAGE: &str = "`ms`, `s`, `m`, `h`, or `d`, as in `500ms`";
+    const FORMS_IN_THE_MESSAGE: &str = "`ms`, `s`, `m`, `h`, or `d`, as in `1500ms`";
 
     /// Reads a command line that the definition accepts.
     fn parse(arguments: &[&str]) -> Cli {

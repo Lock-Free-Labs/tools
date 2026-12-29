@@ -146,13 +146,38 @@ fn an_interval_below_one_second_is_a_usage_error_that_quotes_the_value() {
 fn an_interval_of_one_second_or_more_passes_the_parser() {
     let home = tempfile::tempdir().expect("a temporary directory");
     for interval in ["1s", "1500ms"] {
-        let run = run_ha(&home, &["--interval", interval, "owner"]);
-        assert_eq!(run.code, Some(2), "{interval}: {}", run.stderr);
-        assert!(
-            run.stderr.contains("standard output is not a terminal"),
-            "{interval}: {}",
-            run.stderr
-        );
+        assert_interval_passes_the_parser(&home, interval);
+    }
+}
+
+/// Asserts that `--interval` accepts `interval`. The run then stops at the next
+/// check, because its standard output is not a terminal.
+#[track_caller]
+fn assert_interval_passes_the_parser(home: &tempfile::TempDir, interval: &str) {
+    let run = run_ha(home, &["--interval", interval, "owner"]);
+    assert_eq!(run.code, Some(2), "{interval}: {}", run.stderr);
+    assert!(
+        run.stderr.contains("standard output is not a terminal"),
+        "{interval}: {}",
+        run.stderr
+    );
+}
+
+#[test]
+fn each_example_in_the_refusal_of_an_interval_passes_the_parser() {
+    let home = tempfile::tempdir().expect("a temporary directory");
+    let run = run_ha(&home, &["--interval", "5x", "owner"]);
+    let (_, examples) = run
+        .stderr
+        .lines()
+        .find_map(|line| line.split_once("as in "))
+        .expect("the message gives examples");
+    // The texts between backticks are each second part of the split.
+    let examples: Vec<&str> = examples.split('`').skip(1).step_by(2).collect();
+
+    assert_eq!(examples.len(), 3, "{}", run.stderr);
+    for example in examples {
+        assert_interval_passes_the_parser(&home, example);
     }
 }
 

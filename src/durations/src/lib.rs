@@ -399,7 +399,7 @@ mod tests {
                 parse(text).expect_err(text).to_string(),
                 format!(
                     "`{text}` {fault}: write a whole number above 0 and then `ms`, `s`, `m`, \
-                     `h`, or `d`, as in `500ms`, `15m`, or `2d`"
+                     `h`, or `d`, as in `1500ms`, `15m`, or `2d`"
                 ),
             );
         }
