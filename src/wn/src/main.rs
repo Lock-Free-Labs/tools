@@ -65,6 +65,7 @@ mod plan;
 mod progress;
 mod render;
 mod report;
+mod shown;
 mod stream;
 mod strike;
 mod table;

@@ -44,6 +44,7 @@ use thiserror::Error;
 
 use crate::build::{BuildError, NO_CLAUDE_ENV, PROMPT};
 use crate::github::Repo;
+use crate::shown::Shown;
 
 /// The variable that turns the clipboard fallback off. Any value with a
 /// character in it turns it off.
@@ -286,23 +287,11 @@ wn asked for a plan written as JSON, with the prompt {PROMPT}.\n\n{AFTER_AN_UNRE
     /// the three is an answer.
     ///
     /// The skill reads the text of each issue, and anybody can write an issue
-    /// in a public repository. So a control character of the answer comes back
-    /// as text, such as `\u{1b}`, and the terminal does not obey it. A line
-    /// feed and a tab stay, because they are the layout of the answer.
+    /// in a public repository. So the answer comes back as a page of
+    /// [`Shown`], and the terminal does not obey a command in it.
     #[must_use]
-    pub fn answer_of_the_run(&self) -> Option<String> {
-        if self.source != Source::Plan {
-            return None;
-        }
-        let mut answer = String::with_capacity(self.text.len());
-        for character in self.text.trim_end().chars() {
-            if character.is_control() && !matches!(character, '\n' | '\t') {
-                answer.extend(character.escape_default());
-            } else {
-                answer.push(character);
-            }
-        }
-        Some(answer)
+    pub fn answer_of_the_run(&self) -> Option<Shown> {
+        (self.source == Source::Plan).then(|| Shown::page(self.text.trim_end()))
     }
 
     /// Refuse a plan on the clipboard that is for a repository other than the
@@ -1281,8 +1270,11 @@ stream \"S1 ic\": \"an\" is not an issue number.\n\n"
         // a password, and an argument and a pipe hold a text the reader
         // already has, so none of the three is an answer.
         assert_eq!(
-            built_chain("I read the backlog.\n\nIt is empty.\n").answer_of_the_run(),
-            Some("I read the backlog.\n\nIt is empty.".to_string())
+            built_chain("I read the backlog.\n\nIt is empty.\n")
+                .answer_of_the_run()
+                .as_ref()
+                .map(Shown::as_str),
+            Some("I read the backlog.\n\nIt is empty.")
         );
         let secret = "correct-horse-battery-staple";
         let argument = arguments(&[secret]);
