@@ -1,5 +1,6 @@
 //! Tests of the cursor of a frame.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 
 use image::{Rgb, RgbImage};
@@ -166,6 +167,132 @@ fn a_thick_line_shows_its_part_of_the_character_in_the_background_color() {
         for (x, y, pixel) in frame.enumerate_pixels() {
             let source = if is_in(area, x, y) { &block } else { &plain };
             assert_eq!(pixel, source.get_pixel(x, y), "{look:?}: at {x}, {y}");
+        }
+    }
+}
+
+/// How much of the cursor each pixel of `frame` shows, from 0 to 1, for a frame
+/// with no character. The answer holds only the pixels that show some of it.
+fn painted(frame: &RgbImage) -> Vec<(u32, u32, f64)> {
+    let part = |Rgb([red, ..]): Rgb<u8>| {
+        let distance = |channel: u8| f64::from(channel) - f64::from(BACKGROUND.0[0]);
+        distance(red) / distance(CURSOR.0[0])
+    };
+    let plain = plain(' ');
+    frame
+        .enumerate_pixels()
+        .filter(|(x, y, pixel)| *pixel != plain.get_pixel(*x, *y))
+        .map(|(x, y, pixel)| (x, y, part(*pixel)))
+        .collect()
+}
+
+/// The smallest box that holds each pixel of `painted`.
+fn bounds(painted: &[(u32, u32, f64)]) -> PixelBox {
+    let columns = || painted.iter().map(|(x, ..)| *x);
+    let rows = || painted.iter().map(|(_, y, _)| *y);
+    PixelBox {
+        left: columns().min().expect("a painted pixel"),
+        top: rows().min().expect("a painted pixel"),
+        right: columns().max().expect("a painted pixel") + 1,
+        bottom: rows().max().expect("a painted pixel") + 1,
+    }
+}
+
+/// The number of pixels that the cursor covers.
+fn painted_area(painted: &[(u32, u32, f64)]) -> f64 {
+    painted.iter().map(|(_, _, part)| part).sum()
+}
+
+/// Asserts that `pixel` is a mix of `below` and `above`, with `part` of `above`. A
+/// channel can differ by 2, because each step of the draw rounds it.
+#[track_caller]
+fn assert_mix(pixel: Rgb<u8>, below: Rgb<u8>, above: Rgb<u8>, part: f64) {
+    for ((channel, below), above) in pixel.0.into_iter().zip(below.0).zip(above.0) {
+        let expected = f64::from(below) * (1.0 - part) + f64::from(above) * part;
+        assert!(
+            (f64::from(channel) - expected).abs() <= 2.0,
+            "{pixel:?} is not {part} of {above} on {below}"
+        );
+    }
+}
+
+#[test]
+fn a_rounded_block_fills_its_cell_but_not_the_corners_of_it() {
+    let (frame, cell) = (frame("\x1b[2 q|shape=rounded-block"), cell());
+    let painted = painted(&frame);
+
+    assert_eq!(bounds(&painted), cell);
+    let corners = [
+        (cell.left, cell.top),
+        (cell.right - 1, cell.top),
+        (cell.left, cell.bottom - 1),
+        (cell.right - 1, cell.bottom - 1),
+    ];
+    for (x, y) in corners {
+        assert_eq!(*frame.get_pixel(x, y), BACKGROUND, "the corner at {x}, {y}");
+    }
+    let (middle_x, middle_y) = (cell.left + 11, cell.top + 26);
+    for (x, y) in [
+        (middle_x, middle_y),
+        (cell.left, middle_y),
+        (cell.right - 1, middle_y),
+        (middle_x, cell.top),
+        (middle_x, cell.bottom - 1),
+    ] {
+        assert_eq!(*frame.get_pixel(x, y), CURSOR, "the edge at {x}, {y}");
+    }
+    let area = painted_area(&painted);
+    assert!(
+        (1100.0..1219.0).contains(&area),
+        "{area} of the 1219 pixels"
+    );
+}
+
+#[test]
+fn a_circle_is_in_the_middle_of_its_cell_and_as_wide_as_the_cell() {
+    let (frame, cell) = (frame("\x1b[2 q|shape=circle"), cell());
+    let painted = painted(&frame);
+
+    // The cell is 23 px wide and 53 px high.
+    let top = cell.top + 15;
+    let expected = PixelBox {
+        top,
+        bottom: top + 23,
+        ..cell
+    };
+    assert_eq!(bounds(&painted), expected);
+    let area = painted_area(&painted);
+    let circle = std::f64::consts::PI * 11.5 * 11.5;
+    assert!((area - circle).abs() < 5.0, "{area} is not {circle}");
+}
+
+#[test]
+fn a_custom_shape_replaces_each_shape_of_decscusr_and_ignores_the_size() {
+    for custom in ["rounded-block", "circle"] {
+        let expected = frame(&format!("\x1b[2 q|shape={custom}"));
+        for style in ["\x1b[4 q", "\x1b[6 q"] {
+            let look = format!("{style}|shape={custom};size=half");
+            assert!(frame(&look) == expected, "{look:?}");
+        }
+    }
+    for style in ["\x1b[2 q", "\x1b[4 q", "\x1b[6 q"] {
+        let standard = format!("{style}|shape=standard");
+        assert!(frame(&standard) == frame(style), "{standard:?}");
+    }
+}
+
+#[test]
+fn a_custom_shape_shows_its_part_of_the_character_in_the_background_color() {
+    let (block, plain) = (frame_at(BLOCK, 'g', 0.0, FPS), plain('g'));
+    for look in ["\x1b[2 q|shape=rounded-block", "\x1b[6 q|shape=circle"] {
+        let shape: HashMap<(u32, u32), f64> = painted(&frame(look))
+            .into_iter()
+            .map(|(x, y, part)| ((x, y), part))
+            .collect();
+        let frame = frame_at(look, 'g', 0.0, FPS);
+        for (x, y, pixel) in frame.enumerate_pixels() {
+            let part = shape.get(&(x, y)).copied().unwrap_or(0.0);
+            assert_mix(*pixel, *plain.get_pixel(x, y), *block.get_pixel(x, y), part);
         }
     }
 }
