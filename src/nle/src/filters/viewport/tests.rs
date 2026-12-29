@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use serde_json::json;
+use termstate::cursor_settings::{BlinkRate, CursorSettings, RESET};
 use termstate::{CursorLook, CursorShape, TerminalState, TerminalTheme};
 
 use super::*;
@@ -571,6 +572,8 @@ fn the_sequences_that_change_no_cell_pass_through() {
         "\x1b]2;a title\x07",
         "\x1b]4;1;#ff0000\x1b\\",
         "\x1b]12;#00ff00\x07",
+        "\x1b]7990;blink-rate=2;opacity=0.5\x1b\\",
+        "\x1b]7990\x07",
         "\x1b[5 q",
         "\x1b[?12h",
         "\x1b[?12l",
@@ -1755,17 +1758,27 @@ fn a_palette_color_after_a_reset_in_the_same_event_stays() {
 
 // Tests of the look of the cursor at a reset.
 
-/// The sequences that give the cursor a blinking bar (DECSCUSR 5) and a color.
-const SET_CURSOR: &str = "\x1b[5 q\x1b]12;#123456\x07";
+/// The sequences that give the cursor a blinking bar (DECSCUSR 5), a color, and
+/// a blink rate.
+const SET_CURSOR: &str = "\x1b[5 q\x1b]12;#123456\x07\x1b]7990;blink-rate=2\x07";
+/// The private sequence that sets a blink rate of 4.
+const BLINK_FAST: &str = "\x1b]7990;blink-rate=4\x07";
 
 #[test]
 fn the_output_has_the_look_of_the_cursor_after_each_sequence_that_changes_it() {
     let mut candidates = crate::ansi::tests::short_sequences();
-    candidates.extend(["\x1b[?12h".to_string(), "\x1b[?12l".to_string()]);
+    candidates.extend(["\x1b[?12h", "\x1b[?12l", BLINK_FAST, RESET].map(String::from));
     let changing = sequences_that_change(
         SET_CURSOR,
         candidates,
-        &["\x1bc", "\x1b[!p", "\x1b[62\"p", "\x1b[?12l"],
+        &[
+            "\x1bc",
+            "\x1b[!p",
+            "\x1b[62\"p",
+            "\x1b[?12l",
+            BLINK_FAST,
+            RESET,
+        ],
         TerminalState::cursor_look,
     );
 
@@ -1789,6 +1802,27 @@ fn a_cursor_style_after_a_reset_in_the_same_event_stays() {
             assert_eq!(
                 replayed(&rendered, TerminalState::cursor_look),
                 [want; 2],
+                "{event:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_blink_rate_after_a_reset_in_the_same_event_stays() {
+    for reset in ["\x1bc", "\x1b[!p", "\x1b[62\"p", RESET] {
+        for (event, blinks) in [
+            (format!("{reset}{BLINK_FAST}"), 4.0),
+            (format!("{BLINK_FAST}{reset}"), 1.0),
+        ] {
+            let events = vec![out(1.0, SET_CURSOR), out(2.0, &event)];
+            let rendered =
+                render_on(10, 3, events, json!({"hide_rows": [2]}), FilterRegion::All).unwrap();
+            assert_eq!(
+                replayed(&rendered, |terminal| terminal.cursor_look().settings),
+                [CursorSettings {
+                    blink_rate: BlinkRate::new(blinks).unwrap()
+                }; 2],
                 "{event:?}"
             );
         }
