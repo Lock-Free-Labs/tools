@@ -379,6 +379,81 @@ S3 — keymap       #86   The keymap                  si 86
     );
 }
 
+/// A plan of four streams where one stream waits for `blockers` numbers, and
+/// what GitHub says about each number of it.
+///
+/// The blockers are `#100` and the numbers after it, and each one is open. The
+/// third stream is closed.
+fn long_list_of_blockers(blockers: u64) -> (String, String) {
+    let numbers: Vec<u64> = (100..).zip(0..blockers).map(|(number, _)| number).collect();
+    let waits: Vec<String> = numbers.iter().map(|number| format!("#{number}")).collect();
+    let plan = format!(
+        "| Stream | Order | Waits for |\n| --- | --- | --- |\n\
+| S1 gitscratch → grind → grime | #344 | |\n| S2 ic | #350 | {} |\n\
+| S3 crap | #314 | |\n| S4 prcp | #265 | |\n",
+        waits.join(", ")
+    );
+    let mut nodes = vec![
+        issue(344, "The rebase halt with no conflict", true),
+        issue(350, "The terminal", true),
+        issue(314, "The case of a name", false),
+        issue(265, "The shell integration", true),
+    ];
+    nodes.extend(
+        numbers
+            .iter()
+            .map(|&number| issue(number, "A blocker", true)),
+    );
+    (plan, answer_of(&nodes))
+}
+
+#[test]
+fn a_long_list_of_blockers_leaves_the_titles_their_columns() {
+    let (plan, answer) = long_list_of_blockers(6);
+    let gh = FakeGh::new(&answer);
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", &plan);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream                         Next  Title                Waits for      Start
+S1 gitscratch → grind → grime  #344  The rebase halt wi…                 si 344
+S2 ic                          #350  The terminal         #100, #101 +4
+S3 crap                              every issue closed
+S4 prcp                        #265  The shell integrat…                 si 265
+"
+    );
+}
+
+#[test]
+fn a_very_long_list_of_blockers_keeps_each_line_in_the_window() {
+    // The narrowest window holds the minimum of each column: 8 for the label,
+    // 4 for the step, 9 for the list, 6 for the command, and three gaps.
+    let (plan, answer) = long_list_of_blockers(14);
+    let gh = FakeGh::new(&answer);
+    for columns in [34, 40, 50, 61, 80, 100] {
+        let window = columns.to_string();
+        let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], &window, &plan);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let table = stdout(&output);
+        for line in table.lines() {
+            assert!(
+                UnicodeWidthStr::width(line) < columns,
+                "a line passes the edge of {columns} columns, in {table}"
+            );
+        }
+        if columns == 80 {
+            for text in [
+                "S1 gitscratch → grind → grime",
+                "#100, #101 +12",
+                "every issue closed",
+            ] {
+                assert!(table.contains(text), "{text:?} is not in {table}");
+            }
+        }
+    }
+}
+
 #[test]
 fn a_plan_written_as_json_gives_a_row_for_each_stream_of_the_document() {
     // The document splits the `Stream` cell of a table into an `id` and a
