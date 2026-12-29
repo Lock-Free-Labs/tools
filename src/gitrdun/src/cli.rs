@@ -24,7 +24,7 @@ pub struct Args {
     #[arg(long, default_value = "24h")]
     pub start: String,
 
-    /// When to stop looking for commits (e.g. '2023-12-31', 'yesterday', 'last month', etc.)
+    /// When to stop looking for commits (e.g. 'yesterday', 'last week', 'last month', '2 weeks ago', 'friday', '2026-01-31')
     #[arg(long)]
     pub end: Option<String>,
 
