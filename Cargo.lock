@@ -1028,6 +1028,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "crossterm",
  "flate2",
  "gitscratch",
@@ -1064,6 +1065,7 @@ dependencies = [
  "termbar",
  "testwait",
  "textfit",
+ "ttydetach",
  "unicode-width",
 ]
 
@@ -1591,6 +1593,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "crossterm",
  "notify",
  "proctree",
@@ -1766,6 +1769,7 @@ dependencies = [
  "chrono",
  "clap",
  "claude-transcript",
+ "clocktext",
  "crossterm",
  "dirs",
  "gitscratch",
@@ -1779,6 +1783,7 @@ dependencies = [
  "tempfile",
  "testwait",
  "textfit",
+ "ttydetach",
  "unicode-width",
  "wait-timeout",
 ]
@@ -1917,6 +1922,13 @@ dependencies = [
  "anyhow",
  "log",
  "sysclip",
+]
+
+[[package]]
+name = "clocktext"
+version = "0.1.0"
+dependencies = [
+ "chrono",
 ]
 
 [[package]]
@@ -2474,6 +2486,7 @@ dependencies = [
  "chrono",
  "clap",
  "claude-transcript",
+ "clocktext",
  "colored",
  "comfy-table",
  "dirs",
@@ -3996,6 +4009,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "comfy-table",
  "crossterm",
  "gitscratch",
@@ -4654,6 +4668,7 @@ dependencies = [
  "chrono",
  "chrono-english",
  "clap",
+ "clocktext",
  "crossterm",
  "git2",
  "parking_lot 0.12.5",
@@ -5842,6 +5857,7 @@ dependencies = [
  "buildinfo",
  "childenv",
  "chrono",
+ "clocktext",
  "comfy-table",
  "gitscratch",
  "serde",
@@ -5932,6 +5948,7 @@ dependencies = [
  "testcolor",
  "testwait",
  "textfit",
+ "ttydetach",
  "unicode-width",
 ]
 
@@ -6015,6 +6032,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "crossterm",
  "dirs",
  "ghrest",
@@ -6415,6 +6433,7 @@ dependencies = [
  "termgfx",
  "termion",
  "testwait",
+ "ttydetach",
  "unicode-width",
 ]
 
@@ -7318,6 +7337,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "gitscratch",
  "libc",
  "serde",
@@ -8176,6 +8196,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "dioxus",
  "dioxus-ssr",
  "dirs",
@@ -8537,6 +8558,7 @@ dependencies = [
  "serde_json",
  "shellquote",
  "shellsetup",
+ "stopsignals",
  "tempfile",
  "testcolor",
  "toml 0.8.23",
@@ -8904,6 +8926,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "gitscratch",
  "libc",
  "serde",
@@ -9603,6 +9626,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "dirs",
  "gitscratch",
  "libc",
@@ -9754,6 +9778,7 @@ dependencies = [
  "testcolor",
  "testwait",
  "tokio",
+ "ttydetach",
  "walkdir",
 ]
 
@@ -10689,6 +10714,7 @@ dependencies = [
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "walkdir",
+ "yaml-rust2",
 ]
 
 [[package]]
@@ -10920,6 +10946,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "crossterm",
  "ratatui",
 ]
@@ -11277,6 +11304,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "colored",
  "crossterm",
  "dirs",
@@ -11287,6 +11315,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "termsize",
+ "testcolor",
  "testwait",
  "thiserror 2.0.21",
  "toml 0.8.23",
@@ -12048,6 +12077,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "comfy-table",
  "gitscratch",
  "human_bytes",
@@ -12278,6 +12308,7 @@ dependencies = [
  "gitscratch",
  "libc",
  "regex",
+ "rustix 1.1.6",
  "serde_json",
  "shellquote",
  "signal-hook 0.3.18",
@@ -13772,6 +13803,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
+name = "ttydetach"
+version = "0.1.0"
+dependencies = [
+ "childenv",
+ "gitscratch",
+ "libc",
+ "tempfile",
+ "testwait",
+]
+
+[[package]]
 name = "tubeboard"
 version = "0.1.0"
 dependencies = [
@@ -13880,6 +13922,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "dialoguer",
  "dirs",
  "dotenvy",
@@ -14737,14 +14780,17 @@ dependencies = [
  "clap",
  "comfy-table",
  "gitscratch",
+ "libc",
  "num-format",
  "serde",
  "serde_json",
  "shellquote",
+ "stopsignals",
  "tempfile",
  "termsize",
  "testwait",
  "thiserror 2.0.21",
+ "ttydetach",
  "unicode-width",
  "url",
  "wait-timeout",

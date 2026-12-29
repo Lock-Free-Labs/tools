@@ -39,8 +39,12 @@ const MARKER_WIDTH: usize = 2;
 /// The width of the ID part. It fits an ID of 12 digits. On 2026-10-18, run
 /// IDs have 11 digits and job IDs have 12 digits.
 const ID_WIDTH: usize = 12;
-/// The width of the started column.
-const STARTED_WIDTH: usize = 11;
+/// The width of the date part of an earlier-day text in the started column,
+/// `12-03`.
+const STARTED_DATE_WIDTH: usize = 5;
+/// The width of the started column. It fits the longest text, the date, one
+/// space, and the longest clock, for example `12-03 12:45 PM`.
+const STARTED_WIDTH: usize = STARTED_DATE_WIDTH + 1 + clocktext::CLOCK_WIDTH;
 /// The width of the time column.
 const TIME_WIDTH: usize = 7;
 /// The header word of the job-sum column.
@@ -541,18 +545,32 @@ fn pull_text(pull: PullNumber) -> String {
     format!("#{}", pull.0)
 }
 
-/// The text of one instant in the started column: the clock (`HH:MM:SS`) for
-/// an instant of today, and the date and the clock (`MM-DD HH:MM`) for an
-/// earlier day. A day starts and ends at midnight in the time zone `tz`.
+/// The text of an instant of an earlier day: the date and the clock, for
+/// example `10-21 11:42 AM`. The date has no year.
+fn earlier_day_text<Tz: TimeZone>(local: &DateTime<Tz>, tz: &Tz) -> String
+where
+    Tz::Offset: Display,
+{
+    format!(
+        "{} {}",
+        local.date_naive().format("%m-%d"),
+        clocktext::clock(local, tz)
+    )
+}
+
+/// The text of one instant in the started column: the clock with the seconds
+/// (`11:45:30 AM`) for an instant of today, and the date and the clock
+/// (`10-13 11:59 PM`) for an earlier day. A day starts and ends at midnight in
+/// the time zone `tz`.
 fn format_clock<Tz: TimeZone>(started: DateTime<Utc>, now: DateTime<Utc>, tz: &Tz) -> String
 where
     Tz::Offset: Display,
 {
     let local = started.with_timezone(tz);
     if local.date_naive() == now.with_timezone(tz).date_naive() {
-        local.format("%H:%M:%S").to_string()
+        clocktext::clock_seconds(&local, tz)
     } else {
-        local.format("%m-%d %H:%M").to_string()
+        earlier_day_text(&local, tz)
     }
 }
 
@@ -1184,19 +1202,19 @@ fn counted(count: usize, (one, many): (&str, &str)) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
-/// The time of the stale part: the clock for today, the date and the clock
-/// before. A day starts and ends at midnight in the time zone `tz`.
+/// The time of the stale part: the clock (`11:42 AM`) for today, the date and
+/// the clock (`10-21 11:42 AM`) before. A day starts and ends at midnight in
+/// the time zone `tz`.
 fn format_stale_since<Tz: TimeZone>(since: DateTime<Utc>, now: DateTime<Utc>, tz: &Tz) -> String
 where
     Tz::Offset: Display,
 {
     let local = since.with_timezone(tz);
-    let format = if local.date_naive() == now.with_timezone(tz).date_naive() {
-        "%H:%M"
+    if local.date_naive() == now.with_timezone(tz).date_naive() {
+        clocktext::clock(&local, tz)
     } else {
-        "%m-%d %H:%M"
-    };
-    local.format(format).to_string()
+        earlier_day_text(&local, tz)
+    }
 }
 
 /// The stale part of the status line, or `None` when no target is stale.
@@ -1204,7 +1222,7 @@ where
 /// A stale target is a repository whose last read failed or was suspect, or an
 /// owner whose last list failed or was suspect. A cut owner list is not stale.
 /// The text counts the stale targets and says since when they are stale, for
-/// example `💤 stale since 11:42 (2 repos, 1 owner)`. The time is the earliest
+/// example `💤 stale since 11:42 AM (2 repos, 1 owner)`. The time is the earliest
 /// last good read or list among the stale targets, in the time zone `tz`. When
 /// no stale target has such a time, the text has no time. The part does not
 /// depend on a live message.
@@ -1283,7 +1301,7 @@ where
                 "API low {}/{}, next refresh {}",
                 rate.remaining,
                 rate.limit,
-                until.with_timezone(tz).format("%H:%M")
+                clocktext::clock(&until, tz)
             ),
             None => format!("API {}/{}", rate.remaining, rate.limit),
         });
@@ -2351,7 +2369,7 @@ mod tests {
     /// percent, thus the repository has 21 columns, the text of a job row has
     /// 30, and the title has 37.
     #[test]
-    fn a_frame_of_120_columns_has_the_target_layout_of_issue_571() {
+    fn a_frame_of_123_columns_has_the_target_layout_of_issue_571() {
         let mut board = Board::new(Duration::from_hours(8));
         board.replace(
             repo("timmattison/tools"),
@@ -2408,8 +2426,8 @@ mod tests {
                 ),
             ],
         );
-        let text = lines(&render_with(120, 10, &mut board, &loaded()));
-        // The started column starts at column 81 of 120, thus the text gets 80.
+        let text = lines(&render_with(123, 10, &mut board, &loaded()));
+        // The started column starts at column 81 of 123, thus the text gets 80.
         let recent = format!(
             "{:<80} FINISHED",
             "Last 8h · 1 passed · 0 failed · 0 cancelled"
@@ -2417,14 +2435,14 @@ mod tests {
         assert_eq!(
             text[0..8],
             [
-                "   REPO              WORKFLOW              BRANCH       TITLE                    STARTED     TIME       JOB SUM     COST",
+                "   REPO              WORKFLOW              BRANCH       TITLE                    STARTED        TIME       JOB SUM     COST",
                 "Running · 0 ⏳ · 1 🏃 · 1 ✅ · 1 ❌ · 0 💨 · 0 🪦",
-                "🏃 timmattison/tools CI        39149840084 main         Fix the thing            11:45:30    14m 30s 🏃 14m 55s       $0",
-                "✅ ├ build                    107851237794                                       11:45:40    4m 20s  ✅               $0",
-                "❌ ├ lint                     107851237795                                       11:46:00    45s     ❌               $0",
-                "🏃 └ test                     107851237796                                       11:50:10    9m 50s  🏃               $0",
+                "🏃 timmattison/tools CI        39149840084 main         Fix the thing            11:45:30 AM    14m 30s 🏃 14m 55s       $0",
+                "✅ ├ build                    107851237794                                       11:45:40 AM    4m 20s  ✅               $0",
+                "❌ ├ lint                     107851237795                                       11:46:00 AM    45s     ❌               $0",
+                "🏃 └ test                     107851237796                                       11:50:10 AM    9m 50s  🏃               $0",
                 recent.as_str(),
-                "✅ acme/widgets      Release   39149711502 issue-11     Bump deps                09:10:05    10m 05s ✅",
+                "✅ acme/widgets      Release   39149711502 issue-11     Bump deps                9:10:05 AM     10m 05s ✅",
             ]
         );
     }
@@ -2432,7 +2450,7 @@ mod tests {
     #[test]
     fn the_frame_holds_the_header_the_rows_and_the_status_line() {
         let mut board = four_run_board();
-        let buffer = render_with(120, 10, &mut board, &loaded());
+        let buffer = render_with(123, 10, &mut board, &loaded());
         let recent = format!(
             "{:<80} FINISHED",
             "Last 8h · 1 passed · 1 failed · 0 cancelled"
@@ -2440,13 +2458,13 @@ mod tests {
         assert_eq!(
             lines(&buffer),
             [
-                "   REPO              WORKFLOW              BRANCH       TITLE                    STARTED     TIME       JOB SUM     COST",
+                "   REPO              WORKFLOW              BRANCH       TITLE                    STARTED        TIME       JOB SUM     COST",
                 "Running · 0 ⏳ · 0 🏃 · 0 ✅ · 0 ❌ · 0 💨 · 0 🪦",
-                "🏃 timmattison/tools CI                  1 main         Fix the thing            11:45:30    14m 30s 🏃",
-                "⏳ acme/widgets      Release             2 issue-12     Add release job          11:58:00    2m 00s  ⏳",
+                "🏃 timmattison/tools CI                  1 main         Fix the thing            11:45:30 AM    14m 30s 🏃",
+                "⏳ acme/widgets      Release             2 issue-12     Add release job          11:58:00 AM    2m 00s  ⏳",
                 recent.as_str(),
-                "✅ timmattison/tools CI                  3 main         Bump deps                09:10:05    10m 05s ✅",
-                "❌ acme/widgets      Release             4 issue-11     Broken build             04:30:00    4h 40m  ❌",
+                "✅ timmattison/tools CI                  3 main         Bump deps                9:10:05 AM     10m 05s ✅",
+                "❌ acme/widgets      Release             4 issue-11     Broken build             4:30:00 AM     4h 40m  ❌",
                 "",
                 "",
                 "updated 30s ago      ·  ↑↓ select  →← jobs  →→/←← all  ⏎ open  c cancel  R re-run  r refresh  q quit",
@@ -2493,7 +2511,7 @@ mod tests {
             columns(&text[2], branch - 1 - ID_WIDTH, ID_WIDTH),
             "12345678901…"
         );
-        assert_eq!(started_cells(&text, 2), "11:45:30");
+        assert_eq!(started_cells(&text, 2), "11:45:30 AM");
     }
 
     #[test]
@@ -2537,7 +2555,7 @@ mod tests {
     fn the_workflow_cell_ends_in_the_whole_run_id() {
         for (width, id) in [
             (120_u16, 39_149_840_084_u64),
-            (89, 391_498_400_841),
+            (92, 391_498_400_841),
             (200, 391_498_400_841),
         ] {
             let mut board = Board::new(Duration::from_hours(8));
@@ -2786,8 +2804,8 @@ mod tests {
     #[test]
     fn each_empty_section_says_loading_before_the_first_refresh_ends() {
         let mut board = Board::new(Duration::from_hours(8));
-        let text = lines(&render_with(60, 8, &mut board, &Status::default()));
-        // The started column starts at column 21 of 60, thus the text gets 20.
+        let text = lines(&render_with(63, 8, &mut board, &Status::default()));
+        // The started column starts at column 21 of 63, thus the text gets 20.
         let recent = format!("{:<20} FINISHED", "Last 8h");
         assert_eq!(
             text[1..5],
@@ -2798,7 +2816,7 @@ mod tests {
     #[test]
     fn the_headers_give_no_counts_before_the_first_refresh_ends() {
         let mut board = four_run_board();
-        let text = lines(&render_with(120, 10, &mut board, &Status::default()));
+        let text = lines(&render_with(123, 10, &mut board, &Status::default()));
         assert_eq!(text[1], "Running");
         assert!(text[2].starts_with("🏃 timmattison/tools"), "{:?}", text[2]);
         assert_eq!(text[4], format!("{:<80} FINISHED", "Last 8h"));
@@ -2822,7 +2840,7 @@ mod tests {
             )],
             now(),
         );
-        let text = lines(&render_with(120, 8, &mut board, &Status::default()));
+        let text = lines(&render_with(123, 8, &mut board, &Status::default()));
         assert_eq!(text[1], "Running");
         assert!(text[2].starts_with("🏃 timmattison/tools"), "{:?}", text[2]);
         let recent = format!("{:<80} FINISHED", "Last 8h");
@@ -2979,7 +2997,7 @@ mod tests {
     #[test]
     fn an_empty_board_says_so_in_each_section() {
         let mut board = Board::new(Duration::from_hours(8));
-        let buffer = render_with(69, 8, &mut board, &loaded());
+        let buffer = render_with(72, 8, &mut board, &loaded());
         let text = lines(&buffer);
         assert_eq!(
             text[1..5],
@@ -3019,7 +3037,7 @@ mod tests {
     #[test]
     fn the_window_text_follows_the_setting() {
         let mut board = Board::new(Duration::from_mins(90));
-        let buffer = render_with(69, 8, &mut board, &loaded());
+        let buffer = render_with(72, 8, &mut board, &loaded());
         let text = lines(&buffer);
         assert_eq!(text[3], "Last 90m · 0 passed · 0 fail… FINISHED");
         assert_eq!(text[4], "   No runs finished in the last 90m.");
@@ -3054,7 +3072,7 @@ mod tests {
         assert_eq!(
             text[3],
             format!(
-                "{:<80} FINISHED",
+                "{:<77} FINISHED",
                 "Last 8h · 1 passed · 1 failed · 2 cancelled"
             )
         );
@@ -3120,7 +3138,7 @@ mod tests {
     #[test]
     fn a_narrow_recent_header_cuts_its_text_and_keeps_the_word_whole() {
         let mut board = four_run_board();
-        let text = lines(&render_with(69, 10, &mut board, &loaded()));
+        let text = lines(&render_with(72, 10, &mut board, &loaded()));
         assert_eq!(
             text[recent_line(&text)],
             "Last 8h · 1 passed · 1 faile… FINISHED"
@@ -3196,10 +3214,10 @@ mod tests {
         let in_utc = lines(&render_with(120, 8, &mut board, &Status::default()));
         // Tokyo reads 21:00 on 10-14 now. 14:59 UTC is 23:59 on 10-13 there,
         // and 16:00 UTC is 01:00 on 10-14 there.
-        assert_eq!(started_cells(&in_tokyo, 2), "10-13 23:59");
-        assert_eq!(started_cells(&in_tokyo, 3), "01:00:00");
-        assert_eq!(started_cells(&in_utc, 2), "10-13 14:59");
-        assert_eq!(started_cells(&in_utc, 3), "10-13 16:00");
+        assert_eq!(started_cells(&in_tokyo, 2), "10-13 11:59 PM");
+        assert_eq!(started_cells(&in_tokyo, 3), "1:00:00 AM");
+        assert_eq!(started_cells(&in_utc, 2), "10-13 2:59 PM");
+        assert_eq!(started_cells(&in_utc, 3), "10-13 4:00 PM");
     }
 
     #[test]
@@ -3246,12 +3264,12 @@ mod tests {
         let later = row_holding(&text, "39149840090");
         let earlier = row_holding(&text, "39149840091");
         // The running row keeps its start time.
-        assert_eq!(started_cells(&text, running), "11:45:30");
+        assert_eq!(started_cells(&text, running), "11:45:30 AM");
         // The order of the rows does not change.
         assert!(later < earlier, "{text:?}");
         // The finished rows show the finish time, and the time cell shows the run time.
-        assert_eq!(started_cells(&text, later), "11:58:00");
-        assert_eq!(started_cells(&text, earlier), "11:40:00");
+        assert_eq!(started_cells(&text, later), "11:58:00 AM");
+        assert_eq!(started_cells(&text, earlier), "11:40:00 AM");
         assert_eq!(time_cells(&text, later), "1h 30m");
         assert_eq!(time_cells(&text, earlier), "5m 00s");
     }
@@ -3306,8 +3324,8 @@ mod tests {
         let lint_row = row_holding(&text, "107851237802");
         let test_row = row_holding(&text, "107851237803");
         // The job rows show the finish time of their job.
-        assert_eq!(started_cells(&text, build_row), "09:04:00");
-        assert_eq!(started_cells(&text, lint_row), "09:01:05");
+        assert_eq!(started_cells(&text, build_row), "9:04:00 AM");
+        assert_eq!(started_cells(&text, lint_row), "9:01:05 AM");
         // A job with no finish time has an empty started cell.
         assert_eq!(started_cells(&text, test_row), "");
         // The time cell does not change.
@@ -3315,7 +3333,7 @@ mod tests {
         assert_eq!(time_cells(&text, lint_row), "45s");
         assert_eq!(time_cells(&text, test_row), "");
         // The job rows agree with their run.
-        assert_eq!(started_cells(&text, run_row), "09:04:00");
+        assert_eq!(started_cells(&text, run_row), "9:04:00 AM");
     }
 
     #[test]
@@ -3356,10 +3374,10 @@ mod tests {
         // Tokyo reads 21:00 on 10-14 now. 14:59 UTC is 23:59 on 10-13 there,
         // and 16:00 UTC is 01:00 on 10-14 there. Thus the late run finished
         // today in Tokyo, although it started on 10-13 there.
-        assert_eq!(started_cells(&in_tokyo, early), "10-13 23:59");
-        assert_eq!(started_cells(&in_tokyo, late), "01:00:00");
-        assert_eq!(started_cells(&in_utc, early), "10-13 14:59");
-        assert_eq!(started_cells(&in_utc, late), "10-13 16:00");
+        assert_eq!(started_cells(&in_tokyo, early), "10-13 11:59 PM");
+        assert_eq!(started_cells(&in_tokyo, late), "1:00:00 AM");
+        assert_eq!(started_cells(&in_utc, early), "10-13 2:59 PM");
+        assert_eq!(started_cells(&in_utc, late), "10-13 4:00 PM");
     }
 
     #[test]
@@ -3382,7 +3400,63 @@ mod tests {
         // 16:00 UTC on 10-13 is 01:00 on 10-14 at +09:00, and now is 21:00 on 10-14 there.
         let tokyo = chrono::FixedOffset::east_opt(9 * 3_600).expect("nine hours is valid");
         let text = lines(&render_in(120, 8, &mut board, &Status::default(), &tokyo));
-        assert_eq!(started_cells(&text, 2), "01:00:00");
+        assert_eq!(started_cells(&text, 2), "1:00:00 AM");
+    }
+
+    #[test]
+    fn the_time_cell_stands_in_one_column_for_each_length_of_the_started_text() {
+        // The zone is +09:00, thus now is 9:00 PM on 10-14 there. The texts are
+        // the shortest hour, the longest hour with the seconds, and the longest
+        // text of an earlier day.
+        let starts = [
+            ("2026-10-14T04:05:09Z", "1:05:09 PM"),
+            ("2026-10-14T03:45:12Z", "12:45:12 PM"),
+            ("2026-10-13T03:45:00Z", "10-13 12:45 PM"),
+        ];
+        let mut board = Board::new(Duration::from_hours(8));
+        board.replace(
+            repo("a/x"),
+            starts
+                .iter()
+                .zip(1..)
+                .map(|((started, _), id)| {
+                    run(
+                        id,
+                        "a/x",
+                        "CI",
+                        "main",
+                        "t",
+                        RunState::Running,
+                        started,
+                        started,
+                    )
+                })
+                .collect(),
+            now(),
+        );
+        let tokyo = chrono::FixedOffset::east_opt(9 * 3_600).expect("nine hours is valid");
+        let text = lines(&render_in(140, 8, &mut board, &Status::default(), &tokyo));
+        let time_column = header_column(&text, "TIME");
+        for (started, expected) in starts {
+            let row = text
+                .iter()
+                .position(|line| line.contains(expected))
+                .unwrap_or_else(|| panic!("no row shows {expected:?}: {text:?}"));
+            let elapsed = (now() - at(started))
+                .to_std()
+                .expect("the run started before now");
+            let time = format_elapsed(elapsed);
+            let (before, _) = text[row].split_once(time.as_str()).unwrap_or_else(|| {
+                panic!("the row of {expected:?} holds {time:?}: {:?}", text[row])
+            });
+            assert_eq!(
+                display_width(before),
+                time_column,
+                "the time cell of {expected:?}: {:?}",
+                text[row]
+            );
+            assert_eq!(started_cells(&text, row), expected);
+        }
     }
 
     /// The text of the time column of line `y`. The column stands where the
@@ -4051,7 +4125,7 @@ mod tests {
 
     #[test]
     fn a_narrow_frame_keeps_the_whole_cost_column() {
-        for width in [FIXED_COLUMNS, 60] {
+        for width in [FIXED_COLUMNS, 63] {
             let width = u16::try_from(width).expect("the width fits in u16");
             let mut board = cost_board("windows-latest");
             let text = lines(&render_with(width, 8, &mut board, &loaded()));
@@ -4155,11 +4229,11 @@ mod tests {
         ]
     }
 
-    /// The expected line of a job row at 129 columns. The widths follow the
+    /// The expected line of a job row at 132 columns. The widths follow the
     /// shares of the 70 columns of room: 19 repository, 8 workflow name, 12
     /// branch, and 31 title. The text fills 28 columns, the job ID fills 12,
     /// and the branch and title columns are 44 blank columns. The started and
-    /// time cells fill 19 columns, and the right marker follows them after one
+    /// time cells fill 22 columns, and the right marker follows them after one
     /// space. The job-sum cell after the marker is blank. The cost cell follows
     /// it after one space, right-aligned in [`COST_WIDTH`] columns.
     ///
@@ -4168,7 +4242,7 @@ mod tests {
     /// 2 spaces.
     fn job_golden(marker: &str, text: &str, id: u64, times: &str, cost: &str) -> String {
         format!(
-            "{marker} {text:<28} {id:>ID_WIDTH$} {blank:<44} {times:<19} {marker} {sum:<JOB_SUM_WIDTH$} {cost:>COST_WIDTH$}",
+            "{marker} {text:<28} {id:>ID_WIDTH$} {blank:<44} {times:<22} {marker} {sum:<JOB_SUM_WIDTH$} {cost:>COST_WIDTH$}",
             blank = "",
             sum = ""
         )
@@ -4179,14 +4253,14 @@ mod tests {
     #[test]
     fn the_jobs_of_an_expanded_run_stand_below_it_in_the_run_columns() {
         let mut board = board_with_jobs(three_jobs());
-        let text = lines(&render_with(129, 14, &mut board, &loaded()));
+        let text = lines(&render_with(132, 14, &mut board, &loaded()));
         assert_eq!(
             text[2..6],
             [
-                "🏃 timmattison/tools   CI                  1 main         Fix the thing                   11:45:30    14m 30s 🏃 14m 55s       $0".to_owned(),
-                job_golden("✅", "├ build", 12, "11:45:40    4m 20s", "$0"),
-                job_golden("❌", "├ lint", 13, "11:46:00    45s", "$0"),
-                job_golden("🏃", "└ test", 11, "11:50:10    9m 50s", "$0"),
+                "🏃 timmattison/tools   CI                  1 main         Fix the thing                   11:45:30 AM    14m 30s 🏃 14m 55s       $0".to_owned(),
+                job_golden("✅", "├ build", 12, "11:45:40 AM    4m 20s", "$0"),
+                job_golden("❌", "├ lint", 13, "11:46:00 AM    45s", "$0"),
+                job_golden("🏃", "└ test", 11, "11:50:10 AM    9m 50s", "$0"),
             ]
             .map(|line| line.trim_end().to_owned())
         );
@@ -4310,9 +4384,9 @@ mod tests {
             .unwrap_or_else(|| panic!("the run row holds its ID: {:?}", text[2]));
         // The order is by name: `c` comes before `日`, and `日` before `🎉`.
         for (y, start, id, started, time) in [
-            (3, "├ café-", "107851237796", "11:53:00", "7m 00s"),
-            (4, "├ 日本語", "107851237794", "11:51:00", "9m 00s"),
-            (5, "└ 🎉🎊🎁", "107851237795", "11:52:00", "8m 00s"),
+            (3, "├ café-", "107851237796", "11:53:00 AM", "7m 00s"),
+            (4, "├ 日本語", "107851237794", "11:51:00 AM", "9m 00s"),
+            (5, "└ 🎉🎊🎁", "107851237795", "11:52:00 AM", "8m 00s"),
         ] {
             let line = &text[y];
             assert!(line.contains(start), "line {y}: {line:?}");
@@ -4542,7 +4616,7 @@ mod tests {
             )
         }]);
         let text = lines(&render_with(120, 14, &mut board, &loaded()));
-        assert_eq!(started_cells(&text, 3), "11:50:00");
+        assert_eq!(started_cells(&text, 3), "11:50:00 AM");
         assert_eq!(time_cells(&text, 3), "10m 00s");
     }
 
@@ -4726,7 +4800,14 @@ mod tests {
 
         assert!(!fresh.contains('\u{1F4A4}'));
         assert!(stale.contains("\u{1F4A4} acme/widgets"), "{stale}");
-        for cell in ["4242", "11:45:30", "14m 30s", "CI", "main", "Fix the thing"] {
+        for cell in [
+            "4242",
+            "11:45:30 AM",
+            "14m 30s",
+            "CI",
+            "main",
+            "Fix the thing",
+        ] {
             assert_eq!(
                 column_of(&stale, cell),
                 column_of(&fresh, cell),
@@ -4778,7 +4859,7 @@ mod tests {
         assert!(whole.contains("timmattison/keyboards "), "{whole}");
         assert!(cut.contains(" …-Labs/expert-witness "), "{cut}");
         for line in [whole, cut] {
-            for (needle, header) in [("11:45:30", "STARTED"), ("14m 30s", "TIME")] {
+            for (needle, header) in [("11:45:30 AM", "STARTED"), ("14m 30s", "TIME")] {
                 assert_eq!(
                     column_of(line, needle),
                     column_of(&text[0], header),
@@ -4794,9 +4875,9 @@ mod tests {
     }
 
     #[test]
-    fn at_109_columns_a_long_repository_name_keeps_its_end() {
+    fn at_112_columns_a_long_repository_name_keeps_its_end() {
         let mut board = board_of_repos(&["timmattison/megarepo", "timmattison/keyboards"]);
-        let text = lines(&render_with(109, 8, &mut board, &loaded()));
+        let text = lines(&render_with(112, 8, &mut board, &loaded()));
         assert!(
             line_of_run(&text, 7_001).contains(" …ison/megarepo "),
             "{text:?}"
@@ -4811,15 +4892,22 @@ mod tests {
     fn a_stale_long_repository_name_keeps_the_mark_and_its_end() {
         let name = "Lock-Free-Labs/expert-witness";
         let mut fresh_board = board_of_repos(&[name]);
-        let fresh_text = lines(&render_with(129, 8, &mut fresh_board, &loaded()));
+        let fresh_text = lines(&render_with(132, 8, &mut fresh_board, &loaded()));
         let fresh = line_of_run(&fresh_text, 7_001);
         let mut stale_board = board_of_repos(&[name]);
         stale_board.fail(repo(name), "HTTP 500".to_owned());
-        let stale_text = lines(&render_with(129, 8, &mut stale_board, &loaded()));
+        let stale_text = lines(&render_with(132, 8, &mut stale_board, &loaded()));
         let stale = line_of_run(&stale_text, 7_001);
 
         assert!(stale.contains("\u{1F4A4} …/expert-witness "), "{stale}");
-        for cell in ["7001", "11:45:30", "14m 30s", "CI", "main", "Fix the thing"] {
+        for cell in [
+            "7001",
+            "11:45:30 AM",
+            "14m 30s",
+            "CI",
+            "main",
+            "Fix the thing",
+        ] {
             assert_eq!(
                 column_of(stale, cell),
                 column_of(fresh, cell),
@@ -4883,6 +4971,10 @@ mod tests {
     fn display_width(text: &str) -> usize {
         unicode_width::UnicodeWidthStr::width(text)
     }
+
+    /// The width of the started column before issue #905, when the clock had the
+    /// 24-hour format.
+    const OLD_STARTED_WIDTH: usize = 11;
 
     /// The (branch, title) widths that the board gave before issue #571, at
     /// each width from 80 to 200 columns. The entry for width `w` is at index
@@ -5017,7 +5109,7 @@ mod tests {
 
     #[test]
     fn the_title_keeps_its_old_width_and_the_branch_keeps_it_up_to_twelve_columns() {
-        for w in 80_u16..=200 {
+        for w in 80..=200 {
             let mut board = Board::new(Duration::from_hours(8));
             board.replace(
                 repo("o/r"),
@@ -5051,9 +5143,11 @@ mod tests {
             );
             // The right marker cell takes `MARKER_WIDTH + 1` columns, the
             // job-sum cell takes `JOB_SUM_WIDTH + 1` columns, and the cost cell
-            // takes `COST_WIDTH + 1` columns, thus the floor is the one of the
-            // frame that many columns narrower.
-            let narrower = MARKER_WIDTH + 1 + JOB_SUM_WIDTH + 1 + COST_WIDTH + 1;
+            // takes `COST_WIDTH + 1` columns. The started cell grew from
+            // `OLD_STARTED_WIDTH`. Thus the floor is the one of the frame that
+            // many columns narrower.
+            let narrower = MARKER_WIDTH + 1 + JOB_SUM_WIDTH + 1 + COST_WIDTH + 1 + STARTED_WIDTH
+                - OLD_STARTED_WIDTH;
             if let Some(index) = usize::from(w).checked_sub(80 + narrower) {
                 let (old_branch, old_title) = TODAY_BRANCH_AND_TITLE[index];
                 assert!(
@@ -5088,8 +5182,13 @@ mod tests {
     /// its space take 8 columns, thus each width has the entry that the frame
     /// eight columns narrower had before. Since issue #639 the cost cell and its
     /// space take 9 columns, thus each width has the entry that the frame nine
-    /// columns narrower had before.
+    /// columns narrower had before. Since issue #905 the started column is three
+    /// columns wider, thus each width has the entry that the frame three columns
+    /// narrower had before.
     const TEXT_WIDTHS: [(usize, usize, usize, usize); 121] = [
+        (5, 3, 3, 7),
+        (5, 3, 3, 8),
+        (5, 3, 4, 8),
         (5, 3, 4, 9),
         (6, 4, 4, 8),
         (6, 4, 4, 9),
@@ -5208,14 +5307,11 @@ mod tests {
         (38, 8, 12, 78),
         (38, 8, 12, 79),
         (38, 8, 12, 80),
-        (38, 8, 12, 81),
-        (39, 8, 12, 81),
-        (39, 8, 12, 82),
     ];
 
     #[test]
     fn the_workflow_and_the_branch_are_capped_and_the_title_gets_the_rest() {
-        for w in 80_u16..=200 {
+        for w in 80..=200 {
             let repo_text = format!("{}/Q", "Q".repeat(400));
             let mut board = Board::new(Duration::from_hours(8));
             board.replace(
@@ -5269,11 +5365,11 @@ mod tests {
             )],
             now(),
         );
-        let text = lines(&render_with(85, 6, &mut board, &Status::default()));
-        // 85 - 59 = 26 columns for the text: 7, 4, 5, and 10.
+        let text = lines(&render_with(88, 6, &mut board, &Status::default()));
+        // 88 - 62 = 26 columns for the text: 7, 4, 5, and 10.
         assert_eq!(
             text[2],
-            "🏃 …/tools Con…            1 feat… A very lo… 11:55:00    5m 00s  🏃"
+            "🏃 …/tools Con…            1 feat… A very lo… 11:55:00 AM    5m 00s  🏃"
         );
     }
 
@@ -5316,21 +5412,21 @@ mod tests {
             ],
             now(),
         );
-        let text = lines(&render_with(85, 7, &mut board, &Status::default()));
+        let text = lines(&render_with(88, 7, &mut board, &Status::default()));
         assert_eq!(
             text[2],
-            "🏃 a/x     CI              1 日本… t          11:51:00    9m 00s  🏃"
+            "🏃 a/x     CI              1 日本… t          11:51:00 AM    9m 00s  🏃"
         );
         assert_eq!(
             text[3],
-            "🏃 a/x     CI              2 café… t          11:52:00    8m 00s  🏃"
+            "🏃 a/x     CI              2 café… t          11:52:00 AM    8m 00s  🏃"
         );
         assert_eq!(
             text[4],
-            "🏃 a/x     CI              3 🎉🎉… t          11:53:00    7m 00s  🏃"
+            "🏃 a/x     CI              3 🎉🎉… t          11:53:00 AM    7m 00s  🏃"
         );
         for line in &text {
-            assert!(display_width(line) <= 85, "{line:?} is too wide");
+            assert!(display_width(line) <= 88, "{line:?} is too wide");
         }
     }
 
@@ -5465,7 +5561,7 @@ mod tests {
         };
         assert_eq!(
             status_line(150, &status),
-            "updated 30s ago      ·  API low 412/5000, next refresh 12:34  ·  ↑↓ select  →← jobs  →→/←← all  ⏎ open  c cancel  R re-run  r refresh  q quit"
+            "updated 30s ago      ·  API low 412/5000, next refresh 12:34 PM  ·  ↑↓ select  →← jobs  →→/←← all  ⏎ open  c cancel  R re-run  r refresh  q quit"
         );
     }
 
@@ -6185,7 +6281,7 @@ mod tests {
         let board = board_stale_since(&[("acme/a", "2026-10-14T11:42:10Z")]);
         assert_eq!(
             stale_text(&board, &Status::default()).as_deref(),
-            Some("\u{1F4A4} stale since 11:42 (1 repo)")
+            Some("\u{1F4A4} stale since 11:42 AM (1 repo)")
         );
     }
 
@@ -6197,7 +6293,7 @@ mod tests {
         ]);
         assert_eq!(
             stale_text(&board, &Status::default()).as_deref(),
-            Some("\u{1F4A4} stale since 11:42 (2 repos)")
+            Some("\u{1F4A4} stale since 11:42 AM (2 repos)")
         );
     }
 
@@ -6207,7 +6303,7 @@ mod tests {
         let tokyo = chrono::FixedOffset::east_opt(9 * 3_600).expect("nine hours is valid");
         assert_eq!(
             stale_part(&board, &Status::default(), now(), &tokyo).as_deref(),
-            Some("\u{1F4A4} stale since 20:42 (1 repo)")
+            Some("\u{1F4A4} stale since 8:42 PM (1 repo)")
         );
     }
 
@@ -6216,7 +6312,7 @@ mod tests {
         let board = board_stale_since(&[("acme/a", "2026-10-13T23:59:00Z")]);
         assert_eq!(
             stale_text(&board, &Status::default()).as_deref(),
-            Some("\u{1F4A4} stale since 10-13 23:59 (1 repo)")
+            Some("\u{1F4A4} stale since 10-13 11:59 PM (1 repo)")
         );
     }
 
@@ -6254,7 +6350,7 @@ mod tests {
         };
         assert_eq!(
             stale_text(&board, &status).as_deref(),
-            Some("\u{1F4A4} stale since 11:20 (2 owners)")
+            Some("\u{1F4A4} stale since 11:20 AM (2 owners)")
         );
     }
 
@@ -6280,7 +6376,7 @@ mod tests {
         };
         assert_eq!(
             stale_text(&board, &status).as_deref(),
-            Some("\u{1F4A4} stale since 11:42 (1 repo, 1 owner)")
+            Some("\u{1F4A4} stale since 11:42 AM (1 repo, 1 owner)")
         );
     }
 
@@ -6293,7 +6389,7 @@ mod tests {
         let mut board = board_stale_since(&[("acme/a", "2026-10-14T11:42:00Z")]);
         let line = status_line_of(&mut board, &board_status);
         assert!(
-            line.contains("\u{1F4A4} stale since 11:42 (1 repo)"),
+            line.contains("\u{1F4A4} stale since 11:42 AM (1 repo)"),
             "{line:?}"
         );
         assert!(!line.contains("updated"), "{line:?}");
@@ -6307,7 +6403,7 @@ mod tests {
         let line = status_line_of(&mut board, &status);
         assert!(line.contains("could not open a browser"), "{line:?}");
         assert!(
-            line.contains("\u{1F4A4} stale since 11:42 (1 repo)"),
+            line.contains("\u{1F4A4} stale since 11:42 AM (1 repo)"),
             "{line:?}"
         );
     }
@@ -6583,18 +6679,18 @@ mod tests {
 
     /// The rows of [`marker_board`] with their cells.
     const MARKER_ROWS: [ExpectedCells; 12] = [
-        (39_149_840_001, Some(("11:00:00", "1h 00m"))),
-        (39_149_840_002, Some(("11:10:00", "50m 00s"))),
-        (39_149_840_003, Some(("10:05:00", "5m 00s"))),
-        (39_149_840_004, Some(("10:20:00", "10m 00s"))),
-        (39_149_840_005, Some(("10:42:00", "12m 00s"))),
+        (39_149_840_001, Some(("11:00:00 AM", "1h 00m"))),
+        (39_149_840_002, Some(("11:10:00 AM", "50m 00s"))),
+        (39_149_840_003, Some(("10:05:00 AM", "5m 00s"))),
+        (39_149_840_004, Some(("10:20:00 AM", "10m 00s"))),
+        (39_149_840_005, Some(("10:42:00 AM", "12m 00s"))),
         (107_851_237_801, None),
-        (107_851_237_802, Some(("11:05:10", "54m 50s"))),
-        (107_851_237_803, Some(("11:01:00", "2m 00s"))),
-        (107_851_237_804, Some(("11:02:00", "30s"))),
-        (107_851_237_805, Some(("11:03:00", "45s"))),
-        (107_851_237_806, Some(("11:04:00", "20s"))),
-        (107_851_237_807, Some(("11:04:30", "0s"))),
+        (107_851_237_802, Some(("11:05:10 AM", "54m 50s"))),
+        (107_851_237_803, Some(("11:01:00 AM", "2m 00s"))),
+        (107_851_237_804, Some(("11:02:00 AM", "30s"))),
+        (107_851_237_805, Some(("11:03:00 AM", "45s"))),
+        (107_851_237_806, Some(("11:04:00 AM", "20s"))),
+        (107_851_237_807, Some(("11:04:30 AM", "0s"))),
     ];
 
     /// A board with a run in each of the five shown states. The first run is
@@ -6765,7 +6861,7 @@ mod tests {
         let y = row_holding(&text, "41874496263");
         assert_eq!(
             started_cells(&text, y),
-            "17:22:45",
+            "5:22:45 PM",
             "FINISHED is the end of the last job: {:?}",
             text[y]
         );
@@ -7223,9 +7319,9 @@ mod tests {
     }
 
     #[test]
-    fn the_runner_of_each_job_stands_after_its_name_at_169_columns() {
+    fn the_runner_of_each_job_stands_after_its_name_at_172_columns() {
         let mut board = megarepo_board();
-        let text = lines(&render_with(169, 16, &mut board, &loaded()));
+        let text = lines(&render_with(172, 16, &mut board, &loaded()));
         let block: Vec<String> = (2..=8)
             .map(|y| columns(&text[y], 0, 59).trim_end().to_owned())
             .collect();
@@ -7241,7 +7337,14 @@ mod tests {
                 "🏃 └ sites gr96283qcxw61jpesqnhtrkhwb      107851237706",
             ]
         );
-        let started = ["11:46:00", "", "11:50:00", "11:51:00", "", "11:52:00"];
+        let started = [
+            "11:46:00 AM",
+            "",
+            "11:50:00 AM",
+            "11:51:00 AM",
+            "",
+            "11:52:00 AM",
+        ];
         let time = ["2m 00s", "", "10m 00s", "9m 00s", "", "8m 00s"];
         for (offset, (started, time)) in started.iter().zip(time).enumerate() {
             assert_eq!(started_cells(&text, 3 + offset), *started, "row {offset}");
@@ -7259,7 +7362,7 @@ mod tests {
     #[test]
     fn the_runner_name_is_cyan_and_the_rest_of_the_job_row_is_not() {
         let mut board = megarepo_board();
-        let buffer = render_with(160, 16, &mut board, &loaded());
+        let buffer = render_with(163, 16, &mut board, &loaded());
         let text = lines(&buffer);
         let runners = [
             "grwetky1t8721h17t103k8gce0",
@@ -7278,7 +7381,7 @@ mod tests {
                 let from = display_width(before);
                 (from..from + display_width(runner)).collect()
             };
-            for x in 0..160_u16 {
+            for x in 0..163_u16 {
                 let expected = if cyan.contains(&usize::from(x)) {
                     Color::Cyan
                 } else {
@@ -7296,7 +7399,7 @@ mod tests {
     #[test]
     fn a_long_runner_name_is_cut_to_the_room_that_the_job_text_leaves() {
         let mut board = megarepo_board();
-        let text = lines(&render_with(129, 16, &mut board, &loaded()));
+        let text = lines(&render_with(132, 16, &mut board, &loaded()));
         let block: Vec<String> = (3..=8)
             .map(|y| columns(&text[y], 0, 47).trim_end().to_owned())
             .collect();
@@ -7345,7 +7448,7 @@ mod tests {
     }
 
     /// The time cells of [`passed_job`] in a golden line.
-    const PASSED_TIMES: &str = "11:46:00    2m 00s";
+    const PASSED_TIMES: &str = "11:46:00 AM    2m 00s";
 
     /// A job name of 22 columns. Its text `└ ` plus the name is 24 columns,
     /// thus the room for a runner name in the 28 columns of the cell is 3.
@@ -7354,7 +7457,7 @@ mod tests {
     #[test]
     fn a_short_runner_name_that_fits_shows_whole_in_a_room_of_3_columns() {
         // A name that fits whole shows in a room of 3.
-        let (buffer, row, y) = lone_job_row(on("mbp", passed_job(ROOM_OF_3_NAME)), 129);
+        let (buffer, row, y) = lone_job_row(on("mbp", passed_job(ROOM_OF_3_NAME)), 132);
         assert_eq!(
             row,
             job_golden(
@@ -7375,7 +7478,7 @@ mod tests {
                 "GitHub Actions 1000001050",
                 passed_job("Full check list (Mac 22)"),
             ),
-            129,
+            132,
         );
         assert_eq!(
             row,
@@ -7389,7 +7492,7 @@ mod tests {
         );
         assert_eq!(
             last_digit_column(&row, &LONE_JOB.to_string()),
-            Some(run_id_column(129))
+            Some(run_id_column(132))
         );
     }
 
@@ -7401,7 +7504,7 @@ mod tests {
         ];
         for (runner, text, cyan) in cases {
             let (buffer, row, y) =
-                lone_job_row(on(runner, passed_job("e2e-remotesensing (2)")), 129);
+                lone_job_row(on(runner, passed_job("e2e-remotesensing (2)")), 132);
             assert_eq!(
                 row,
                 job_golden("✅", text, LONE_JOB, PASSED_TIMES, "?"),
@@ -7414,7 +7517,7 @@ mod tests {
     #[test]
     fn a_job_name_wider_than_the_cell_keeps_its_end_and_shows_the_runner() {
         let job = format!("{} (Mac 22)", "n".repeat(40));
-        let (buffer, row, y) = lone_job_row(on("mbp", passed_job(&job)), 129);
+        let (buffer, row, y) = lone_job_row(on("mbp", passed_job(&job)), 132);
         assert_eq!(
             row,
             job_golden(
@@ -7428,13 +7531,13 @@ mod tests {
         assert_eq!(cyan_columns(&buffer, y), (28..31).collect::<Vec<u16>>());
         assert_eq!(
             last_digit_column(&row, &LONE_JOB.to_string()),
-            Some(run_id_column(129))
+            Some(run_id_column(132))
         );
     }
 
     #[test]
     fn a_runner_name_of_7_ascii_characters_shows_whole_when_the_job_name_gives_columns() {
-        let (buffer, row, y) = lone_job_row(on("abcdefg", passed_job("abcdefghijklmnopqrs")), 129);
+        let (buffer, row, y) = lone_job_row(on("abcdefg", passed_job("abcdefghijklmnopqrs")), 132);
         assert_eq!(
             row,
             job_golden(
@@ -7456,7 +7559,7 @@ mod tests {
         ];
         for (job, text) in cases {
             let (buffer, row, y) =
-                lone_job_row(on("GitHub Actions 1000001050", passed_job(job)), 129);
+                lone_job_row(on("GitHub Actions 1000001050", passed_job(job)), 132);
             assert_eq!(
                 row,
                 job_golden("✅", text, LONE_JOB, PASSED_TIMES, "?"),
@@ -7471,7 +7574,7 @@ mod tests {
         let runner_text = "日本語テスト…";
         let (buffer, row, y) = lone_job_row(
             on("日本語テスト株式", passed_job("日本語のジョブ🎉🎊 (2)")),
-            129,
+            132,
         );
         assert!(
             row.starts_with("✅ └ …ブ🎉🎊 (2) 日本語テスト… "),
@@ -7479,7 +7582,7 @@ mod tests {
         );
         assert_eq!(
             last_digit_column(&row, &LONE_JOB.to_string()),
-            Some(run_id_column(129))
+            Some(run_id_column(132))
         );
         let (before, _) = row.split_once(runner_text).expect("the floor shows");
         let from = display_width(before);
@@ -7490,7 +7593,7 @@ mod tests {
             column += unicode_width::UnicodeWidthChar::width(glyph).unwrap_or(0);
         }
         assert_eq!(column, from + display_width(runner_text));
-        for x in column..129 {
+        for x in column..132 {
             let x = u16::try_from(x).expect("a small column");
             assert_ne!(buffer[(x, y)].fg, Color::Cyan, "column {x}");
         }
@@ -7616,7 +7719,7 @@ mod tests {
 
     #[test]
     fn a_job_with_no_runner_and_a_long_name_keeps_the_cut_at_the_end() {
-        let (buffer, row, y) = lone_job_row(passed_job(&"n".repeat(40)), 129);
+        let (buffer, row, y) = lone_job_row(passed_job(&"n".repeat(40)), 132);
         assert_eq!(
             row,
             job_golden(
@@ -7692,7 +7795,7 @@ mod tests {
                     last_digit_column(&text[2], "1"),
                     "the ID column: {context}"
                 );
-                assert_eq!(started_cells(&text, y), "11:46:00", "started: {context}");
+                assert_eq!(started_cells(&text, y), "11:46:00 AM", "started: {context}");
                 assert_eq!(time_cells(&text, y), "2m 00s", "time: {context}");
                 assert!(!cost_cells(&text, y).trim().is_empty(), "cost: {context}");
                 assert_eq!(
@@ -7745,7 +7848,7 @@ mod tests {
         for (case, marker, runner, name, state, (started, completed), times, cost) in cases {
             let (buffer, row, y) = lone_job_row(
                 on(runner, job(LONE_JOB, name, state, started, completed)),
-                129,
+                132,
             );
             assert_eq!(
                 row,
@@ -7772,10 +7875,10 @@ mod tests {
             let widths = Widths::for_width(w);
             (widths.repo, widths.title)
         };
-        assert_eq!(widths(109), (14, 18), "width 109");
-        assert_eq!(widths(129), (19, 31), "width 129");
-        assert_eq!(widths(149), (25, 45), "width 149");
-        assert_eq!(widths(169), (30, 60), "width 169");
+        assert_eq!(widths(112), (14, 18), "width 112");
+        assert_eq!(widths(132), (19, 31), "width 132");
+        assert_eq!(widths(152), (25, 45), "width 152");
+        assert_eq!(widths(172), (30, 60), "width 172");
     }
 
     /// At 137 columns the text cell of a job row is 30 columns. Since issue
@@ -7807,7 +7910,7 @@ mod tests {
 
     #[test]
     fn a_job_with_no_runner_gives_the_same_row_as_before() {
-        let (buffer, row, y) = lone_job_row(passed_job("build"), 129);
+        let (buffer, row, y) = lone_job_row(passed_job("build"), 132);
         assert_eq!(
             row,
             job_golden("✅", "└ build", LONE_JOB, PASSED_TIMES, "$0")
@@ -7818,7 +7921,7 @@ mod tests {
     #[test]
     fn wide_glyphs_do_not_move_the_runner_color_or_the_job_id() {
         let runner = "🎉mac🎉";
-        let (buffer, row, y) = lone_job_row(on(runner, passed_job("日本語")), 129);
+        let (buffer, row, y) = lone_job_row(on(runner, passed_job("日本語")), 132);
         // Marker 2, space 1, `└ 日本語` 8, space 1: the runner starts in column 12.
         let from = 12_usize;
         let (before, _) = row.split_once(runner).expect("the runner shows");
@@ -7830,13 +7933,13 @@ mod tests {
             column += unicode_width::UnicodeWidthChar::width(glyph).unwrap_or(0);
         }
         assert_eq!(column, from + display_width(runner));
-        for x in column..129 {
+        for x in column..132 {
             let x = u16::try_from(x).expect("a small column");
             assert_ne!(buffer[(x, y)].fg, Color::Cyan, "column {x}");
         }
         assert_eq!(
             last_digit_column(&row, &LONE_JOB.to_string()),
-            Some(run_id_column(129))
+            Some(run_id_column(132))
         );
     }
 
@@ -7844,7 +7947,7 @@ mod tests {
     fn the_selected_job_row_keeps_the_runner_name_cyan() {
         let mut board = megarepo_board();
         board.select_next(now());
-        let buffer = render_with(160, 16, &mut board, &loaded());
+        let buffer = render_with(163, 16, &mut board, &loaded());
         let text = lines(&buffer);
         let runner = "grwetky1t8721h17t103k8gce0";
         let (before, _) = text[3].split_once(runner).expect("the runner shows");
@@ -7914,7 +8017,7 @@ mod tests {
                 "2026-10-14T11:58:00Z",
             )
         };
-        let widths = Widths::for_width(99);
+        let widths = Widths::for_width(102);
         let lines = [
             entry_line(&entry, now(), &utc(), widths).to_string(),
             departure_line(&departure, now(), &utc(), widths).to_string(),
@@ -8058,7 +8161,7 @@ mod tests {
         let (repo_width, word_width) = (widths.repo, widths.workflow);
         let (branch_width, title_width) = (widths.branch, widths.title);
         format!(
-            "{marker} {repo:<repo_width$} {word:<word_width$} {number:>ID_WIDTH$} {branch:<branch_width$} {title:<title_width$} {started:<11} {time:<7} {marker}",
+            "{marker} {repo:<repo_width$} {word:<word_width$} {number:>ID_WIDTH$} {branch:<branch_width$} {title:<title_width$} {started:<STARTED_WIDTH$} {time:<7} {marker}",
             repo = "rust-lang/cargo"
         )
     }
@@ -8078,7 +8181,7 @@ mod tests {
                     16012,
                     "fix-lockfile",
                     "Fix the lockfile",
-                    "11:55:00",
+                    "11:55:00 AM",
                     "5m 00s"
                 ),
                 queue_golden(
@@ -8087,13 +8190,13 @@ mod tests {
                     16020,
                     "issue-577",
                     "Add the flag",
-                    "11:58:57",
+                    "11:58:57 AM",
                     "1m 03s"
                 ),
                 "Running · 0 ⏳ · 0 🏃 · 0 ✅ · 0 ❌ · 0 💨 · 0 🪦".to_owned(),
                 text[5].clone(),
                 format!(
-                    "{:<80} FINISHED",
+                    "{:<77} FINISHED",
                     "Merge history · Last 8h · 1 merged · 1 failed · 1 removed"
                 ),
                 queue_golden(
@@ -8102,7 +8205,7 @@ mod tests {
                     16001,
                     "bump-serde",
                     "Bump serde",
-                    "10:12:40",
+                    "10:12:40 AM",
                     "12m 40s"
                 ),
                 queue_golden(
@@ -8111,7 +8214,7 @@ mod tests {
                     15998,
                     "",
                     "Remove the thing",
-                    "09:08:02",
+                    "9:08:02 AM",
                     "8m 02s"
                 ),
                 queue_golden(
@@ -8120,7 +8223,7 @@ mod tests {
                     15990,
                     "old-branch",
                     "Old work",
-                    "08:00:00",
+                    "8:00:00 AM",
                     ""
                 ),
             ]
@@ -8136,7 +8239,7 @@ mod tests {
         let history = line_starting_with(&text, "Merge history");
         assert_eq!(
             text[history],
-            format!("{:<80} FINISHED", "Merge history · Last 8h")
+            format!("{:<77} FINISHED", "Merge history · Last 8h")
         );
     }
 
@@ -8144,13 +8247,13 @@ mod tests {
     fn empty_merge_sections_say_so_and_say_loading_before_the_first_refresh_ends() {
         let mut board = Board::new(Duration::from_hours(8));
         board.set_queues(&BTreeSet::from([repo("rust-lang/cargo")]));
-        let text = lines(&render_with(89, 12, &mut board, &loaded()));
+        let text = lines(&render_with(92, 12, &mut board, &loaded()));
         assert_eq!(
             text[1..3],
             ["Merge queue · 0", "   No pull requests in the merge queue."]
         );
         let history = line_starting_with(&text, "Merge history");
-        // The started column starts at column 50 of 89, thus the text gets 49.
+        // The started column starts at column 50 of 92, thus the text gets 49.
         let header = "Merge history · Last 8h · 0 merged · 0 failed · … FINISHED";
         assert_eq!(
             text[history..history + 2],
@@ -8159,7 +8262,7 @@ mod tests {
                 "   No pull request left the merge queue in the last 8h.",
             ]
         );
-        let text = lines(&render_with(89, 12, &mut board, &Status::default()));
+        let text = lines(&render_with(92, 12, &mut board, &Status::default()));
         assert_eq!(text[2], "   Loading…");
         let history = line_starting_with(&text, "Merge history");
         assert_eq!(text[history + 1], "   Loading…");
@@ -8204,7 +8307,7 @@ mod tests {
         assert_eq!(
             text[history],
             format!(
-                "{:<80} FINISHED",
+                "{:<77} FINISHED",
                 "Merge history · Last 2h 00m of 8h · 1 merged · 0 failed · 0 removed"
             )
         );
@@ -8212,7 +8315,7 @@ mod tests {
         let history = line_starting_with(&text, "Merge history");
         assert_eq!(
             text[history],
-            format!("{:<80} FINISHED", "Merge history · Last 2h 00m of 8h")
+            format!("{:<77} FINISHED", "Merge history · Last 2h 00m of 8h")
         );
     }
 
@@ -8236,14 +8339,14 @@ mod tests {
             let mut board = queue_frame_board();
             let text = lines(&render_with(120, 14, &mut board, &status));
             let y = line_starting_with(&text, "Merge history");
-            assert_eq!(text[y], format!("{text_of_header:<80} FINISHED"));
+            assert_eq!(text[y], format!("{text_of_header:<77} FINISHED"));
             assert_eq!(started_cells(&text, y), "FINISHED");
         }
     }
 
     #[test]
     fn a_narrow_merge_history_header_cuts_its_text_and_keeps_the_word_whole() {
-        // The started column starts at column 30 of 69, thus the text gets 29.
+        // The started column starts at column 30 of 72, thus the text gets 29.
         let cases = [
             (
                 loaded(),
@@ -8256,7 +8359,7 @@ mod tests {
         ];
         for (status, expected) in cases {
             let mut board = queue_frame_board();
-            let text = lines(&render_with(69, 14, &mut board, &status));
+            let text = lines(&render_with(72, 14, &mut board, &status));
             let y = line_starting_with(&text, "Merge history");
             assert_eq!(text[y], expected);
             assert_eq!(started_cells(&text, y), "FINISHED");
@@ -8269,12 +8372,12 @@ mod tests {
         let mut board = cut_history_board(vec![cut_departure()]);
         let text = lines(&render_with(120, 12, &mut board, &loaded()));
         let y = line_starting_with(&text, "Merge history");
-        assert_eq!(text[y], format!("{loaded_text:<80} FINISHED"));
-        // The text gets 29 columns at width 69 and 49 columns at width 89.
+        assert_eq!(text[y], format!("{loaded_text:<77} FINISHED"));
+        // The text gets 29 columns at width 72 and 49 columns at width 92.
         let cases = [
-            (69_u16, "Merge history · Last 2h 00m … FINISHED"),
+            (72_u16, "Merge history · Last 2h 00m … FINISHED"),
             (
-                89,
+                92,
                 "Merge history · Last 2h 00m of 8h · 1 merged · 0… FINISHED",
             ),
         ];
@@ -8376,7 +8479,7 @@ mod tests {
         );
         let text = lines(&render_with(120, 12, &mut board, &loaded()));
         let row = row_holding(&text, "Bump serde");
-        assert_eq!(started_cells(&text, row), "10:12:40");
+        assert_eq!(started_cells(&text, row), "10:12:40 AM");
         assert_eq!(time_cells(&text, row), "12m 40s");
     }
 
@@ -8395,7 +8498,7 @@ mod tests {
         );
         let text = lines(&render_with(120, 12, &mut board, &loaded()));
         let row = row_holding(&text, "Bump serde");
-        assert_eq!(started_cells(&text, row), "10-13 20:00");
+        assert_eq!(started_cells(&text, row), "10-13 8:00 PM");
         assert_eq!(time_cells(&text, row), "30m 00s");
     }
 
@@ -8414,7 +8517,7 @@ mod tests {
         );
         let text = lines(&render_with(120, 12, &mut board, &loaded()));
         let row = row_holding(&text, "Old work");
-        assert_eq!(started_cells(&text, row), "08:00:00");
+        assert_eq!(started_cells(&text, row), "8:00:00 AM");
         assert_eq!(time_cells(&text, row), "");
     }
 
@@ -8449,13 +8552,19 @@ mod tests {
                 ),
             ],
         );
-        let text = lines(&render_with(120, 14, &mut board, &loaded()));
+        let text = lines(&render_with(123, 14, &mut board, &loaded()));
         let cells: Vec<String> = ["Work A", "Work B", "Work C"]
             .iter()
             .map(|title| started_cells(&text, row_holding(&text, title)))
             .collect();
-        assert_eq!(cells, ["10:30:00", "10:15:00", "09:45:00"]);
-        assert!(cells.windows(2).all(|pair| pair[0] > pair[1]), "{cells:?}");
+        assert_eq!(cells, ["10:30:00 AM", "10:15:00 AM", "9:45:00 AM"]);
+        let times: Vec<chrono::NaiveTime> = cells
+            .iter()
+            .map(|cell| {
+                chrono::NaiveTime::parse_from_str(cell, "%I:%M:%S %p").expect("a 12-hour clock")
+            })
+            .collect();
+        assert!(times.windows(2).all(|pair| pair[0] > pair[1]), "{cells:?}");
         let rows: Vec<usize> = ["Work A", "Work B", "Work C"]
             .iter()
             .map(|title| row_holding(&text, title))

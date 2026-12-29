@@ -36,6 +36,14 @@ use crate::scratch::Scratch;
 #[cfg(unix)]
 pub mod pty;
 
+/// A run of the body of a test in a background process group of a terminal, for
+/// a test of a child that must not suspend the job of a person.
+///
+/// Unix only, because a process group and a controlling terminal are Unix
+/// ideas.
+#[cfg(unix)]
+pub mod background;
+
 /// The writer of a script that a test runs, with no race against a concurrent
 /// fork on Linux.
 ///

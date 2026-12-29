@@ -16,6 +16,7 @@ blake3.workspace = true
 buildinfo.workspace = true
 childenv.workspace = true
 chrono.workspace = true
+clocktext.workspace = true
 clap.workspace = true
 claude-transcript.workspace = true
 crossterm.workspace = true
@@ -34,6 +35,7 @@ gitscratch = { workspace = true, features = ["testing"] }
 portable-pty.workspace = true
 tempfile.workspace = true
 testwait.workspace = true
+ttydetach.workspace = true
 wait-timeout.workspace = true
 
 [lints]

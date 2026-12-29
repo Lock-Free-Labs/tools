@@ -6,9 +6,11 @@ use super::tmux::{
     adjust_coordinates_for_tmux, debug_status_bar, detect_tmux_layout, is_status_bar_row,
     is_valid_cursor_position, protect_status_bar_area,
 };
+use super::zoom_layer;
+use crate::zoom::ZoomTrack;
 use ab_glyph::{Font, FontVec};
 use anyhow::{Context, Result};
-use image::{ImageBuffer, Rgb, RgbImage};
+use image::{imageops::crop_imm, ImageBuffer, Rgb, RgbImage};
 use imageproc::drawing::{draw_filled_rect_mut, draw_text_mut};
 use imageproc::rect::Rect;
 use std::collections::HashMap;
@@ -235,13 +237,18 @@ pub enum Progress {
     },
 }
 
-/// Where the terminal is in a frame, in pixels. Each frame of a video has the
-/// same grid.
+/// Where the terminal is in a frame, in pixels. The grid moves with a zoom: each
+/// value is that of the zoomed view. Without a zoom, each frame has the same grid.
+///
+/// During a zoom, `left` and `top` can be below 0, and a cell can be outside the
+/// part of the terminal that the frame shows.
 ///
 /// The cell at `column` and `row` has its top-left corner at
 /// `left + column * cell_width` and `top + row * cell_height`. A small resolution
 /// makes the cells of a recording with annotations smaller, thus each value can
-/// have a fraction. The export rounds each edge of a cell to a whole pixel.
+/// have a fraction. The export rounds each edge of a cell to a whole pixel before
+/// the zoom. Thus in a zoom, an edge can differ from the grid by half a pixel
+/// multiplied by the scale of the zoom.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Grid {
     /// The left edge of the first column.
@@ -258,8 +265,8 @@ pub struct Grid {
 
 /// One frame of a video, after its draw and before FFmpeg gets it.
 pub struct Frame<'a> {
-    /// The pixels, with the terminal and the annotations. The hook gives the
-    /// canvas back.
+    /// The pixels, with the terminal, the zoom, and the annotations. The hook
+    /// gives the canvas back.
     pub canvas: Canvas,
     /// The place of the terminal on the canvas.
     pub grid: Grid,
@@ -289,6 +296,8 @@ pub type FrameHook<'a> = dyn FnMut(Frame<'_>) -> Result<Canvas> + 'a;
 /// - Without a resolution, the annotations make the frame higher than an MP4 or
 ///   a GIF can have.
 /// - The frame has a larger area than FFmpeg can open.
+/// - A zoom moves the view, and the picture of the full terminal has a larger
+///   area than such a frame.
 /// - The export cannot create or write the chapters file.
 /// - The font file is not a font, or the system has no font.
 /// - FFmpeg does not start, or it fails.
@@ -304,18 +313,7 @@ pub fn export_video(
     report: &mut dyn FnMut(Progress),
     hook: Option<&mut FrameHook<'_>>,
 ) -> Result<usize> {
-    let annotations = AnnotationLayer::new(source.annotations, source.columns, source.rows);
-    let layout = FrameLayout::new(
-        source.columns,
-        source.rows,
-        annotations.bands(),
-        settings.resolution.map(|size| (size.width, size.height)),
-    );
-    // With a resolution, the user sets the size of the frame.
-    if settings.resolution.is_none() {
-        annotations.check_frame_height(&layout)?;
-    }
-    layout.check_frame_area()?;
+    let painter = FramePainter::new(source, settings.resolution)?;
 
     let holds_chapters = !is_gif(settings.output);
     let chapters = if holds_chapters {
@@ -339,7 +337,7 @@ pub fn export_video(
         None => None,
     };
 
-    let (width, height) = layout.size();
+    let (width, height) = painter.layout.size();
     report(Progress::Started {
         resolution: Resolution { width, height },
         chapters: holds_chapters.then(|| chapters.as_ref().map_or(0, |metadata| metadata.count)),
@@ -348,20 +346,93 @@ pub fn export_video(
     generate_and_encode_video(
         source,
         settings,
-        &layout,
-        annotations,
+        painter,
         chapters_file.as_ref().map(|file| file.path()),
         report,
         hook,
     )
 }
 
+/// Draws the frames of one video: the terminal with its cursor, the zooms, and the
+/// annotations.
+struct FramePainter {
+    /// The layout of the frames that FFmpeg gets.
+    layout: FrameLayout,
+    /// The layout of the picture that the painter draws on, before it cuts the
+    /// frame out of it. It is `layout`, or a layout with the full terminal when a
+    /// zoom moves the view.
+    picture: FrameLayout,
+    annotations: AnnotationLayer,
+    zooms: ZoomTrack,
+}
+
+impl FramePainter {
+    /// The painter of the frames of `source`. It refuses a frame that an MP4 or a
+    /// GIF cannot have, and a picture that is too large for the memory.
+    fn new(source: &Source, resolution: Option<Resolution>) -> Result<Self> {
+        let (columns, rows) = (source.columns, source.rows);
+        let annotations = AnnotationLayer::new(source.annotations, columns, rows);
+        let layout = FrameLayout::new(
+            columns,
+            rows,
+            annotations.bands(),
+            resolution.map(|size| (size.width, size.height)),
+        );
+        // With a resolution, the user sets the size of the frame.
+        if resolution.is_none() {
+            annotations.check_frame_height(&layout)?;
+        }
+        layout.check_frame_area()?;
+
+        let zooms = ZoomTrack::in_view(source.zooms, (columns, rows), layout.shown_cells());
+        let picture = if zooms.moves() {
+            layout.with_full_terminal()
+        } else {
+            layout
+        };
+        picture.check_zoomed_area()?;
+        Ok(Self {
+            layout,
+            picture,
+            annotations,
+            zooms,
+        })
+    }
+
+    /// Draws the frame at `time`, with the cursor of `terminal` when `with_cursor`
+    /// is true. It also gives the place of the terminal in that frame. Give the
+    /// times in ascending order.
+    fn draw(
+        &mut self,
+        terminal: &TerminalState,
+        fonts: &mut FontManager,
+        time: f64,
+        with_cursor: bool,
+    ) -> Result<(RgbImage, Grid)> {
+        let mut image = render_terminal_to_image(terminal, &self.picture, fonts, with_cursor)?;
+        let view = self.zooms.view_at(time);
+        zoom_layer::dim(&mut image, &self.picture, &view);
+        self.annotations.draw(
+            &mut image,
+            time,
+            &self.picture,
+            fonts,
+            terminal.get_theme(),
+            &view,
+        );
+        let (width, height) = self.layout.size();
+        if image.dimensions() != (width, height) {
+            image = crop_imm(&image, 0, 0, width, height).to_image();
+        }
+        Ok((image, zoom_layer::grid(&self.layout, &view)))
+    }
+}
+
 /// Draws the frames one at a time, and gives each one to FFmpeg.
 fn generate_and_encode_video(
     source: &Source,
     settings: &Settings,
-    layout: &FrameLayout,
-    mut annotations: AnnotationLayer,
+    mut painter: FramePainter,
     chapters_file: Option<&Path>,
     report: &mut dyn FnMut(Progress),
     mut hook: Option<&mut FrameHook<'_>>,
@@ -379,9 +450,8 @@ fn generate_and_encode_video(
     let mut font_manager = FontManager::new(settings.font)?;
     report(Progress::FontsLoaded(font_manager.fonts.len()));
 
-    let mut encoder = Encoder::start(settings, layout, chapters_file)?;
+    let mut encoder = Encoder::start(settings, &painter.layout, chapters_file)?;
 
-    let text_color = settings.theme.foreground;
     let mut terminal_state = TerminalState::new(
         usize::from(source.columns),
         usize::from(source.rows),
@@ -417,15 +487,12 @@ fn generate_and_encode_video(
 
         // Render frame
         let with_cursor = shows_cursor(&terminal_state, current_time - last_output);
-        let mut frame =
-            render_terminal_to_image(&terminal_state, layout, &mut font_manager, with_cursor)?;
-        annotations.draw(
-            &mut frame,
-            current_time,
-            layout,
+        let (mut frame, grid) = painter.draw(
+            &terminal_state,
             &mut font_manager,
-            text_color,
-        );
+            current_time,
+            with_cursor,
+        )?;
 
         if let Some(hook) = &mut hook {
             let canvas = hook(Frame {
@@ -433,7 +500,7 @@ fn generate_and_encode_video(
                     image: frame,
                     fonts: font_manager,
                 },
-                grid: layout.grid(),
+                grid,
                 terminal: &terminal_state,
                 time: current_time,
             })?;

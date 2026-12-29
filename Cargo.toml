@@ -326,6 +326,7 @@ specta-typescript = "=0.0.9"
 # Internal crates
 buildinfo = { path = "src/buildinfo" }
 childenv = { path = "src/childenv" }
+clocktext = { path = "src/clocktext" }
 sysclip = { path = "src/sysclip" }
 claude-transcript = { path = "src/claude-transcript" }
 nle-plugin-guest = { path = "src/nle-plugin-guest" }
@@ -356,6 +357,7 @@ termwindow = { path = "src/termwindow" }
 testcolor = { path = "src/testcolor" }
 testwait = { path = "src/testwait" }
 textfit = { path = "src/textfit" }
+ttydetach = { path = "src/ttydetach" }
 
 # The debug info of a dev build and of a test build
 #

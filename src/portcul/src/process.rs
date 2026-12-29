@@ -420,6 +420,17 @@ pub fn filter_by_port(listeners: &[ListeningProcess], port: u16) -> Vec<&Listeni
     listeners.iter().filter(|l| l.port == port).collect()
 }
 
+/// Tells whether the name or the port of `listener` contains `text`.
+///
+/// The case of the letters makes no difference. The port matches as decimal
+/// text, so `80` matches port 80 and port 8080. An empty text matches each
+/// listener.
+#[must_use]
+pub fn matches_filter(listener: &ListeningProcess, text: &str) -> bool {
+    let text = text.to_lowercase();
+    listener.name.to_lowercase().contains(&text) || listener.port.to_string().contains(&text)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::{Mutex, MutexGuard, PoisonError};

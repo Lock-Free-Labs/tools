@@ -24,6 +24,9 @@ toml.workspace = true
 # Walks each workspace member for Rust source, so the git-environment guard
 # reads every file rather than only the target roots its siblings enumerate.
 walkdir.workspace = true
+# The guard of the CI triggers parses the workflow, because the `on:` key has
+# three forms.
+yaml-rust2.workspace = true
 
 [dev-dependencies]
 # The hook tests write the check script and a stub cargo-machete into each

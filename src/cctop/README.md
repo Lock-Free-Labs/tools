@@ -75,8 +75,8 @@ The palette has no color for a frozen session. cctop thus shows the word `frozen
 Under the rows, cctop shows the change log. It lists the changes since cctop started, newest first. A change is a new session, a new state, a freeze, a thaw, or the end of a session. The log shows the state on both sides of a freeze and of a thaw:
 
 ```text
-14:05:37  tools  needs-you - frozen → needs-you
-14:02:11  tools  needs-you → needs-you - frozen
+2:05:37 PM   tools  needs-you - frozen → needs-you
+2:02:11 PM   tools  needs-you → needs-you - frozen
 ```
 
 The first read at start logs nothing.

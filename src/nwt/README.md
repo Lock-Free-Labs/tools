@@ -138,7 +138,7 @@ A fetch needs the network, and it can stop to ask for credentials, so nwt leaves
 
 A remote branch that no fetch refspec maps is stale, for example after `git remote set-branches`. nwt ignores it, as git does, and a remote without a fetch refspec gives no branch.
 
-**Negative refspecs.** A negative refspec such as `^refs/heads/issue-33` keeps its remote from giving the branch, and the new branch then starts at `HEAD`. `git checkout` differs here: after a pattern refspec, it takes the stale `origin/issue-33` and sets no upstream. `git worktree add --track`, which nwt runs, refuses that ref, so nwt honors the negative refspec. For `-c <name>` with `--sparse-exclude`, nwt then finds no remote branch, and the run exits 7, where `-c <name>` without the flag takes the stale ref.
+**Negative refspecs.** A negative refspec such as `^refs/heads/issue-33` keeps its remote from giving the branch, and the new branch then starts at `HEAD`. `git checkout` differs here: after a pattern refspec, it takes the stale `origin/issue-33` and sets no upstream. `git branch --set-upstream-to`, which nwt runs, refuses that ref, so nwt honors the negative refspec. For `-c <name>` with `--sparse-exclude`, nwt then finds no remote branch, and the run exits 7, where `-c <name>` without the flag takes the stale ref.
 
 ## Child Repository Links
 
@@ -237,6 +237,68 @@ The copy does not go into a nested repository: a directory below the root of the
 
 Disable copying for a single invocation with `--no-copy-env`, or set `copy_env = false` in `~/.nwt.toml` to disable it by default.
 
+## Post-Checkout Hook
+
+`git worktree add` runs the `post-checkout` hook of the repository after it writes the files. When that hook fails, git keeps the worktree, and nwt keeps it too. A branch that the run made also stays. nwt prints no path to stdout, so the shell function does not change the directory, and it exits 7. The error names the exit status of the hook and the path of the worktree:
+
+```text
+Error: the post-checkout hook failed (exit status: 3). The new worktree stays at '/Users/me/code/repo-worktrees/issue-42'.
+```
+
+After this failure, nwt does not link the child repositories, copy the `.env` files, install the git hooks, or run the `--run` command. To start again, repair the hook, and then remove the worktree:
+
+```bash
+git worktree remove --force /Users/me/code/repo-worktrees/issue-42
+```
+
+**Caution:** After a run with `-c <ref>`, do not delete the branch. That branch can hold commits that are on no other branch. A run with `-b <branch>` or with a random name made its branch. Only after such a run, delete the branch too:
+
+```bash
+git branch -D issue-42
+```
+
+A run with `--sparse-exclude` obeys these rules of a failed hook too (see [Sparse worktrees](#sparse-worktrees)).
+
+A signal can stop `git worktree add` before it completes, for example when the system has no more memory. nwt then names the signal, and not the hook. It exits 7 and prints no path to stdout:
+
+```text
+Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). The new worktree stays at '/Users/me/code/repo-worktrees/issue-42', and it can be incomplete. Remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
+```
+
+Git can keep a lock on such a worktree, so the command has two `--force` options. Some signals, for example SIGTERM, let git remove the worktree before it stops. nwt then prints this line:
+
+```text
+Error: a signal stopped 'git worktree add' (signal: 15 (SIGTERM)), and no worktree stays.
+```
+
+A run that made no branch ends this line with `Run the same command again.`
+
+If something is at the path, nwt does not know in these cases if it is the new worktree:
+
+- Git gives no answer, for example when it cannot list the worktrees.
+- A different run made a worktree at the same path at the same time.
+- The run made no branch before `git worktree add`. This is each run with `-c <ref>`, and each run that starts a new branch at a `HEAD` with no commit, for example in a new repository.
+
+nwt then prints this line:
+
+```text
+Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, and it holds no work of yours, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
+```
+
+`git worktree add` can also fail with an exit code. If something is at the path then, and git cannot list the worktrees, nwt gives the reason of git and then this line. It does not try a new name:
+
+```text
+Something is at '/Users/me/code/repo-worktrees/issue-42', and git did not confirm that it is the new worktree. If 'git worktree list' shows it, and it holds no work of yours, remove it with: git worktree remove --force --force '/Users/me/code/repo-worktrees/issue-42'
+```
+
+A run that starts a new branch at a `HEAD` with no commit does not print this line, and it can try a new name, because git runs no hook there.
+
+When the run made the branch, and the branch is still there, nwt also prints this line. It prints the same line each time such a run makes no worktree:
+
+```text
+This run made the branch 'issue-42', and the branch stays. Before you run the same command again, delete the branch with: git branch -D 'issue-42'
+```
+
 ## Hook Bootstrap
 
 After creating the worktree, if `package.json` at the worktree root declares a `prepare` script (the husky convention), nwt runs the project's package manager install so git-hook managers regenerate their hooks directory. This matters because `core.hooksPath` often points at a gitignored, generated directory (e.g. `.husky/_`) that a freshly created worktree doesn't have — without the install, git finds no hooks directory and silently runs nothing, so every commit bypasses lint/typecheck/test gates. The package manager is chosen by the `packageManager` field, then a lockfile, then pnpm. Repos without a `prepare` script are unaffected — no install is run.
@@ -291,8 +353,9 @@ Skipped: heavy/.env (under excluded heavy/)
 
 **Failures.**
 
-- A hook that fails keeps the worktree and the branch, and nwt exits 7, as after a plain add. The error names the exit status of the hook and the path of the worktree.
-- When git cannot start the hook step, the worktree and the branch stay, and nwt exits 6.
+- When the hook fails, the worktree stays, and so does a branch that the run made. nwt exits 7, as after a plain add. The error names the exit status of the hook and the path of the worktree.
+- When git cannot start the hook step, they stay too, and nwt exits 6.
+- When a signal stops `git hook run`, the worktree and a branch that the run made stay too, and nwt exits 7. The error names the signal and gives the command that removes the worktree.
 - When `git sparse-checkout set`, `git read-tree -mu HEAD`, or `git rev-parse HEAD` fails, the worktree is broken. nwt removes the worktree, the branch that the run made, and the empty directories that the run made, and exits 7. When nwt cannot remove one of them, it names what is left and the command that removes it.
 
 **Limits.**

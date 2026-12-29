@@ -1295,6 +1295,10 @@ mod tests {
         // of the test, so it leads no process group and setsid cannot fail for
         // the one reason it has.
         unsafe {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this child of a raw fork gets a different terminal in the next call, and ttydetach takes a Command and gives no terminal"
+            )]
             if libc::setsid() == -1 {
                 libc::_exit(FAILED);
             }
@@ -1558,6 +1562,10 @@ mod tests {
         // reason it has. The ioctl reads no memory either, and `terminal` is a
         // descriptor the test opened and still holds.
         unsafe {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "this child of a raw fork gets a different terminal in the next call, and ttydetach takes a Command and gives no terminal"
+            )]
             if libc::setsid() == -1 {
                 leave(FAILED);
             }

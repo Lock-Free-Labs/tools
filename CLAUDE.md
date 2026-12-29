@@ -273,6 +273,7 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `prgz` - render tests of the closing report
 - `rr` - the help test of the options that it shares with `nodenuke` and
   `cdknuke`, and the dry-run test
+- `seescc` - the test of the clock in the header of the one-shot frame
 - `swt` - the end-to-end helpers that read stdout and stderr of the binary
 - `vpn-tunnel` - the end-to-end helper that reads stdout and stderr of the
   binary and of the generated scripts
@@ -946,6 +947,94 @@ that finds no owner proves nothing.
 - `wn` - the read of the chain, and the write of the plan. `WN_NO_CLIPBOARD`
   stays
 
+## Times for a Person
+
+Every tool in this repository that shows a time to a person **must** write it
+with the `clocktext` library crate at `src/clocktext/`. A person reads a time in
+their own time zone and in the 12-hour format. A private format of a chrono time
+fails clippy.
+
+### Why
+
+Each tool had its own format string, and the strings did not agree. Most tools
+gave the 24-hour format, `gitrdun` gave the 12-hour format with two spaces before
+an hour of one digit, `crap` and `ufa` gave UTC with no label, and `op-cache`
+gave the raw RFC 3339 text in UTC.
+
+### Usage
+
+Take the crate with `clocktext.workspace = true`. Each function of the table takes
+the instant and the time zone of the reader. A tool gives `chrono::Local`, and a
+test gives a fixed zone:
+
+```rust
+let text = clocktext::clock_seconds(&at, &chrono::Local);
+```
+
+| Function | Text | Width constant |
+| --- | --- | --- |
+| `clock` | `3:45 PM` | `CLOCK_WIDTH` |
+| `clock_seconds` | `3:45:12 PM` | `CLOCK_SECONDS_WIDTH` |
+| `date_clock` | `2026-12-03 3:45 PM` | `DATE_CLOCK_WIDTH` |
+| `date_clock_seconds` | `2026-12-03 3:45:12 PM` | `DATE_CLOCK_SECONDS_WIDTH` |
+
+For a time that arrives as RFC 3339 text, give that text in place of the instant
+to `rfc3339_date_clock_seconds`. It writes the time as `date_clock_seconds` does,
+and other text stays unchanged.
+
+The hour has no leading zero and no leading space, thus the width of a text
+changes with the hour. A column of times pads each text on the right to its width
+constant.
+
+A date with no clock goes through `date_naive()`, for example
+`at.date_naive().format("%m-%d")`.
+
+### The Ban
+
+`clippy.toml` bans `chrono::DateTime::format`, `chrono::NaiveDateTime::format` and
+`chrono::NaiveTime::format` in `disallowed-methods`. `chrono::NaiveDate::format`
+stays open, because a date has no clock.
+
+A format that a program reads stays as it is: a file name, an API parameter, a
+signature, or the prompt of a model. Such a call says so at its site with
+`#[expect(clippy::disallowed_methods, reason = "...")]`.
+
+### What the Ban Does Not Prove
+
+- A `DateTime` that a tool prints with `{}`.
+- A format that a tool writes by hand, for example `format!("{hour:02}:{minute:02}")`.
+- A text that an API or a file gave and a tool prints as it is. The `Field` and
+  `Value` table of `ufa clients get` shows the API document in this way.
+- The other methods of chrono that write a time, for example `format_with_items`
+  and `to_rfc2822`.
+
+### Guards Enforcing This
+
+- `clippy.toml` `disallowed-methods` — a raw `format` of a chrono time fails the
+  build. `src/repo-guards/tests/integration/chrono_format_ban.rs` runs clippy on a fixture of
+  each form and reads the real `clippy.toml`.
+
+### Tools Currently Using clocktext
+
+- `beta` - the default title of a recording
+- `cctop` - the clock of the change log
+- `chf` - the date and the clock of each row
+- `crap` - the `STARTED` and `LAST` columns of `crap --status`, and the times of
+  `crap --forks`
+- `faulte` - the clock of each watch line, and the clocks of `faulte tui`
+- `gitrdun` - the clock after the long date of the start and of the end
+- `gr8` - the reset times, and the time of the report
+- `ha` - the started column, the stale time, and the time of the next refresh
+- `lg` - the started column of the list
+- `nle` - the record time of a recording
+- `op-cache` - the fetch time of each entry of `op-cache show`
+- `popstop` - the start time of a copy
+- `runat` - the current time and the target time
+- `seescc` - the clock of the header
+- `spv` - the start time of a process
+- `ufa` - the `Last Seen` column of the cloud hosts, the `Connected At` column
+  of the clients, and the `Created At` column of the vouchers
+
 ## Video Frames
 
 Every tool in this repository that makes a video of a terminal recording
@@ -966,7 +1055,8 @@ Take the crate with `termvideo.workspace = true`, and `termstate.workspace = tru
 for the theme and the terminal of a frame. `export_video` is the one entrance:
 
 ```rust
-let source = termvideo::Source { columns, rows, duration, events, chapters, annotations };
+let source =
+    termvideo::Source { columns, rows, duration, events, chapters, annotations, zooms };
 let settings = termvideo::Settings {
     output,
     fps: 30,
@@ -982,7 +1072,8 @@ let frames = termvideo::export_video(&source, &settings, &mut report, Some(&mut 
 - `report` gets each step as a `Progress`. The crate writes nothing to stdout,
   and it denies `clippy::print_stdout`. The caller writes the text of its report.
 - `hook` gets each `Frame` after its draw and before FFmpeg gets it: the
-  `Canvas`, the place of the terminal on it, the terminal, and the time. The hook
+  `Canvas`, the place of the terminal on it, the terminal, and the time. The frame
+  has its zoom, and the place of the terminal moves with that zoom. The hook
   owns the canvas, and it gives the canvas back. It can change each pixel, but not
   the size of the frame. With `None`, the export calls no hook.
 - `Canvas` reads and writes pixels, fills an area, and draws text with the fonts
@@ -990,7 +1081,8 @@ let frames = termvideo::export_video(&source, &settings, &mut report, Some(&mut 
 - An error of the hook stops the export, and the caller gets that error, thus it
   can `downcast` it. After an error or a panic, no FFmpeg process stays.
 - `termvideo::annotation` holds the rules of an annotation that a video and
-  `beta play` share.
+  `beta play` share. `termvideo::zoom::ZoomTrack` holds the rules of the view of a
+  zoom at a time.
 
 A test gives a fake `ffmpeg` in `Settings::ffmpeg`, thus it does not change the
 `PATH` of the test process. `src/termvideo/tests/export.rs` holds such tests.
@@ -1201,6 +1293,127 @@ states its exemption in the same way.
 - `subito` - the end of a session, through `first_stop_signal`
 - `portcul` - the tests of its two signals, through
   `testing::start_with_dispositions`
+- `wdid` - the end of the shell that reads the definitions and the removal of
+  its temporary `ZDOTDIR`, through `read_in_thread`, and the exit status
+- `nwt` - the tests of a signal that stops `git worktree add`, through
+  `testing::start_with_dispositions`
+
+## Children Without the Terminal
+
+Every child process that must not reach the terminal of the person **must** be
+detached through the `ttydetach` library crate at `src/ttydetach/`. This rule
+includes each interactive shell that a tool or a test starts for a script. A
+direct `setsid` fails the build, and an own `-ic` fails the guard.
+
+### Why
+
+A closed standard input and captured output streams do not keep a child off the
+terminal. `ssh` opens `/dev/tty` to ask for a passphrase, and an interactive
+shell takes the foreground of the terminal for job control.
+
+The tests of `wdid` and of `chf` started such a shell from the pre-commit hook
+(issue #1059). `bash` found that a different process group had the foreground,
+and it sent SIGTTIN to its whole process group. That group also held
+`cargo test`, the hook, and the `git commit` of the person, thus all of them
+stopped. `zsh` takes the foreground from the person in the same condition.
+
+Before `ttydetach`, `gsw`, `bibibi`, `ic` and `prcp` each held a copy of the same
+`setsid`, and the copy of `gsw` ignored its error. A child then keeps the terminal
+with no message.
+
+### Usage
+
+Take the crate with `ttydetach.workspace = true` (a dev-dependency when only the
+tests need it):
+
+- **An interactive shell for a script** takes `interactive_shell`, which adds
+  `-ic` and the script, and detaches the shell:
+
+  ```rust
+  let output = ttydetach::interactive_shell(childenv::command(shell), script).output()?;
+  ```
+
+- **Each other child** takes `detach_from_terminal`:
+
+  ```rust
+  let mut command = childenv::command("git");
+  command.args(["fetch"]);
+  ttydetach::detach_from_terminal(&mut command);
+  ```
+
+The child leads a new session with no terminal. Four results are important:
+
+- **A Ctrl-C does not reach the child.** A caller that must stop the child sends
+  the signal itself. The id of the process group is the process id of the child.
+- **A failed `setsid` is an error of the spawn.** Do not also set
+  `process_group(0)`, because `setsid` fails for the leader of a process group.
+- **`bash` writes two lines about job control to its standard error.** A caller
+  that shows this stream shows these lines too.
+- **On Windows, the child gets no console.**
+
+Do not detach a child that the person talks to. `chf` replaces its own process
+with the shell of the person, and that shell keeps the terminal.
+
+A test proves that a program leaves the terminal alone with
+`gitscratch::testing::background::run_in_background`. The function runs a body in
+a background process group of a pseudo-terminal, and it tells how that body ended
+and if the foreground group changed. `src/wdid/tests/integration/shell_definitions.rs`
+holds such a test.
+
+### The Ban
+
+`clippy.toml` bans `libc::setsid` in `disallowed-methods`. A site that does a
+different job states its exemption with
+`#[expect(clippy::disallowed_methods, reason = "...")]`:
+
+- `glance`, `lg` and `popstop` detach their own process, and not a child.
+- `gitscratch::testing::pty` and the tests of `termgfx::probe` give the child a
+  different terminal after the `setsid`.
+
+### The Guard
+
+Clippy ignores the arguments of a method, thus it cannot see the flags of a
+shell. `repo_guards::interactive_shell` reads the tokens of each `arg` and `args`
+call outside `ttydetach`. It refuses a spawn that gives the interactive flag
+together with the flag of a script: `-ic`, `-lic`, `["-i", "-c"]`, or
+`.arg("-i")` and then `.arg("-c")`, also in two statements. Only flags can be
+between the two. Thus `docker exec -i -t job sh -c …` passes.
+
+`EXEMPTIONS` in that file holds one entry, the `exec` of `chf`. Its key is the
+file, the function and the flags, thus a second such shell in that file fails. An
+entry that matches nothing fails too.
+
+### What the Ban and the Guard Do Not Prove
+
+- The ban names `libc::setsid` only. The `setsid` of `nix` and of `rustix`, and
+  the program `setsid`, stay open.
+- The guard does not see a flag in a constant or in a variable, a flag that code
+  builds, a function that gives its own parameters to a command, a command line
+  in a string, or two flags with the value of a flag between them.
+- The guard does not read the name of the program, thus it also refuses
+  `grep -ic`.
+- Neither one finds a child that must be detached and is not, for example a new
+  `git fetch` that asks for a passphrase.
+
+### Guards Enforcing This
+
+- `clippy.toml` `disallowed-methods` — a direct `libc::setsid` fails the build.
+  `src/repo-guards/tests/integration/setsid_ban.rs` runs clippy on a fixture of
+  each syntactic form, and it reads the real `clippy.toml`.
+- `repo_guards::interactive_shell` (`src/repo-guards/src/interactive_shell.rs`) —
+  no file that cargo compiles starts an interactive shell for a script by itself.
+  `src/repo-guards/tests/integration/interactive_shell.rs` holds one fixture for
+  each form, and one test that audits this workspace.
+
+### Crates Currently Using ttydetach
+
+- `bibibi` - the build and the test of each commit
+- `chf` - the shell that the launch tests start
+- `gsw` - the shell that runs each command of the person, and the `git` children
+  of a push, of an abort, and of a switch of the branch
+- `ic` - the children of the tests, on a pseudo-terminal or with no terminal
+- `prcp` - the tests of the limit of open files and of the stop signals
+- `wdid` - the shell that reads the functions and the aliases of the person
 
 ## Time Limits of Waits in Tests
 
@@ -1345,6 +1558,7 @@ Each crate but `repo-guards` takes `testwait` as a dev-dependency.
 - `termstate`
 - `termvideo`
 - `thermal-watch`
+- `ttydetach`
 - `ufa`
 - `vpn-tunnel`
 - `wb`
@@ -2315,7 +2529,8 @@ is less than 7 days old.
 ### What CI does
 
 `.github/workflows/ci.yml` runs for each pull request, for each push to `main`,
-and when a person starts it by hand (`workflow_dispatch`). It runs the Rust
+for each merge group (`merge_group`), and when a person starts it by hand
+(`workflow_dispatch`). It runs the Rust
 checks in one job on `ubuntu-latest` and in one job on `macos-latest`. Some
 crates hold code that compiles only on macOS, and a Linux job does not compile,
 lint, or test that code. It runs the plugin checks in one job on
@@ -2338,8 +2553,8 @@ Each job of the Rust checks does these steps:
 4. Install the toolchain, the components, and the target `wasm32-wasip2` that
    `rust-toolchain.toml` names. The tests of `nle` build plugins for that target.
 5. Install `cargo-machete` and `cargo-audit`.
-6. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
-   request reads that cache.
+6. Restore the Cargo cache. Only a run on `main` saves a cache. A pull request
+   and a merge group read that cache.
 7. Run `scripts/rust-checks.sh --full`. The script installs Kani, because the
    script holds the version.
 
@@ -2358,6 +2573,33 @@ platform is sufficient.
 The workflow sets `CARGO_PROFILE_DEV_DEBUG=0` for each job, because debug
 information is most of the size of the target directory, and the disk of a
 Linux runner is small.
+
+### CI also runs for each merge group
+
+A GitHub merge queue tests each pull request in a `merge_group` event, on a
+merge of the pull request with `main` and with the pull requests before it in
+the queue. A workflow that does not start for that event never reports its
+required checks, and GitHub then removes each pull request from the queue. Thus
+the workflow has the `merge_group` trigger, and each of its jobs runs for that
+event.
+
+The event of a merge group holds no pull request number. Thus its run has a
+concurrency group of its own, and no newer run cancels it.
+
+GitHub gives a merge queue only to a repository that an organization owns.
+Without a merge queue, the trigger starts no run.
+
+`repo_guards::ci_triggers` (`src/repo-guards/src/ci_triggers.rs`) parses the
+workflow as YAML. It fails `cargo test` when the `on:` block lacks
+`merge_group`, `pull_request`, or `push`. The `on:` block can be one name, a
+list, or a mapping, and a comment or the name of a job can name an event, thus
+a text search is not sufficient. A workflow that the guard cannot read is a
+refusal. `src/repo-guards/tests/integration/ci_triggers.rs` holds one fixture
+for each form, a mutant of the real workflow with no `merge_group` line, and
+one test that audits this workspace.
+
+The guard does not read the filter of a trigger, for example `branches`, and it
+does not read the `if:` of a job.
 
 ### To add a check
 

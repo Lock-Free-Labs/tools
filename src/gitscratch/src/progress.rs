@@ -8,7 +8,9 @@
 //! The observer is opt-in. [`Repo::scratch`](crate::Repo::scratch) takes no
 //! observer, so `gsw` and `grist` show no progress. A caller that wants
 //! reports builds its scratch worktree with
-//! [`Repo::scratch_with_progress`](crate::Repo::scratch_with_progress).
+//! [`Repo::scratch_with_progress`](crate::Repo::scratch_with_progress), or
+//! replays with
+//! [`Measurement::replay_with_progress`](crate::Measurement::replay_with_progress).
 //!
 //! A report never changes the answer of a replay. The observer only listens.
 //! It cannot stop a replay and it cannot change what a replay returns.

@@ -22,6 +22,9 @@
 //! directory that is private to the test process, so no configuration of the
 //! host home can change an answer. `tests/integration/private_home.rs` holds that rule.
 
+#[cfg(unix)]
+pub mod fake_git;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -255,6 +258,119 @@ pub fn git_failure_stderr(dir: &Path, args: &[&str]) -> String {
     );
 
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+/// The start of the line that `nwt` writes about a branch that a failed run made
+/// and left.
+pub const MADE_BRANCH_PREFIX: &str = "This run made the branch";
+
+/// The line that `nwt` writes when a failed run made `branch`, and the branch
+/// stays.
+pub fn made_branch_stays_line(branch: &str) -> String {
+    format!(
+        "{MADE_BRANCH_PREFIX} '{branch}', and the branch stays. Before you run the same command \
+         again, delete the branch with: git branch -D {}",
+        shellquote::shell_quote(branch)
+    )
+}
+
+/// The line that `nwt` writes when SIGKILL stops the worktree add, something is
+/// at `worktree`, and git does not confirm that it is the new worktree.
+pub fn add_killed_unconfirmed_line(worktree: &str) -> String {
+    format!(
+        "Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). {}",
+        unconfirmed_worktree_line(worktree)
+    )
+}
+
+/// The line that `nwt` writes when something is at `worktree`, and git does not
+/// confirm that it is the new worktree. After a signal, the line starts with
+/// the words about that signal ([`add_killed_unconfirmed_line`]).
+pub fn unconfirmed_worktree_line(worktree: &str) -> String {
+    format!(
+        "Something is at '{worktree}', and git did not confirm that it is the new worktree. If \
+         'git worktree list' shows it, and it holds no work of yours, remove it with: \
+         git worktree remove --force --force {}",
+        shellquote::shell_quote(worktree)
+    )
+}
+
+/// Makes the repository of [`init_repo`] with one more commit, which gives
+/// `README.md` the required filter `filter`. `smudge` is the command that git
+/// runs to write the file during a checkout. When that command fails, the
+/// checkout fails.
+///
+/// # Panics
+///
+/// Panics when a git command fails or `.gitattributes` cannot be written.
+pub fn repo_with_smudge_filter(filter: &str, smudge: &str) -> (TempDir, PathBuf) {
+    let (temp, repo) = init_repo();
+    write_file(
+        &repo,
+        ".gitattributes",
+        &format!("README.md filter={filter}\n"),
+    );
+    assert!(run_git(&repo, &["add", ".gitattributes"]), "git add failed");
+    commit(&repo, "add filter");
+    require_smudge_filter(&repo, filter, smudge);
+
+    (temp, repo)
+}
+
+/// Makes `filter` a required filter of `repo`, with `smudge` as the command that
+/// git runs to write a file during a checkout. An attributes file must still
+/// give a path that filter.
+///
+/// # Panics
+///
+/// Panics when a git command fails.
+pub fn require_smudge_filter(repo: &Path, filter: &str, smudge: &str) {
+    assert!(
+        run_git(
+            repo,
+            &["config", &format!("filter.{filter}.smudge"), smudge]
+        ),
+        "git config filter.{filter}.smudge failed"
+    );
+    assert!(
+        run_git(
+            repo,
+            &["config", &format!("filter.{filter}.required"), "true"]
+        ),
+        "git config filter.{filter}.required failed"
+    );
+}
+
+/// Writes a smudge filter program that sends `signal` to `git worktree add`
+/// during the checkout. Hands back the directory that holds the program, and the
+/// command that git runs as the filter. The directory keeps the program alive.
+///
+/// The checkout of `git worktree add` is a `git reset` child, and the smudge
+/// filter is a child of that one. The filter signals the add and then kills the
+/// reset, so no process writes into the fixture after the run.
+///
+/// # Panics
+///
+/// Panics when the program cannot be written.
+#[cfg(unix)]
+pub fn smudge_filter_that_stops_the_add(signal: &str) -> (TempDir, String) {
+    let filters = TempDir::new().expect("create the filter directory");
+    let filter = filters.path().join("stop-the-add");
+    gitscratch::testing::executable::write_executable(
+        &filter,
+        format!(
+            "#!/bin/sh\nadd=$(ps -o ppid= -p \"$PPID\" | tr -d ' ')\nkill -{signal} \"$add\"\n\
+             kill -KILL \"$PPID\"\n"
+        ),
+    )
+    .expect("write the smudge filter");
+    // Git starts a quoted command through `sh`. `exec` removes that shell, so
+    // the parent of the filter is the `git reset` with each `sh`.
+    let command = format!(
+        "exec {}",
+        shellquote::shell_quote(filter.to_str().expect("a UTF-8 path"))
+    );
+    (filters, command)
 }
 
 /// Nanosecond timestamp for building process-unique, parallel-safe names.

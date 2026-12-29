@@ -69,7 +69,15 @@ pub fn presign_websocket_url(
     now: SystemTime,
 ) -> Result<String, PresignError> {
     let moment = utc(now)?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "AWS reads the text in the signature"
+    )]
     let date_long = moment.format(LONG_DATE_FORMAT).to_string();
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "AWS reads the text in the signature"
+    )]
     let date_short = moment.format(SHORT_DATE_FORMAT).to_string();
     let scope = format!("{date_short}/{region}/{SERVICE}/{SCOPE_TERMINATOR}");
     let credential = format!("{}/{scope}", credentials.access_key_id());

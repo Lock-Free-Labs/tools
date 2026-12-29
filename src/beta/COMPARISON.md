@@ -62,7 +62,7 @@ Each line: elapsed seconds since start, pipe delimiter, hex-encoded bytes.
   "timestamp": 1710000000.0,
   "duration": 30.5,
   "command": "/bin/zsh",
-  "title": "Terminal recording at 2025-01-15 10:30:00",
+  "title": "Terminal recording at 2025-01-15 10:30:00 AM",
   "events": [
     {"time": 0.123, "type": "o", "data": "Hello"},
     {"time": 0.234, "type": "i", "data": "\n"}

@@ -30,6 +30,7 @@ tempfile.workspace = true
 termsize.workspace = true
 termwindow.workspace = true
 textfit.workspace = true
+ttydetach.workspace = true
 unicode-width.workspace = true
 
 [target.'cfg(unix)'.dependencies]

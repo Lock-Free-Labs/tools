@@ -358,13 +358,13 @@ fn forks_lists_each_fork_with_saved_or_not_saved() {
     let out = stdout_of(&output);
     assert!(
         out.contains(&format!(
-            "{FORK_B}  2026-10-28T01:00:00Z  saved      /w/b\n"
+            "{FORK_B}  2026-10-27 8:00:00 PM   saved      /w/b\n"
         )),
         "{out}"
     );
     assert!(
         out.contains(&format!(
-            "{FORK_C}  2026-10-28T02:00:00Z  not saved  /w/c\n"
+            "{FORK_C}  2026-10-27 9:00:00 PM   not saved  /w/c\n"
         )),
         "{out}"
     );
@@ -384,8 +384,8 @@ fn forks_shows_the_chain_of_sources() {
     let out = stdout_of(&output);
     let want = format!(
         "Sources of {FORK_D} in the fork log:\n\
-         \x20 {FORK_D} is a fork of {FORK_B}, made 2026-10-28T02:00:00Z (here) in /w/d\n\
-         \x20 {FORK_B} is a fork of {FORK_A}, made 2026-10-28T01:00:00Z (here) in /w/b\n\
+         \x20 {FORK_D} is a fork of {FORK_B}, made 2026-10-27 9:00:00 PM (here) in /w/d\n\
+         \x20 {FORK_B} is a fork of {FORK_A}, made 2026-10-27 8:00:00 PM (here) in /w/b\n\
          \x20 {FORK_A} is not a fork in the fork log.\n"
     );
     assert_eq!(out, want);
@@ -404,10 +404,10 @@ fn forks_shows_both_sections_for_a_source_that_is_a_fork() {
     let out = stdout_of(&output);
     let want = format!(
         "Forks of {FORK_B} in the fork log:\n\
-         \x20 {FORK_D}  2026-10-28T02:00:00Z  saved      /w/d\n\
+         \x20 {FORK_D}  2026-10-27 9:00:00 PM   saved      /w/d\n\
          \n\
          Sources of {FORK_B} in the fork log:\n\
-         \x20 {FORK_B} is a fork of {FORK_A}, made 2026-10-28T01:00:00Z (here) in /w/b\n\
+         \x20 {FORK_B} is a fork of {FORK_A}, made 2026-10-27 8:00:00 PM (here) in /w/b\n\
          \x20 {FORK_A} is not a fork in the fork log.\n"
     );
     assert_eq!(out, want);
@@ -466,7 +466,7 @@ fn forks_warns_about_unreadable_log_lines() {
         "{output:?}"
     );
     assert!(
-        stdout_of(&output).contains(&format!("{FORK_B}  2026-10-28T01:00:00Z  saved")),
+        stdout_of(&output).contains(&format!("{FORK_B}  2026-10-27 8:00:00 PM   saved")),
         "{output:?}"
     );
 }
@@ -570,6 +570,31 @@ fn forks_scan_without_a_transcript_says_so() {
     assert!(output.status.success(), "{output:?}");
     assert!(
         stdout_of(&output).contains("The scan has nothing to compare"),
+        "{output:?}"
+    );
+}
+
+/// The sealed folder can hold the transcript, thus the scan must not say flatly
+/// that no transcript has the id.
+#[cfg(unix)]
+#[test]
+fn forks_scan_after_a_skipped_folder_makes_no_flat_claim() {
+    let tmp = unique_root("forks-scan-sealed");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    plant_log_line(&home, FORK_A, FORK_B, "2026-10-28T01:00:00Z", "/w/b");
+    let locked = tmp.path().join("other/.claude/projects/-locked");
+    fs::create_dir_all(&locked).unwrap();
+    let Some(seal) = common::Sealed::new(std::slice::from_ref(&locked)) else {
+        return;
+    };
+
+    let output = run_forks_scan(&home, FORK_B);
+    drop(seal);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        stdout_of(&output).contains(&format!("no readable transcript has id {FORK_B}")),
         "{output:?}"
     );
 }

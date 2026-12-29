@@ -18,7 +18,6 @@ use crate::export::{
     output_path_text, ExportProgress, ExportRequest, ExportTarget, Resolution, Theme,
 };
 use crate::format::file_name;
-use crate::types::EditProject;
 
 /// The stem of a file name that has no stem left after the endings go.
 const DEFAULT_STEM: &str = "recording";
@@ -422,11 +421,8 @@ pub(super) fn ExportBar(
                     "{COMPRESS_LABEL}"
                 }
             }
-            // Only a video has frames for the renderers of the project, and it draws no
-            // zoom.
-            if is_video {
-                VideoNotice { loaded }
-            } else {
+            // Only a video has frames for the renderers of the project.
+            if !is_video {
                 ExportNotice { loaded }
             }
             button {
@@ -534,30 +530,6 @@ async fn export_once(
         }
         Err(error) => Err(error.to_string()),
     })
-}
-
-/// The notice of a video whose project has a zoom.
-const NO_ZOOMS_NOTICE: &str = "A video does not show the zooms. Export a web page to show them.";
-
-/// The text of the notice of the export bar for a video, or `None` for a project
-/// whose video shows each part of it. A video draws no zoom.
-fn video_notice(project: &EditProject) -> Option<&'static str> {
-    (!project.zooms.is_empty()).then_some(NO_ZOOMS_NOTICE)
-}
-
-/// The notice of the export bar for a video. It shows nothing when
-/// `video_notice` gives no text.
-#[component]
-fn VideoNotice(loaded: Signal<Option<Document>>) -> Element {
-    let notice = loaded
-        .read()
-        .as_ref()
-        .and_then(|open| video_notice(open.editor.project()));
-    rsx! {
-        if let Some(text) = notice {
-            span { class: "export-notice", role: "status", "{text}" }
-        }
-    }
 }
 
 #[cfg(test)]

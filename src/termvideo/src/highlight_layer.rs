@@ -9,17 +9,14 @@ use image::RgbImage;
 
 use super::annotation_layer::rounded_box_coverage;
 use super::canvas::{blend_pixel, Color};
-use super::layout::{to_pixels, FrameLayout, PixelBox, CELL_HEIGHT, SCALE};
+use super::layout::{cells, to_pixels, FrameLayout, PixelBox, CELL_HEIGHT, SCALE};
 use crate::annotation::{
     highlights_in_draw_order, opacity, parse_color, to_channel, Annotation, ArrowDirection,
-    Highlight, HighlightAnnotation,
+    Highlight, HighlightAnnotation, DIM_OPACITY,
 };
 
 /// The black of a dim area at full opacity, as in the web export.
-const DIM_COLOR: (u8, u8, u8) = (0, 0, 0);
-
-/// The largest opacity of a dim area, as in the web export.
-const DIM_OPACITY: f64 = 0.6;
+pub(super) const DIM_COLOR: (u8, u8, u8) = (0, 0, 0);
 
 /// The width of the border of a box, in pixels: 2 CSS pixels of the web export.
 const BOX_BORDER: f64 = 2.0 * SCALE as f64;
@@ -125,9 +122,8 @@ impl HighlightLayer {
         clear: RangeInclusive<u16>,
         opacity: f64,
     ) {
-        let columns = cells(0, u16::MAX, self.columns);
-        let screen = layout.region(columns.clone(), cells(0, u16::MAX, self.rows));
-        let clear = layout.region(columns, clear);
+        let screen = layout.terminal();
+        let clear = layout.region(cells(0, u16::MAX, self.columns), clear);
         let color = with_opacity(DIM_COLOR, DIM_OPACITY * opacity);
         for area in [
             PixelBox {
@@ -225,15 +221,6 @@ impl Arrow {
     }
 }
 
-/// The rows or the columns from `first` to `last` of a screen that has `count` of
-/// them. One outside the screen becomes the last one, and a region that ends
-/// before its start gets its first one.
-fn cells(first: u16, last: u16, count: u16) -> RangeInclusive<u16> {
-    let end = count.saturating_sub(1);
-    let first = first.min(end);
-    first..=last.min(end).max(first)
-}
-
 /// Draws a border around `region`, outside its pixels, with round outer corners.
 /// The border is at least 1 pixel thick. `scale` is the scale of the frame.
 fn draw_border(frame: &mut RgbImage, region: PixelBox, scale: f64, color: Color) {
@@ -273,7 +260,7 @@ fn draw_border(frame: &mut RgbImage, region: PixelBox, scale: f64, color: Color)
 }
 
 /// `color` with the alpha of `opacity`, which is from 0 to 1.
-fn with_opacity((red, green, blue): (u8, u8, u8), opacity: f64) -> Color {
+pub(super) fn with_opacity((red, green, blue): (u8, u8, u8), opacity: f64) -> Color {
     Color {
         red,
         green,
@@ -290,7 +277,12 @@ fn part_of_255(part: f64) -> u8 {
 /// Blends `color` onto the pixels of `area` that are in `frame`. `coverage` gives
 /// the part of the pixel at `(x, y)` of the frame that the color covers, from 0
 /// to 1.
-fn cover(frame: &mut RgbImage, area: PixelBox, color: Color, coverage: impl Fn(u32, u32) -> f64) {
+pub(super) fn cover(
+    frame: &mut RgbImage,
+    area: PixelBox,
+    color: Color,
+    coverage: impl Fn(u32, u32) -> f64,
+) {
     for y in area.top..area.bottom.min(frame.height()) {
         for x in area.left..area.right.min(frame.width()) {
             blend_pixel(frame, (x, y), color, part_of_255(coverage(x, y)));
