@@ -456,6 +456,13 @@ fn generate_and_encode_video(
     let mut event_index = 0;
     let mut last_output = 0.0;
 
+    // The frame rate that a person sees. A GIF drops frames to get its rate.
+    let output_fps = if is_gif(settings.output) {
+        settings.fps.min(GIF_FPS)
+    } else {
+        settings.fps
+    };
+
     // Generate and stream frames one at a time
     for frame_num in 0..total_frames {
         let current_time = frame_num as f64 * frame_duration;
@@ -481,7 +488,7 @@ fn generate_and_encode_video(
         }
 
         // Render frame
-        let with_cursor = shows_cursor(&terminal_state, current_time - last_output, settings.fps);
+        let with_cursor = shows_cursor(&terminal_state, current_time - last_output, output_fps);
         let (mut frame, grid) = painter.draw(
             &terminal_state,
             &mut font_manager,
@@ -534,10 +541,15 @@ fn fill_box(image: &mut RgbImage, area: PixelBox, (red, green, blue): (u8, u8, u
 /// the start of a half of a blink in that half.
 const BLINK_ROUNDING: f64 = 1e-6;
 
+/// The frame rate of each GIF. The GIF has this rate also when the input of
+/// FFmpeg has a different one.
+const GIF_FPS: u32 = 15;
+
 /// Tells if a frame shows the cursor, `since_output` seconds after the last
-/// output event, in a video of `fps` frames each second. A blinking cursor is on
-/// for the first half of each blink. Each output event starts the blink again,
-/// thus the cursor stays on while a program writes, as in a terminal.
+/// output event, in a video that shows `fps` frames each second. For a GIF, `fps`
+/// is not more than [`GIF_FPS`]. A blinking cursor is on for the first half of
+/// each blink. Each output event starts the blink again, thus the cursor stays on
+/// while a program writes, as in a terminal.
 ///
 /// A video with less than 2 frames for each blink cannot show the blink, and each
 /// frame can read the same half of it. The cursor then stays on.
@@ -801,7 +813,7 @@ fn ffmpeg_args(
 
     if is_gif(output_path) {
         push("-vf");
-        push("fps=15,scale=-1:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle");
+        push(&format!("fps={GIF_FPS},scale=-1:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=256:stats_mode=diff[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle"));
     } else {
         push("-c:v");
         push("libx265");

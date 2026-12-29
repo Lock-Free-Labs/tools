@@ -320,7 +320,8 @@ then off. With no rate in the recording, it is on for 0.5 s and then off for
 cursor stays on while a program writes.
 
 A video needs 2 frames or more for each blink. If `--fps` gives less, the cursor
-stays on. For example, a rate of 10 needs `--fps 20`.
+stays on. For example, an MP4 with a rate of 10 needs `--fps 20`. A GIF has at
+most 15 frames each second, thus its cursor stays on at each rate above 7.5.
 
 ### The private cursor sequence
 
