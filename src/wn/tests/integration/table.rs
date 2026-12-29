@@ -565,8 +565,9 @@ Next  Title      Waits for  Start
 
 #[test]
 fn a_note_writes_the_whole_label_when_no_id_names_the_stream() {
-    // Two streams share the id S1, and the label of the third one opens with a
-    // word. Neither the id nor that word names one stream.
+    // Two streams share the id S1. The label of the third stream opens with a
+    // word, and the label of the fourth one opens with the English article.
+    // None of the three openings names one stream.
     let gh = FakeGh::new(&answer_of(&[
         issue(1, "One", true),
         issue(2, "Two", false),
@@ -574,9 +575,12 @@ fn a_note_writes_the_whole_label_when_no_id_names_the_stream() {
         issue(4, "Four", false),
         issue(5, "Five", true),
         issue(6, "Six", false),
+        issue(7, "Seven", true),
+        issue(8, "Eight", false),
     ]));
     let plan = "| Stream | Order |\n| --- | --- |\n\
-| S1 — wn | #1 → #2 |\n| S1 — gsw | #3 → #4 |\n| The leak | #5 → #6 |\n";
+| S1 — wn | #1 → #2 |\n| S1 — gsw | #3 → #4 |\n| The leak | #5 → #6 |\n\
+| A second pass | #7 → #8 |\n";
     let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", plan);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let table = stdout(&output);
@@ -587,6 +591,35 @@ fn a_note_writes_the_whole_label_when_no_id_names_the_stream() {
 S1 — wn: #2 is already closed, out of order.
 S1 — gsw: #4 is already closed, out of order.
 The leak: #6 is already closed, out of order.
+A second pass: #8 is already closed, out of order.
+"
+    );
+}
+
+#[test]
+fn a_note_writes_the_letter_that_a_separator_parts_from_the_label() {
+    // A letter with no digit is an id when a separator comes after it, and when
+    // it is the whole label.
+    let gh = FakeGh::new(&answer_of(&[
+        issue(1, "One", true),
+        issue(2, "Two", false),
+        issue(3, "Three", true),
+        issue(4, "Four", false),
+        issue(5, "Five", true),
+        issue(6, "Six", false),
+    ]));
+    let plan = "| Stream | Order |\n| --- | --- |\n\
+| A — visualizers | #1 → #2 |\n| B: audio | #3 → #4 |\n| C | #5 → #6 |\n";
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", plan);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let table = stdout(&output);
+    let (_, notes) = table.split_once("\n\n").expect("notes under the table");
+    assert_eq!(
+        notes,
+        "\
+A: #2 is already closed, out of order.
+B: #4 is already closed, out of order.
+C: #6 is already closed, out of order.
 "
     );
 }
