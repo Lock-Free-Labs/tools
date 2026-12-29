@@ -313,6 +313,52 @@ fn a_wide_character_on_the_edge_of_the_region_stays_clear() {
     }
 }
 
+/// A fade starts from the background that its cell shows. A zoom dims that
+/// background on a cell of the recording outside the region, and on no other cell.
+#[test]
+fn a_fade_starts_from_the_background_that_the_zoom_dims() {
+    let mut recording = recording(vec![output(
+        0.0,
+        &format!("\u{1b}]11;#f0f0f0\u{7}{FULL_SCREEN}"),
+    )]);
+    recording.zooms = vec![zoom()];
+    let fading = |text, position| {
+        let mut note = faded(note(text, position), 0.5);
+        (note.start, note.duration) = (2.0, 2.0);
+        note
+    };
+    // The text above moves the recording down by one row, and the last text goes
+    // past the right edge of the recording.
+    recording.annotations = texts(vec![
+        fading("up", AnnotationPosition::Above),
+        fading("Hi", over(2, 4)),
+        fading("abc", over(2, 19)),
+    ]);
+    let mut viewer = Viewer::of((COLUMNS + 2, ROWS + 1), recording);
+
+    let dim = rgb_colors((58, 68, 78), (148, 98, 73));
+    let clear = rgb_colors((130, 140, 150), (220, 170, 145));
+    for time in [2.25, 3.75] {
+        viewer.play_to(time);
+        for (row, column, expected) in [
+            (3, 4, dim),
+            (3, 19, dim),
+            // A cell of the region.
+            (3, 5, clear),
+            // Cells outside the recording.
+            (0, 9, clear),
+            (3, 20, clear),
+            (3, 21, clear),
+        ] {
+            assert_eq!(
+                viewer.colors(row, column),
+                expected,
+                "at {time} s, ({row}, {column})"
+            );
+        }
+    }
+}
+
 // The tests below hold rules that the draw from the emulator already gives.
 
 #[test]
