@@ -56,6 +56,7 @@ use crate::render::{
     MIN_LABEL_WIDTH,
 };
 use crate::report::{Entry, Report, States};
+use crate::shown::Shown;
 use crate::StartCommand;
 
 /// The header over the labels of the streams.
@@ -87,16 +88,16 @@ const ID_SEPARATORS: [char; 6] = ['—', '–', '-', ':', '.', ')'];
 /// One stream of a plan, as the plan writes it.
 #[derive(Debug, Clone, Copy)]
 pub struct Stream<'a> {
-    /// The label the plan gave the stream. Empty for a chain, which is one
+    /// The label the plan gave the stream. `None` for a chain, which is one
     /// stream with no name.
-    pub label: &'a str,
+    pub label: Option<&'a Shown>,
     /// The steps of the stream, in the order the plan writes them.
     pub steps: &'a [Step],
 }
 
 /// One stream of a plan, as the table answers it.
 pub struct Line {
-    /// The label of the [`Stream`].
+    /// The label of the [`Stream`]. Empty for a chain.
     label: String,
     /// What the answer says about each step of the stream.
     report: Report,
@@ -115,7 +116,7 @@ impl Line {
             .map(|stream| {
                 let report = Report::of_steps(stream.steps, states);
                 Self {
-                    label: stream.label.to_string(),
+                    label: stream.label.map(Shown::to_string).unwrap_or_default(),
                     noted: report.clone(),
                     report,
                 }
@@ -154,7 +155,7 @@ impl Line {
                     }
                 }
                 Self {
-                    label: stream.label.to_string(),
+                    label: stream.label.map(Shown::to_string).unwrap_or_default(),
                     report: report.part(&own),
                     noted: report.part(&reached),
                 }
@@ -540,11 +541,11 @@ mod tests {
         Line::apart(
             &[
                 Stream {
-                    label: "S1 ic",
+                    label: Some(&Shown::one_line("S1 ic")),
                     steps: &[step(350), step(187)],
                 },
                 Stream {
-                    label: "S2 crap",
+                    label: Some(&Shown::one_line("S2 crap")),
                     steps: &[step(314)],
                 },
             ],

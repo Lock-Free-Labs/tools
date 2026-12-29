@@ -291,7 +291,7 @@ pub struct Document {
 /// of it, and the graph of the [`Document`] does.
 pub struct Stream {
     /// The name of the stream.
-    label: String,
+    label: Shown,
     /// The steps of the stream, in the order the document writes them.
     steps: Vec<Step>,
 }
@@ -299,7 +299,7 @@ pub struct Stream {
 impl Stream {
     /// The name of the stream, as the `Stream` cell of a table writes it.
     #[must_use]
-    pub fn label(&self) -> &str {
+    pub fn label(&self) -> &Shown {
         &self.label
     }
 
@@ -436,7 +436,7 @@ fn document_of(text: &str) -> Result<Document, JsonError> {
     })?;
     refuse_version(&document)?;
     let at = Path::root(STREAMS);
-    let (labels, mut streams): (Vec<String>, Vec<Vec<Reading>>) =
+    let (labels, mut streams): (Vec<Shown>, Vec<Vec<Reading>>) =
         array(field(&document, STREAMS, &at)?, &at)?
             .iter()
             .enumerate()
@@ -551,8 +551,8 @@ fn generated_of(document: &Value) -> Result<Option<DateTime<Utc>>, JsonError> {
 /// # Errors
 ///
 /// Gives [`JsonError::Wrong`] for an `id` or a `name` that is not a string.
-fn read_label(value: &Value, place: usize, at: &Path) -> Result<String, JsonError> {
-    let mut halves: Vec<String> = Vec::new();
+fn read_label(value: &Value, place: usize, at: &Path) -> Result<Shown, JsonError> {
+    let mut halves: Vec<&str> = Vec::new();
     for key in [ID, NAME] {
         let Some(named) = optional(value, key) else {
             continue;
@@ -561,9 +561,9 @@ fn read_label(value: &Value, place: usize, at: &Path) -> Result<String, JsonErro
             path: at.then(key),
             wanted: Kind::Text,
         })?;
-        let named = Shown::one_line(named);
-        if !named.as_str().is_empty() {
-            halves.push(named.to_string());
+        let named = named.trim();
+        if !named.is_empty() {
+            halves.push(named);
         }
     }
     Ok(label_of(Some(&halves.join(LABEL_DASH)), place))

@@ -591,10 +591,11 @@
 
   The column stands only when a stream waits. A blocker that stands in no stream gets no row, so
   the cell of the stream that waits is the place that names it.
-- The label of a stream in a JSON plan joins its `id` and its `name`, as in `S1 — lifecycle`. A chain
-  is one stream with no name, so `wn --table "#277 → #278"` writes one row and no `Stream` column. A
-  picture has no streams, so each step that is ready gets a row. When no row stands in the table,
-  the sentence of the blocks takes its place, such as
+- The label of a stream in a JSON plan joins its `id` and its `name`, as in `S1 — lifecycle`. In a
+  label of each plan shape, a control character prints as text, such as `\u{1b}`, and a tab prints as
+  one space. A chain is one stream with no name, so `wn --table "#277 → #278"` writes one row and no
+  `Stream` column. A picture has no streams, so each step that is ready gets a row. When no row
+  stands in the table, the sentence of the blocks takes its place, such as
   `The plan holds no work. Nothing to start.`
 - The notes stand under the table, with the name of the stream in front: `S2: #999 is not in
   timmattison/tools.` The name is the id that opens the label, such as `S2`, or the `A` of

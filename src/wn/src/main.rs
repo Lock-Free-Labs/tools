@@ -899,7 +899,7 @@ fn streams_of<'a>(reading: &'a Reading, graph: &'a graph::Graph) -> Vec<table::S
             .streams()
             .iter()
             .map(|stream| table::Stream {
-                label: stream.label(),
+                label: Some(stream.label()),
                 steps: stream.steps(),
             })
             .collect(),
@@ -907,12 +907,12 @@ fn streams_of<'a>(reading: &'a Reading, graph: &'a graph::Graph) -> Vec<table::S
             .streams()
             .iter()
             .map(|stream| table::Stream {
-                label: stream.label(),
+                label: Some(stream.label()),
                 steps: stream.steps(),
             })
             .collect(),
         Reading::Chain(_) => vec![table::Stream {
-            label: "",
+            label: None,
             steps: graph.steps(),
         }],
         Reading::Picture(_) => Vec::new(),

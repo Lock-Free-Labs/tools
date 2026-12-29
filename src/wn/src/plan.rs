@@ -52,6 +52,7 @@
 use thiserror::Error;
 
 use crate::chain::{read_number, IssueNumber, Snippet, SEPARATORS};
+use crate::shown::Shown;
 
 /// The character that marks a number as an issue number.
 ///
@@ -149,7 +150,7 @@ impl Step {
 pub struct Stream {
     /// The name the plan gives the stream, or the place of the stream in the
     /// plan when it gives none.
-    label: String,
+    label: Shown,
     /// The steps of the stream, in the order the plan writes them.
     steps: Vec<Step>,
     /// The steps of other streams that come before the first step of this
@@ -162,9 +163,10 @@ pub struct Stream {
 }
 
 impl Stream {
-    /// The name of the stream, as the plan writes it.
+    /// The name of the stream, as the plan writes it, on one line and with each
+    /// control character written as text.
     #[must_use]
-    pub fn label(&self) -> &str {
+    pub fn label(&self) -> &Shown {
         &self.label
     }
 
@@ -873,9 +875,9 @@ fn stream_of(
     waits: Option<&str>,
 ) -> Result<Stream, PlanError> {
     let label = label_of(named, place);
-    let order = order.ok_or_else(|| PlanError::StreamWithoutOrder(Snippet::new(&label)))?;
-    let steps = read_order(order, &label)?;
-    let waits_for = read_waits(waits, &label)?;
+    let order = order.ok_or_else(|| PlanError::StreamWithoutOrder(Snippet::new(label.as_str())))?;
+    let steps = read_order(order, label.as_str())?;
+    let waits_for = read_waits(waits, label.as_str())?;
     Ok(Stream {
         label,
         steps,
@@ -888,10 +890,13 @@ fn stream_of(
 /// A stream the plan does not name takes its place as a name, counted from
 /// one. Every message about a stream names it, so a stream with no name of its
 /// own still gets a message the reader can follow back to a line of the plan.
-pub(crate) fn label_of(named: Option<&str>, place: usize) -> String {
+///
+/// The label is one line of [`Shown`], because the table and the blocks print
+/// it, and every form of a plan takes its label here.
+pub(crate) fn label_of(named: Option<&str>, place: usize) -> Shown {
     match named.map(str::trim).filter(|name| !name.is_empty()) {
-        Some(name) => name.to_string(),
-        None => format!("{UNNAMED_LABEL} {}", place + 1),
+        Some(name) => Shown::one_line(name),
+        None => Shown::one_line(&format!("{UNNAMED_LABEL} {}", place + 1)),
     }
 }
 
@@ -1464,7 +1469,7 @@ Notes: Disjoint.";
     fn shape(plan: &Plan) -> Vec<StreamShape<'_>> {
         plan.streams()
             .iter()
-            .map(|stream| (stream.label(), steps_of(stream)))
+            .map(|stream| (stream.label().as_str(), steps_of(stream)))
             .collect()
     }
 
@@ -1643,7 +1648,7 @@ Notes: Disjoint.";
             unnamed
                 .streams()
                 .iter()
-                .map(Stream::label)
+                .map(|stream| stream.label().as_str())
                 .collect::<Vec<_>>(),
             vec![
                 "Stream 1", "Stream 2", "Stream 3", "Stream 4", "Stream 5", "Stream 6", "Stream 7",
@@ -1691,7 +1696,7 @@ Notes: Disjoint.";
             plan_of(BOX_TABLE)
                 .streams()
                 .iter()
-                .map(Stream::label)
+                .map(|stream| stream.label().as_str())
                 .collect::<Vec<_>>(),
             vec![
                 "A — visualizers",
