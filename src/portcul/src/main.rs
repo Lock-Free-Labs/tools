@@ -347,7 +347,7 @@ mod tests {
     use std::ops::ControlFlow;
     use std::time::Duration;
 
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use ratatui::{backend::TestBackend, Terminal};
 
@@ -784,15 +784,15 @@ mod tests {
     #[test]
     fn test_the_title_shows_the_filter() {
         let mut keyboard = Keyboard::with_list(four_processes());
-        assert_eq!(keyboard.title(), "Listening Ports");
+        assert_eq!(keyboard.title(), "Ports");
         keyboard.type_text("/");
-        assert_eq!(keyboard.title(), "Listening Ports - filter:");
+        assert_eq!(keyboard.title(), "Ports - filter:");
         keyboard.type_text("NoDe");
-        assert_eq!(keyboard.title(), "Listening Ports - filter: NoDe");
+        assert_eq!(keyboard.title(), "Ports - filter: NoDe");
         let _ = keyboard.press(KeyCode::Enter);
-        assert_eq!(keyboard.title(), "Listening Ports - filter: NoDe");
+        assert_eq!(keyboard.title(), "Ports - filter: NoDe");
         let _ = keyboard.press(KeyCode::Esc);
-        assert_eq!(keyboard.title(), "Listening Ports");
+        assert_eq!(keyboard.title(), "Ports");
     }
 
     #[test]
@@ -858,20 +858,20 @@ mod tests {
     }
 
     #[test]
-    fn test_a_filter_with_no_match_does_not_say_that_nothing_listens() {
-        const NOTHING_LISTENS: &str = "No processes listening on any ports";
+    fn test_a_filter_with_no_match_does_not_say_that_no_process_has_a_port() {
+        const NO_PORTS: &str = "No process listens on a TCP port or has a UDP port";
         const NO_MATCH: &str = "No process name or port matches the filter";
         let mut keyboard = Keyboard::with_list(four_processes());
         keyboard.type_text("/no such name");
         let screen = keyboard.screen().join("\n");
         assert!(screen.contains(NO_MATCH), "{screen}");
         assert!(screen.contains("Press Esc to clear the filter"), "{screen}");
-        assert!(!screen.contains(NOTHING_LISTENS), "{screen}");
+        assert!(!screen.contains(NO_PORTS), "{screen}");
 
         let mut keyboard = Keyboard::with_list(vec![]);
         keyboard.type_text("/node");
         let screen = keyboard.screen().join("\n");
-        assert!(screen.contains(NOTHING_LISTENS), "{screen}");
+        assert!(screen.contains(NO_PORTS), "{screen}");
         assert!(!screen.contains(NO_MATCH), "{screen}");
     }
 
@@ -1032,6 +1032,18 @@ mod tests {
         assert!(Cli::try_parse_from(["portcul"]).is_ok());
         let cli = Cli::try_parse_from(["portcul"]).unwrap();
         assert_eq!(cli.refresh, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn test_the_help_and_the_package_describe_both_protocols() {
+        const ABOUT: &str = "A pretty TUI for viewing and killing processes that listen on TCP \
+            ports or have UDP ports";
+        let mut command = Cli::command();
+        let about = command.get_about().map(ToString::to_string);
+        assert_eq!(about.as_deref(), Some(ABOUT));
+        let help = command.render_long_help().to_string();
+        assert!(help.contains("UDP ports"), "{help}");
+        assert_eq!(env!("CARGO_PKG_DESCRIPTION"), ABOUT);
     }
 
     #[test]

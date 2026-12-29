@@ -1159,7 +1159,7 @@ mod tests {
         );
         assert_eq!(
             format_not_listening("server", pid, Port::udp(53)),
-            "server (PID 100) no longer listens on UDP port 53. Nothing was sent."
+            "server (PID 100) no longer has UDP port 53. Nothing was sent."
         );
     }
 
