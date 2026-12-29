@@ -337,8 +337,9 @@ does not draw a highlight.
 - **Fade**: a terminal cell has no opacity. Thus the two colors of the
   annotation move from the default background to their full values, and back
   before the end. The default background is the color that the recording sets
-  with OSC 11, or else black. Each fade lasts at most half the duration of the
-  annotation, as in the exports.
+  with OSC 11, or else black. On a cell that a zoom dims, the fade starts from
+  that background with the dim of the cell. Each fade lasts at most half the
+  duration of the annotation, as in the exports.
 - **Size**: `font_scale` and `corner_radius` do not apply to terminal cells.
   Each character has the size of the terminal text, and each box has square
   corners.
@@ -390,6 +391,7 @@ outside the region dim at their place, and the cells in the region do not change
 - **Wide characters**: a terminal draws the two cells of a wide character with the same
   colors. Thus a wide character with one cell in the region does not become dim.
 - **Annotations**: a text annotation goes over the dim cells, and it is not dim.
+  Its fade starts from the dim background.
 
 The dim stays correct after a pause, a seek, a change of speed, and a change of the
 size of your terminal. The playback continues after the last event until the last zoom

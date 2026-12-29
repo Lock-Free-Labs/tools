@@ -217,7 +217,8 @@ annotation.
   of the first one. Thus the character gets the lower opacity of its two cells, and a
   zoom never dims a cell of its region.
 - **Order.** The dim is over the cells and under the text annotations. The region moves
-  with the recording when a text above the recording moves it down.
+  with the recording when a text above the recording moves it down. On a dim cell, the
+  fade of a text starts from the default background with the dim of that cell.
 - **End.** The playback continues after the last event until the last zoom ends, but not
   after the duration. A recording whose zooms do not show plays its raw bytes.
 

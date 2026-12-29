@@ -187,13 +187,16 @@ impl AnnotatedScreen {
             if opacity <= 0.0 {
                 continue;
             }
-            let color = |text| Some(rgb(mix(screen_color, parse_color(text)?, opacity)));
-            let look = NoteLook {
-                foreground: color(&note.style.foreground).unwrap_or(default_text),
-                background: color(&note.style.background),
-            };
+            let foreground = parse_color(&note.style.foreground);
+            let background = parse_color(&note.style.background);
             for (at, ch) in place.cells(self.viewer) {
                 if let Some(glyph) = target.get_mut(at.1 * columns + at.0) {
+                    let from = mix(screen_color, BLACK, self.dim_under(&view, at));
+                    let faded = |to| rgb(mix(from, to, opacity));
+                    let look = NoteLook {
+                        foreground: foreground.map_or(default_text, faded),
+                        background: background.map(faded),
+                    };
                     if look.put(ch, glyph) && cursor == Some(at) {
                         cursor = None;
                     }
@@ -201,6 +204,20 @@ impl AnnotatedScreen {
             }
         }
         (target, cursor)
+    }
+
+    /// The opacity of the black that `view` puts over the cell of the recording at
+    /// `(column, row)` of the terminal of the viewer. A cell outside the recording
+    /// has no dim.
+    fn dim_under(&self, view: &View, (column, row): (usize, usize)) -> f64 {
+        let dim = || {
+            let row = row.checked_sub(self.layout.top)?;
+            let cells = self.emulator.get_grid().get(row)?;
+            cells.get(column)?;
+            let at = (u16::try_from(column).ok()?, u16::try_from(row).ok()?);
+            Some(dim_at(view, cells, at))
+        };
+        dim().unwrap_or(0.0)
     }
 
     /// The glyph of `cell` for the terminal of the viewer, under black at the
@@ -292,7 +309,8 @@ fn rgb_of(source: ColorSource, default: Color, theme: &TerminalTheme) -> Color {
 ///
 /// A cell has no opacity, thus a fade moves the colors of an annotation from
 /// the default background of the screen. The keystroke HUD of `nle` does the
-/// same.
+/// same. On a cell that a zoom dims, that background first gets the dim of the
+/// cell.
 fn mix(from: Color, to: Color, part: f64) -> Color {
     let channel =
         |from: u8, to: u8| to_channel(f64::from(from) + (f64::from(to) - f64::from(from)) * part);
