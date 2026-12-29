@@ -29,7 +29,8 @@
 //! list keeps its first number and the count.
 //!
 //! Then the titles give way again. A window that leaves less than the word
-//! `Title` needs drops the column of the titles.
+//! `Title` needs drops the column of the titles, and the lists get the columns
+//! back that they gave to the titles.
 //!
 //! The labels give way last, because a label is written by hand and has no
 //! bound on its length. They keep [`MIN_LABEL_WIDTH`] columns, as they do in
@@ -380,10 +381,15 @@ fn paint(rows: &[Row], width: usize) -> Vec<String> {
     let list_budget = room
         .saturating_sub(kept_title.saturating_add(COLUMN_GAP))
         .max(UnicodeWidthStr::width(WAITS_HEADER));
-    let waits = Column::new(WAITS_HEADER, rows, |row| {
-        numbers_within(&row.waits, list_budget)
-    })
-    .if_written();
+    let waits_in = |budget: usize| {
+        Column::new(WAITS_HEADER, rows, |row| numbers_within(&row.waits, budget)).if_written()
+    };
+    let mut waits = waits_in(list_budget);
+    let beside_the_titles = stream.iter().chain([&next]).chain(&waits).chain([&start]);
+    if room_beside(beside_the_titles, width) < UnicodeWidthStr::width(TITLE_HEADER) {
+        // No title stands, so the lists take back what they gave to the titles.
+        waits = waits_in(room.max(UnicodeWidthStr::width(WAITS_HEADER)));
+    }
 
     let after_the_title: Vec<Column> = waits.into_iter().chain([start]).collect();
     let label_room = room_beside([&next].into_iter().chain(&after_the_title), width);

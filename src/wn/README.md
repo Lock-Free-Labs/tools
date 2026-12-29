@@ -606,8 +606,9 @@
   and they give way first, down to 18 columns or to the widest title when that is less. Then a long
   list of blockers keeps its first numbers and counts the rest, as in `#100, #101 +4`. The cut is
   always between two numbers, and `wn` without `--table` writes each number. A window that then
-  leaves the titles fewer than 5 columns drops the `Title` column. A label that is too long is cut
-  last, but it keeps 8 columns, because a row that names no stream answers nothing.
+  leaves the titles fewer than 5 columns drops the `Title` column, and the lists get its columns
+  back. A label that is too long is cut last, but it keeps 8 columns, because a row that names no
+  stream answers nothing.
 - Usage: `wn "#277 → #278 ∥ #279"`, `wn` (reads the clipboard, and builds a plan when it holds
   none), `wn --refresh`, `wn --table`, `wn -R timmattison/tools "#1 → #2"`, `pbpaste | wn` (a chain, a whole
   plan, a plan drawn as a picture, or a plan written as JSON),
