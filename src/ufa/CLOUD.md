@@ -110,4 +110,3 @@ ufa --url "https://192.168.1.1" devices list
 ```
 
 Future versions may support automatic resolution of cloud console URLs to their local API endpoints.
-
