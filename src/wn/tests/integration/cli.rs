@@ -238,7 +238,7 @@ const BOX_ANSWER: &str = concat!(
 /// The paste of issue #418. A picture says the one thing no chain and no table
 /// of a plan says: two streams that run at the same time, and the step they
 /// both reach.
-const PICTURE: &str = "\
+pub(crate) const PICTURE: &str = "\
 #242 ──→ #247 ──┐
                 ├──→ #249  (gallery)
 #246 ──→ #248 ──┘
@@ -246,7 +246,7 @@ const PICTURE: &str = "\
 
 /// What GitHub says about every number of [`PICTURE`] when each of them is
 /// open.
-const PICTURE_ISSUES: &str = r#"{"data":{"repository":{
+pub(crate) const PICTURE_ISSUES: &str = r#"{"data":{"repository":{
 "i242":{"__typename":"Issue","number":242,"title":"Read the picture","state":"OPEN","stateReason":null},
 "i247":{"__typename":"Issue","number":247,"title":"Answer the picture","state":"OPEN","stateReason":null},
 "i246":{"__typename":"Issue","number":246,"title":"Read the table","state":"OPEN","stateReason":null},
@@ -275,7 +275,7 @@ const PICTURE_ANSWER: &str = concat!(
 /// before `S2`. `S3` waits for nothing, and an empty cell is how a plan writes
 /// that. So the plan draws the edges `#96 → #91`, `#96 → #89`, `#91 → #89`,
 /// and `#89 → #94`, and the last of those is the chain of `S2` itself.
-const WAITS_PLAN: &str = "\
+pub(crate) const WAITS_PLAN: &str = "\
 | Stream | Order | Waits for | Zone | Notes |
 |--------|-------|-----------|------|-------|
 | S0 — daemon leak | #96 | | crates/tsm (serve.rs) | Do first, solo. |
@@ -286,7 +286,7 @@ const WAITS_PLAN: &str = "\
 
 /// What GitHub says about every number of [`WAITS_PLAN`] when each of them is
 /// open.
-const WAITS_ISSUES: &str = r#"{"data":{"repository":{
+pub(crate) const WAITS_ISSUES: &str = r#"{"data":{"repository":{
 "i96":{"__typename":"Issue","number":96,"title":"The daemon leak","state":"OPEN","stateReason":null},
 "i91":{"__typename":"Issue","number":91,"title":"The lifecycle","state":"OPEN","stateReason":null},
 "i89":{"__typename":"Issue","number":89,"title":"The install","state":"OPEN","stateReason":null},
@@ -376,7 +376,7 @@ const WAITS_ISSUES_TWO_DONE: &str = r#"{"data":{"repository":{
 ///
 /// `#999` is the typo. It stands in no `Order` field, so the rows are the only
 /// place that can say the repository does not have it.
-const WAITS_PLAN_WITH_A_TYPO: &str = "\
+pub(crate) const WAITS_PLAN_WITH_A_TYPO: &str = "\
 | Stream | Order | Waits for |
 |--------|-------|-----------|
 | S0 — daemon leak | #96 | |
@@ -385,7 +385,7 @@ const WAITS_PLAN_WITH_A_TYPO: &str = "\
 
 /// What GitHub says about [`WAITS_PLAN_WITH_A_TYPO`]: two issues, and a
 /// refusal for the number nobody has.
-const WAITS_ISSUES_WITH_A_TYPO: &str = r#"{"data":{"repository":{
+pub(crate) const WAITS_ISSUES_WITH_A_TYPO: &str = r#"{"data":{"repository":{
 "i96":{"__typename":"Issue","number":96,"title":"The daemon leak","state":"OPEN","stateReason":null},
 "i91":{"__typename":"Issue","number":91,"title":"The lifecycle","state":"OPEN","stateReason":null},
 "i999":null
@@ -410,14 +410,14 @@ const WAITS_CYCLE: &str = "\
 ///
 /// It names two streams. `S0` holds `#96`. `S1` holds `#91`, which waits for
 /// `#96`, and then `#94`, whose work is the pull request `#102`.
-const JSON_PLAN: &str = include_str!("../../fixtures/plan-parallel-work.json");
+pub(crate) const JSON_PLAN: &str = include_str!("../../fixtures/plan-parallel-work.json");
 
 /// What GitHub says about every number of [`JSON_PLAN`] when each of them is
 /// open.
 ///
 /// Four numbers and three steps: the pull request and the issue it closes are
 /// one step, and the query asks about both of them.
-const JSON_ISSUES: &str = r#"{"data":{"repository":{
+pub(crate) const JSON_ISSUES: &str = r#"{"data":{"repository":{
 "i96":{"__typename":"Issue","number":96,"title":"The daemon leak","state":"OPEN","stateReason":null},
 "i91":{"__typename":"Issue","number":91,"title":"The lifecycle","state":"OPEN","stateReason":null},
 "i102":{"__typename":"PullRequest","number":102,"title":"The shell init","state":"OPEN"},
@@ -903,7 +903,7 @@ fn run_through_shims(gh: &FakeGh, args: &[&str], claude: Claude) -> Output {
 /// fixed day grows every day this file lives. A test that states the whole
 /// answer therefore reads a plan that names no moment at all, which earns no
 /// such note. The tests of the note itself name the moment they want.
-fn undated(document: &str) -> String {
+pub(crate) fn undated(document: &str) -> String {
     document
         .lines()
         .filter(|line| !line.contains("\"generated\""))
@@ -3651,7 +3651,7 @@ fn the_line_never_runs_past_the_window_it_is_painted_in() {
 /// One answer serves every query of a run. The query names the numbers it
 /// wants, and the reader of the answer reads those numbers and no others, so a
 /// run that asks about `#167` alone reads `#167` out of this.
-const WAVE_ISSUES: &str = r###"{"data":{"repository":{
+pub(crate) const WAVE_ISSUES: &str = r###"{"data":{"repository":{
 "i170":{"__typename":"Issue","number":170,"title":"The cell slider","state":"OPEN","stateReason":null,
         "body":"## Parent\n\n#166\n\n## Blocked by\n\n- #168\n\nIt can run beside #169."},
 "i168":{"__typename":"Issue","number":168,"title":"The slope","state":"OPEN","stateReason":null,
@@ -3685,7 +3685,7 @@ const WAVE_PLAN: &str = "\
 
 /// The two slices as two streams that stand apart, which is the plan that
 /// leaves the blocker out rather than putting it after the slice it blocks.
-const WAVE_PLAN_APART: &str = "\
+pub(crate) const WAVE_PLAN_APART: &str = "\
 | Stream | Order | Zone |
 |--------|-------|------|
 | S2 — slope | #168 | src/components/experiments/wave-* |

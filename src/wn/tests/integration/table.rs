@@ -12,7 +12,7 @@
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::cli::{run, run_with_stdin, stderr, stdout, FakeGh, REPO};
+use crate::cli::{run, run_with_stdin, stderr, stdout, FakeGh, REPO, WAITS_ISSUES, WAITS_PLAN};
 
 /// The flag these tests are about.
 const TABLE: &str = "--table";
@@ -322,4 +322,24 @@ fn no_color_writes_the_same_table_with_no_escape_code() {
     );
     assert!(!plain.contains('\u{1b}'), "{plain:?}");
     assert_eq!(testcolor::strip_ansi(&stdout(&painted)), plain);
+}
+
+#[test]
+fn a_stream_that_waits_names_the_work_it_waits_for_and_no_command() {
+    // The first open step of the stream stands in its row, and the work that
+    // holds it back stands where the command stands in the other rows. A
+    // command there sends somebody to work that cannot start.
+    let gh = FakeGh::new(WAITS_ISSUES);
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", WAITS_PLAN);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream            Next  Title            Waits for  Start
+S0 — daemon leak  #96   The daemon leak             si 96
+S1 — lifecycle    #91   The lifecycle    #96
+S2 — install      #89   The install      #96, #91
+S3 — keymap       #86   The keymap                  si 86
+"
+    );
 }
