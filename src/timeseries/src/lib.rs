@@ -560,4 +560,24 @@ mod tests {
         let buckets = history.bucket_last(now, 3);
         assert_eq!(tags(&buckets), vec![None, None, Some(2)]);
     }
+
+    #[test]
+    fn a_window_longer_than_the_clock_can_count_does_not_panic() {
+        // A person can write such a window: `seescc --window 18446744073709551615s`.
+        // The first grid point after the epoch is then out of the range of an
+        // `Instant`, thus no grid exists, and the right edge is `now`.
+        let epoch = Instant::now();
+        for window in [Duration::from_secs(u64::MAX), Duration::MAX] {
+            for columns in [1, 4] {
+                let mut history = History::new(window, epoch);
+                history.push(epoch + Duration::from_secs(1), Sample(1));
+                history.push(epoch + Duration::from_secs(2), Sample(2));
+
+                let buckets = history.bucket_last(epoch + Duration::from_secs(2), columns);
+                let mut expected = vec![None; columns];
+                expected[columns - 1] = Some(2);
+                assert_eq!(tags(&buckets), expected, "{window:?} over {columns}");
+            }
+        }
+    }
 }
