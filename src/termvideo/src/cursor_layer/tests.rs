@@ -557,3 +557,99 @@ fn an_effect_at_the_edge_of_the_frame_shows_only_its_part_in_the_frame() {
         assert!(lit.count() > 0, "{size:?}");
     }
 }
+
+/// Each shape of the cursor, in the form that [`frame_at`] takes.
+const SHAPES: [&str; 9] = [
+    "\x1b[2 q|",
+    "\x1b[4 q|size=thin;",
+    "\x1b[4 q|size=half;",
+    "\x1b[4 q|size=full;",
+    "\x1b[6 q|size=thin;",
+    "\x1b[6 q|size=half;",
+    "\x1b[6 q|size=full;",
+    "\x1b[2 q|shape=rounded-block;",
+    "\x1b[2 q|shape=circle;",
+];
+
+#[test]
+fn a_pulse_changes_the_size_around_the_middle_of_the_cell() {
+    let cell = cell();
+    for shape in SHAPES {
+        let look = format!("{shape}animation=pulse");
+        let at = |time| frame_at(&look, ' ', time, FPS);
+        let still = frame(shape);
+        assert!(at(0.0) == still && at(1.0) == still, "{look:?}: the start");
+        assert!(at(0.25) == at(0.75), "{look:?}: the two halves");
+
+        let areas = [0.0, 0.25, 0.5].map(|time| painted_area(&painted(&at(time))));
+        assert!(
+            areas[0] > areas[1] && areas[1] > areas[2],
+            "{look:?}: {areas:?}"
+        );
+        // Each side is 0.6 of its full length at the smallest size.
+        let part = areas[2] / areas[0];
+        assert!((part - 0.36).abs() < 0.03, "{look:?}: {part} of the area");
+    }
+    // A block of 13.8 x 31.8 px, and each side of it is as far from the cell.
+    let block = bounds(&painted(&frame_at(
+        "\x1b[2 q|animation=pulse",
+        ' ',
+        0.5,
+        FPS,
+    )));
+    let expected = PixelBox {
+        left: cell.left + 4,
+        top: cell.top + 10,
+        right: cell.right - 4,
+        bottom: cell.bottom - 10,
+    };
+    assert_eq!(block, expected);
+}
+
+#[test]
+fn a_bounce_moves_a_smaller_cursor_from_the_bottom_of_the_cell_to_its_top() {
+    let cell = cell();
+    for shape in SHAPES {
+        let look = format!("{shape}animation=bounce");
+        let at = |time| painted(&frame_at(&look, ' ', time, FPS));
+        let full = painted_area(&painted(&frame(shape)));
+        for time in [0.0, 0.1, 0.25, 0.5, 0.9] {
+            // Each side is 0.75 of its full length.
+            let part = painted_area(&at(time)) / full;
+            assert!((part - 0.5625).abs() < 0.04, "{look:?} at {time} s: {part}");
+        }
+        assert_eq!(bounds(&at(0.0)).bottom, cell.bottom, "{look:?}");
+        assert_eq!(bounds(&at(0.5)).top, cell.top, "{look:?}");
+        assert_eq!(at(1.0), at(0.0), "{look:?}");
+        let rows = [0.0, 0.1, 0.25, 0.5].map(|time| {
+            let rows = at(time);
+            rows.iter()
+                .map(|(_, y, part)| f64::from(*y) * part)
+                .sum::<f64>()
+                / painted_area(&rows)
+        });
+        assert!(
+            rows.windows(2).all(|pair| pair[0] > pair[1]),
+            "{look:?} does not rise: {rows:?}"
+        );
+    }
+}
+
+#[test]
+fn no_shape_leaves_its_cell_at_any_time_of_an_animation() {
+    let cell = cell();
+    for shape in SHAPES {
+        for fill in ["filled", "outline"] {
+            for animation in ["none", "pulse", "bounce"] {
+                let look = format!("{shape}fill={fill};animation={animation}");
+                for time in [0.0, 0.17, 0.5, 0.83] {
+                    let painted = painted(&frame_at(&look, ' ', time, FPS));
+                    assert!(!painted.is_empty(), "{look:?} at {time} s: no cursor");
+                    for (x, y, _) in painted {
+                        assert!(is_in(cell, x, y), "{look:?} at {time} s: {x}, {y}");
+                    }
+                }
+            }
+        }
+    }
+}
