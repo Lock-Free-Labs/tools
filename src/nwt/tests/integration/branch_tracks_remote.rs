@@ -29,27 +29,30 @@
 //! `branch` key gives its run a home of its own, in the temporary directory of
 //! its fixture, and writes the `~/.nwt.toml` of that home.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output};
 
 use crate::support::{clone_of, git_stdout, init_repo, nwt_command, run_git, write_file};
+#[cfg(unix)]
+use crate::support::{require_smudge_filter, smudge_filter_that_stops_the_add};
 use tempfile::{NamedTempFile, TempDir};
 
 /// The branch that the remote holds, and that the clone holds only as a
 /// remote-tracking branch.
-const REMOTE_BRANCH: &str = "issue-33";
+pub(crate) const REMOTE_BRANCH: &str = "issue-33";
 
 /// The one remote of the clone.
 const REMOTE: &str = "origin";
 
 /// A clone whose one remote holds a branch that the clone does not hold.
-struct Fixture {
+pub(crate) struct Fixture {
     /// The temporary directory that holds the clone and its worktrees
     /// directory.
     _temp: TempDir,
     /// The clone, where each `nwt` run starts.
-    clone: PathBuf,
+    pub(crate) clone: PathBuf,
     /// The temporary directories that hold the remotes, kept alive for the
     /// life of the clone.
     _remotes: Vec<TempDir>,
@@ -77,7 +80,7 @@ impl Fixture {
 /// `branch` stays at the first commit, and the checked-out branch of the
 /// remote gets a second commit. So `HEAD` of the clone is not the commit of
 /// `origin/<branch>`.
-fn clone_whose_remote_holds(branch: &str) -> Fixture {
+pub(crate) fn clone_whose_remote_holds(branch: &str) -> Fixture {
     let (remote_temp, source) = init_repo();
     assert!(run_git(&source, &["branch", branch]), "git branch failed");
     commit_new_files(&source, &["later.txt"], "move HEAD past the branch");
@@ -180,8 +183,16 @@ fn upstream_of(repo: &Path, branch: &str) -> String {
 
 /// Run `nwt` in the clone with `args`, without the `.env` copy and the hook
 /// bootstrap, and hand back what it wrote.
-fn run_nwt(fixture: &Fixture, args: &[&str]) -> Output {
+pub(crate) fn run_nwt(fixture: &Fixture, args: &[&str]) -> Output {
     run_nwt_under_home(fixture, None, args)
+}
+
+/// Run `nwt` as [`run_nwt`] does, with `path` as the `PATH` of the child.
+pub(crate) fn run_nwt_with_path(fixture: &Fixture, path: &OsStr, args: &[&str]) -> Output {
+    command_under_home(fixture, None, args)
+        .env("PATH", path)
+        .output()
+        .expect("run the nwt binary")
 }
 
 /// Run `nwt` as [`run_nwt`] does, and hand back what it wrote.
@@ -191,6 +202,13 @@ fn run_nwt(fixture: &Fixture, args: &[&str]) -> Output {
 /// private home of `support::nwt_command`, because this call sets `HOME` after
 /// `nwt_command` sets it.
 fn run_nwt_under_home(fixture: &Fixture, home: Option<&Path>, args: &[&str]) -> Output {
+    command_under_home(fixture, home, args)
+        .output()
+        .expect("run the nwt binary")
+}
+
+/// The command of [`run_nwt_under_home`], before it runs.
+fn command_under_home(fixture: &Fixture, home: Option<&Path>, args: &[&str]) -> Command {
     let mut command = nwt_command(&fixture.clone);
     command
         .args(["--no-copy-env", "--no-bootstrap-hooks"])
@@ -200,7 +218,7 @@ fn run_nwt_under_home(fixture: &Fixture, home: Option<&Path>, args: &[&str]) -> 
     if let Some(home) = home {
         command.env("HOME", home);
     }
-    command.output().expect("run the nwt binary")
+    command
 }
 
 /// Demand that `output` is a run that worked, and hand back the worktree path
@@ -967,20 +985,27 @@ fn sparse_exclude_with_a_tracked_branch_refuses_a_directory_that_only_head_holds
 #[cfg(unix)]
 const HOOK_EXIT_STATUS: i32 = 3;
 
-/// The start of the error line of a sparse run whose `post-checkout` hook
-/// fails.
+/// The start of the error line of a run whose `post-checkout` hook fails.
 #[cfg(unix)]
 const HOOK_FAILED_ERROR: &str = "Error: the post-checkout hook failed";
 
+/// The start of the error line of a run whose `git worktree add` a signal
+/// stopped.
+#[cfg(unix)]
+const SIGNAL_STOPPED_ERROR: &str = "Error: a signal stopped 'git worktree add'";
+
+/// The start of the error line of a run whose `git hook run` a signal stopped.
+#[cfg(unix)]
+const HOOK_RUN_STOPPED_ERROR: &str = "Error: a signal stopped 'git hook run'";
+
 /// Make the clone of [`clone_whose_remote_branch_holds_the_heavy_dir`], give
-/// it a `post-checkout` hook that exits [`HOOK_EXIT_STATUS`], and run
-/// `nwt -b issue-33 --sparse-exclude heavy` with `extra` arguments in it.
+/// it a `post-checkout` hook with the body `hook_body`, and run
+/// `nwt -b issue-33` with `extra` arguments in it.
 ///
 /// The hook lives in a directory beside the clone, so it goes away with the
-/// fixture. A sparse run adds the worktree with `--no-checkout`, which runs no
-/// hook, so the one hook run is the `git hook run` of `nwt`.
+/// fixture.
 #[cfg(unix)]
-fn run_tracked_sparse_nwt_whose_hook_fails(extra: &[&str]) -> (Fixture, Output) {
+fn run_tracked_nwt_with_hook(hook_body: &str, extra: &[&str]) -> (Fixture, Output) {
     let fixture = clone_whose_remote_branch_holds_the_heavy_dir(REMOTE_BRANCH);
     let hooks = fixture
         .clone
@@ -988,28 +1013,44 @@ fn run_tracked_sparse_nwt_whose_hook_fails(extra: &[&str]) -> (Fixture, Output) 
         .expect("the clone has a parent")
         .join("hooks");
     fs::create_dir(&hooks).unwrap_or_else(|e| panic!("create {}: {e}", hooks.display()));
-    crate::support::install_post_checkout_hook(
-        &fixture.clone,
-        &hooks,
-        &format!("exit {HOOK_EXIT_STATUS}\n"),
-    );
+    crate::support::install_post_checkout_hook(&fixture.clone, &hooks, hook_body);
 
-    let mut arguments = vec!["-b", REMOTE_BRANCH, "--sparse-exclude", HEAVY_DIR];
+    let mut arguments = vec!["-b", REMOTE_BRANCH];
     arguments.extend_from_slice(extra);
     let output = run_nwt(&fixture, &arguments);
     (fixture, output)
 }
 
-/// Demand that `output` is a tracked sparse run whose `post-checkout` hook
-/// failed, and that the run kept what git made: exit 7, no path on stdout,
-/// the sparse worktree `issue-33`, and the branch `issue-33` with
-/// `origin/issue-33` as its upstream.
+/// Do [`run_tracked_nwt_with_hook`] with a hook that exits
+/// [`HOOK_EXIT_STATUS`].
+#[cfg(unix)]
+fn run_tracked_nwt_whose_hook_fails(extra: &[&str]) -> (Fixture, Output) {
+    run_tracked_nwt_with_hook(&format!("exit {HOOK_EXIT_STATUS}\n"), extra)
+}
+
+/// Do [`run_tracked_nwt_whose_hook_fails`] with `--sparse-exclude heavy` and
+/// `extra` arguments.
+///
+/// A sparse run adds the worktree with `--no-checkout`, which runs no hook, so
+/// the one hook run is the `git hook run` of `nwt`.
+#[cfg(unix)]
+fn run_tracked_sparse_nwt_whose_hook_fails(extra: &[&str]) -> (Fixture, Output) {
+    let mut arguments = vec!["--sparse-exclude", HEAVY_DIR];
+    arguments.extend_from_slice(extra);
+    run_tracked_nwt_whose_hook_fails(&arguments)
+}
+
+/// Demand that `output` is a tracked run whose `post-checkout` hook failed, or
+/// whose add a signal stopped, and that the run kept what git made: exit 7, no
+/// path on stdout, the worktree `issue-33`, and the branch `issue-33` with
+/// `origin/issue-33` as its upstream. The function hands back the path of the
+/// worktree.
 ///
 /// The upstream proves that the run took the remote branch as its start
 /// point, so a missing `Tracking` line is a missing report and not a run that
 /// tracked nothing.
 #[cfg(unix)]
-fn assert_the_failed_hook_kept_the_tracked_worktree(fixture: &Fixture, output: &Output) {
+fn assert_the_failed_hook_kept_the_tracked_worktree(fixture: &Fixture, output: &Output) -> PathBuf {
     let stdout = String::from_utf8_lossy(&output.stdout);
     let lines = stderr_lines(output);
     assert_eq!(
@@ -1029,39 +1070,42 @@ fn assert_the_failed_hook_kept_the_tracked_worktree(fixture: &Fixture, output: &
         "the run keeps the worktree that the hook ran in: {}",
         worktree.display()
     );
-    assert!(
-        !worktree.join(HEAVY_DIR).exists(),
-        "the kept worktree stays sparse: {}",
-        worktree.display()
-    );
     assert_eq!(
         upstream_of(&fixture.clone, REMOTE_BRANCH),
         format!("{REMOTE}/{REMOTE_BRANCH}"),
         "the kept branch must track {REMOTE}/{REMOTE_BRANCH}"
     );
+    worktree
 }
 
-/// A tracked sparse run whose `post-checkout` hook fails keeps the worktree
-/// and its tracking branch. So stderr names the tracked branch, after the
-/// error line that says where the worktree stays.
+/// Do [`assert_the_failed_hook_kept_the_tracked_worktree`] for a sparse run,
+/// and demand that the kept worktree is sparse.
+#[cfg(unix)]
+fn assert_the_failed_hook_kept_the_tracked_sparse_worktree(fixture: &Fixture, output: &Output) {
+    let worktree = assert_the_failed_hook_kept_the_tracked_worktree(fixture, output);
+    assert!(
+        !worktree.join(HEAVY_DIR).exists(),
+        "the kept worktree stays sparse: {}",
+        worktree.display()
+    );
+}
+
+/// Demand that the stderr of `output` holds the line that names the tracked
+/// branch, after the error line that starts with `error_start`.
 ///
 /// Git reports the upstream it set on its stdout, and `nwt` sends that stream
 /// to null. The `Tracking` line is thus the only report of the start point,
 /// on this path as on a run that works.
 #[cfg(unix)]
-#[test]
-fn a_tracked_sparse_run_whose_hook_fails_names_the_tracked_branch_after_the_error() {
-    let (fixture, output) = run_tracked_sparse_nwt_whose_hook_fails(&[]);
-    assert_the_failed_hook_kept_the_tracked_worktree(&fixture, &output);
-
-    let lines = stderr_lines(&output);
+fn assert_the_tracking_line_follows_the_error(output: &Output, error_start: &str) {
+    let lines = stderr_lines(output);
     let tracking = format!("{TRACKING_WORD} {REMOTE}/{REMOTE_BRANCH}");
     let error_at = lines
         .iter()
-        .position(|line| line.starts_with(HOOK_FAILED_ERROR))
+        .position(|line| line.starts_with(error_start))
         .unwrap_or_else(|| {
             panic!(
-                "stderr must hold a line that starts with {HOOK_FAILED_ERROR:?}, but it \
+                "stderr must hold a line that starts with {error_start:?}, but it \
                  holds:\n{}",
                 lines.join("\n")
             )
@@ -1082,6 +1126,108 @@ fn a_tracked_sparse_run_whose_hook_fails_names_the_tracked_branch_after_the_erro
     );
 }
 
+/// A tracked plain run whose `post-checkout` hook fails keeps the worktree and
+/// its tracking branch, as a sparse run does. So stderr names the tracked
+/// branch, after the error line that says where the worktree stays.
+#[cfg(unix)]
+#[test]
+fn a_tracked_run_whose_hook_fails_names_the_tracked_branch_after_the_error() {
+    let (fixture, output) = run_tracked_nwt_whose_hook_fails(&[]);
+    assert_the_failed_hook_kept_the_tracked_worktree(&fixture, &output);
+    assert_the_tracking_line_follows_the_error(&output, HOOK_FAILED_ERROR);
+}
+
+/// A tracked plain run whose `git worktree add` a signal stops keeps the
+/// worktree and its tracking branch. So stderr names the tracked branch, after
+/// the error line that names the signal.
+#[cfg(unix)]
+#[test]
+fn a_tracked_run_whose_git_a_signal_stops_names_the_tracked_branch_after_the_error() {
+    let (fixture, output) = run_tracked_nwt_with_hook("kill -KILL \"$PPID\"\n", &[]);
+    assert_the_failed_hook_kept_the_tracked_worktree(&fixture, &output);
+    assert_the_tracking_line_follows_the_error(&output, SIGNAL_STOPPED_ERROR);
+}
+
+/// A tracked run whose `git worktree add` a signal stops, and whose worktree git
+/// removes, prints no `Tracking` line. The branch and its upstream stay, but the
+/// run keeps no worktree that starts at the remote branch.
+#[cfg(unix)]
+#[test]
+fn a_tracked_run_whose_signal_leaves_no_worktree_prints_no_tracking_line() {
+    let fixture = clone_whose_remote_holds(REMOTE_BRANCH);
+    let (_filters, smudge) = smudge_filter_that_stops_the_add("TERM");
+    require_smudge_filter(&fixture.clone, "stop", &smudge);
+    // Each worktree of the clone reads `info/attributes`, so the commit of the
+    // remote branch needs no `.gitattributes`.
+    write_file(
+        &fixture.clone,
+        ".git/info/attributes",
+        "README.md filter=stop\n",
+    );
+    let mut command = command_under_home(&fixture, None, &["-b", REMOTE_BRANCH]);
+    stopsignals::testing::start_with_dispositions(&mut command, &[]);
+
+    let output = command.output().expect("run the nwt binary");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let lines = stderr_lines(&output);
+    let report = lines.join("\n");
+    assert_eq!(
+        output.status.code(),
+        Some(WORKTREE_FAILED),
+        "a stopped add is a worktree failure.\nstdout:\n{stdout}\nstderr:\n{report}"
+    );
+    assert!(
+        stdout.is_empty(),
+        "a failed run prints no path. stdout: {stdout:?}"
+    );
+    let worktree = fixture.worktrees_dir().join(REMOTE_BRANCH);
+    assert!(
+        !worktree.exists(),
+        "git removes the worktree after SIGTERM: {}",
+        worktree.display()
+    );
+    assert!(
+        lines.iter().any(|line| {
+            line.starts_with(SIGNAL_STOPPED_ERROR) && line.contains("and no worktree stays.")
+        }),
+        "stderr must say that no worktree stays, but it holds:\n{report}"
+    );
+    assert_eq!(
+        upstream_of(&fixture.clone, REMOTE_BRANCH),
+        format!("{REMOTE}/{REMOTE_BRANCH}"),
+        "the run must have tracked {REMOTE}/{REMOTE_BRANCH}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.starts_with(TRACKING_WORD)),
+        "a run that keeps no worktree prints no {TRACKING_WORD} line, but stderr \
+         holds:\n{report}"
+    );
+}
+
+/// A tracked sparse run whose `git hook run` a signal stops keeps the worktree
+/// and its tracking branch. So stderr names the tracked branch, after the error
+/// line that names the signal.
+#[cfg(unix)]
+#[test]
+fn a_tracked_sparse_run_whose_hook_run_a_signal_stops_names_the_tracked_branch() {
+    let (fixture, output) =
+        run_tracked_nwt_with_hook("kill -KILL \"$PPID\"\n", &["--sparse-exclude", HEAVY_DIR]);
+    assert_the_failed_hook_kept_the_tracked_sparse_worktree(&fixture, &output);
+    assert_the_tracking_line_follows_the_error(&output, HOOK_RUN_STOPPED_ERROR);
+}
+
+/// A tracked sparse run whose `post-checkout` hook fails keeps the worktree
+/// and its tracking branch. So stderr names the tracked branch, after the
+/// error line that says where the worktree stays.
+#[cfg(unix)]
+#[test]
+fn a_tracked_sparse_run_whose_hook_fails_names_the_tracked_branch_after_the_error() {
+    let (fixture, output) = run_tracked_sparse_nwt_whose_hook_fails(&[]);
+    assert_the_failed_hook_kept_the_tracked_sparse_worktree(&fixture, &output);
+    assert_the_tracking_line_follows_the_error(&output, HOOK_FAILED_ERROR);
+}
+
 /// `--quiet` suppresses the line that names the tracked branch when the
 /// `post-checkout` hook of a tracked sparse run fails, as it does after a run
 /// that works. The run still keeps the worktree and its tracking branch.
@@ -1089,7 +1235,7 @@ fn a_tracked_sparse_run_whose_hook_fails_names_the_tracked_branch_after_the_erro
 #[test]
 fn quiet_prints_no_tracking_line_when_the_hook_of_a_tracked_sparse_run_fails() {
     let (fixture, output) = run_tracked_sparse_nwt_whose_hook_fails(&["--quiet"]);
-    assert_the_failed_hook_kept_the_tracked_worktree(&fixture, &output);
+    assert_the_failed_hook_kept_the_tracked_sparse_worktree(&fixture, &output);
 
     let lines = stderr_lines(&output);
     assert!(
@@ -1213,8 +1359,8 @@ fn assert_starts_at_and_tracks(
 /// After `git remote set-branches origin main`, the clone still holds
 /// `refs/remotes/origin/issue-33`, but no refspec of `origin` maps
 /// `refs/heads/issue-33` to it. The checkout DWIM of git ignores such a stale
-/// ref (`fatal: invalid reference: issue-33`), and `git worktree add --track`
-/// refuses it as "not a branch".
+/// ref (`fatal: invalid reference: issue-33`), and
+/// `git branch --set-upstream-to` refuses it as "not a branch".
 ///
 /// So the lookup ignores it too. The new branch starts at `HEAD` of the clone
 /// without an upstream, as it did before the lookup existed.
@@ -1321,7 +1467,7 @@ fn a_destination_outside_refs_remotes_shows_as_the_full_ref() {
 /// A negative refspec `^refs/heads/issue-33` keeps `origin` from fetching
 /// `issue-33`. The `refs/remotes/origin/issue-33` of an earlier fetch stays.
 /// The tracking setup of git honors the negative refspec, so
-/// `git worktree add --track` refuses that ref as "not a branch".
+/// `git branch --set-upstream-to` refuses that ref as "not a branch".
 ///
 /// So the lookup honors the negative refspec too, and the new branch starts
 /// at `HEAD` without an upstream. The checkout DWIM of git 2.55 differs here:
