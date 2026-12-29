@@ -12,3 +12,4 @@
 
 mod cli;
 mod hostile_git_environment;
+mod table;

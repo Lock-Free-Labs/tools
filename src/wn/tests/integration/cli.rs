@@ -55,7 +55,7 @@ use sysclip::testing::FakeShims;
 use unicode_width::UnicodeWidthStr;
 
 /// The repository the fake `gh` answers for.
-const REPO: &str = "timmattison/tools";
+pub(crate) const REPO: &str = "timmattison/tools";
 
 /// The variable that names the command the answer prints.
 const START_COMMAND_ENV: &str = "WN_START_COMMAND";
@@ -586,7 +586,7 @@ const REFUSED_PASTE: &str = "mosh-open: did not paste: the client allows no past
 const ARGS_FILE: &str = "args";
 
 /// A fake `gh` in a temporary directory of its own.
-struct FakeGh {
+pub(crate) struct FakeGh {
     dir: tempfile::TempDir,
     /// The fake `pbcopy` and `pbpaste`, after [`FakeGh::with_shims`].
     shims: Option<FakeShims>,
@@ -595,14 +595,14 @@ struct FakeGh {
 impl FakeGh {
     /// Write a `gh` that answers `repo view` with [`REPO`] and answers every
     /// GraphQL query with `body`, and that records the arguments it was given.
-    fn new(body: &str) -> Self {
+    pub(crate) fn new(body: &str) -> Self {
         Self::with_status(body, 0)
     }
 
     /// The same, with an exit status of its own. `gh` exits non-zero for a
     /// query whose answer carries a top-level `errors` list, which is what a
     /// number the repository does not have produces.
-    fn with_status(body: &str, status: i32) -> Self {
+    pub(crate) fn with_status(body: &str, status: i32) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let args_file = dir.path().join(ARGS_FILE);
         let script = format!(
@@ -762,7 +762,7 @@ cat > '{prompt}'
 ///
 /// `columns` and `color` are the two inputs that change what the tool prints,
 /// so each test states both.
-fn run(gh: &FakeGh, args: &[&str], columns: &str, color: bool) -> Output {
+pub(crate) fn run(gh: &FakeGh, args: &[&str], columns: &str, color: bool) -> Output {
     run_with_start(gh, args, columns, color, None)
 }
 
@@ -791,7 +791,7 @@ fn run_with_start(
 /// The environment is the environment [`wn`] builds, [`NO_CLIPBOARD_ENV`]
 /// included, so a child of this helper touches the clipboard of the machine no
 /// more than any other child of this file does.
-fn run_with_stdin(gh: &FakeGh, args: &[&str], columns: &str, text: &str) -> Output {
+pub(crate) fn run_with_stdin(gh: &FakeGh, args: &[&str], columns: &str, text: &str) -> Output {
     run_with_stdin_and_start(gh, args, columns, text, None)
 }
 
@@ -911,11 +911,11 @@ fn undated(document: &str) -> String {
         .join("\n")
 }
 
-fn stdout(output: &Output) -> String {
+pub(crate) fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
-fn stderr(output: &Output) -> String {
+pub(crate) fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
