@@ -674,6 +674,8 @@ mod tests {
     use std::cell::Cell;
     use std::sync::mpsc;
 
+    use ::sparkline::GLYPHS;
+
     use super::*;
 
     /// The captured real-sccache fixture, parsed into [`crate::stats::Stats`] —
@@ -705,23 +707,19 @@ mod tests {
     /// tests jump the clock to exercise the same bucketing deterministically.)
     const POLL_STEP: Duration = Duration::from_secs(180);
 
-    /// The seven block-drawing sparkline glyphs, mirrored from
-    /// [`crate::sparkline::SPARK_GLYPHS`]. The frame tests inspect composed lines
-    /// for these characters directly (never byte-slicing — repo UTF-8 rule).
-    const SPARK_GLYPHS: [char; 7] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇'];
     /// The baseline glyph an inactive/flat bucket renders at.
-    const BASELINE_GLYPH: char = '▁';
+    const BASELINE_GLYPH: char = GLYPHS[0];
 
     /// Whether `line` contains any sparkline block glyph at all.
     fn has_any_spark_glyph(line: &str) -> bool {
-        line.chars().any(|c| SPARK_GLYPHS.contains(&c))
+        line.chars().any(|c| GLYPHS.contains(&c))
     }
 
     /// Whether `line` carries a non-baseline glyph — i.e. the trend "lit up"
     /// above the flat baseline somewhere.
     fn has_above_baseline_glyph(line: &str) -> bool {
         line.chars()
-            .any(|c| SPARK_GLYPHS.contains(&c) && c != BASELINE_GLYPH)
+            .any(|c| GLYPHS.contains(&c) && c != BASELINE_GLYPH)
     }
 
     /// The first composed frame line whose label cell is `label`, or `None`.
@@ -978,7 +976,7 @@ mod tests {
         for spark_metric in config.metrics.iter().filter(|m| m.spark) {
             let row = row_line(&frame, &spark_metric.label)
                 .unwrap_or_else(|| panic!("the {} row must be present", spark_metric.label));
-            let glyphs: Vec<char> = row.chars().filter(|c| SPARK_GLYPHS.contains(c)).collect();
+            let glyphs: Vec<char> = row.chars().filter(|c| GLYPHS.contains(c)).collect();
             assert_eq!(
                 glyphs.len(),
                 budget,
