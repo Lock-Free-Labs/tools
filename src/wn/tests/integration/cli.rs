@@ -2956,6 +2956,41 @@ fn the_report_of_the_run_goes_to_standard_error_and_the_plan_goes_to_standard_ou
     assert!(!stdout(&output).contains("plan: $"), "{}", stdout(&output));
 }
 
+/// The mark between two clauses of the report line.
+const BETWEEN_CLAUSES: &str = " \u{b7} ";
+
+/// The last clause of the report line in `message`, which is how long the run
+/// took.
+fn time_of_the_report(message: &str) -> &str {
+    message
+        .lines()
+        .find(|line| line.starts_with("plan: "))
+        .and_then(|line| line.rsplit(BETWEEN_CLAUSES).next())
+        .unwrap_or_else(|| panic!("the run says what it cost, in {message}"))
+}
+
+#[test]
+fn the_time_of_the_report_is_not_the_duration_of_the_envelope() {
+    // `duration_ms` counts one turn of the run, and a run that starts a
+    // subagent in the background has more than one. This envelope names a full
+    // day, and the run of this test does not take a day.
+    let mut closing: serde_json::Value =
+        serde_json::from_str(&envelope(&undated(JSON_PLAN))).expect("the envelope is JSON");
+    closing["duration_ms"] = serde_json::json!(86_400_000);
+    let body = format!("cat <<'WN_FAKE_CLAUDE_ENVELOPE'\n{closing}\nWN_FAKE_CLAUDE_ENVELOPE\n");
+    let gh = FakeGh::new(JSON_ISSUES).with_claude(&body);
+    let output = run_building(&gh, &["--repo", REPO], &[]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let message = stderr(&output);
+    let time = time_of_the_report(&message);
+    assert_ne!(time, "24h 0m 0s", "{message}");
+    // The clause is still there, and it is still a time.
+    assert!(
+        time.starts_with(|first: char| first.is_ascii_digit()) && time.ends_with('s'),
+        "{message}"
+    );
+}
+
 #[test]
 fn the_level_the_environment_named_reaches_the_run_and_the_report() {
     // The envelope carries no field that names a level, so the report can
