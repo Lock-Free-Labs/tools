@@ -1784,8 +1784,7 @@ fn a_cursor_style_after_a_reset_in_the_same_event_stays() {
                 render_on(10, 3, events, json!({"hide_rows": [2]}), FilterRegion::All).unwrap();
             let want = CursorLook {
                 shape,
-                blink: false,
-                color: None,
+                ..CursorLook::default()
             };
             assert_eq!(
                 replayed(&rendered, TerminalState::cursor_look),
