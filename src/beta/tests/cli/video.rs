@@ -399,3 +399,92 @@ fn a_character_shows_in_its_own_color_while_a_blinking_block_is_off() {
     assert!(blinking[0] != hidden[0], "the cursor is on at 0 s");
     assert!(blinking[1] == hidden[1], "the cursor is off at 0.5 s");
 }
+
+#[test]
+fn each_setting_of_the_private_sequence_changes_the_cursor_of_a_video() {
+    // The unit tests of `termvideo` hold the look of each setting. Each event here
+    // starts with a reset, and its frame is the one at its time. The animation
+    // needs time, thus its frame is half a second after its event.
+    const RESET: &str = "\u{1b}]7990\u{7}";
+    let looks = [
+        (STEADY_BLOCK, "blink-rate=1"),
+        (STEADY_BLOCK, "shape=rounded-block"),
+        (STEADY_BLOCK, "shape=circle"),
+        (STEADY_BLOCK, "fill=outline"),
+        (STEADY_BLOCK, "opacity=0.5"),
+        (STEADY_BLOCK, "effect=glow"),
+        (STEADY_BLOCK, "effect=shadow"),
+        (STEADY_UNDERLINE, "size=thin"),
+        (STEADY_UNDERLINE, "size=half"),
+        (STEADY_BAR, "size=half"),
+        (STEADY_BLOCK, "animation=bounce"),
+    ];
+    let events: Vec<_> = (0_u32..)
+        .zip(looks)
+        .map(|(time, (shape, field))| {
+            let data = format!("{shape}{RESET}\u{1b}]7990;{field}\u{7}");
+            json!({"time": time, "type": "o", "data": data})
+        })
+        .collect();
+    let recording = json!({
+        "version": 2, "width": 12, "height": 4, "timestamp": 0.0, "duration": looks.len(),
+        "command": "sh", "title": "video", "env": {}, "events": events,
+    });
+    let frames = export_frames(&recording, "out.mp4", &["--fps", "1"]);
+
+    assert_eq!(frames.len(), looks.len());
+    for (index, frame) in frames.iter().enumerate() {
+        for (other, earlier) in frames.iter().enumerate().take(index) {
+            assert!(
+                frame != earlier,
+                "{:?} looks as {:?}",
+                looks[index],
+                looks[other]
+            );
+        }
+    }
+}
+
+#[test]
+fn an_animation_moves_with_the_time_and_starts_again_at_each_output_event() {
+    let pulse = format!("{STEADY_BLOCK}\u{1b}]7990;animation=pulse\u{7}");
+    let recording = json!({
+        "version": 2, "width": 12, "height": 4, "timestamp": 0.0, "duration": 2.0,
+        "command": "sh", "title": "video", "env": {},
+        "events": [
+            {"time": 0.0, "type": "o", "data": pulse},
+            {"time": 1.25, "type": "o", "data": "\u{1b}[C"},
+        ],
+    });
+    let widths: Vec<u32> = export_frames(&recording, "out.mp4", &["--fps", "4"])
+        .iter()
+        .map(|frame| {
+            let (left, _, right, _) = painted_box(frame);
+            right - left
+        })
+        .collect();
+    // The cell is 23 px wide, and the smallest block has 0.6 of that width. The
+    // output at 1.25 s gives the full width again.
+    let (full, half, small) = (23, 19, 15);
+    assert_eq!(widths, [full, half, small, half, full, full, half, small]);
+}
+
+#[test]
+fn a_smooth_blink_fades_the_cursor_of_a_video() {
+    let smooth = "\u{1b}[1 q\u{1b}]12;#ffffff\u{7}\u{1b}]7990;blink-style=smooth\u{7}";
+    let recording = json!({
+        "version": 2, "width": 12, "height": 4, "timestamp": 0.0, "duration": 1.0,
+        "command": "sh", "title": "video", "env": {},
+        "events": [{"time": 0.0, "type": "o", "data": smooth}],
+    });
+    let reds: Vec<u8> = export_frames(&recording, "out.mp4", &["--fps", "4"])
+        .iter()
+        .map(|frame| frame.get_pixel(MARGIN + 11, MARGIN + 26).0[0])
+        .collect();
+    // The background has a red of 40, thus the middle of the fade is 148.
+    assert_eq!(reds.len(), 4);
+    assert_eq!((reds[0], reds[2]), (255, 40));
+    for half in [reds[1], reds[3]] {
+        assert!((147..=149).contains(&half), "{reds:?}");
+    }
+}
