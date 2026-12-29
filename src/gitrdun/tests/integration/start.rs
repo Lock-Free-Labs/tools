@@ -199,6 +199,60 @@ fn an_end_goes_back_from_now() {
     assert_end(&["yesterday 5pm"], now, local(2026, 12, 19, 17, 0));
 }
 
+/// The README gives `last week` as a form of `--end`.
+#[test]
+fn the_last_week_ends_7_days_before_now() {
+    assert_end(
+        &["last week", "Last Week", " last week "],
+        sunday_afternoon(),
+        local(2026, 12, 13, 17, 39),
+    );
+}
+
+/// A month goes back to a day and not to a clock time, as it does for `--start`.
+#[test]
+fn the_last_month_ends_one_calendar_month_before() {
+    assert_end(
+        &["last month"],
+        sunday_afternoon(),
+        local(2026, 11, 20, 0, 0),
+    );
+    assert_end(
+        &["last month"],
+        local(2026, 3, 31, 9, 0),
+        local(2026, 2, 28, 0, 0),
+    );
+    assert_end(
+        &["last year"],
+        sunday_afternoon(),
+        local(2025, 12, 20, 0, 0),
+    );
+}
+
+#[test]
+fn noon_and_midnight_are_on_the_day_that_the_text_names() {
+    let now = sunday_afternoon();
+    for text in ["2026-12-01 12pm", "2026-12-01 12 PM", "2026-12-01 12:00 pm"] {
+        assert_start(&[text], now, local(2026, 12, 1, 12, 0));
+        assert_end(&[text], now, local(2026, 12, 1, 12, 0));
+    }
+    for text in ["2026-12-01 12am", "2026-12-01 12 AM", "2026-12-01 12:00 am"] {
+        assert_start(&[text], now, local(2026, 12, 1, 0, 0));
+        assert_end(&[text], now, local(2026, 12, 1, 0, 0));
+    }
+}
+
+#[test]
+fn the_case_of_a_word_does_not_matter() {
+    let five = local(2026, 12, 19, 17, 0);
+    assert_end(
+        &["Yesterday 5PM", "YESTERDAY 5 pm"],
+        sunday_afternoon(),
+        five,
+    );
+    assert_start(&["yesterday 5PM"], sunday_afternoon(), five);
+}
+
 /// `gitrdun --start monday --end friday` is an example of the README.
 #[test]
 fn a_weekday_ends_at_the_next_one() {
@@ -437,4 +491,33 @@ fn a_day_is_24_hours_when_the_clocks_change() {
         let second_half_past_one = local(2026, 11, 1, 0, 30) + Duration::hours(2);
         assert_end(&["now"], second_half_past_one, second_half_past_one);
     });
+}
+
+/// The end was the current time for each of these texts, with no message.
+#[test]
+#[cfg(unix)]
+fn a_clock_time_that_comes_two_times_or_never_is_not_now() {
+    in_new_york(
+        "start::a_clock_time_that_comes_two_times_or_never_is_not_now",
+        || {
+            let now = local(2026, 12, 20, 17, 39);
+            let first_half_past_one = local(2026, 11, 1, 0, 30) + Duration::hours(1);
+            assert_end(&["2026-11-01T01:30:00"], now, first_half_past_one);
+            assert!(
+                parse_end("2026-03-08T02:30:00", now).is_err(),
+                "the clocks of New York never showed this time"
+            );
+        },
+    );
+}
+
+#[test]
+fn the_refusal_of_an_end_tells_what_to_write() {
+    let message = parse_end("invalid", sunday_afternoon())
+        .expect_err("the text is not a time")
+        .to_string();
+    assert!(
+        message.contains("`invalid`") && message.contains("--end 2026-01-31"),
+        "{message}"
+    );
 }
