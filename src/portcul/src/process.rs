@@ -1236,14 +1236,14 @@ mod tests {
         );
     }
 
-    /// A pipe has no width, thus the table cuts no name. A wide name moves the
-    /// address of each row, and the padding counts display columns.
+    /// A pipe has no width, thus the table cuts no name. The widest name sets the
+    /// column of the address, and it is not the name with the most characters.
     #[test]
     fn test_format_table_aligns_the_address_for_each_name() {
         let names = [
             "a",
             "a process name of more than thirty columns",
-            "日本語テスト",
+            "日本語テスト日本語テスト日本語テスト日本語テスト",
             "🎉",
             "cafe\u{301}",
         ];
