@@ -228,3 +228,69 @@ fn a_dim_cell_takes_the_colors_that_the_recording_set() {
     let dim = [(4, 8, 12), (80, 60, 40), (32, 40, 24)].map(|text| rgb_colors(text, background));
     assert_eq!(first_colors(&viewer, 0), dim);
 }
+
+#[test]
+fn the_playback_goes_on_after_the_last_event_until_the_last_zoom_ends() {
+    let short = Zoom {
+        start: 2.0,
+        duration: 1.0,
+        ..zoom()
+    };
+    let mut viewer = viewer_of(&colored_screen(), vec![zoom(), short]);
+    assert!(!viewer.player.is_complete());
+
+    viewer.play_to(4.5);
+    assert!(!viewer.player.is_complete());
+
+    viewer.play_to(5.0);
+    assert!(viewer.player.is_complete());
+    assert_dim(&viewer, 0.0);
+}
+
+#[test]
+fn the_playback_ends_after_the_last_zoom_and_the_last_annotation() {
+    // The annotation shows from 1 s to 3 s, and it does not end the zoom.
+    for (annotation_start, end) in [(1.0, 5.0), (6.0, 8.0)] {
+        let mut recording = recording(vec![output(0.0, "text")]);
+        let mut note = note("HI", over(0, 0));
+        note.start = annotation_start;
+        recording.annotations = texts(vec![note]);
+        recording.zooms = vec![zoom()];
+        let mut viewer = Viewer::of(EXACT_VIEWER, recording);
+
+        viewer.play_to(end - 0.5);
+        assert!(!viewer.player.is_complete(), "before {end} s");
+        viewer.play_to(end);
+        assert!(viewer.player.is_complete(), "at {end} s");
+    }
+}
+
+#[test]
+fn a_zoom_does_not_make_the_playback_longer_than_the_duration() {
+    let mut recording = recording(vec![output(0.0, "text")]);
+    recording.duration = 2.0;
+    recording.zooms = vec![zoom()];
+    let mut viewer = Viewer::of(EXACT_VIEWER, recording);
+
+    viewer.play_to(1.5);
+    assert!(!viewer.player.is_complete());
+    viewer.play_to(2.0);
+    assert!(viewer.player.is_complete());
+}
+
+#[test]
+fn a_recording_whose_zooms_do_not_show_plays_its_raw_bytes() {
+    let mut recording = recording(vec![output(0.0, "\u{1b}]0;title\u{7}a")]);
+    let before_the_start = Zoom {
+        start: -1.0,
+        ..zoom()
+    };
+    let no_time = Zoom {
+        duration: 0.0,
+        ..zoom()
+    };
+    recording.zooms = vec![before_the_start, no_time];
+    let mut player = Player::new(recording, 1.0, false, EXACT_VIEWER).expect("a player");
+
+    assert_eq!(drawn(&mut player), "\u{1b}]0;title\u{7}a");
+}
