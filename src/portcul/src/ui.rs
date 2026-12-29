@@ -849,6 +849,77 @@ mod tests {
         colors
     }
 
+    /// The first and the last port of each range, with the color of the range.
+    const PORT_COLORS: [(u16, Color); 6] = [
+        (1, Color::Yellow),
+        (1023, Color::Yellow),
+        (1024, Color::Reset),
+        (49_151, Color::Reset),
+        (49_152, Color::DarkGray),
+        (65_535, Color::DarkGray),
+    ];
+
+    /// The text and the colors of the row of `port` in the table, with one entry
+    /// for each word. When `selected` is `false`, a different row has the
+    /// selection.
+    fn words_of_the_row(port: u16, selected: bool) -> Vec<(String, Color, Color)> {
+        const PID: u32 = 4321;
+        let mut state = AppState::new(vec![row(1, 2000), row(PID, port)]);
+        if selected {
+            state.select_next();
+        }
+        let buffer = draw(&mut state);
+        let name = format!("proc-{PID}");
+        let y = (0..ROWS)
+            .find(|y| {
+                let line: String = (0..COLUMNS).map(|x| buffer[(x, *y)].symbol()).collect();
+                line.contains(&name)
+            })
+            .expect("the table shows the row");
+
+        // The first and the last column hold the border.
+        let cells: Vec<_> = (1..COLUMNS - 1).map(|x| buffer[(x, y)].clone()).collect();
+        cells
+            .chunk_by(|a, b| (a.symbol() == " ", a.fg, a.bg) == (b.symbol() == " ", b.fg, b.bg))
+            .filter(|word| word[0].symbol() != " ")
+            .map(|word| {
+                let text = word.iter().map(ratatui::buffer::Cell::symbol).collect();
+                (text, word[0].fg, word[0].bg)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_the_color_of_a_port_shows_its_range() {
+        for (port, color) in PORT_COLORS {
+            // Only the port has the color. The rest of the row keeps the default.
+            assert_eq!(
+                words_of_the_row(port, false),
+                [
+                    (port.to_string(), color, Color::Reset),
+                    ("4321".to_string(), Color::Reset, Color::Reset),
+                    ("proc-4321".to_string(), Color::Reset, Color::Reset),
+                    ("0.0.0.0".to_string(), Color::Reset, Color::Reset),
+                ],
+                "port {port}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_the_selected_row_is_white_on_gray_for_each_range() {
+        // A gray port on the gray background of the selection is not readable.
+        for (port, _) in PORT_COLORS {
+            for (text, fg, bg) in words_of_the_row(port, true) {
+                assert_eq!(
+                    (fg, bg),
+                    (Color::White, Color::DarkGray),
+                    "{text} in the row of port {port}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn test_the_dialog_of_a_force_kill_says_that_it_is_one() {
         let [term, _] = bottom_lines(&mut pending(KillSignal::Term));
