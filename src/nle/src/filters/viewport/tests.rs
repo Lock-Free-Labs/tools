@@ -1821,7 +1821,8 @@ fn a_blink_rate_after_a_reset_in_the_same_event_stays() {
             assert_eq!(
                 replayed(&rendered, |terminal| terminal.cursor_look().settings),
                 [CursorSettings {
-                    blink_rate: BlinkRate::new(blinks).unwrap()
+                    blink_rate: BlinkRate::new(blinks).unwrap(),
+                    ..CursorSettings::default()
                 }; 2],
                 "{event:?}"
             );

@@ -322,6 +322,7 @@ fn the_blink_rate_of_a_cursor_filter_stays_through_each_cut_and_a_crop() {
 
     let want = CursorSettings {
         blink_rate: BlinkRate::new(2.0).unwrap(),
+        ..CursorSettings::default()
     };
     for time in [0.0, 0.75, 1.0, 1.75, 2.0, 2.75] {
         let screen = screen_of(rendered.width, rendered.height, &rendered.events, |at| {

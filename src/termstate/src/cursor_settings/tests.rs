@@ -11,6 +11,7 @@ fn rate(blinks: f64) -> BlinkRate {
 fn settings_after(text: &str) -> CursorSettings {
     let mut settings = CursorSettings {
         blink_rate: rate(3.0),
+        ..CursorSettings::default()
     };
     Change::parse(text)
         .unwrap_or_else(|| panic!("{text:?} is the private sequence"))
@@ -72,6 +73,7 @@ fn the_sequence_of_the_settings_holds_each_setting_that_is_not_the_default() {
     assert_eq!(CursorSettings::default().sequence(), "");
     let settings = CursorSettings {
         blink_rate: rate(0.5),
+        ..CursorSettings::default()
     };
     assert_eq!(settings.sequence(), "\x1b]7990;blink-rate=0.5\x1b\\");
 }
@@ -129,10 +131,9 @@ fn a_value_that_is_not_a_rate_changes_nothing() {
 
 #[test]
 fn a_field_that_the_reader_does_not_know_does_not_stop_the_other_fields() {
-    // The settings of issue #991 fit into the same sequence.
+    // A later version can add a setting to the same sequence.
     for text in [
-        "7990;shape=rounded-block;size=half;opacity=0.5;effect=glow;fill=outline;\
-         blink-rate=2;blink=smooth;animation=pulse",
+        "7990;tilt=45;opacity;blink-rate=2;trail=long;日本=語",
         "7990;;blink-rate;blink-rate=2",
         "7990;blink-rate=2;blink-rate=fast",
         // The last field of a name counts.
@@ -140,7 +141,7 @@ fn a_field_that_the_reader_does_not_know_does_not_stop_the_other_fields() {
     ] {
         assert_eq!(settings_after(text).blink_rate, rate(2.0), "{text:?}");
     }
-    assert_eq!(settings_after("7990;opacity=0.5").blink_rate, rate(3.0));
+    assert_eq!(settings_after("7990;tilt=45"), settings_after("7990;tilt"));
 }
 
 #[test]

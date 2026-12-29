@@ -634,6 +634,7 @@ fn look_after(events: &[Event]) -> CursorLook {
 fn at_rate(blinks: f64) -> CursorSettings {
     CursorSettings {
         blink_rate: BlinkRate::new(blinks).expect("a rate"),
+        ..CursorSettings::default()
     }
 }
 

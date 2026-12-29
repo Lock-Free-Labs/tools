@@ -15,7 +15,14 @@
 //!
 //! | Name | Value | Default |
 //! | --- | --- | --- |
+//! | `shape` | `standard`, `rounded-block`, or `circle`. | `standard` |
+//! | `size` | `thin`, `half`, or `full`. | `thin` |
+//! | `fill` | `filled` or `outline`. | `filled` |
+//! | `opacity` | A number from 0 to 1. | 1 |
+//! | `effect` | `none`, `glow`, or `shadow`. | `none` |
 //! | `blink-rate` | The number of blinks in each second, from 0.1 to 10. | 1 |
+//! | `blink-style` | `hard` or `smooth`. | `hard` |
+//! | `animation` | `none`, `pulse`, or `bounce`. | `none` |
 //!
 //! A value is a word or a decimal number: digits, and then at most one point
 //! with digits after it. A value holds no `;`. A reader ignores a field with a
@@ -24,7 +31,8 @@
 //! Thus a new setting needs only a new name. The last field of a name counts.
 //!
 //! The HTML player of `beta export web` has a reader of its own, in JavaScript.
-//! It gets the number, the names, and the limits from this module.
+//! It gets the number, the names, and the limits from this module. It obeys only
+//! `blink-rate`.
 
 use std::fmt;
 use std::str::FromStr;
@@ -37,6 +45,122 @@ pub const RESET: &str = "\x1b]7990\x1b\\";
 
 /// The name of the field that holds the [`BlinkRate`].
 pub const BLINK_RATE: &str = "blink-rate";
+
+/// Defines a setting whose value is one of some words. The first word is the
+/// default.
+macro_rules! word_setting {
+    (
+        $(#[$doc:meta])*
+        $name:ident { $(#[$first_doc:meta])* $first:ident = $first_word:literal,
+            $($(#[$value_doc:meta])* $value:ident = $word:literal,)+ }
+    ) => {
+        $(#[$doc])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+        pub enum $name {
+            $(#[$first_doc])*
+            #[default]
+            $first,
+            $($(#[$value_doc])* $value,)+
+        }
+
+        impl fmt::Display for $name {
+            /// Writes the word of the value.
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str(match self {
+                    Self::$first => $first_word,
+                    $(Self::$value => $word,)+
+                })
+            }
+        }
+
+        impl FromStr for $name {
+            type Err = String;
+
+            fn from_str(text: &str) -> Result<Self, String> {
+                match text {
+                    $first_word => Ok(Self::$first),
+                    $($word => Ok(Self::$value),)+
+                    _ => Err(format!(
+                        "\"{text}\" is not one of {}",
+                        [$first_word, $($word),+].join(", ")
+                    )),
+                }
+            }
+        }
+    };
+}
+
+word_setting! {
+    /// A shape of the cursor that DECSCUSR does not have.
+    CustomShape {
+        /// The shape that DECSCUSR sets.
+        Standard = "standard",
+        /// A block with round corners. It fills its cell.
+        RoundedBlock = "rounded-block",
+        /// A circle in the middle of its cell. It is as wide as the cell.
+        Circle = "circle",
+    }
+}
+
+word_setting! {
+    /// How thick the line of an underline or of a bar is. It has no effect on
+    /// each other shape.
+    Size {
+        /// A thin line.
+        Thin = "thin",
+        /// Half of the cell: its lower half for an underline, and its left half for
+        /// a bar.
+        Half = "half",
+        /// The full cell.
+        Full = "full",
+    }
+}
+
+word_setting! {
+    /// Which part of its shape the cursor paints.
+    Fill {
+        /// All of the shape.
+        Filled = "filled",
+        /// Only a line along the edge of the shape.
+        Outline = "outline",
+    }
+}
+
+word_setting! {
+    /// What the cursor puts around its shape.
+    Effect {
+        /// Nothing.
+        None = "none",
+        /// A light in the color of the cursor.
+        Glow = "glow",
+        /// A black shadow to the right of the cursor and below it.
+        Shadow = "shadow",
+    }
+}
+
+word_setting! {
+    /// How a blinking cursor changes between on and off. It has no effect on a
+    /// steady cursor.
+    BlinkStyle {
+        /// The cursor is on for the first half of each blink, and then it is off.
+        Hard = "hard",
+        /// The cursor fades out in the first half of each blink, and then it fades
+        /// in.
+        Smooth = "smooth",
+    }
+}
+
+word_setting! {
+    /// How the cursor moves in its cell.
+    Animation {
+        /// It does not move.
+        None = "none",
+        /// The size changes around the center of the cell.
+        Pulse = "pulse",
+        /// The cursor is smaller, and it moves up and down.
+        Bounce = "bounce",
+    }
+}
 
 /// Defines a setting whose value is a decimal number between two limits.
 macro_rules! decimal_setting {
@@ -101,11 +225,15 @@ macro_rules! decimal_setting {
 }
 
 decimal_setting! {
-    /// How often a blinking cursor blinks: the number of blinks in each second. In
-    /// each blink, the cursor is on for the first half of the time, and then it is
-    /// off. The rate has no effect on a steady cursor. The default is the rate of
-    /// xterm.js.
+    /// How often a blinking cursor blinks: the number of blinks in each second. The
+    /// rate has no effect on a steady cursor. The default is the rate of xterm.js.
     BlinkRate, from 0.1 to 10.0, default 1.0
+}
+
+decimal_setting! {
+    /// How much the cursor hides what is below it, together with its effect. A
+    /// cursor with an opacity of 0 does not show.
+    Opacity, from 0.0 to 1.0, default 1.0
 }
 
 /// Defines the settings: the field of [`CursorSettings`], the type of its value,
@@ -174,8 +302,22 @@ macro_rules! settings {
 }
 
 settings! {
+    /// The shape, when it is not a shape of DECSCUSR.
+    shape: CustomShape, "shape";
+    /// How thick an underline or a bar is.
+    size: Size, "size";
+    /// Which part of the shape the cursor paints.
+    fill: Fill, "fill";
+    /// How much the cursor hides what is below it.
+    opacity: Opacity, "opacity";
+    /// What the cursor puts around its shape.
+    effect: Effect, "effect";
     /// How often the cursor blinks.
     blink_rate: BlinkRate, BLINK_RATE;
+    /// How the cursor changes between on and off.
+    blink_style: BlinkStyle, "blink-style";
+    /// How the cursor moves in its cell.
+    animation: Animation, "animation";
 }
 
 impl CursorSettings {
