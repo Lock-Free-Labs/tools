@@ -814,14 +814,32 @@ fn a_smooth_blink_changes_the_color_of_the_character_one_time_in_each_fade() {
 }
 
 #[test]
-fn an_underline_of_a_character_keeps_its_color_below_a_light_cursor() {
+fn an_underline_has_the_color_of_its_character_below_a_filled_cursor() {
     // An underlined 'g' in the cell of the cursor.
-    let look = "\x1b[4mg\x1b[2;3H\x1b[2 q|opacity=0.5";
-    let frame = frame_at(look, 'g', 0.0, FPS);
+    let underlined = "\x1b[4mg\x1b[2;3H";
     let line = layout().underline(CELL.0, CELL.1);
-    for y in line.top..line.bottom {
-        for x in line.left..line.right {
-            assert_eq!(*frame.get_pixel(x, y), TEXT, "at {x}, {y}");
+    let mut covered = 0;
+    for shape in filled_shapes() {
+        let parts = parts(shape);
+        let (x, y) = parts.glyph[0];
+        for color in ["", DEFAULT_COLOR] {
+            for opacity in [0.25, 0.45, 0.6, 0.75, 1.0] {
+                let look = format!("{underlined}{color}{shape}opacity={opacity}");
+                let frame = frame_at(&look, 'g', 0.0, FPS);
+                let glyph = *frame.get_pixel(x, y);
+                for (x, y) in parts.glyph.iter().chain(&parts.ground) {
+                    if is_in(line, *x, *y) {
+                        covered += 1;
+                        assert_eq!(*frame.get_pixel(*x, *y), glyph, "{look:?}: at {x}, {y}");
+                    }
+                }
+                for (x, y) in &parts.outside {
+                    if is_in(line, *x, *y) {
+                        assert_eq!(*frame.get_pixel(*x, *y), TEXT, "{look:?}: at {x}, {y}");
+                    }
+                }
+            }
         }
     }
+    assert!(covered > 0, "no cursor covers the underline");
 }
