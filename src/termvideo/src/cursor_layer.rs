@@ -2,11 +2,11 @@
 
 use image::{Rgb, RgbImage};
 use imageproc::drawing::draw_text_mut;
-use termstate::cursor_settings::{BlinkStyle, CustomShape, Fill, Size};
+use termstate::cursor_settings::{BlinkStyle, CustomShape, Effect, Fill, Size};
 use termstate::{CursorLook, CursorShape, TerminalState};
 
 use super::canvas::blend_pixel;
-use super::highlight_layer::{part_of_255, with_opacity};
+use super::highlight_layer::{cover, part_of_255, with_opacity};
 use super::layout::{FrameLayout, PixelBox, SCALE};
 use super::rounded_box::{coverage, RoundedBox};
 use super::tmux::{adjust_coordinates_for_tmux, detect_tmux_layout, is_valid_cursor_position};
@@ -19,6 +19,25 @@ const BLINK_ROUNDING: f64 = 1e-6;
 
 /// The radius of the corners of a rounded block, in pixels.
 const BLOCK_RADIUS: f64 = 1.5 * SCALE as f64;
+
+/// How far a glow goes from the edge of the cursor, in pixels.
+const GLOW_REACH: f64 = 3.0 * SCALE as f64;
+
+/// The opacity of a glow at the edge of the cursor. It decreases to 0 at
+/// [`GLOW_REACH`].
+const GLOW_OPACITY: f64 = 0.6;
+
+/// How far a shadow is to the right of the cursor and below it, in pixels.
+const SHADOW_OFFSET: f64 = SCALE as f64;
+
+/// The width of the soft edge of a shadow, in pixels.
+const SHADOW_BLUR: f64 = 2.0 * SCALE as f64;
+
+/// The opacity of a shadow inside its soft edge.
+const SHADOW_OPACITY: f64 = 0.6;
+
+/// The color of a shadow.
+const SHADOW_COLOR: (u8, u8, u8) = (0, 0, 0);
 
 /// The cursor of one frame that shows it.
 pub struct Cursor {
@@ -69,7 +88,39 @@ impl Cursor {
 
     /// Draws the effect of the cursor onto `image`, which shows the backgrounds of
     /// the cells. The text goes over the effect, thus draw the text after it.
-    pub fn draw_effect(&self, _image: &mut RgbImage, _layout: &FrameLayout) {}
+    ///
+    /// The effect is only around the cursor. A cursor that does not hide all of its
+    /// cell thus shows the cell, and not the effect.
+    pub fn draw_effect(&self, image: &mut RgbImage, layout: &FrameLayout) {
+        let ink = self.ink(layout);
+        let scale = layout.scale();
+        let around = |place| 1.0 - coverage(ink.distance(place));
+        match self.look.settings.effect {
+            Effect::None => {}
+            Effect::Glow => {
+                let reach = GLOW_REACH * scale;
+                let color = with_opacity(self.color, GLOW_OPACITY * self.opacity);
+                cover(image, ink.shape.area(reach), color, |x, y| {
+                    let near = (1.0 - ink.distance((x, y)) / reach).clamp(0.0, 1.0);
+                    near * near * around((x, y))
+                });
+            }
+            Effect::Shadow => {
+                let blur = SHADOW_BLUR * scale;
+                let color = with_opacity(SHADOW_COLOR, SHADOW_OPACITY * self.opacity);
+                let shadow = Ink {
+                    shape: ink
+                        .shape
+                        .moved(SHADOW_OFFSET * scale, SHADOW_OFFSET * scale),
+                    ..ink
+                };
+                cover(image, shadow.shape.area(blur / 2.0), color, |x, y| {
+                    let soft = (0.5 - shadow.distance((x, y)) / blur).clamp(0.0, 1.0);
+                    soft * around((x, y))
+                });
+            }
+        }
+    }
 
     /// Draws the cursor onto `image`, which shows the cells of the terminal.
     ///
@@ -144,6 +195,7 @@ impl Cursor {
 }
 
 /// What a cursor paints: a box with round corners, or a line along the edge of it.
+#[derive(Clone, Copy)]
 struct Ink {
     shape: RoundedBox,
     /// The thickness of the line, which is inside the box. `None` for a full box.

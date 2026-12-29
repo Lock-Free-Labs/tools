@@ -1,7 +1,7 @@
 //! A box with round corners, for the marks of a frame that can start between two
 //! pixels.
 
-use crate::layout::PixelBox;
+use crate::layout::{to_pixels, PixelBox};
 
 /// A box with round corners. Each length is in pixels, and it can have a fraction.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,6 +28,27 @@ impl RoundedBox {
             middle: (column, row),
             half: (half_width, half_height),
             radius: radius.min(half_width).min(half_height),
+        }
+    }
+
+    /// This box, `right` pixels to the right and `down` pixels down.
+    pub fn moved(self, right: f64, down: f64) -> Self {
+        Self {
+            middle: (self.middle.0 + right, self.middle.1 + down),
+            ..self
+        }
+    }
+
+    /// The pixels that are in the box or at most `margin` pixels outside it. A pixel
+    /// above the frame or to the left of it is not in the answer.
+    pub fn area(&self, margin: f64) -> PixelBox {
+        let start = |middle: f64, half: f64| to_pixels((middle - half - margin).floor());
+        let end = |middle: f64, half: f64| to_pixels((middle + half + margin).ceil());
+        PixelBox {
+            left: start(self.middle.0, self.half.0),
+            top: start(self.middle.1, self.half.1),
+            right: end(self.middle.0, self.half.0),
+            bottom: end(self.middle.1, self.half.1),
         }
     }
 
