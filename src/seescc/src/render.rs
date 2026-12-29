@@ -574,6 +574,12 @@ mod tests {
     }
 
     #[test]
+    fn build_footer_writes_a_window_of_48_hours_as_2_days() {
+        let footer = build_footer(0, 0, Duration::from_hours(48));
+        assert!(footer.ends_with(" · 2d window"), "{footer}");
+    }
+
+    #[test]
     fn build_json_empty_is_braces() {
         assert_eq!(build_json(&[]), "{}");
     }

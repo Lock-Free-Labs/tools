@@ -543,6 +543,14 @@ mod tests {
     }
 
     #[test]
+    fn the_file_takes_a_number_of_milliseconds() {
+        let text = "owners = [\"a\"]\nwindow = \"1500ms\"\ninterval = \"2500ms\"";
+        let settings = resolve_file(&CommandLine::default(), text).unwrap();
+        assert_eq!(settings.window, Duration::from_millis(1_500));
+        assert_eq!(settings.interval, Duration::from_millis(2_500));
+    }
+
+    #[test]
     fn resolve_uses_the_defaults_for_a_key_the_file_leaves_out() {
         let settings = resolve_file(&CommandLine::default(), "owners = [\"timmattison\"]").unwrap();
         assert_eq!(settings.targets, vec![target("timmattison")]);

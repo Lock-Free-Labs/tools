@@ -909,6 +909,20 @@ metrics = [ { key = "cache_writes" }, { key = "cache_hits", label = "Hits!", spa
     }
 
     #[test]
+    fn the_config_file_and_the_command_line_take_a_number_of_days() {
+        let config = Config::from_toml("poll_interval = \"1d\"\nwindow = \"2d\"")
+            .expect("the config file takes days");
+        assert_eq!(config.poll_interval, Duration::from_hours(24));
+        assert_eq!(config.window, Duration::from_hours(48));
+
+        let config = Config::default()
+            .with_overrides(Some("2d"), Some("7d"))
+            .expect("the command line takes days");
+        assert_eq!(config.poll_interval, Duration::from_hours(48));
+        assert_eq!(config.window, Duration::from_hours(168));
+    }
+
+    #[test]
     fn with_overrides_rejects_an_invalid_duration() {
         let err = Config::default()
             .with_overrides(Some("nope"), None)

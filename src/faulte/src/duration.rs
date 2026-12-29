@@ -326,6 +326,27 @@ mod tests {
     }
 
     #[test]
+    fn a_number_of_milliseconds_is_a_span_when_it_makes_whole_seconds() {
+        assert_eq!(seconds("2000ms"), Ok(2));
+
+        for text in ["1500ms", "500ms"] {
+            let message = seconds(text)
+                .expect_err("a part of a second is not a span")
+                .to_string();
+            assert!(
+                message.contains(&format!("`{text}`")) && message.contains("whole seconds"),
+                "the message names the text and the rule: {message}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_spaces_around_a_span_do_not_count() {
+        assert_eq!(seconds(" 5s "), Ok(5));
+        assert_eq!(seconds(" 5 "), Ok(5));
+    }
+
+    #[test]
     fn a_span_prints_in_the_largest_unit_that_divides_it_exactly() {
         let cases = [
             ("604800", "7d"),
