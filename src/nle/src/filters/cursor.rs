@@ -60,6 +60,13 @@ use crate::types::{Event, EventType, FilterKind, FilterOptions, Seconds};
 /// The kind of the filter that sets how the cursor looks.
 pub const CURSOR: &str = "cursor";
 
+/// The key of the option for the thickness of an underline or of a bar.
+const SIZE_KEY: &str = "size";
+/// The key of the option for the number of blinks in each second.
+const BLINK_RATE_KEY: &str = "blink_rate";
+/// The key of the option for the change between on and off.
+const BLINK_STYLE_KEY: &str = "blink_style";
+
 /// The burst gap of the visibility `smart` when the options do not name
 /// one, in seconds.
 pub const DEFAULT_BURST_GAP: f64 = 0.1;
@@ -254,8 +261,8 @@ impl CursorFile {
     fn check_pairs(&self) -> Result<(), String> {
         if self.blink == Some(false) {
             for (key, is_set) in [
-                ("blink_rate", self.blink_rate.is_some()),
-                ("blink_style", self.blink_style.is_some()),
+                (BLINK_RATE_KEY, self.blink_rate.is_some()),
+                (BLINK_STYLE_KEY, self.blink_style.is_some()),
             ] {
                 if is_set {
                     return Err(format!(
@@ -264,15 +271,14 @@ impl CursorFile {
                 }
             }
         }
-        let shape = match self.shape {
-            Some(Shape::Block) => "block",
-            Some(Shape::RoundedBlock) => "rounded-block",
-            Some(Shape::Circle) => "circle",
-            Some(Shape::Underline | Shape::Bar) | None => return Ok(()),
+        let shape = match self.shape.map(Shape::parts) {
+            Some((CursorShape::Block, CustomShape::Standard)) => "block".to_string(),
+            Some((CursorShape::Block, custom)) => custom.to_string(),
+            Some((CursorShape::Underline | CursorShape::Bar, _)) | None => return Ok(()),
         };
         if self.size.is_some() {
             return Err(format!(
-                "size applies only to the shapes underline and bar, and shape is {shape}"
+                "{SIZE_KEY} applies only to the shapes underline and bar, and shape is {shape}"
             ));
         }
         Ok(())
@@ -287,7 +293,7 @@ impl CursorFile {
         let opacity = number("opacity", self.opacity, Opacity::new, || {
             format!("from {} to {}", Opacity::MIN, Opacity::MAX)
         })?;
-        let blink_rate = number("blink_rate", self.blink_rate, BlinkRate::new, || {
+        let blink_rate = number(BLINK_RATE_KEY, self.blink_rate, BlinkRate::new, || {
             format!(
                 "from {} to {} blinks for each second",
                 BlinkRate::MIN,
@@ -296,12 +302,12 @@ impl CursorFile {
         })?;
         let settings = [
             shape,
-            word("size", self.size.as_deref())?.map(Setting::Size),
+            word(SIZE_KEY, self.size.as_deref())?.map(Setting::Size),
             word("fill", self.fill.as_deref())?.map(Setting::Fill),
             opacity.map(Setting::Opacity),
             word("effect", self.effect.as_deref())?.map(Setting::Effect),
             blink_rate.map(Setting::BlinkRate),
-            word("blink_style", self.blink_style.as_deref())?.map(Setting::BlinkStyle),
+            word(BLINK_STYLE_KEY, self.blink_style.as_deref())?.map(Setting::BlinkStyle),
             word("animation", self.animation.as_deref())?.map(Setting::Animation),
         ];
         Ok(settings.into_iter().flatten().collect())
