@@ -12,7 +12,10 @@
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::cli::{run, run_with_stdin, stderr, stdout, FakeGh, REPO, WAITS_ISSUES, WAITS_PLAN};
+use crate::cli::{
+    run, run_with_stdin, stderr, stdout, undated, FakeGh, JSON_ISSUES, JSON_PLAN, REPO,
+    WAITS_ISSUES, WAITS_PLAN,
+};
 
 /// The flag these tests are about.
 const TABLE: &str = "--table";
@@ -340,6 +343,25 @@ S0 — daemon leak  #96   The daemon leak             si 96
 S1 — lifecycle    #91   The lifecycle    #96
 S2 — install      #89   The install      #96, #91
 S3 — keymap       #86   The keymap                  si 86
+"
+    );
+}
+
+#[test]
+fn a_plan_written_as_json_gives_a_row_for_each_stream_of_the_document() {
+    // The document splits the `Stream` cell of a table into an `id` and a
+    // `name`. The label joins them again, so one plan has one label in each of
+    // its written forms.
+    let gh = FakeGh::new(JSON_ISSUES);
+    let plan = undated(JSON_PLAN);
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", &plan);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream            Next  Title            Waits for  Start
+S0 — daemon leak  #96   The daemon leak             si 96
+S1 — lifecycle    #91   The lifecycle    #96
 "
     );
 }
