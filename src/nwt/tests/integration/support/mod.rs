@@ -278,9 +278,18 @@ pub fn made_branch_stays_line(branch: &str) -> String {
 /// at `worktree`, and git does not confirm that it is the new worktree.
 pub fn add_killed_unconfirmed_line(worktree: &str) -> String {
     format!(
-        "Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). Something is at \
-         '{worktree}', and git did not confirm that it is the new worktree. If 'git worktree list' \
-         shows it, and it holds no work of yours, remove it with: \
+        "Error: a signal stopped 'git worktree add' (signal: 9 (SIGKILL)). {}",
+        unconfirmed_worktree_line(worktree)
+    )
+}
+
+/// The line that `nwt` writes when something is at `worktree`, and git does not
+/// confirm that it is the new worktree. After a signal, the line starts with
+/// the words about that signal ([`add_killed_unconfirmed_line`]).
+pub fn unconfirmed_worktree_line(worktree: &str) -> String {
+    format!(
+        "Something is at '{worktree}', and git did not confirm that it is the new worktree. If \
+         'git worktree list' shows it, and it holds no work of yours, remove it with: \
          git worktree remove --force --force {}",
         shellquote::shell_quote(worktree)
     )

@@ -38,7 +38,7 @@ use crate::support::fake_git::FakeGit;
 use crate::support::{
     add_killed_unconfirmed_line, git_stdout, init_repo, install_post_checkout_hook,
     made_branch_stays_line, nanos, nwt_command, repo_with_smudge_filter, run_git,
-    smudge_filter_that_stops_the_add, MADE_BRANCH_PREFIX,
+    smudge_filter_that_stops_the_add, unconfirmed_worktree_line, MADE_BRANCH_PREFIX,
 };
 
 /// The exit code `nwt` returns when git does not make the worktree, or when the
@@ -811,6 +811,122 @@ fn a_git_with_no_z_for_the_listing_does_not_try_a_new_name_after_a_failed_hook()
 
     let worktree = only_worktree(&worktrees_dir(temp.path()));
     assert_the_failed_hook_kept(&repo, &worktree, &output);
+}
+
+/// The place of the line in the stderr of `output` that is `expected`.
+///
+/// # Panics
+///
+/// Panics when no line of stderr is `expected`.
+fn place_of_line(output: &Output, expected: &str) -> usize {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stderr
+        .lines()
+        .position(|line| line == expected)
+        .unwrap_or_else(|| panic!("stderr must hold the line {expected:?}:\n{stderr}"))
+}
+
+/// Demand that `output` is a failed run that says that something is at
+/// `worktree`, and that git did not confirm that it is the new worktree. The
+/// result is the place of that line in stderr.
+fn assert_says_something_is_at(worktree: &Path, output: &Output) -> usize {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(WORKTREE_FAILED),
+        "the add must fail:\n{stderr}"
+    );
+    assert!(
+        output.stdout.is_empty(),
+        "a failed run prints no path:\n{stderr}"
+    );
+    let stated = worktree.to_str().expect("a UTF-8 path");
+    place_of_line(output, &unconfirmed_worktree_line(stated))
+}
+
+/// A hook that writes [`COLLISION_WORDS`] and then fails, and a git that gives
+/// no listing after the add. `nwt` does not know what stays. It says that
+/// something is at the path, and it does not try a new name.
+#[test]
+fn a_git_that_gives_no_listing_after_a_failed_add_does_not_try_a_new_name() {
+    let (temp, repo, tag, _hooks) = repo_whose_hook_writes_the_words_of_a_collision();
+    let fake = git_that_gives_no_worktree_listing();
+
+    let output = run_nwt_with_fake(&repo, &fake, &["-c", &tag]);
+
+    let worktree = only_worktree(&worktrees_dir(temp.path()));
+    assert_says_something_is_at(&worktree, &output);
+}
+
+/// A failed `-b <branch>` add, and a git that gives no listing after it. `nwt`
+/// says that something is at the path, and then that the branch stays. Git
+/// refuses to delete the branch while the worktree uses it, so the order
+/// matters.
+#[test]
+fn a_git_that_gives_no_listing_after_a_failed_add_names_the_path_before_the_branch() {
+    let (temp, repo) = init_repo();
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_failing_post_checkout_hook(&repo, hooks.path());
+    let fake = git_that_gives_no_worktree_listing();
+
+    let branch = unique_branch("no-listing-hook-fails");
+    let output = run_nwt_with_fake(&repo, &fake, &["-b", &branch]);
+
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    let at_the_path = assert_says_something_is_at(&worktree, &output);
+    let at_the_branch = place_of_line(&output, &made_branch_stays_line(&branch));
+    assert!(
+        at_the_path < at_the_branch,
+        "the line about the path comes first:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A fake git that puts a directory with a file in it at the path of the first
+/// `git worktree add` call, one time, and then runs the real git. Another
+/// program that takes the path between the check and the add does the same.
+fn git_with_a_path_that_another_program_takes() -> FakeGit {
+    FakeGit::scripted(|real, dir| {
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1 $2\" = 'worktree add' ] && [ ! -e '{dir}/path-taken' ]; then\n\
+             \x20 printf '%s' \"$3\" > '{dir}/path-taken'\n\
+             \x20 mkdir -p \"$3\" && : > \"$3/in-use\"\n\
+             fi\n\
+             exec '{real}' \"$@\"\n"
+        )
+    })
+}
+
+/// A directory that another program made at the path is not in the listing of
+/// git, so `nwt` tries a new name.
+#[test]
+fn a_path_that_the_listing_does_not_hold_gets_a_new_name() {
+    let (temp, repo) = init_repo();
+    let tag = unique_branch("taken-tag");
+    assert!(run_git(&repo, &["tag", &tag]), "git tag failed");
+    let fake = git_with_a_path_that_another_program_takes();
+
+    let output = run_nwt_with_fake(&repo, &fake, &["-c", &tag]);
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "the run must succeed:\n{stderr}");
+    let printed = PathBuf::from(String::from_utf8_lossy(&output.stdout).trim_end());
+    let entries: Vec<PathBuf> = std::fs::read_dir(worktrees_dir(temp.path()))
+        .expect("read the worktrees directory")
+        .map(|entry| entry.expect("read a directory entry").path())
+        .collect();
+    let taken: Vec<&PathBuf> = entries
+        .iter()
+        .filter(|path| path.join("in-use").is_file())
+        .collect();
+    assert_eq!(
+        taken.len(),
+        1,
+        "the fixture must take one path: {entries:?}"
+    );
+    assert_ne!(canonical(&printed), canonical(taken[0]), "{stderr}");
+    assert!(printed.join("README.md").is_file(), "a new worktree");
 }
 
 /// A hook that writes [`COLLISION_WORDS`] and then fails is a failed hook, and
