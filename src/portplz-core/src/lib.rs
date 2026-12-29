@@ -208,6 +208,19 @@ impl PortSource {
     }
 }
 
+/// Open the repository that contains `path`.
+///
+/// The path alone picks the repository. No variable of a hook changes the
+/// answer, because `clone_without_trust` turns those variables off.
+fn discover(path: &Path) -> gix::Result<gix::Repository> {
+    gix::ThreadSafeRepository::discover_opts(
+        path,
+        gix::discover::upwards::Options::default(),
+        |options, _trust| options.clone_without_trust(),
+    )
+    .map(Into::into)
+}
+
 /// Returns the repo root directory basename, consistent across worktrees.
 ///
 /// Uses `common_dir()` which points to the shared `.git` directory,
@@ -325,7 +338,7 @@ pub fn derive(
     let source = if no_git {
         PortSource::Directory { dirname: basename }
     } else {
-        match gix::discover(path) {
+        match discover(path) {
             Ok(repo) => {
                 let repo_name = get_repo_root_name(&repo).unwrap_or(basename);
                 match get_git_branch(&repo) {
@@ -820,7 +833,7 @@ mod tests {
 
     #[test]
     fn test_get_repo_root_name_returns_valid_basename() {
-        let repo = gix::discover(crate_dir()).expect("Should find git repo");
+        let repo = discover(&crate_dir()).expect("Should find git repo");
         let name = get_repo_root_name(&repo);
         assert!(
             name.is_some(),
@@ -835,13 +848,13 @@ mod tests {
     #[test]
     fn test_worktree_and_main_repo_share_root_name() {
         // Discover repo from the current path (may be a worktree)
-        let worktree_repo = gix::discover(crate_dir()).expect("Should find repo");
+        let worktree_repo = discover(&crate_dir()).expect("Should find repo");
         let worktree_name = get_repo_root_name(&worktree_repo).expect("Should get repo root name");
 
         // Discover repo from the main repo root (parent of common_dir)
         let common = std::fs::canonicalize(worktree_repo.common_dir()).unwrap();
         let main_repo_root = common.parent().unwrap();
-        let main_repo = gix::discover(main_repo_root).expect("Should find main repo");
+        let main_repo = discover(main_repo_root).expect("Should find main repo");
         let main_name = get_repo_root_name(&main_repo).expect("Should get main repo root name");
 
         assert_eq!(

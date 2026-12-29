@@ -2394,6 +2394,54 @@ fn a_plain_drag_shows_no_insertion_mark() {
     assert!(!html.contains(INSERTION_CLASS), "{html}");
 }
 
+#[test]
+fn an_undo_during_an_alt_drag_moves_the_insertion_mark_to_the_place_of_the_drop() {
+    // The reorder puts clip 1 at 60 s, 480 px: the order is 2, 1, 3. The undo
+    // puts it back at 0 s. The press is 12.5 s into the clip.
+    let reordered = [ClipId(2), ClipId(1), ClipId(3)];
+    let grab = (580.0, REORDER_GRAB.1);
+    // The place of the pointer, the place of the mark before the undo and after
+    // it, in seconds, and the order after the release.
+    let cases = [
+        // Clip 1 is from 37.5 s to 97.5 s. After the undo, its end is past the
+        // middle of clip 2 (90 s), and the mark is at the start of clip 3.
+        (400.0, None, Some(120.0), reordered),
+        // Clip 1 is from 20 s to 80 s. Before the undo, its start is before the
+        // middle of clip 2 (30 s).
+        (260.0, Some(0.0), None, [ClipId(1), ClipId(2), ClipId(3)]),
+    ];
+    for (x, before, after, order) in cases {
+        let mut edits = three_clips();
+        edits.push(Edit::ReorderClip {
+            id: ClipId(1),
+            index: 1,
+        });
+        let mut page = Page::open(edits);
+        assert_eq!(track_order(&page.project()), reordered);
+        // The blocks are in the order of the track.
+        let [_, clip, _] = three_blocks(&page);
+        let assert_mark = |page: &Page, mark: Option<f64>| {
+            let html = page.html();
+            match mark {
+                Some(time) => assert!(
+                    html.contains(&insertion_tag(time * THREE_CLIPS_SCALE)),
+                    "{x} px, a mark at {time} s: {html}"
+                ),
+                None => assert!(!html.contains(INSERTION_CLASS), "{x} px, no mark: {html}"),
+            }
+        };
+        page.alt_press_clip(clip, grab.0, grab.1);
+        page.drag_clip_to(x, grab.1);
+        assert_mark(&page, before);
+
+        assert!(page.undo());
+
+        assert_mark(&page, after);
+        page.drop_at(x, grab.1);
+        assert_eq!(track_order(&page.project()), order, "{x} px");
+    }
+}
+
 /// The class that marks the trim handle at the start of a block.
 const START_HANDLE_CLASS: &str = "timeline-trim-handle-start";
 /// The class that marks the trim handle at the end of a block.

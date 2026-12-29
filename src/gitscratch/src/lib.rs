@@ -91,9 +91,15 @@
 //! the replays report to a [`ReplayObserver`], and `Console::progress`, behind
 //! the `progress` feature, draws those reports. [`Repo::scratch`] sends none.
 //!
+//! The three tools that measure HEAD against a branch - `grind`, `grime` and
+//! `gsw` - do not write that sequence of calls. [`Measurement`] owns it: which
+//! question comes first, which branch a run with no name means, and the count of
+//! uncommitted files, all before a scratch worktree exists. [`Operation`] owns
+//! the words that belong to a rebase or to a merge.
+//!
 //! Not every question needs a worktree, though. [`Repo`] answers the cheap ones
 //! a caller should ask first — does this directory contain a repository, does
-//! that revision resolve, is the tree dirty — so a typo'd branch name fails in
+//! that revision resolve — so a typo'd branch name fails in
 //! milliseconds with a clear message instead of masquerading as a failed
 //! simulation. Those queries need the same crate-private runner, which is why
 //! they live here too.
@@ -121,11 +127,13 @@ pub mod diffs;
 /// need are re-exported at the crate root below, so the only public paths into
 /// this module are the two that can do no harm.
 mod git;
+pub mod measurement;
 pub mod metrics;
 pub mod progress;
 pub mod repo;
 pub mod report;
 pub mod scratch;
+mod sweep;
 #[cfg(feature = "testing")]
 pub mod testing;
 
@@ -143,8 +151,9 @@ pub use console::Console;
 #[cfg(feature = "progress")]
 pub use console::Progress;
 pub use diffs::{HaltDiff, HaltDiffs};
+pub use measurement::{Measurement, Operation};
 pub use metrics::{BranchName, Files, Hunks, Stops, Uncommitted};
 pub use progress::{Phase, ReplayObserver, ReplayProgress};
 pub use repo::{Repo, DEFAULT_BRANCHES};
 pub use report::{Report, UnwordedReport};
-pub use scratch::{Conflicts, Scratch};
+pub use scratch::{Capture, Conflicts, Scratch};

@@ -19,6 +19,7 @@ base64.workspace = true
 buildinfo.workspace = true
 childenv.workspace = true
 clap.workspace = true
+ghrest.workspace = true
 libc.workspace = true
 serde.workspace = true
 tempfile.workspace = true

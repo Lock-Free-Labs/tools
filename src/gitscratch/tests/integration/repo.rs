@@ -7,11 +7,12 @@
 //! Every fixture lives in its own `TempDir`, so concurrent `cargo test` runs
 //! never share a path.
 
+use std::path::Path;
+
 use gitscratch::testing::{
-    conflicting_repo, default_branch_choice_repo, nested_conflict_repo, not_a_repository,
-    numbered_lines, TestRepo,
+    conflicting_repo, nested_conflict_repo, not_a_repository, numbered_lines, TestRepo,
 };
-use gitscratch::{Repo, Uncommitted, DEFAULT_BRANCHES};
+use gitscratch::{Measurement, Operation, Repo, Uncommitted};
 
 /// Every porcelain record plain git reports, byte for byte.
 ///
@@ -32,6 +33,16 @@ fn porcelain_records(fixture: &TestRepo) -> String {
     );
 
     String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// The count of the uncommitted files, from `workdir`, as a tool gets it.
+///
+/// Each caller expects a count above zero, because `Measurement` reads a count
+/// that failed as zero. The unit tests of `src/repo.rs` hold that difference.
+fn uncommitted_files(workdir: &Path) -> Uncommitted {
+    Measurement::prepare(workdir, Operation::Rebase, None)
+        .expect("the fixture has a default branch")
+        .uncommitted()
 }
 
 /// The whole point of opening a repository up front is that "you pointed me at
@@ -178,8 +189,7 @@ fn open_from_a_subdirectory_answers_for_the_whole_repository() {
     fixture.write_file("shared.txt", "locally edited, never committed\n");
 
     assert_eq!(
-        repo.uncommitted_files()
-            .expect("count uncommitted files from the subdirectory"),
+        uncommitted_files(&nested),
         Uncommitted::new(1),
         "uncommitted work is uncommitted wherever it sits, so a count taken from \
          a subdirectory has to cover the whole repository"
@@ -241,155 +251,6 @@ fn resolve_returns_the_commit_a_branch_points_at() {
     );
 }
 
-/// `main` is the name almost every run means, so a repository that holds one
-/// must not make the developer type it.
-#[test]
-fn branch_or_default_picks_main_when_the_caller_named_none() {
-    let fixture = default_branch_choice_repo(&["main"]);
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
-    let branch = repo
-        .branch_or_default(None)
-        .expect("a repository holding main has a default to pick");
-
-    assert_eq!(branch, "main", "main is the first candidate");
-}
-
-/// The older name is still the default branch of plenty of repositories, and a
-/// tool that only knew the newer one would refuse every one of them.
-#[test]
-fn branch_or_default_falls_back_to_master_when_there_is_no_main() {
-    let fixture = default_branch_choice_repo(&["master"]);
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
-    let branch = repo
-        .branch_or_default(None)
-        .expect("a repository holding master has a default to pick");
-
-    assert_eq!(
-        branch, "master",
-        "master answers for a repository with no main"
-    );
-}
-
-/// A repository that carries both names is the ordinary shape of one that was
-/// renamed, and the new name is the one it is actually developed on. Order is
-/// the whole content of that decision, so it gets a test rather than a comment.
-#[test]
-fn branch_or_default_prefers_main_over_master_when_both_resolve() {
-    let fixture = default_branch_choice_repo(&["main", "master"]);
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
-    let branch = repo
-        .branch_or_default(None)
-        .expect("a repository holding both has a default to pick");
-
-    assert_eq!(branch, "main", "main outranks master");
-}
-
-/// The refusal is the point of this function, and it is only actionable if it
-/// says which names were tried - the developer's own default branch is
-/// whichever third name this repository actually uses.
-///
-/// Deliberately not a fallback to `HEAD`: a replay of HEAD onto HEAD answers
-/// "clean" for every repository on earth, which is a wrong answer standing
-/// where a refusal belongs.
-#[test]
-fn branch_or_default_refuses_a_repository_holding_neither_candidate_and_names_both() {
-    let fixture = default_branch_choice_repo(&[]);
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
-    let error = repo
-        .branch_or_default(None)
-        .expect_err("the fixture holds neither candidate");
-
-    let message = format!("{error:#}");
-    for candidate in DEFAULT_BRANCHES {
-        assert!(
-            message.contains(candidate),
-            "the refusal should name every candidate it tried, and it does not \
-             name {candidate}: {message}"
-        );
-    }
-}
-
-/// The refusal has to carry the reason the first candidate failed, not only the
-/// fact that it did.
-///
-/// Every candidate is asked through [`Repo::resolve`], and that answer fails for
-/// two different reasons: the branch is not there, which is the ordinary case,
-/// and git could not read a branch that is - a corrupt object, a broken symref,
-/// a locked ref. A refusal that drops the answer reports the second as the
-/// first, and the developer reads "no default branch resolves here" while
-/// looking at a `main` that `git branch` lists.
-#[test]
-fn branch_or_default_carries_the_first_candidates_failure_into_the_refusal() {
-    let fixture = default_branch_choice_repo(&[]);
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
-    let error = repo
-        .branch_or_default(None)
-        .expect_err("the fixture holds neither candidate");
-
-    // Alternate formatting, because that is what a caller prints - `grind`
-    // writes `{err:#}` for exactly this reason - and the cause chain is the
-    // half of the message this test is about.
-    let message = format!("{error:#}");
-    let first = DEFAULT_BRANCHES[0];
-    assert!(
-        message.contains(&format!("could not resolve '{first}' to a commit")),
-        "the refusal has to carry why the first candidate failed, and it \
-         carries nothing: {message}"
-    );
-}
-
-/// The default exists to spare the developer a name they always type, and it
-/// must never overrule the one they did type.
-#[test]
-fn branch_or_default_keeps_the_branch_the_caller_named() {
-    let fixture = default_branch_choice_repo(&["main", "master"]);
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
-    let branch = repo
-        .branch_or_default(Some("master"))
-        .expect("a named branch needs no default");
-
-    assert_eq!(
-        branch, "master",
-        "the named branch wins over an existing main"
-    );
-}
-
-/// A named branch is handed straight back, unresolved, so the caller's own
-/// resolution keeps saying which name failed. Folding the check in here would
-/// answer a typo with this function's words instead, and those words are about
-/// a default the caller never asked for.
-#[test]
-fn branch_or_default_hands_back_a_named_branch_that_does_not_resolve() {
-    let fixture = default_branch_choice_repo(&["main"]);
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
-    let branch = repo
-        .branch_or_default(Some("mian"))
-        .expect("a named branch is not this function's to reject");
-
-    assert_eq!(branch, "mian", "the name is handed back as it was given");
-}
-
-/// A clean tree has to read as clean, or every caller that warns about
-/// uncommitted work would cry wolf on every run.
-#[test]
-fn uncommitted_files_is_zero_on_a_clean_tree() {
-    let fixture = conflicting_repo();
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
-    assert_eq!(
-        repo.uncommitted_files().expect("count uncommitted files"),
-        Uncommitted::new(0),
-        "a freshly committed fixture should have nothing uncommitted"
-    );
-}
-
 /// "Uncommitted" means everything a replay would not carry with it, so all
 /// three flavours count: what is staged, what is only in the working tree, and
 /// what git is not tracking at all.
@@ -409,10 +270,8 @@ fn uncommitted_files_counts_staged_unstaged_and_untracked_work() {
     std::fs::write(fixture.path().join("unstaged.txt"), "unstaged edit\n").expect("edit a file");
     std::fs::write(fixture.path().join("untracked.txt"), "brand new\n").expect("write a new file");
 
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
     assert_eq!(
-        repo.uncommitted_files().expect("count uncommitted files"),
+        uncommitted_files(fixture.path()),
         Uncommitted::new(3),
         "staged, unstaged and untracked work should each count"
     );
@@ -446,10 +305,8 @@ fn uncommitted_files_counts_a_rename_as_the_one_file_it_is() {
         std::fs::write(fixture.path().join(name), "brand new\n").expect("write a new file");
     }
 
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
     assert_eq!(
-        repo.uncommitted_files().expect("count uncommitted files"),
+        uncommitted_files(fixture.path()),
         Uncommitted::new(3),
         "a rename is one uncommitted file, not one per name it has had"
     );
@@ -502,10 +359,8 @@ fn uncommitted_files_counts_a_staged_copy_as_the_one_file_it_is() {
          Plain git reported {records:?}"
     );
 
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
     assert_eq!(
-        repo.uncommitted_files().expect("count uncommitted files"),
+        uncommitted_files(fixture.path()),
         Uncommitted::new(4),
         "a copy is one uncommitted file, not one per name its content sits under"
     );
@@ -574,10 +429,8 @@ fn uncommitted_files_counts_a_working_tree_rename_and_copy_as_the_files_they_are
         );
     }
 
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
     assert_eq!(
-        repo.uncommitted_files().expect("count uncommitted files"),
+        uncommitted_files(fixture.path()),
         Uncommitted::new(5),
         "a move and a copy reported in the working-tree column are one file each"
     );
@@ -597,47 +450,9 @@ fn uncommitted_files_counts_every_file_inside_an_untracked_directory() {
     std::fs::write(untracked.join("one.txt"), "one\n").expect("write a new file");
     std::fs::write(untracked.join("two.txt"), "two\n").expect("write a new file");
 
-    let repo = Repo::open(fixture.path()).expect("open the fixture repository");
-
     assert_eq!(
-        repo.uncommitted_files().expect("count uncommitted files"),
+        uncommitted_files(fixture.path()),
         Uncommitted::new(2),
         "an untracked directory should count its files, not itself"
-    );
-}
-
-/// A repository with no working tree cannot answer this question at all, and
-/// the error is part of the contract rather than an accident of it.
-///
-/// `git status` needs a working tree to take a status of, and a bare repository
-/// has none. `Repo::uncommitted_files` documents that as its ordinary failure,
-/// and tells a caller who wants the count as a *caveat* to read the failure as
-/// no caveat — `unwrap_or_default`, which `Uncommitted` derives for the purpose.
-/// That reading is only safe while the answer really is an error: a count that
-/// silently answered zero would say the tree is clean, which is a different
-/// statement about a repository that has no tree.
-///
-/// Nothing pinned the error. `grind`'s
-/// `a_repository_with_no_working_tree_is_answered_rather_than_refused` asserts
-/// the composite — no caveat printed, and the verdict still right — and an
-/// `Ok(0)` here reads to that test exactly as an error does, so it would stay
-/// green either way.
-#[test]
-fn uncommitted_files_refuses_a_repository_with_no_working_tree() {
-    let fixture = conflicting_repo();
-    let bare = fixture.bare_clone("main");
-
-    let repo = Repo::open(bare.path()).expect("a bare repository is a git repository");
-
-    let error = repo.uncommitted_files().map(|_| ()).expect_err(
-        "a bare repository has no working tree to take a status of, so the count has to fail \
-         rather than answer zero, which a caller reads as a clean tree",
-    );
-
-    let message = format!("{error:#}");
-    assert!(
-        message.contains("status"),
-        "the error has to name the query that could not be answered, or a caller cannot tell \
-         this failure from any other: {message}"
     );
 }

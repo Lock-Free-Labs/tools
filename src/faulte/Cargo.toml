@@ -19,6 +19,7 @@ test = false
 buildinfo.workspace = true
 childenv.workspace = true
 chrono.workspace = true
+clocktext.workspace = true
 clap.workspace = true
 comfy-table.workspace = true
 crossterm.workspace = true

@@ -28,8 +28,8 @@ semver = "1"
 # which gets security fixes for 24 months: 48 until 2028-08-20, then 60. Each
 # default feature that the host does not use is off. Without `threads`, the
 # threads proposal of WASM is off too.
-wasmtime = { version = "48.0.11", default-features = false, features = ["cache", "component-model", "cranelift", "parallel-compilation", "runtime", "std"] }
-wasmtime-wasi = { version = "48.0.11", default-features = false, features = ["p2"] }
+wasmtime = { version = "48.0.12", default-features = false, features = ["cache", "component-model", "cranelift", "parallel-compilation", "runtime", "std"] }
+wasmtime-wasi = { version = "48.0.12", default-features = false, features = ["p2"] }
 # The guest side of a plugin (nle-plugin-guest). 0.60 uses the versions of
 # wit-parser and wit-component that wasmtime 48 uses, thus the build holds one
 # copy of each.
@@ -72,7 +72,7 @@ notify = "8.2"
 # https transports are off, because no crate clones or fetches, and ssh links
 # the Homebrew OpenSSL dylib. Held by src/gitrdun/tests/integration/vendored_libgit2.rs.
 git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
-gix = "0.83"
+gix = "0.91"
 
 # Hashing
 blake3 = "1.8"
@@ -126,7 +126,27 @@ crossbeam = "0.8"
 parking_lot = "0.12"
 
 # Image processing
-image = "0.25"
+#
+# The features are the defaults of `image` without `avif`, which only encodes.
+# No tool writes an AVIF file. The encoder, `rav1e`, does not compile under Kani:
+# its `use std::*` makes `assert!` ambiguous with the `assert!` of Kani.
+image = { version = "0.25", default-features = false, features = [
+    "bmp",
+    "dds",
+    "exr",
+    "ff",
+    "gif",
+    "hdr",
+    "ico",
+    "jpeg",
+    "png",
+    "pnm",
+    "qoi",
+    "rayon",
+    "tga",
+    "tiff",
+    "webp",
+] }
 png = "0.18"
 qrcode = "0.14"
 base64 = "0.22"
@@ -306,6 +326,7 @@ specta-typescript = "=0.0.9"
 # Internal crates
 buildinfo = { path = "src/buildinfo" }
 childenv = { path = "src/childenv" }
+clocktext = { path = "src/clocktext" }
 sysclip = { path = "src/sysclip" }
 claude-transcript = { path = "src/claude-transcript" }
 nle-plugin-guest = { path = "src/nle-plugin-guest" }
@@ -336,6 +357,7 @@ termwindow = { path = "src/termwindow" }
 testcolor = { path = "src/testcolor" }
 testwait = { path = "src/testwait" }
 textfit = { path = "src/textfit" }
+ttydetach = { path = "src/ttydetach" }
 
 # The debug info of a dev build and of a test build
 #
@@ -355,6 +377,10 @@ debug = "line-tables-only"
 [workspace.lints.rust]
 # Require explicit handling of must-use values
 unused_must_use = "warn"
+# `cargo kani` sets `cfg(kani)`, and each Kani harness is in a
+# `#[cfg(kani)] mod proofs`. Without this entry, the compiler does not know the
+# name, and `-D warnings` refuses the module.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
 
 [workspace.lints.clippy]
 # Catch potential issues with number literals that could be constants

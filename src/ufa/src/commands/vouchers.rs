@@ -12,6 +12,7 @@ use crate::{
     pagination::fetch_all_matching,
     prompt::{self, Approval, Console},
     site_helper::get_site_id_or_prompt,
+    sorting::{Column, SortArgs, SortKey, SortPlan, Sortable},
 };
 use std::future::Future;
 
@@ -96,7 +97,7 @@ pub enum VouchersCommand {
 }
 
 #[derive(Tabled, serde::Serialize)]
-struct VoucherRow {
+pub struct VoucherRow {
     #[tabled(rename = "ID")]
     id: String,
     #[tabled(rename = "Name")]
@@ -115,8 +116,18 @@ struct VoucherRow {
     created_at: String,
 }
 
-impl From<&Voucher> for VoucherRow {
-    fn from(voucher: &Voucher) -> Self {
+impl VoucherRow {
+    /// Build the row of one voucher.
+    ///
+    /// # Arguments
+    ///
+    /// * `voucher` - The voucher the controller reported.
+    /// * `zone` - The time zone of the reader, for the Created At cell.
+    fn new<Tz>(voucher: &Voucher, zone: &Tz) -> Self
+    where
+        Tz: chrono::TimeZone,
+        Tz::Offset: std::fmt::Display,
+    {
         Self {
             id: voucher.id.to_string(),
             name: voucher.name.clone(),
@@ -128,15 +139,52 @@ impl From<&Voucher> for VoucherRow {
                 .unwrap_or("unlimited".to_string()),
             guest_count: voucher.authorized_guest_count.to_string(),
             expired: voucher.expired.to_string(),
-            created_at: voucher.created_at.clone(),
+            created_at: clocktext::rfc3339_date_clock_seconds(&voucher.created_at, zone),
         }
     }
+}
+
+impl From<&Voucher> for VoucherRow {
+    /// Describe one voucher as a row of the listing.
+    ///
+    /// # Arguments
+    ///
+    /// * `voucher` - The voucher the controller reported.
+    fn from(voucher: &Voucher) -> Self {
+        Self::new(voucher, &chrono::Local)
+    }
+}
+
+impl Sortable for Voucher {
+    type Row = VoucherRow;
+
+    const COLUMNS: &'static [Column<Self>] = &[
+        Column::new("ID", |voucher| {
+            SortKey::text(voucher.id.to_string().as_str())
+        }),
+        Column::new("Name", |voucher| SortKey::text(voucher.name.as_str())),
+        Column::new("Code", |voucher| SortKey::text(voucher.code.as_str())),
+        Column::new("Time Limit (min)", |voucher| {
+            SortKey::count(voucher.time_limit_minutes)
+        }),
+        Column::new("Guest Limit", |voucher| {
+            SortKey::count(voucher.authorized_guest_limit)
+        }),
+        Column::new("Guest Count", |voucher| {
+            SortKey::count(voucher.authorized_guest_count)
+        }),
+        Column::new("Expired", |voucher| SortKey::flag(voucher.expired)),
+        Column::new("Created At", |voucher| {
+            SortKey::time(voucher.created_at.as_str())
+        }),
+    ];
 }
 
 pub async fn handle_vouchers_command(
     command: VouchersCommand,
     site_id: Option<Uuid>,
     client: &UnifiClient,
+    sort: &SortArgs,
     output_format: OutputFormat,
 ) -> Result<()> {
     match command {
@@ -150,6 +198,7 @@ pub async fn handle_vouchers_command(
             site_id,
             Selection::from_flags(limit, offset, all),
             filter,
+            &sort.plan()?,
             output_format,
         )
         .await
@@ -211,6 +260,7 @@ pub async fn handle_vouchers_command(
 /// * `site_id` - The site the user named, if any.
 /// * `selection` - One page, or every voucher.
 /// * `filter` - The API's filter expression, if the user gave one.
+/// * `sort` - The order of the vouchers.
 /// * `output_format` - The output format the user asked for.
 ///
 /// # Returns
@@ -226,17 +276,19 @@ async fn list_vouchers(
     site_id: Option<Uuid>,
     selection: Selection,
     filter: Option<String>,
+    sort: &SortPlan<Voucher>,
     output_format: OutputFormat,
 ) -> Result<Report> {
     let site_id = get_site_id_or_prompt(client, site_id).await?;
     let path = format!("sites/{}/hotspot/vouchers", site_id);
 
-    list_collection::<Voucher, VoucherRow>(
+    list_collection(
         client,
         &path,
         filter.as_deref(),
         "vouchers",
         selection,
+        sort,
         output_format,
     )
     .await
@@ -722,6 +774,50 @@ fn deletion_report(tally: DeletionTally, match_count: usize) -> Report {
         Some(first) => notes
             .fold(Report::of_note(first), Report::with_note)
             .with_note(closing),
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use crate::sorting::testing::{assert_each_column_orders, column};
+
+    /// Three vouchers, in an order that no column of values gives. Voucher 2
+    /// has no name, and it has no limit on its guests.
+    fn vouchers() -> Vec<Voucher> {
+        serde_json::from_str(
+            r#"[
+                {"id":"00000000-0000-0000-0000-000000000002","name":"","code":"0123400000",
+                 "timeLimitMinutes":1440,"authorizedGuestCount":10,"expired":false,
+                 "createdAt":"2026-07-20T23:00:00-05:00"},
+                {"id":"00000000-0000-0000-0000-000000000001","name":"lobby","code":"5555500000",
+                 "timeLimitMinutes":60,"authorizedGuestLimit":10,"authorizedGuestCount":9,
+                 "expired":true,"createdAt":"2026-07-21T00:00:00Z"},
+                {"id":"00000000-0000-0000-0000-000000000003","name":"Cafe","code":"3333300000",
+                 "timeLimitMinutes":480,"authorizedGuestLimit":9,"authorizedGuestCount":0,
+                 "expired":false,"createdAt":"2026-07-19T00:00:00Z"}
+            ]"#,
+        )
+        .expect("the vouchers are valid")
+    }
+
+    /// `unlimited` is a blank: the controller gave no limit.
+    #[test]
+    fn each_column_of_the_vouchers_sorts_by_its_value() {
+        assert_each_column_orders(
+            vouchers,
+            |voucher| voucher.id.to_string().pop().expect("an id is not empty"),
+            &[
+                column("ID", "123", "321"),
+                column("Name", "312", "132"),
+                column("Code", "231", "132"),
+                column("Time Limit (min)", "132", "231"),
+                column("Guest Limit", "312", "132"),
+                column("Guest Count", "312", "213"),
+                column("Expired", "231", "123"),
+                column("Created At", "312", "213"),
+            ],
+        );
     }
 }
 
@@ -1703,6 +1799,7 @@ mod listing_tests {
                 offset: 0,
             },
             None,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -1762,9 +1859,15 @@ mod creation_tests {
             .expect("a loopback URL must build a client");
         let site_id = Uuid::new_v4();
 
-        handle_vouchers_command(command, Some(site_id), &client, OutputFormat::Json)
-            .await
-            .expect("the controller accepted the creation");
+        handle_vouchers_command(
+            command,
+            Some(site_id),
+            &client,
+            &SortArgs::default(),
+            OutputFormat::Json,
+        )
+        .await
+        .expect("the controller accepted the creation");
 
         (controller, site_id)
     }
@@ -1856,6 +1959,7 @@ mod creation_tests {
                 },
                 Some(Uuid::new_v4()),
                 &client,
+                &SortArgs::default(),
                 OutputFormat::Json,
             )
             .await
@@ -1894,6 +1998,7 @@ mod empty_listing_tests {
             Some(Uuid::new_v4()),
             Selection::All,
             None,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -1901,5 +2006,36 @@ mod empty_listing_tests {
 
         assert_eq!(listing.document(), None, "an empty table has no document");
         assert_eq!(listing.notes(), ["No vouchers found."]);
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    /// The Created At cell shows the date and the clock of the reader, not the
+    /// text of the API.
+    #[test]
+    fn a_voucher_row_shows_the_creation_time_in_the_zone_of_the_reader() {
+        let voucher = Voucher {
+            id: Uuid::from_u128(0x77),
+            created_at: "2026-07-21T00:00:00Z".to_string(),
+            name: "lobby".to_string(),
+            code: "1234567890".to_string(),
+            authorized_guest_limit: None,
+            authorized_guest_count: 0,
+            activated_at: None,
+            expires_at: None,
+            expired: false,
+            time_limit_minutes: 60,
+            data_usage_limit_mbytes: None,
+            rx_rate_limit_kbps: None,
+            tx_rate_limit_kbps: None,
+        };
+        let four_hours_west = chrono::FixedOffset::west_opt(4 * 3600).expect("a valid offset");
+
+        let row = VoucherRow::new(&voucher, &four_hours_west);
+
+        assert_eq!(row.created_at, "2026-07-20 8:00:00 PM");
     }
 }

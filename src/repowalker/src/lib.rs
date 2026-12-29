@@ -345,23 +345,37 @@ impl RepoWalker {
             .filter_map(|e| e.ok())
     }
 
+    /// Walks the tree with the `ignore` crate, which also obeys `.ignore` files.
+    ///
+    /// The options work together: with [`skip_node_modules`] and
+    /// [`skip_worktrees`] both on, the walk goes into no `node_modules`
+    /// directory and into no nested linked worktree or submodule. The walk
+    /// always goes into the root, and it prints one line for each linked
+    /// worktree and each submodule that it skips.
+    ///
+    /// [`skip_node_modules`]: Self::skip_node_modules
+    /// [`skip_worktrees`]: Self::skip_worktrees
     pub fn walk_with_ignore(&self) -> impl Iterator<Item = ignore::DirEntry> + '_ {
+        let root = self.root.clone();
+        let skip_node_modules = self.skip_node_modules;
+        let skip_worktrees = self.skip_worktrees;
+
         let mut builder = WalkBuilder::new(&self.root);
 
+        // `WalkBuilder` keeps only the last filter that it gets, thus this one
+        // closure holds each condition.
         builder
             .git_ignore(self.respect_gitignore)
             .git_global(self.respect_gitignore)
             .git_exclude(self.respect_gitignore)
-            .hidden(!self.include_hidden);
+            .hidden(!self.include_hidden)
+            .filter_entry(move |entry| {
+                if skip_node_modules && entry.file_name() == "node_modules" {
+                    return false;
+                }
 
-        if self.skip_node_modules {
-            builder.filter_entry(move |entry| entry.file_name() != "node_modules");
-        }
-
-        if self.skip_worktrees {
-            let root = self.root.clone();
-            builder.filter_entry(move |entry| {
-                if entry.file_type().is_some_and(|ft| ft.is_dir())
+                if skip_worktrees
+                    && entry.file_type().is_some_and(|ft| ft.is_dir())
                     && is_git_worktree(entry.path())
                     && entry.path() != root
                 {
@@ -371,9 +385,9 @@ impl RepoWalker {
                     );
                     return false;
                 }
+
                 true
             });
-        }
 
         builder.build().filter_map(|e| e.ok())
     }

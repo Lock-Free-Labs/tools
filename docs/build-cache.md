@@ -61,6 +61,15 @@ Tim approves each exception. Remove an entry in the commit that removes its patt
 - **Decision:** issue #968, 2026-12-23, Tim.
 - **Guard entry:** none. No guard reads these two variables.
 
+### Kani: a second compiler, with a second set of flags
+
+- **Pattern:** `cargo kani` compiles each dependency again, with the compiler of Kani and in `target/kani`. It gives each of these compilations the flag `-Ztrim-diagnostic-paths=no`. `mbx` does not know that flag, thus it does not keep the result.
+- **Reason:** a proof reads the code of each dependency, thus Kani compiles them all with its own compiler. The flag is in the program `kani-driver`, and `cargo kani` has no option that removes it.
+- **Cost:** 644 compilations run again in each new worktree, and 254 are hits. The first full Kani run in a worktree takes 96 s and writes 2.1 GB. The next one takes 28 s ([the measurement](#the-kani-proofs)).
+- **Limit:** only `scripts/rust-checks.sh --full` runs the proofs, thus `.husky/pre-push` and CI. A push of an issue-fleet step does not. `target/kani` is separate, thus no other build compiles again because of Kani.
+- **Decision:** issue #733 (decision D-733-3), 2026-12-28, Tim.
+- **Guard entry:** none. `KANI_CRATES` in `scripts/rust-checks.sh` holds the crates.
+
 ## Measurements
 
 The measurements are from the host 99-ts, with a new `MBX_CACHE_DIR`. A section with no date of its own is from 2026-12-23.
@@ -168,7 +177,31 @@ A second pair of these two builds, on 2026-12-24, gave the same counts and the s
 - **`mbx` does not look up 78 calls for `aws-lc-sys`**, because it does not know the flag `-include<path>`. 72 of them are assembly files. They compile again only when the build script runs again, and a second worktree does not run it. The 72 files then cost less than 2.8 s, which is the time for 98 assembly files of the crate, one at a time. A `debug = false` section does not change this.
 - **`libz-sys` and `openssl-sys` compile no library on this host.** They use the library of the system. The first worktree had 394 objects of `aws-lc-sys`, 206 of `libgit2-sys`, 30 of `ring`, 26 of `zstd-sys` and 1 of `libsqlite3-sys`.
 
-The proof is true for this `mbx` on Linux. Nobody measured a Mac or a different `mbx`.
+The proof is true for this `mbx` on Linux. Nobody measured a Mac.
+
+Issue #739 moved `wasmtime` to 48.0.12 and `gix` to 0.91.0 on 2026-12-27, and it did the proof again for the packages that changed, with `mbx` 2.5.1-lfl.4:
+
+- **`wasmtime` and `wasmtime-internal-fiber`, with `MBX_BUILD_SCRIPT_EXECUTION=0`:** the 27 files of the libraries are `unconsulted` in the first worktree and hits in the second one. The second worktree had 199 hits and 8 misses, which are the 8 Rust crates of the list above.
+- **`gsw` and `portplz-core`, the two crates that use `gix`:** the second worktree had 215 hits and 0 misses. `gix` compiles no C code.
+
+### The Kani proofs
+
+These runs are from 2026-12-28, with Kani 0.68.0 and `mbx` 2.5.1-lfl.4 on 99-ts, which has 32 processors. Each run was the `cargo kani` command of `scripts/rust-checks.sh`, for 11 crates and 15 proofs. The two worktrees were at commit `c1584a06e`, and they shared a cache directory that was new for the first one.
+
+| Run | Time | Hits | Misses | Not looked up | Bypassed |
+| --- | --- | --- | --- | --- | --- |
+| first worktree, empty cache | 114 s | 3 | 0 | 818 | 756 |
+| second worktree | 96 s | 254 | 0 | 0 | 644 |
+| a worktree with a `target/kani` that is up to date | 28 s | 0 | 0 | 0 | 11 |
+
+The second worktree gave these causes for its 644 bypassed calls:
+
+- 629 have the flag `-Ztrim-diagnostic-paths=no`, which `mbx explain` names.
+- 15 have `-Cllvm-args=--reachability=harnesses`. These calls compile the harnesses.
+
+The 5 other calls ask the compiler for its version and its settings. `target/kani` had 2.1 GB in each of the two worktrees.
+
+The 28 s are the time of the proofs. `find_pattern` of `hexfind` takes 22 s, `rgb_frame_bytes` of `ic` takes 6 s, and each other proof takes less than 3 s. The largest process used 1.4 GB of memory. The time on a Mac is in the log of the CI job `macos-latest`, on the line `cargo kani took N s`.
 
 ### Repeat the measurement
 

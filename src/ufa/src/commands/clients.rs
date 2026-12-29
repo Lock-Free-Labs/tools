@@ -9,6 +9,7 @@ use crate::{
     models::{Client, ClientAction},
     output::{print_output, OutputFormat, Report},
     site_helper::get_site_id_or_prompt,
+    sorting::{Column, SortArgs, SortKey, SortPlan, Sortable},
 };
 
 /// Shown in place of a value the client kind does not have at all, such as
@@ -72,7 +73,7 @@ pub enum ClientsCommand {
 }
 
 #[derive(Tabled, serde::Serialize)]
-struct ClientRow {
+pub struct ClientRow {
     #[tabled(rename = "ID")]
     id: String,
     #[tabled(rename = "Name")]
@@ -87,17 +88,56 @@ struct ClientRow {
     connected_at: String,
 }
 
-/// Render an address a client may not have at all.
+/// Spell the connection time of a client for the listing.
 ///
 /// # Arguments
 ///
-/// * `address` - The address the controller reported, if it reported one.
+/// * `connected` - The time as the controller sent it, if it sent one.
+/// * `zone` - The time zone of the reader.
 ///
 /// # Returns
 ///
-/// The address as the controller spelled it, or an empty cell.
-fn address_or_blank<A: std::fmt::Display>(address: Option<&A>) -> String {
-    address.map(ToString::to_string).unwrap_or_default()
+/// The time in `zone`, as a date and a 12-hour clock, when it is RFC 3339. An
+/// empty cell when it is absent. The text as the controller sent it otherwise.
+fn connected_at_cell<Tz>(connected: Option<&str>, zone: &Tz) -> String
+where
+    Tz: chrono::TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
+    connected
+        .map(|text| clocktext::rfc3339_date_clock_seconds(text, zone))
+        .unwrap_or_default()
+}
+
+impl ClientRow {
+    /// Build the row of one client.
+    ///
+    /// A client kind this build does not know still belongs in the listing,
+    /// described with whatever the controller did say about it.
+    ///
+    /// # Arguments
+    ///
+    /// * `client` - The client the controller reported.
+    /// * `zone` - The time zone of the reader, for the Connected At cell.
+    fn new<Tz>(client: &Client, zone: &Tz) -> Self
+    where
+        Tz: chrono::TimeZone,
+        Tz::Offset: std::fmt::Display,
+    {
+        Self {
+            id: client.id().map(|id| id.to_string()).unwrap_or_default(),
+            name: client.name().unwrap_or_default().to_string(),
+            client_type: client.kind().to_string(),
+            ip_address: client
+                .ip_address()
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            mac_address: client
+                .mac_address()
+                .map_or_else(|| NOT_APPLICABLE.to_string(), ToString::to_string),
+            connected_at: connected_at_cell(client.connected_at(), zone),
+        }
+    }
 }
 
 impl From<&Client> for ClientRow {
@@ -107,60 +147,36 @@ impl From<&Client> for ClientRow {
     ///
     /// * `client` - The client the controller reported.
     fn from(client: &Client) -> Self {
-        match client {
-            Client::Wired(c) => ClientRow {
-                id: c.id.to_string(),
-                name: c.name.clone(),
-                client_type: "WIRED".to_string(),
-                ip_address: address_or_blank(c.ip_address.as_ref()),
-                mac_address: c.mac_address.to_string(),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
-            },
-            Client::Wireless(c) => ClientRow {
-                id: c.id.to_string(),
-                name: c.name.clone(),
-                client_type: "WIRELESS".to_string(),
-                ip_address: address_or_blank(c.ip_address.as_ref()),
-                mac_address: c.mac_address.to_string(),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
-            },
-            Client::Vpn(c) => ClientRow {
-                id: c.id.to_string(),
-                name: c.name.clone(),
-                client_type: "VPN".to_string(),
-                ip_address: address_or_blank(c.ip_address.as_ref()),
-                mac_address: NOT_APPLICABLE.to_string(),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
-            },
-            Client::Teleport(c) => ClientRow {
-                id: c.id.to_string(),
-                name: c.name.clone(),
-                client_type: "TELEPORT".to_string(),
-                ip_address: address_or_blank(c.ip_address.as_ref()),
-                mac_address: NOT_APPLICABLE.to_string(),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
-            },
-            // A client kind this build does not know still belongs in the
-            // listing, described with whatever the controller did say about it.
-            Client::Unknown(c) => ClientRow {
-                id: c.id.map(|id| id.to_string()).unwrap_or_default(),
-                name: c.name.clone().unwrap_or_default(),
-                client_type: c.client_type.clone(),
-                ip_address: address_or_blank(c.ip_address.as_ref()),
-                mac_address: c
-                    .mac_address
-                    .as_ref()
-                    .map_or_else(|| NOT_APPLICABLE.to_string(), ToString::to_string),
-                connected_at: c.connected_at.clone().unwrap_or_default(),
-            },
-        }
+        Self::new(client, &chrono::Local)
     }
+}
+
+impl Sortable for Client {
+    type Row = ClientRow;
+
+    const COLUMNS: &'static [Column<Self>] = &[
+        Column::new("ID", |client| {
+            SortKey::text(client.id().map(|id| id.to_string()).as_deref())
+        }),
+        Column::new("Name", |client| SortKey::text(client.name())),
+        Column::new("Type", |client| SortKey::text(client.kind())),
+        Column::new("IP Address", |client| {
+            SortKey::address(client.ip_address().map(ToString::to_string).as_deref())
+        }),
+        Column::new("MAC Address", |client| {
+            SortKey::text(client.mac_address().map(ToString::to_string).as_deref())
+        }),
+        Column::new("Connected At", |client| {
+            SortKey::time(client.connected_at())
+        }),
+    ];
 }
 
 pub async fn handle_clients_command(
     command: ClientsCommand,
     site_id: Option<Uuid>,
     client: &UnifiClient,
+    sort: &SortArgs,
     output_format: OutputFormat,
 ) -> Result<()> {
     match command {
@@ -174,6 +190,7 @@ pub async fn handle_clients_command(
             site_id,
             Selection::from_flags(limit, offset, all),
             filter,
+            &sort.plan()?,
             output_format,
         )
         .await
@@ -214,6 +231,7 @@ pub async fn handle_clients_command(
 /// * `site_id` - The site the user named, if any.
 /// * `selection` - One page, or every client.
 /// * `filter` - The API's filter expression, if the user gave one.
+/// * `sort` - The order of the clients.
 /// * `output_format` - The output format the user asked for.
 ///
 /// # Returns
@@ -229,17 +247,19 @@ async fn list_clients(
     site_id: Option<Uuid>,
     selection: Selection,
     filter: Option<String>,
+    sort: &SortPlan<Client>,
     output_format: OutputFormat,
 ) -> Result<Report> {
     let site_id = get_site_id_or_prompt(client, site_id).await?;
     let path = format!("sites/{}/clients", site_id);
 
-    list_collection::<Client, ClientRow>(
+    list_collection(
         client,
         &path,
         filter.as_deref(),
         "clients",
         selection,
+        sort,
         output_format,
     )
     .await
@@ -351,6 +371,18 @@ mod row_tests {
 
     /// When a sample client connected.
     const A_TIMESTAMP: &str = "2026-09-07T03:27:25Z";
+
+    /// [`A_TIMESTAMP`] as a reader in [`reader_zone`] sees it.
+    const A_LOCAL_TIME: &str = "2026-09-06 11:27:25 PM";
+
+    /// A connection time that is not RFC 3339.
+    const NOT_A_TIMESTAMP: &str = "yesterday at noon";
+
+    /// The time zone of the reader, four hours west of UTC. Thus the date and
+    /// the hour of the cell differ from the date and the hour of the API.
+    fn reader_zone() -> chrono::FixedOffset {
+        chrono::FixedOffset::west_opt(4 * 3600).expect("a valid offset")
+    }
 
     /// The name a sample client reports.
     const A_NAME: &str = "a client";
@@ -489,28 +521,28 @@ mod row_tests {
     /// belong in the row.
     #[test]
     fn a_wired_client_row_carries_its_type_and_both_addresses() {
-        let row = ClientRow::from(&wired());
+        let row = ClientRow::new(&wired(), &reader_zone());
 
         assert_eq!(row.id, WIRED_ID.to_string());
         assert_eq!(row.name, A_NAME);
         assert_eq!(row.client_type, "WIRED");
         assert_eq!(row.ip_address, AN_IP);
         assert_eq!(row.mac_address, A_MAC);
-        assert_eq!(row.connected_at, A_TIMESTAMP);
+        assert_eq!(row.connected_at, A_LOCAL_TIME);
     }
 
     /// A wireless client carries the same fields as a wired one and must not
     /// be shown as one.
     #[test]
     fn a_wireless_client_row_carries_its_type_and_both_addresses() {
-        let row = ClientRow::from(&wireless());
+        let row = ClientRow::new(&wireless(), &reader_zone());
 
         assert_eq!(row.id, WIRELESS_ID.to_string());
         assert_eq!(row.name, A_NAME);
         assert_eq!(row.client_type, "WIRELESS");
         assert_eq!(row.ip_address, AN_IP);
         assert_eq!(row.mac_address, A_MAC);
-        assert_eq!(row.connected_at, A_TIMESTAMP);
+        assert_eq!(row.connected_at, A_LOCAL_TIME);
     }
 
     /// A VPN client reaches the controller over a tunnel, so it has no
@@ -518,40 +550,60 @@ mod row_tests {
     /// "the controller did not say", which is a different thing.
     #[test]
     fn a_vpn_client_row_says_it_has_no_hardware_address() {
-        let row = ClientRow::from(&vpn());
+        let row = ClientRow::new(&vpn(), &reader_zone());
 
         assert_eq!(row.id, VPN_ID.to_string());
+        assert_eq!(row.name, A_NAME);
         assert_eq!(row.client_type, "VPN");
         assert_eq!(row.ip_address, AN_IP);
         assert_eq!(row.mac_address, NO_ADDRESS);
-        assert_eq!(row.connected_at, A_TIMESTAMP);
+        assert_eq!(row.connected_at, A_LOCAL_TIME);
     }
 
     /// A Teleport client has no hardware address either, and it is its own
     /// kind rather than a VPN.
     #[test]
     fn a_teleport_client_row_says_it_has_no_hardware_address() {
-        let row = ClientRow::from(&teleport());
+        let row = ClientRow::new(&teleport(), &reader_zone());
 
         assert_eq!(row.id, TELEPORT_ID.to_string());
+        assert_eq!(row.name, A_NAME);
         assert_eq!(row.client_type, "TELEPORT");
         assert_eq!(row.ip_address, AN_IP);
         assert_eq!(row.mac_address, NO_ADDRESS);
-        assert_eq!(row.connected_at, A_TIMESTAMP);
+        assert_eq!(row.connected_at, A_LOCAL_TIME);
     }
 
     /// A client kind this build does not know still belongs in the listing,
     /// described by the `type` the controller sent rather than by a guess.
     #[test]
     fn an_unknown_client_row_carries_the_type_the_controller_named() {
-        let row = ClientRow::from(&unknown());
+        let row = ClientRow::new(&unknown(), &reader_zone());
 
         assert_eq!(row.id, UNKNOWN_ID.to_string());
         assert_eq!(row.name, A_NAME);
         assert_eq!(row.client_type, A_FUTURE_KIND);
         assert_eq!(row.ip_address, AN_IP);
         assert_eq!(row.mac_address, A_MAC);
-        assert_eq!(row.connected_at, A_TIMESTAMP);
+        assert_eq!(row.connected_at, A_LOCAL_TIME);
+    }
+
+    /// A connection time that `ufa` cannot read still reaches the reader, as
+    /// the API sent it.
+    #[test]
+    fn a_connection_time_that_is_not_rfc_3339_stays_unchanged() {
+        let row = ClientRow::new(
+            &Client::Vpn(VpnClient {
+                id: VPN_ID,
+                name: A_NAME.to_string(),
+                connected_at: Some(NOT_A_TIMESTAMP.to_string()),
+                ip_address: None,
+                access: ClientAccess::Default,
+            }),
+            &reader_zone(),
+        );
+
+        assert_eq!(row.connected_at, NOT_A_TIMESTAMP);
     }
 
     /// A kind that has a network address, on a run where the controller
@@ -559,15 +611,18 @@ mod row_tests {
     /// claiming the client has no address of that kind.
     #[test]
     fn a_client_that_reported_no_network_address_gets_an_empty_cell() {
-        let row = ClientRow::from(&Client::Wired(WiredClient {
-            id: WIRED_ID,
-            name: A_NAME.to_string(),
-            connected_at: None,
-            ip_address: None,
-            mac_address: A_MAC.into(),
-            uplink_device_id: UPLINK_ID,
-            access: ClientAccess::Default,
-        }));
+        let row = ClientRow::new(
+            &Client::Wired(WiredClient {
+                id: WIRED_ID,
+                name: A_NAME.to_string(),
+                connected_at: None,
+                ip_address: None,
+                mac_address: A_MAC.into(),
+                uplink_device_id: UPLINK_ID,
+                access: ClientAccess::Default,
+            }),
+            &reader_zone(),
+        );
 
         assert_eq!(row.ip_address, "");
         assert_eq!(row.connected_at, "");
@@ -581,15 +636,18 @@ mod row_tests {
     /// `type`, so every other cell has to fall back on its own.
     #[test]
     fn an_unknown_client_that_reported_nothing_but_a_type_gets_empty_cells() {
-        let row = ClientRow::from(&Client::Unknown(UnknownClient {
-            client_type: A_FUTURE_KIND.to_string(),
-            id: None,
-            name: None,
-            connected_at: None,
-            ip_address: None,
-            mac_address: None,
-            other_fields: serde_json::Map::new(),
-        }));
+        let row = ClientRow::new(
+            &Client::Unknown(UnknownClient {
+                client_type: A_FUTURE_KIND.to_string(),
+                id: None,
+                name: None,
+                connected_at: None,
+                ip_address: None,
+                mac_address: None,
+                other_fields: serde_json::Map::new(),
+            }),
+            &reader_zone(),
+        );
 
         assert_eq!(row.id, "");
         assert_eq!(row.name, "");
@@ -599,6 +657,54 @@ mod row_tests {
         assert_eq!(
             row.mac_address, NO_ADDRESS,
             "an unrecognized kind is not known to have a hardware address"
+        );
+    }
+}
+
+#[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use crate::sorting::testing::{assert_each_column_orders, column};
+
+    /// Four clients, in an order that no column gives. Client 0 is of a kind
+    /// that this build does not know, and it gave no id and no name. Client 2
+    /// is a VPN client, which has no hardware address. Client 3 gave no
+    /// network address and no time.
+    fn clients() -> Vec<Client> {
+        serde_json::from_str(
+            r#"[
+                {"type":"WIRELESS","id":"00000000-0000-0000-0000-000000000003","name":"phone",
+                 "macAddress":"00:11:22:33:44:10",
+                 "uplinkDeviceId":"00000000-0000-0000-0000-0000000000aa",
+                 "access":{"type":"DEFAULT"}},
+                {"type":"VPN","id":"00000000-0000-0000-0000-000000000002","name":"Laptop",
+                 "ipAddress":"192.168.1.9","connectedAt":"2026-01-01T23:00:00-05:00",
+                 "access":{"type":"DEFAULT"}},
+                {"type":"FUTURE_KIND","ipAddress":"10.0.0.1",
+                 "connectedAt":"2026-01-01T00:00:00Z"},
+                {"type":"WIRED","id":"00000000-0000-0000-0000-000000000001","name":"nas",
+                 "ipAddress":"192.168.1.10","macAddress":"00:11:22:33:44:20",
+                 "connectedAt":"2026-01-02T00:00:00Z",
+                 "uplinkDeviceId":"00000000-0000-0000-0000-0000000000aa",
+                 "access":{"type":"DEFAULT"}}
+            ]"#,
+        )
+        .expect("the clients are valid")
+    }
+
+    #[test]
+    fn each_column_of_the_clients_sorts_by_its_value() {
+        assert_each_column_orders(
+            clients,
+            |client| client.id().map_or('0', |id| id.to_string().pop().unwrap()),
+            &[
+                column("ID", "1230", "3210"),
+                column("Name", "2130", "3120"),
+                column("Type", "0213", "3120"),
+                column("IP Address", "0213", "1203"),
+                column("MAC Address", "3120", "1320"),
+                column("Connected At", "0123", "2103"),
+            ],
         );
     }
 }
@@ -648,6 +754,7 @@ mod listing_tests {
                 offset: 0,
             },
             None,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -667,6 +774,48 @@ mod listing_tests {
         );
     }
 
+    /// One page that holds a client with a connection time.
+    const ONE_CONNECTED_CLIENT: &str = r#"{
+        "offset": 0, "limit": 1, "count": 1, "totalCount": 1,
+        "data": [
+            {
+                "type": "VPN",
+                "id": "00000000-0000-0000-0000-000000000002",
+                "name": "laptop",
+                "connectedAt": "2026-09-07T03:27:25Z",
+                "access": { "type": "DEFAULT" }
+            }
+        ]
+    }"#;
+
+    /// A program reads `--output json`, so the connection time stays as the API
+    /// sent it.
+    #[tokio::test]
+    async fn a_json_client_listing_keeps_the_time_of_the_api() {
+        let controller = TestServer::replying(&json_response(ONE_CONNECTED_CLIENT)).await;
+        let client = UnifiClient::new(controller.origin(), API_KEY, false)
+            .expect("a loopback URL must build a client");
+
+        let listing = list_clients(
+            &client,
+            Some(Uuid::new_v4()),
+            Selection::Page {
+                limit: 1,
+                offset: 0,
+            },
+            None,
+            &SortPlan::default(),
+            OutputFormat::Json,
+        )
+        .await
+        .expect("the controller answered the listing");
+
+        let document: serde_json::Value =
+            serde_json::from_str(listing.document().expect("a listing has a document"))
+                .expect("the document is JSON");
+        assert_eq!(document["data"][0]["connectedAt"], "2026-09-07T03:27:25Z");
+    }
+
     /// A collection that holds nothing, as the API writes it.
     const EMPTY_COLLECTION: &str = r#"{"offset":0,"limit":200,"count":0,"totalCount":0,"data":[]}"#;
 
@@ -682,6 +831,7 @@ mod listing_tests {
             Some(Uuid::new_v4()),
             Selection::All,
             None,
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -703,6 +853,7 @@ mod listing_tests {
             Some(Uuid::new_v4()),
             Selection::All,
             Some("name.eq('x')".to_string()),
+            &SortPlan::default(),
             OutputFormat::Table,
         )
         .await
@@ -809,6 +960,7 @@ mod action_tests {
             command(client_id),
             Some(site_id),
             &client_for(controller),
+            &SortArgs::default(),
             OutputFormat::Table,
         )
         .await

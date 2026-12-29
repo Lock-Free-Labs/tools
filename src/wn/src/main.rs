@@ -75,6 +75,7 @@ use colored::Colorize;
 use termwindow::{effective_terminal_width, should_force_colors};
 use thiserror::Error;
 
+use crate::build::DEFAULT_TIMEOUT_SECONDS;
 use crate::chain::{parse_chain, IssueNumber};
 use crate::declared::{LeftOut, Settled};
 use crate::github::Repo;
@@ -140,7 +141,7 @@ impl StartCommand {
     name = "wn",
     version = version_string!(),
     about = "What's next — walks a chain of GitHub issues in order and names the one to start",
-    long_about = "Reads a chain of issue numbers, such as \"#277 → #278 ∥ #279 → #280\", asks \
+    long_about = format!("Reads a chain of issue numbers, such as \"#277 → #278 ∥ #279 → #280\", asks \
 GitHub about every number in it, and names the first one that is still open.\n\n\
 Every separator means the same thing: the issue on the left comes before the issue on the right. \
 A double bar is read as an arrow, because the chain is a plan to walk in order.\n\n\
@@ -169,7 +170,7 @@ order of the work, and one line for each step somebody can take now.\n\n\
 A plan written as JSON is a fifth shape of input, and it is the shape a program hands back. `wn` \
 reads the `streams` of it for the answer: the order array of a stream is a chain, and the \
 waitsFor of a step names the work that comes before that step. JSON is tried first and claimed on \
-one character, because a text whose first character that is not a space is `{` is a JSON document \
+one character, because a text whose first character that is not a space is `{{` is a JSON document \
 and nothing else `wn` reads starts that way. A Markdown code fence around the document comes off \
 before that character is read, because a run of a model at a high level of effort writes one. A \
 document that does not parse is an error and never a walk on to the next reader.\n\n\
@@ -194,6 +195,9 @@ run — and copying anything else throws the plan away, which is what makes a pl
 rebuild. CAUTION: THE RUN \
 OVERWRITES WHAT IS ON THE CLIPBOARD. It happens only when every other input was empty, and the \
 tool says so on the line under the answer.\n\n\
+When `wn` cannot read what the run of claude answered, it prints the full answer on standard \
+error and exits 2. The clipboard does not change. If the answer holds a plan, write that plan to \
+a file, correct it, and run `wn < FILE`.\n\n\
 `wn --refresh` runs claude whatever the other inputs hold, and it replaces the clipboard with \
 what comes back. It is the one way past a plan that is still on the clipboard and no longer \
 true. A plan older than a day says its age under the answer, because a plan is a claim about a \
@@ -215,7 +219,7 @@ out. So a plan this run built is for the repository of the run, and the clipboar
 look at it.\n\n\
 Set WN_NO_CLAUDE to any value with a character in it to turn the run off, which gives back the \
 error a run with no chain printed before. Set WN_PLAN_TIMEOUT to a number of seconds to wait \
-something other than 600 for it.\n\n\
+something other than {DEFAULT_TIMEOUT_SECONDS} for it.\n\n\
 The answer names the command that starts the work: `si 278`. This tool ships no `si` — it is a \
 shell function you supply. Set WN_START_COMMAND to name a different one, for example \
 `export WN_START_COMMAND='gh issue develop'`.\n\n\
@@ -224,7 +228,7 @@ names no start command for it, and none for the issue it closes. It tells the re
 the pull request instead: `Finish PR #515 (closes #512) next: review it and merge it`. The \
 summary of a plan writes the same thing as `→ PR #515 (closes #512)  review it and merge it`. A \
 step that names only the issue of an open pull request, such as `#512`, gets the same answer, in \
-whichever stream it stands."
+whichever stream it stands.")
 )]
 struct Cli {
     /// The chain, for example "#277 → #278 ∥ #279", or a whole plan of
@@ -335,9 +339,8 @@ fn main() -> ExitCode {
 /// call to `gh`, so a malformed one is refused before any input is read.
 ///
 /// Without `--repo`, the repository is resolved after the text is read, in
-/// every path. A text nobody can read is a mistake the reader made, and
-/// reporting it costs no call to `gh`. A plan whose streams wait for each
-/// other is such a mistake, so that refusal costs no call either.
+/// every path. So a text nobody can read, such as a plan whose streams wait
+/// for each other, is refused before that call to `gh`.
 ///
 /// [`respond`] then refuses a plan on the clipboard that is for another
 /// repository, and only after that does it ask GitHub for the answer.
@@ -406,7 +409,7 @@ fn run(
     .chain()?;
 
     let (reading, kept) = read_and_keep(&chain, (!environment.clipboard_off).then_some(write));
-    let reading = reading.map_err(|err| chain.blame(err))?;
+    let reading = reading.map_err(|err| refuse(&chain, err))?;
     let repo = repo_of(named.as_ref())?;
 
     let code = respond(
@@ -479,6 +482,25 @@ enum ReadError {
     /// The chain reader refused the line.
     #[error(transparent)]
     Chain(#[from] chain::ChainError),
+}
+
+impl ReadError {
+    /// Whether a reader knew the text for its own shape before it refused the
+    /// text.
+    ///
+    /// The JSON reader, the plan reader, and the picture reader each ask first
+    /// whether the text is theirs. The chain reader asks nothing. It takes
+    /// each text the other three left, so its refusal says only that no reader
+    /// knows the text. [`input::Chain::blame`] reads the difference.
+    ///
+    /// The match names each variant, so a reader somebody adds later has to
+    /// answer the question as well.
+    fn text_was_claimed(&self) -> bool {
+        match self {
+            Self::Json(_) | Self::Plan(_) | Self::Picture(_) => true,
+            Self::Chain(_) => false,
+        }
+    }
 }
 
 /// What `text` is, as the reader that takes it reads it.
@@ -563,6 +585,7 @@ fn reading_of(text: &str) -> Result<Reading, ReadError> {
 ///
 /// [`input::Chain::keep`] holds the two rules of what is kept: nothing is kept
 /// but a plan this run built, and a text no reader could read is never kept.
+/// [`refuse`] prints the full text of such a plan instead.
 ///
 /// `write` is `None` when [`input::NO_CLIPBOARD_ENV`] turns the clipboard off.
 fn read_and_keep(
@@ -575,6 +598,26 @@ fn read_and_keep(
     // same money and the same minute as a run that came back as a document.
     let kept = chain.keep(reading.is_ok(), write);
     (reading, kept)
+}
+
+/// Give the refusal of a text no reader could read, and print the full answer
+/// of the run of `claude` that built it.
+///
+/// The answer stands above the refusal, because `main` prints the refusal
+/// last. The refusal is then the text next to the prompt of the shell,
+/// however long the answer is.
+///
+/// A text no run built prints nothing here.
+/// [`input::Chain::answer_of_the_run`] states why.
+fn refuse(chain: &input::Chain, err: ReadError) -> anyhow::Error {
+    if let Some(answer) = chain.answer_of_the_run() {
+        eprintln!(
+            "{} this is the full answer of claude:\n\n{answer}\n",
+            "wn:".bold()
+        );
+    }
+    let claimed = err.text_was_claimed();
+    chain.blame(err, claimed)
 }
 
 /// The repository `--repo` names, or `None` when the command line names none.
@@ -813,6 +856,7 @@ fn exit_status(every_number_is_known: bool) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory;
 
     #[test]
     fn an_environment_that_names_no_command_gives_the_default() {
@@ -842,6 +886,27 @@ mod tests {
     #[test]
     fn the_space_around_a_command_is_dropped() {
         assert_eq!(StartCommand::new(Some("  start  ")).as_str(), "start");
+    }
+
+    /// The help once said 600 after the default changed to 1560, because the
+    /// number was text that nothing connected to the constant.
+    ///
+    /// The test compares every number of the paragraph, so a second number
+    /// that a later edit writes beside the correct one fails too.
+    #[test]
+    fn the_long_help_names_the_default_timeout_that_the_run_uses() {
+        let help = Cli::command()
+            .get_long_about()
+            .expect("wn has a long help")
+            .to_string();
+        let numbers: Vec<u64> = help
+            .split("\n\n")
+            .filter(|paragraph| paragraph.contains(build::TIMEOUT_ENV))
+            .flat_map(|paragraph| paragraph.split(|letter: char| !letter.is_ascii_digit()))
+            .filter(|digits| !digits.is_empty())
+            .map(|digits| digits.parse().expect("a run of digits is a number"))
+            .collect();
+        assert_eq!(numbers, [DEFAULT_TIMEOUT_SECONDS], "{help}");
     }
 
     /// A plan of two streams, written as a Markdown table.

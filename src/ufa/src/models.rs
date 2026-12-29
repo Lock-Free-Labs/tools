@@ -402,6 +402,74 @@ pub enum Client {
     Unknown(UnknownClient),
 }
 
+impl Client {
+    /// The id of the client. Each kind that this build knows has one.
+    pub fn id(&self) -> Option<Uuid> {
+        match self {
+            Self::Wired(client) => Some(client.id),
+            Self::Wireless(client) => Some(client.id),
+            Self::Vpn(client) => Some(client.id),
+            Self::Teleport(client) => Some(client.id),
+            Self::Unknown(client) => client.id,
+        }
+    }
+
+    /// The name of the client, if the controller gave one.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::Wired(client) => Some(&client.name),
+            Self::Wireless(client) => Some(&client.name),
+            Self::Vpn(client) => Some(&client.name),
+            Self::Teleport(client) => Some(&client.name),
+            Self::Unknown(client) => client.name.as_deref(),
+        }
+    }
+
+    /// The kind of the client, as the controller spells it.
+    pub fn kind(&self) -> &str {
+        match self {
+            Self::Wired(_) => "WIRED",
+            Self::Wireless(_) => "WIRELESS",
+            Self::Vpn(_) => "VPN",
+            Self::Teleport(_) => "TELEPORT",
+            Self::Unknown(client) => &client.client_type,
+        }
+    }
+
+    /// The network address of the client, if the controller gave one.
+    pub fn ip_address(&self) -> Option<&IpAddress> {
+        match self {
+            Self::Wired(client) => client.ip_address.as_ref(),
+            Self::Wireless(client) => client.ip_address.as_ref(),
+            Self::Vpn(client) => client.ip_address.as_ref(),
+            Self::Teleport(client) => client.ip_address.as_ref(),
+            Self::Unknown(client) => client.ip_address.as_ref(),
+        }
+    }
+
+    /// The hardware address of the client. A VPN client and a Teleport client
+    /// have none.
+    pub fn mac_address(&self) -> Option<&MacAddress> {
+        match self {
+            Self::Wired(client) => Some(&client.mac_address),
+            Self::Wireless(client) => Some(&client.mac_address),
+            Self::Vpn(_) | Self::Teleport(_) => None,
+            Self::Unknown(client) => client.mac_address.as_ref(),
+        }
+    }
+
+    /// When the client connected, as the controller sent it.
+    pub fn connected_at(&self) -> Option<&str> {
+        match self {
+            Self::Wired(client) => client.connected_at.as_deref(),
+            Self::Wireless(client) => client.connected_at.as_deref(),
+            Self::Vpn(client) => client.connected_at.as_deref(),
+            Self::Teleport(client) => client.connected_at.as_deref(),
+            Self::Unknown(client) => client.connected_at.as_deref(),
+        }
+    }
+}
+
 /// A client whose `type` this build does not recognize.
 ///
 /// Only the fields every client kind shares are named; everything else is

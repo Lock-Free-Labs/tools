@@ -54,14 +54,11 @@ pub fn stop_command(state_dir: Option<&Path>) -> String {
 }
 
 /// Gives the start time of a copy as a local date and time, for example
-/// `2026-09-18 10:00:00`.
+/// `2026-09-18 10:00:00 AM`.
 #[must_use]
 pub fn start_time_text(start: StartTime) -> String {
     start_time_text_in(start, &Local)
 }
-
-/// The format of a start time: the date and the time to the second.
-const START_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// Gives the start time of a copy as a date and time in `zone`.
 ///
@@ -79,11 +76,7 @@ where
         .and_then(DateTime::from_timestamp_micros)
         .map_or_else(
             || format!("{micros} microseconds after the Unix epoch"),
-            |utc| {
-                utc.with_timezone(zone)
-                    .format(START_TIME_FORMAT)
-                    .to_string()
-            },
+            |utc| clocktext::date_clock_seconds(&utc, zone),
         )
 }
 
@@ -195,6 +188,44 @@ pub fn did_not_report_within(bound: Duration, log_path: &Path) -> String {
         "{PREFIX}{NO_REPORT} within {}\n{}",
         seconds_text(bound),
         log_line(log_path)
+    )
+}
+
+/// Gives the text of a copy that a stop ended before its audio device opened.
+/// `cause` says what stopped the copy, for example "SIGINT arrived".
+///
+/// The text has no newline at its end.
+#[must_use]
+pub fn stopped_before_the_device_opened(cause: &dyn fmt::Display) -> String {
+    format!(
+        "{PREFIX}{cause} before the audio device opened, so this copy stopped and kept no device \
+         awake\n\
+         {PREFIX}start popstop again. A Mac with a heavy load opens the device slowly"
+    )
+}
+
+/// Gives the text of a copy whose audio device did not close within `bound`.
+///
+/// The text has no newline at its end.
+#[must_use]
+pub fn did_not_close_within(bound: Duration) -> String {
+    format!(
+        "{PREFIX}the audio device did not close within {}, so this copy ended without the close\n\
+         {PREFIX}there is nothing to do, because macOS closes the device of a process that ended",
+        seconds_text(bound)
+    )
+}
+
+/// Gives the text of a copy whose thread with the name `thread` ended before the
+/// copy did.
+///
+/// The text has no newline at its end.
+#[must_use]
+pub fn thread_ended(thread: &str) -> String {
+    format!(
+        "{PREFIX}the thread {thread} ended before this copy did, so this copy stopped\n\
+         {PREFIX}this is a bug in popstop. No fix is recommended, because the cause needs a debug \
+         session"
     )
 }
 
@@ -363,6 +394,7 @@ pub fn warning_line(problem: &dyn fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::{background_ready_lines, did_not_report, did_not_report_within};
+    use super::{did_not_close_within, stopped_before_the_device_opened, thread_ended};
     use super::{did_not_stop, no_copy_runs, sigterm_ignored, stale_record, stopped};
     use super::{
         problem_line, ready_lines, refusal_in, start_time_text_in, stop_command, WayToStop,
@@ -378,6 +410,37 @@ mod tests {
 
     /// The number of seconds in one hour.
     const HOUR: i32 = 60 * 60;
+
+    #[test]
+    fn a_copy_that_stopped_before_its_device_opened_says_why_and_what_to_do() {
+        assert_eq!(
+            stopped_before_the_device_opened(&"SIGINT arrived"),
+            "popstop: SIGINT arrived before the audio device opened, so this copy stopped and kept \
+             no device awake\n\
+             popstop: start popstop again. A Mac with a heavy load opens the device slowly"
+        );
+    }
+
+    #[test]
+    fn a_device_that_did_not_close_needs_nothing_from_the_user() {
+        assert_eq!(
+            did_not_close_within(Duration::from_secs(3)),
+            "popstop: the audio device did not close within 3 seconds, so this copy ended without \
+             the close\n\
+             popstop: there is nothing to do, because macOS closes the device of a process that \
+             ended"
+        );
+    }
+
+    #[test]
+    fn a_thread_that_ended_is_a_bug_with_no_recommended_fix() {
+        assert_eq!(
+            thread_ended("popstop-signals"),
+            "popstop: the thread popstop-signals ended before this copy did, so this copy stopped\n\
+             popstop: this is a bug in popstop. No fix is recommended, because the cause needs a \
+             debug session"
+        );
+    }
 
     #[test]
     fn the_stop_command_names_a_state_directory_quoted_for_a_shell() {
@@ -396,17 +459,17 @@ mod tests {
     fn a_start_time_shows_as_a_date_and_a_time_to_the_second_in_the_zone() {
         assert_eq!(
             start_time_text_in(TEN_O_CLOCK_UTC, &Utc),
-            "2026-09-18 10:00:00"
+            "2026-09-18 10:00:00 AM"
         );
         let east = FixedOffset::east_opt(2 * HOUR).expect("a valid offset");
         assert_eq!(
             start_time_text_in(TEN_O_CLOCK_UTC, &east),
-            "2026-09-18 12:00:00"
+            "2026-09-18 12:00:00 PM"
         );
         let west = FixedOffset::west_opt(11 * HOUR).expect("a valid offset");
         assert_eq!(
             start_time_text_in(TEN_O_CLOCK_UTC, &west),
-            "2026-09-17 23:00:00",
+            "2026-09-17 11:00:00 PM",
             "a zone west of UTC can show the day before"
         );
     }
@@ -421,7 +484,7 @@ mod tests {
 
         assert_eq!(
             refusal_in(&holder, "popstop --stop", &Utc),
-            "popstop: another copy runs (pid 4242, foreground, started 2026-09-18 10:00:00), so \
+            "popstop: another copy runs (pid 4242, foreground, started 2026-09-18 10:00:00 AM), so \
              this copy did not start\n\
              popstop: to stop the copy that runs, use this command: popstop --stop"
         );
@@ -433,7 +496,7 @@ mod tests {
         };
         assert_eq!(
             refusal_in(&background, "popstop --stop --state-dir '/tmp/state'", &Utc),
-            "popstop: another copy runs (pid 5353, background, started 2026-09-18 10:00:00), so \
+            "popstop: another copy runs (pid 5353, background, started 2026-09-18 10:00:00 AM), so \
              this copy did not start\n\
              popstop: to stop the copy that runs, use this command: popstop --stop --state-dir \
              '/tmp/state'"
@@ -504,7 +567,7 @@ mod tests {
 
         assert_eq!(
             status_lines_in(&holder, "Klipsch R-51PM", &Utc),
-            "popstop: a copy runs (pid 4242, foreground, started 2026-09-18 10:00:00)\n\
+            "popstop: a copy runs (pid 4242, foreground, started 2026-09-18 10:00:00 AM)\n\
              popstop: \"Klipsch R-51PM\" is the default output device"
         );
 
@@ -517,7 +580,7 @@ mod tests {
         };
         assert_eq!(
             status_lines_without_device_name_in(&background, &"the device gave no name", &Utc),
-            "popstop: a copy runs (pid 5353, background, started 2026-09-18 10:00:00)\n\
+            "popstop: a copy runs (pid 5353, background, started 2026-09-18 10:00:00 AM)\n\
              popstop: the name of the default output device cannot be read: the device gave no name"
         );
     }

@@ -62,7 +62,7 @@ fn base_command(path_value: &str, iso: &Path, args: &[&str]) -> Command {
     cmd
 }
 
-/// The display width of the header line (`sccache · …  HH:MM:SS`) — the first
+/// The display width of the header line (`sccache · …  H:MM:SS AM`) — the first
 /// line of one-shot stdout. The frame right-justifies the clock against the
 /// resolved width, so the header is exactly that many columns wide. The default
 /// header is pure ASCII apart from the `·` separator (one char, one display

@@ -10,6 +10,7 @@ use std::time::Duration;
 use chf::app::Version;
 use chf::launch::{exec, paste_command, script, shell_of, Shell};
 use claude_transcript::SessionId;
+use ttydetach::interactive_shell;
 use wait_timeout::ChildExt;
 
 const ID: &str = "4733ee2a-1ad6-4619-a01a-11840b8e1901";
@@ -24,17 +25,19 @@ fn shell(value: &str) -> Option<Shell> {
     shell_of(Some(OsStr::new(value)))
 }
 
-/// Run `<shell> -ic <script>` with a clean environment. Give the status and stderr.
+/// Run `<shell> -ic <script>` with a clean environment and with no terminal.
+/// Give the status and stderr.
+///
+/// A shell that keeps the terminal of the person who types `cargo test` stops
+/// that command, or it takes the foreground of the terminal.
 fn run_shell(
     shell_name: &str,
     home: &Path,
     script_text: &str,
     extra_env: &[(&str, &str)],
 ) -> (Option<i32>, String) {
-    let mut command = childenv::fixture_command(shell_name);
+    let mut command = interactive_shell(childenv::fixture_command(shell_name), script_text);
     command
-        .arg("-ic")
-        .arg(script_text)
         .env_clear()
         .env("HOME", home)
         .env("PATH", "/usr/bin:/bin")
@@ -173,10 +176,18 @@ fn a_missing_function_gives_status_one_and_the_fix() {
     assert!(!home.path().join("crap-args").exists());
 }
 
+/// True if [`run_shell`] finds zsh. Else, writes the reason of the skip.
+fn zsh_is_installed() -> bool {
+    let installed = Path::new("/bin/zsh").exists() || Path::new("/usr/bin/zsh").exists();
+    if !installed {
+        eprintln!("note: zsh is not on /usr/bin:/bin, so this test does nothing");
+    }
+    installed
+}
+
 #[test]
 fn zsh_calls_crap_with_here() {
-    if !Path::new("/bin/zsh").exists() && !Path::new("/usr/bin/zsh").exists() {
-        eprintln!("note: zsh is not on /usr/bin:/bin, so this test does nothing");
+    if !zsh_is_installed() {
         return;
     }
     let home = home_with(".zshrc", FAKE_CRAP);
@@ -184,4 +195,91 @@ fn zsh_calls_crap_with_here() {
     assert_eq!(code, Some(7));
     let args = fs::read_to_string(home.path().join("crap-args")).expect("crap-args");
     assert_eq!(args, format!("--here\n{ID}\n"));
+}
+
+/// Which shells reach the terminal of the person: none of the shells of these
+/// tests, and the one shell that `chf` becomes.
+#[cfg(unix)]
+mod terminal {
+    use gitscratch::testing::background::{run_in_background, Ended};
+    use gitscratch::testing::pty::Pty;
+
+    use super::{exec, home_with, run_shell, Path, BOUND};
+
+    /// The exit status of [`OPEN_THE_TERMINAL`] for a shell with a terminal.
+    const HAS_A_TERMINAL: i32 = 3;
+
+    /// A script that exits with [`HAS_A_TERMINAL`] if it can open its terminal,
+    /// and with 0 if it cannot. The open runs in a subshell, because a
+    /// redirection that fails ends the shell that holds it.
+    const OPEN_THE_TERMINAL: &str = "if ( exec 3<>/dev/tty ) 2>/dev/null; then exit 3; fi; exit 0";
+
+    /// Marks the process that becomes the shell in
+    /// [`exec_gives_the_terminal_to_the_shell`].
+    const EXEC_MARKER: &str = "CHF_LAUNCH_EXEC";
+
+    /// The width of the pseudo-terminal. No test here reads it.
+    const COLUMNS: u16 = 80;
+
+    /// Runs `shell_name` through [`run_shell`] in a process that has a terminal.
+    fn assert_the_shell_has_no_terminal(filter: &str, shell_name: &str) {
+        let Some(run) = run_in_background(filter, BOUND.saturating_mul(2), || {
+            std::fs::File::open("/dev/tty").expect("the parent of the shell has a terminal");
+            let home = home_with(".zshrc", "");
+            let (code, stderr) = run_shell(shell_name, home.path(), OPEN_THE_TERMINAL, &[]);
+            assert_eq!(code, Some(0), "{stderr}");
+        }) else {
+            return;
+        };
+        assert_eq!(run.ended, Ended::Exited(0), "{}", run.output);
+        assert!(run.foreground_kept, "{}", run.output);
+    }
+
+    #[test]
+    fn a_bash_of_these_tests_cannot_open_the_terminal() {
+        assert_the_shell_has_no_terminal(
+            "launch::terminal::a_bash_of_these_tests_cannot_open_the_terminal",
+            "bash",
+        );
+    }
+
+    #[test]
+    fn a_zsh_of_these_tests_cannot_open_the_terminal() {
+        if !super::zsh_is_installed() {
+            return;
+        }
+        assert_the_shell_has_no_terminal(
+            "launch::terminal::a_zsh_of_these_tests_cannot_open_the_terminal",
+            "zsh",
+        );
+    }
+
+    /// `chf` becomes the shell of the person, who then talks to Claude in it.
+    /// Thus that shell must get the terminal.
+    #[test]
+    fn exec_gives_the_terminal_to_the_shell() {
+        if std::env::var_os(EXEC_MARKER).is_some() {
+            let error = exec(Path::new("/bin/bash"), OPEN_THE_TERMINAL);
+            panic!("start the shell: {error}");
+        }
+
+        let home = home_with(".bashrc", "");
+        let mut command =
+            childenv::fixture_command(std::env::current_exe().expect("path of this test binary"));
+        command
+            .args([
+                "launch::terminal::exec_gives_the_terminal_to_the_shell",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(EXEC_MARKER, "1")
+            .env("HOME", home.path());
+        let output = Pty::open(COLUMNS).run_within(BOUND, command);
+        assert_eq!(
+            output.status.code(),
+            Some(HAS_A_TERMINAL),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+    }
 }

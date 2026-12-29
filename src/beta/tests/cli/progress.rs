@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use crate::support::export;
+use crate::support::{export, Export};
 
 /// A recording of 32 s with one chapter. At 1 frame each second, it gives 32
 /// frames.
@@ -95,29 +95,24 @@ fn a_program_gets_the_note_about_the_chapters_of_a_gif_as_a_message() {
     );
 }
 
+/// A video shows each highlight, thus the report names none of them as missing.
 #[test]
-fn the_report_says_that_a_video_does_not_show_the_highlights() {
+fn the_report_of_a_recording_with_a_highlight_is_the_report_of_a_recording_with_none() {
     let mut recording = recording();
-    let note = json!({
-        "start": 1.0, "duration": 2.0, "text": "Hi", "position": {"kind": "above"},
-        "style": {
-            "background": "#ffd75f", "foreground": "#1e1e1e",
-            "font_scale": 1.0, "corner_radius": 0.0,
-        },
-        "transition": {"kind": "instant"},
-    });
-    let rows = json!({
+    let plain = export(&recording, "out.mp4", &SMALL_FRAMES);
+    recording["annotations"] = json!([{
         "start": 1.0, "duration": 2.0,
         "highlight": {"kind": "rows", "first_row": 0, "last_row": 0},
         "transition": {"kind": "instant"},
-    });
-    recording["annotations"] = json!([note, rows, rows]);
+    }]);
     let run = export(&recording, "out.mp4", &SMALL_FRAMES);
-    assert_eq!(
-        run.stdout_lines()[0],
-        "A video does not show the highlights: the 2 highlight(s) are not in the video. \
-         `beta export web` shows them."
-    );
+    // The line with the path names a different temp directory in each run.
+    let report = |run: &Export| -> Vec<String> {
+        let mut lines = run.stdout_lines();
+        lines.retain(|line| !line.contains("out.mp4"));
+        lines
+    };
+    assert_eq!(report(&run), report(&plain));
 }
 
 #[test]

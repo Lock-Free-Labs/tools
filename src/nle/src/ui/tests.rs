@@ -2168,17 +2168,18 @@ async fn each_kind_shows_its_own_controls() {
     }
 }
 
-/// Decision D-863-1: only a web page draws the highlights. A video leaves them
-/// out, and the export bar says so.
+/// Decision D-846-1: only a web page shows the zooms. A video leaves them out, and
+/// the export bar says so. A video shows each annotation.
 #[tokio::test]
-async fn the_export_bar_says_that_a_video_does_not_show_the_highlights() {
-    let notice = "<span class=\"export-notice\" role=\"status\">\
-                  A video does not show the highlights. Export a web page to show them.</span>";
+async fn the_export_bar_says_that_a_video_does_not_show_the_zooms() {
+    let notice = "A video does not show";
     let mut window = open_recording().await;
     let add = window.add_annotation_button();
-    // The presets come after the Add Annotation button, and the arrow is the last.
-    let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, arrow, ..] = window.load_buttons();
-    let [start, _, text, ..] = window.annotation_fields();
+    // The presets come after the Add Annotation button, the arrow is the last, and
+    // the Add Zoom button is next.
+    let [_, _, _, _, _, _, _, _, _, _, _, _, _, _, arrow, add_zoom, ..] = window.load_buttons();
+    let [start, ..] = window.annotation_fields();
+    let zoom_fields = window.zoom_fields();
     let shown = |window: &mut Window| {
         ExportKind::ALL.map(|kind| {
             window.choose(window.kind_select(), kind.key());
@@ -2187,7 +2188,7 @@ async fn the_export_bar_says_that_a_video_does_not_show_the_highlights() {
     };
 
     window.type_into(start, "1");
-    window.type_into(text, "Build");
+    window.click(arrow);
     window.click(add);
     assert!(!window.html().contains("No annotations yet"));
     assert_eq!(
@@ -2195,13 +2196,22 @@ async fn the_export_bar_says_that_a_video_does_not_show_the_highlights() {
         ExportKind::ALL.map(|kind| (kind, false))
     );
 
-    window.type_into(start, "1");
-    window.click(arrow);
-    window.click(add);
+    for (field, text) in zoom_fields
+        .into_iter()
+        .zip(["0", "1", "0", "1", "0", "2", "1", "1"])
+    {
+        window.type_into(field, text);
+    }
+    window.click(add_zoom);
+    assert!(!window.html().contains("No zooms yet"));
     assert_eq!(
         shown(&mut window),
         ExportKind::ALL.map(|kind| (kind, matches!(kind, ExportKind::Mp4 | ExportKind::Gif)))
     );
+    window.choose(window.kind_select(), ExportKind::Mp4.key());
+    let full_notice = "<span class=\"export-notice\" role=\"status\">\
+                       A video does not show the zooms. Export a web page to show them.</span>";
+    assert!(window.html().contains(full_notice), "{}", window.html());
 }
 
 #[tokio::test]

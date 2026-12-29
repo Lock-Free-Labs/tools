@@ -44,7 +44,7 @@ pub const NO_ROOT_HELP: &str = "Don't go to the git repository root before runni
 pub const DRY_RUN_HELP: &str = "Dry run - show what would be cleaned without actually cleaning";
 
 /// The help text of `--worktrees`.
-pub const WORKTREES_HELP: &str = "Include git worktrees in the search";
+pub const WORKTREES_HELP: &str = "Include git worktrees and submodules in the search";
 
 /// Each long flag of [`CleanupArgs`] with its help text, in the order of the
 /// help.
@@ -93,7 +93,8 @@ pub struct CleanupArgs {
     #[arg(long, help = DRY_RUN_HELP)]
     pub dry_run: bool,
 
-    /// Go into the linked git worktrees below the start directory.
+    /// Go into the linked git worktrees and the submodules below the start
+    /// directory.
     #[arg(long, help = WORKTREES_HELP)]
     pub worktrees: bool,
 }
@@ -378,6 +379,19 @@ mod tests {
 
         let all = parse(&["--no-root", "--dry-run", "--worktrees"]);
         assert!(all.no_root && all.dry_run && all.worktrees);
+    }
+
+    #[test]
+    fn the_help_of_worktrees_names_each_kind_of_checkout_that_the_flag_adds() {
+        let help = Tool::command()
+            .get_arguments()
+            .find(|arg| arg.get_long() == Some("worktrees"))
+            .and_then(|arg| arg.get_help().map(ToString::to_string))
+            .expect("--worktrees has a help text");
+
+        for kind in ["worktrees", "submodules"] {
+            assert!(help.contains(kind), "{help:?} does not name the {kind}");
+        }
     }
 
     #[test]

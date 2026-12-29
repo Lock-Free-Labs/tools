@@ -1,9 +1,9 @@
 //! The helpers that the end-to-end tests of `wb` share.
 //!
-//! Each test gives its processes a name that no other test uses: a hard link
-//! of the test binary, or of `wb`, in a temporary directory of
-//! `CARGO_TARGET_TMPDIR`. A process gets its name from the file that it runs,
-//! thus the link names the process.
+//! Each test gives its processes a name that no other test uses: a copy of the
+//! test binary, or of `wb`, in a temporary directory of `CARGO_TARGET_TMPDIR`.
+//! A process gets its name from the file that it runs, thus the copy names the
+//! process.
 //!
 //! A busy process is the test binary, run with the ignored test
 //! [`helper_busy`]. A test that measures no CPU use runs [`helper_idle`],
@@ -13,11 +13,12 @@
 
 use std::env;
 use std::ffi::c_int;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
 use std::mem::{self, MaybeUninit};
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
-use std::process::{self, Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{self, Child, ChildStdin, ChildStdout, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::Arc;
@@ -82,34 +83,72 @@ pub fn test_directory() -> tempfile::TempDir {
         .expect("a temporary directory in CARGO_TARGET_TMPDIR")
 }
 
-/// Puts a hard link of `source` with the file name `name` into `directory`,
-/// or a copy when the link fails.
-pub fn link(directory: &Path, name: &str, source: &Path) -> PathBuf {
+/// The argument that makes a copy of this test binary, and a copy of `wb`,
+/// print its help and exit 0.
+const HELP: &str = "--help";
+
+/// What [`Watched::report`] gives for a stream that the test did not keep.
+const NOT_KEPT: &str = "the test did not keep it";
+
+/// Puts a copy of the program `source` with the file name `name` into
+/// `directory`, and runs the copy one time to its end.
+///
+/// The copy and its first run keep two faults of macOS away from the tests
+/// (issue #903 and issue #906):
+///
+/// - **A hard link in place of the copy.** When processes run one file through
+///   different hard links at the same time, `syspolicyd` sometimes ends one of
+///   them with `SIGKILL` at its start. Its log then shows `Terminating process
+///   due to Malware rejection`, and frequently errno 2 for the file. The fault
+///   is more frequent when a test deletes its link at that time.
+/// - **No first run.** `syspolicyd` scans a new program file at its first run,
+///   and it holds the process until the scan ends. A test that kills this
+///   process and deletes the file in that time can crash `syspolicyd`. Each
+///   process that then waits for a scan never starts.
+///
+/// Call this function before the start of a `wb` that limits `name`, because
+/// that `wb` also limits the first run. On APFS, the copy shares the blocks of
+/// `source`, thus it writes almost nothing to the disk.
+///
+/// # Panics
+///
+/// Panics when the first run does not exit with 0 within [`EVENT_TIMEOUT`]. The
+/// message holds [`Watched::report`].
+pub fn copy_program(directory: &Path, name: &str, source: &Path) -> PathBuf {
     let target = directory.join(name);
-    if fs::hard_link(source, &target).is_err() {
-        fs::copy(source, &target).expect("copy the program");
-    }
+    fs::copy(source, &target).expect("copy the program");
+    let mut first_run = childenv::fixture_command(&target);
+    first_run.arg(HELP).stdout(Stdio::null());
+    let errors = directory.join(format!("{name}.first-run.stderr"));
+    let first_run = Watched::start_keeping_errors(first_run, errors);
+    let events = first_run.events_to_the_end();
+    assert!(
+        matches!(events.last(), Some(Event::Ended(Some(status))) if status.success()),
+        "the first run of {} failed\n{}",
+        target.display(),
+        first_run.report(&events, &[])
+    );
     target
 }
 
-/// Puts a hard link of this test binary with the file name `name` into
+/// Puts a copy of this test binary with the file name `name` into
 /// `directory`.
-pub fn link_this_binary(directory: &Path, name: &str) -> PathBuf {
-    link(
+pub fn copy_this_binary(directory: &Path, name: &str) -> PathBuf {
+    copy_program(
         directory,
         name,
         &env::current_exe().expect("the path of this test binary"),
     )
 }
 
-/// Gives the arguments that make a link of this test binary run the helper
+/// Gives the arguments that make a copy of this test binary run the helper
 /// test `helper`, and no other test.
 pub fn helper_arguments(helper: &str) -> [&str; 5] {
     ["--exact", helper, "--ignored", "--test-threads=1", "-q"]
 }
 
 /// Makes the command that runs the helper test `helper` from `program`, a
-/// link of this test binary.
+/// copy of this test binary.
 pub fn helper_command(program: &Path, helper: &str) -> Command {
     let mut command = childenv::fixture_command(program);
     command
@@ -178,6 +217,17 @@ pub struct Running {
     pub reaped: bool,
 }
 
+/// Describes `child` for the message of a failed test: that it is alive, or its
+/// exit code or the signal that ended it.
+pub fn state_of(child: &mut Child) -> String {
+    let pid = child.id();
+    match child.try_wait() {
+        Ok(None) => format!("pid {pid} is alive"),
+        Ok(Some(status)) => format!("pid {pid} ended with {status}"),
+        Err(error) => format!("the wait for pid {pid} failed: {error}"),
+    }
+}
+
 impl Running {
     /// Starts `command` with a pipe to its standard input.
     pub fn start(mut command: Command) -> Self {
@@ -201,6 +251,14 @@ impl Running {
     /// Gives the process ID as the kernel calls take it.
     pub fn raw_pid(&self) -> libc::pid_t {
         libc::pid_t::try_from(self.pid()).expect("a process ID fits in pid_t")
+    }
+
+    /// Gives [`state_of`] the child. The read reaps a child that ended, thus a
+    /// drop then sends no signal to its process ID.
+    pub fn state(&mut self) -> String {
+        let state = state_of(&mut self.child);
+        self.reaped |= matches!(self.child.try_wait(), Ok(Some(_)));
+        state
     }
 
     /// Takes the standard output of the child.
@@ -254,19 +312,19 @@ pub fn time_of(value: libc::timeval) -> Duration {
     Duration::from_secs(seconds) + Duration::from_micros(micros)
 }
 
-/// Starts a busy process from `program`, a link of this test binary, that
+/// Starts a busy process from `program`, a copy of this test binary, that
 /// stops at `deadline` or at the end of its standard input.
 pub fn start_busy(program: &Path, deadline: Duration) -> Running {
     start_helper(program, BUSY_HELPER, deadline)
 }
 
-/// Starts a process from `program`, a link of this test binary, that uses no
+/// Starts a process from `program`, a copy of this test binary, that uses no
 /// CPU and stops at the end of its standard input.
 pub fn start_idle(program: &Path) -> Running {
     start_helper(program, IDLE_HELPER, DEFAULT_HELPER_DEADLINE)
 }
 
-/// Starts the helper test `helper` from `program`, a link of this test
+/// Starts the helper test `helper` from `program`, a copy of this test
 /// binary, with the deadline `deadline`.
 pub fn start_helper(program: &Path, helper: &str, deadline: Duration) -> Running {
     let mut command = helper_command(program, helper);
@@ -294,8 +352,9 @@ pub enum Event {
     /// must not wait for this event of a child that `wb` stops again. Two
     /// stops prove the continue between them.
     Continued,
-    /// The child ended, with its exit code when it exited.
-    Ended(Option<i32>),
+    /// The child ended, with the status that the wait gave: its exit code, or
+    /// the signal that ended it. It is `None` when the wait itself failed.
+    Ended(Option<ExitStatus>),
 }
 
 /// A child process of a test, with a thread that waits on it.
@@ -311,6 +370,8 @@ pub struct Watched {
     pub events: Receiver<Event>,
     /// The lines of the standard output, when the command gave a pipe.
     pub lines: Option<Receiver<String>>,
+    /// The file that holds the standard error, when the test keeps it.
+    pub errors: Option<PathBuf>,
     /// Whether the wait reaped the child.
     pub ended: Arc<AtomicBool>,
     /// The thread that waits on the child.
@@ -322,6 +383,21 @@ impl Watched {
     /// signal at its default action.
     pub fn start(command: Command) -> Self {
         Self::start_ignoring(command, &[])
+    }
+
+    /// Starts `command` as [`Watched::start`] does, and keeps its standard
+    /// error in the new file `errors`. [`Watched::report`] shows that text.
+    ///
+    /// The standard error goes to a file and not to a pipe. A file is complete
+    /// when the child ends. On macOS, a child that a different thread starts at
+    /// the same time can inherit the write end of a pipe, and the end of the
+    /// pipe then comes only when that child ends too.
+    pub fn start_keeping_errors(mut command: Command, errors: PathBuf) -> Self {
+        let file = File::create_new(&errors).expect("create the file of the standard error");
+        command.stderr(file);
+        let mut child = Self::start(command);
+        child.errors = Some(errors);
+        child
     }
 
     /// Starts `command` as [`Watched::start`] does, but with each signal of
@@ -371,7 +447,7 @@ impl Watched {
             } else if libc::WIFCONTINUED(status) {
                 Event::Continued
             } else {
-                Event::Ended(libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status)))
+                Event::Ended(Some(ExitStatus::from_raw(status)))
             };
             if matches!(event, Event::Ended(_)) {
                 reaped.store(true, Ordering::SeqCst);
@@ -385,6 +461,7 @@ impl Watched {
             input,
             events,
             lines,
+            errors: None,
             ended,
             waiter: Some(waiter),
         }
@@ -421,22 +498,23 @@ impl Watched {
                 _ => wanted == event,
             };
             if matched {
-                if let Event::Ended(code) = event {
-                    before.push(Event::Ended(code));
+                if let Event::Ended(_) = event {
+                    before.push(event);
                 }
                 return before;
             }
+            before.push(event);
             if let Event::Ended(_) = event {
                 panic!("pid {} ended before {wanted:?}: {before:?}", self.pid);
             }
-            before.push(event);
         }
     }
 
-    /// Waits until the child ends, and gives its exit code.
+    /// Waits until the child ends, and gives its exit code. It gives `None`
+    /// when a signal ended the child.
     pub fn wait_for_end(&self) -> Option<i32> {
         match self.wait_for(Event::Ended(None)).last() {
-            Some(Event::Ended(code)) => *code,
+            Some(Event::Ended(status)) => status.and_then(|status| status.code()),
             _ => None,
         }
     }
@@ -479,19 +557,75 @@ impl Watched {
 
     /// Gives the first line of the standard output that starts with
     /// `prefix`, without the prefix.
+    ///
+    /// # Panics
+    ///
+    /// Panics when no such line comes within `timeout`, or when the child ends
+    /// first. The message holds [`Watched::report`].
     pub fn line_with(&self, prefix: &str, timeout: Duration) -> String {
         let lines = self.lines.as_ref().expect("the child has a pipe");
         let deadline = Instant::now() + timeout;
+        let mut others = Vec::new();
         loop {
             match lines.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-                Ok(line) => {
-                    if let Some(rest) = line.strip_prefix(prefix) {
-                        return rest.to_owned();
-                    }
+                Ok(line) => match line.strip_prefix(prefix) {
+                    Some(rest) => return rest.to_owned(),
+                    None => others.push(line),
+                },
+                Err(error) => {
+                    let events = match error {
+                        RecvTimeoutError::Disconnected => self.events_to_the_end(),
+                        RecvTimeoutError::Timeout => self.pending_events(),
+                    };
+                    panic!(
+                        "no line {prefix:?} of pid {}: {error}\n{}",
+                        self.pid,
+                        self.report(&events, &others)
+                    )
                 }
-                Err(error) => panic!("no line {prefix:?} of pid {}: {error}", self.pid),
             }
         }
+    }
+
+    /// Gives each event that no wait read yet, up to the end of the child. The
+    /// output of a child closes a short time before the wait reports its end,
+    /// thus this function waits for that end.
+    fn events_to_the_end(&self) -> Vec<Event> {
+        let deadline = Instant::now() + EVENT_TIMEOUT;
+        let mut events = Vec::new();
+        while !matches!(events.last(), Some(Event::Ended(_))) {
+            let Ok(event) = self
+                .events
+                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            else {
+                break;
+            };
+            events.push(event);
+        }
+        events
+    }
+
+    /// Describes the child for the message of a failed test: how it ended, its
+    /// events `events`, the lines `output` of its standard output, and its
+    /// standard error. It says so when the test did not keep one of the two.
+    fn report(&self, events: &[Event], output: &[String]) -> String {
+        let end = match events.last() {
+            Some(Event::Ended(Some(status))) => format!("it ended with {status}"),
+            Some(Event::Ended(None)) => "it ended, and the wait for it failed".to_owned(),
+            _ => "it did not end".to_owned(),
+        };
+        let output = match &self.lines {
+            Some(_) => format!("{output:?}"),
+            None => NOT_KEPT.to_owned(),
+        };
+        let errors = match &self.errors {
+            Some(file) => fs::read(file).map_or_else(
+                |error| format!("cannot read {}: {error}", file.display()),
+                |bytes| String::from_utf8_lossy(&bytes).into_owned(),
+            ),
+            None => NOT_KEPT.to_owned(),
+        };
+        format!("{end}\nevents: {events:?}\nstandard output: {output}\nstandard error: {errors}")
     }
 }
 

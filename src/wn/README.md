@@ -387,9 +387,10 @@
   plan on the clipboard is a plan the reader can paste, into an issue, into a comment, or into a
   second terminal; and `wn` never runs `claude` twice in a row by accident, because the document
   it wrote is the document the next run reads. A document that could not be read never reaches
-  the clipboard, because a bad plan there is a bad plan every later run reads. A clipboard that
-  could not be written earns a note and not a failure — the answer is right, and the one cost is
-  that the next run builds a new plan. On X11 a clipboard belongs to the process that set it, so
+  the clipboard, because a bad plan there is a bad plan every later run reads. The full text of
+  such a document goes to standard error instead. A clipboard that could not be written earns a
+  note and not a failure — the answer is right, and the one cost is that the next run builds a
+  new plan. On X11 a clipboard belongs to the process that set it, so
   a machine there can lose the plan the moment `wn` exits, at that same cost. Holding `wn` open
   until another program takes the clipboard is the only other answer, and a `wn` that does not
   exit is worse than a plan that has to be built twice.
@@ -509,20 +510,43 @@
   into it, and standard error carries a machine tag such as `[claude-code:unrecognized_model]`
   that names the fault without saying what to do about it. A run that printed no envelope is
   named back with the reason on whichever pipe carried it. A run that prints nothing at all is
-  named back as a run of `claude`. A text the run printed that no reader can read is blamed on
-  the run: the message reads `the run of claude printed a plan wn cannot read`, carries the
-  reason of whichever reader refused the text, and quotes the first line of it. It names no
-  clipboard, because the plan is on none. The reader typed that text nowhere and pasted it
-  nowhere — `wn` ran `claude`, waited about a minute, and paid for the run — and a message about
-  a backtick names neither the run nor the problem. The first line is what tells the reader the
-  shape of what the run printed. A run that answers with something that is no JSON envelope is
-  refused before that reader ever sees it, and the message names what the run printed: the fault
+  named back as a run of `claude`. An answer that no reader can read is refused with the full
+  text of the answer, as the next item says. A run that answers with something that is no JSON
+  envelope is refused before any reader sees it, and the message names what the run printed: the fault
   is in the run and a refusal that named the plan would send the reader to look in the wrong
   place. A `WN_PLAN_EFFORT` that names none of the five levels is refused and named back, and the
   message names the five. A `WN_PLAN_MODEL` that opens with a dash is refused, because such a
   value is a flag: a variable that can put a flag on the command line of the run decides what the
   run may do, and that decision is yours and never this tool's. Both refusals stand before the
   run, so a mistake in either variable costs no money.
+- An answer of `claude` that no reader can read goes to standard error in full, and the run exits
+  `2`. The clipboard does not change. The answer cost money, and the terminal is the one place
+  where you can see it:
+
+  ```
+  $ wn
+  wn: no plan to read. Building one with claude…
+  plan: $0.05 · claude-opus-5 at effort low · 118k in, 9.4k out, 13k cache read, 26k cache write · 1.8s
+  wn: this is the full answer of claude:
+
+  I read the backlog of 58 issues.
+  Issue #91 is the only open one.
+
+  wn: the run of claude answered with a text that is no plan. wn asked for a plan written as JSON, with the prompt /plan-parallel-work --json.
+
+  The full answer is above. If it holds a plan, write that plan to a file, correct it, and give the file to wn:
+
+      wn < FILE
+
+  If it holds no plan, run the same command again to build a new one. The new run costs money too.
+  ```
+
+  The refusal names the run and no word of the answer, because you did not write that text. A plan
+  with a fault gets a different first sentence: `the run of claude printed a plan wn cannot read`,
+  and then the reason of the reader that refused it. Each control character of the answer but a
+  line feed and a tab prints as text, such as `\u{1b}`, because the text of a public issue can put
+  one there. A text that you type, pipe, or copy is not an answer of `claude`, thus `wn` does not
+  print it back.
 - Usage: `wn "#277 → #278 ∥ #279"`, `wn` (reads the clipboard, and builds a plan when it holds
   none), `wn --refresh`, `wn -R timmattison/tools "#1 → #2"`, `pbpaste | wn` (a chain, a whole
   plan, a plan drawn as a picture, or a plan written as JSON),

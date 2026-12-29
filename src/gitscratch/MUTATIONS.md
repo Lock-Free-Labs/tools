@@ -73,7 +73,7 @@ now `tests/integration/pty.rs`, and the command for one module is
 | `fixtures_and_replays_stay_inside_their_own_temporary_directories` (`tests/integration/isolation.rs`) | The environment sweep at `TestRepo::git_with_stdin`, the spawn that pipes a record in on stdin | `src/testing.rs`, `TestRepo::git_with_stdin` — replace `childenv::fixture_command("git")` with a raw `std::process::Command::new("git")` | remove |
 | `fixtures_and_replays_stay_inside_their_own_temporary_directories` (`tests/integration/isolation.rs`) | The environment sweep at `DetachedGitDirRepo::run`, which the `--git-dir` and `--work-tree` arguments on that command line do not stand in for | `src/testing.rs`, `DetachedGitDirRepo::run` — replace `childenv::fixture_command("git")` with a raw `std::process::Command::new("git")` | remove |
 | `a_child_half_that_ran_another_test_is_not_taken_for_the_one_that_was_named` (`src/testing.rs`) | The `CHILD_RAN` sentinel, which is a child half's proof that its own body ran | `src/testing.rs`, `run_child_half` — accept a child whose stdout holds `1 passed` instead of requiring the sentinel | narrow |
-| `uncommitted_files_refuses_a_repository_with_no_working_tree` (`tests/integration/repo.rs`) | The failure `Repo::uncommitted_files` answers with where git has no working tree to read | `src/repo.rs`, `Repo::uncommitted_files` — take the status with `unwrap_or_default()` in place of `?` | narrow |
+| `uncommitted_files_refuses_a_repository_with_no_working_tree` (`src/repo.rs`) | The failure `Repo::uncommitted_files` answers with where git has no working tree to read | `src/repo.rs`, `Repo::uncommitted_files` — take the status with `unwrap_or_default()` in place of `?` | narrow |
 | `every_identity_variable_is_settled_on_the_command_the_runner_builds` | The two `env_remove` calls that take `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` off every command, which is the half of the restated identity a commit cannot show | `src/git.rs`, `Git::command` — drop both calls | remove |
 | `refuses_an_empty_hooks_path_rather_than_resolving_a_hook_outside_the_repository` | The refusal of an empty `hooks_path`, which git resolves at the root of the file system rather than at nothing | `src/git.rs`, `Git::new` — drop the `assert!` | remove |
 | `sheds_every_inherited_git_variable_and_nothing_else` (`src/childenv/tests/integration/inherited_environment.rs`) | The `GIT_` prefix, which is the whole of what the scrub covers beyond a list of names | `src/childenv/src/lib.rs`, `rule_sheds` — narrow the prefix test back to a fifteen-name list | narrow |
@@ -92,6 +92,24 @@ now `tests/integration/pty.rs`, and the command for one module is
 | `output_far_bigger_than_any_buffer_comes_back_whole_on_both_streams` (`tests/integration/pty.rs`), which hangs and does not fail — see the record below | The reader thread of the master end, which reads the terminal while the calling thread reads standard error | `src/testing/pty.rs`, `Pty::run_with_stdout_on_terminal` — join the reader before `wait_with_output` reads standard error | move |
 | `the_controlling_terminal_of_the_child_is_the_terminal_at_its_opened_size` (`tests/integration/pty.rs`) | The claim of the controlling terminal in the run, which aims `/dev/tty` of the child at the pseudo-terminal | `src/testing/pty.rs`, `Pty::run_with_stdout_on_terminal` — drop the `give_as_controlling_terminal` call | remove |
 | `the_terminal_reaches_the_child_on_its_standard_streams_alone` (`tests/integration/pty_descriptors.rs`) | The close-on-exec flag on both ends, which keeps a copy of the terminal out of every child that a test does not give it to | `src/testing/pty.rs`, `Pty::open` — drop the `fcntl` loop | remove |
+| `a_later_scratch_removes_the_worktree_of_a_replay_that_sigkill_stopped` (`tests/integration/sweep.rs`) | The call of the sweep before `git worktree add`, which is what removes a leftover | `src/scratch.rs`, `Scratch::create` — drop the `crate::sweep::sweep(...)` call | remove |
+| `a_later_scratch_removes_the_worktree_of_a_replay_that_sigkill_stopped` (`tests/integration/sweep.rs`) | The marker that each scratch writes, which is how the sweep knows the owner | `src/scratch.rs`, `Scratch::create` — drop the `crate::sweep::write_marker(...)` call | remove |
+| `a_later_scratch_removes_the_worktree_of_a_replay_that_sigkill_stopped` (`tests/integration/sweep.rs`) | The removal of the root folder after git removed the worktree | `src/sweep.rs`, `sweep` — drop the `remove_dir_all(root)` | remove |
+| Nothing — see the record below | `.skip(1)` in `linked_worktrees`, which keeps the main worktree out of the sweep | `src/sweep.rs`, `linked_worktrees` — drop `.skip(1)` | remove |
+| `a_leftover_whose_owner_is_alive_stays` (`tests/integration/sweep.rs`) | The test on the result of `kill(pid, 0)`, case one: success means alive | `src/sweep.rs`, `is_proven_dead` — answer `true` for each PID | widen |
+| `a_leftover_whose_owner_is_alive_stays` (`tests/integration/sweep.rs`) | The test on the error of `kill(pid, 0)`, case two: only `ESRCH` proves a death, and `EPERM` does not | `src/sweep.rs`, `is_proven_dead` — read `result == -1` alone and drop the `ESRCH` test | widen |
+| `a_linked_worktree_with_no_valid_marker_stays` (`tests/integration/sweep.rs`) | The refusal to remove a worktree that has no marker, cases one and two | `src/sweep.rs`, `sweep` — read a missing marker as the PID `i32::MAX`, which no process holds | widen |
+| `a_linked_worktree_with_no_valid_marker_stays` (`tests/integration/sweep.rs`) | The format line of the marker, case three | `src/sweep.rs`, `parse_marker` — accept any first line | widen |
+| `a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict` (`tests/integration/sweep.rs`) | The rule that the sweep never fails a replay | `src/sweep.rs`, `sweep` — return an error when a removal fails, and add `?` at the call in `Scratch::create` | add |
+| `a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict` (`tests/integration/sweep.rs`) | The order "git removes the worktree, then the folder goes" | `src/sweep.rs`, `sweep` — remove the root folder when git refused, with no `if removed` | remove |
+| `a_scratch_folder_has_mode_0700` (`tests/integration/sweep.rs`) | The mode 0700 of each scratch folder | `src/sweep.rs`, `private_dir` — drop `.permissions(...)` | remove |
+| `a_leftover_in_a_folder_that_other_users_can_write_stays` (`tests/integration/sweep.rs`) | The mode check of the folder, before the sweep trusts a marker | `src/sweep.rs`, `is_private_to` — drop the mode check | remove |
+| `a_leftover_in_a_folder_that_other_users_can_write_stays` (`tests/integration/sweep.rs`) | The bit for the group in the mode mask | `src/sweep.rs`, `SHARED_WRITE_BITS` — use `0o002` | narrow |
+| `only_a_write_permission_of_other_users_makes_a_folder_not_private` (`src/sweep.rs`) | The bit for other users in the mode mask | `src/sweep.rs`, `SHARED_WRITE_BITS` — use `0o020` | narrow |
+| `a_fifo_owner_file_in_a_shared_folder_does_not_block_a_scratch` (`tests/integration/sweep.rs`) | The order "check the folder, then read the marker" | `src/sweep.rs`, `sweep` — call `read_marker` before `is_private_to` | remove |
+| `a_folder_is_not_private_to_a_different_user` (`src/sweep.rs`) | The check of the owner of the folder | `src/sweep.rs`, `is_private_to` — drop the `uid` check | remove |
+| `a_regular_file_is_not_a_private_folder` (`src/sweep.rs`) | The check that the path is a folder | `src/sweep.rs`, `is_private_to` — drop the `is_dir` check | remove |
+| `a_linked_worktree_with_a_different_name_stays` (`tests/integration/sweep.rs`) | The check of the name `worktree` | `src/sweep.rs`, `sweep` — drop the check of the file name | remove |
 
 ## What keeps each test honest
 
@@ -1493,7 +1511,7 @@ consumer's hands, a clean verdict for a replay that never happened, a miscounted
 rename that reads as an ordinary number. What a `Display` on a counter costs is
 `4 across 2` printed on a developer's screen, which is the same visibility that
 keeps the two render-boundary tests in `src/report.rs` out of this map. The
-README carries the record for it, beside the account of the other three.
+README carries the record for it, beside the account of the others.
 
 ### The ` ```compile_fail ` doc-test on the unworded report, and why it is not in the map
 
@@ -1575,7 +1593,55 @@ damage nobody sees. What an unworded report costs is
 and a missing phrase, in the one line the tool exists to print — which is the
 visibility that keeps the two render-boundary tests in `src/report.rs` out of
 this map as well. The README carries the record for it, beside the account of
-the other three.
+the others.
+
+### The ` ```compile_fail ` doc-tests on `Measurement`, and why they are not in the map
+
+`src/measurement.rs` carries two blocks of the same shape. One asks a `Repo` for
+`branch_or_default(None)`, and the other asks it for `uncommitted_files()`. Each
+passes only while that method is crate-private.
+
+Mutation: both methods were `pub`, which is the state of the crate before issue
+#498. The run was `cargo test --no-fail-fast -p gitscratch -p grind -p grist`.
+Only the doc-tests of `gitscratch` failed, with these two tests:
+
+```text
+test src/gitscratch/src/measurement.rs - measurement::Measurement (line 115) - compile ... ok
+test src/gitscratch/src/measurement.rs - measurement::Measurement (line 127) - compile fail ... FAILED
+test src/gitscratch/src/measurement.rs - measurement::Measurement (line 133) - compile fail ... FAILED
+
+---- src/gitscratch/src/measurement.rs - measurement::Measurement (line 127) stdout ----
+Test compiled successfully, but it's marked `compile_fail`.
+---- src/gitscratch/src/measurement.rs - measurement::Measurement (line 133) stdout ----
+Test compiled successfully, but it's marked `compile_fail`.
+
+test result: FAILED. 10 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+To read the refusals, the two blocks ran one time as plain blocks, with both
+methods crate-private:
+
+```text
+error[E0624]: method `uncommitted_files` is private
+error[E0624]: method `branch_or_default` is private
+```
+
+They are not in the map, because a copy of the sequence gives no wrong answer on
+the day that somebody writes it. It gives a second place for the order to go
+wrong. The order itself is held by the tests in
+`tests/integration/measurement.rs`. Each of these mutations was made one time,
+and the named test failed each time:
+
+| Mutation in `src/measurement.rs` or `src/scratch.rs` | Test that failed |
+| --- | --- |
+| `prepare` does not resolve HEAD | `prepare_refuses_an_empty_repository_in_the_words_of_the_operation` |
+| `prepare` takes `main` when the caller names no branch | `prepare_chooses_the_default_branch_when_the_caller_named_none` |
+| `prepare` does not resolve the branch | `prepare_refuses_a_named_branch_that_does_not_exist_by_its_name` |
+| `prepare` takes the count with `?` | `prepare_accepts_a_repository_with_no_working_tree` |
+| `replay_in` does not resolve the new base | `a_new_base_that_does_not_exist_is_refused_before_a_scratch_worktree_exists` |
+| `Scratch::replay` drops the new base | `a_rebase_onto_a_new_base_replays_only_the_commits_after_the_branch` |
+| `Scratch::replay` runs a rebase for a merge | `a_replay_with_a_conflict_gives_the_cost_of_its_own_operation` |
+| The drop of `Scratch` does not remove the worktree | `no_scratch_worktree_stays_registered_after_a_replay` |
 
 ### The two spawn sites `tests/integration/isolation.rs` did not reach
 
@@ -2353,6 +2419,264 @@ The test holds no clock on purpose. A deadline around a child measures the load
 of the machine as well as the code, and it fails a loaded run of a correct
 helper.
 
+### The sweep of a scratch that a signal left behind, issue #887
+
+A signal stops a process with no `Drop`, so its scratch worktree stays
+registered. Each new scratch runs `sweep` before `git worktree add`. The
+sweep removes a leftover only when its `owner` marker is valid and `kill(pid,
+0)` gives `ESRCH`. It also needs the name `worktree` and a private folder.
+Thirteen tests pin this: eight in `tests/integration/sweep.rs` and five unit
+tests in `src/sweep.rs`. Slices 2, 3 and 4
+passed on their first run, because the code of slice 1 already held the
+behavior. So each of them has its proof from a mutant and not from a red
+commit. The run of each mutant was
+`CLICOLOR_FORCE=1 COLORTERM=truecolor cargo test --locked --no-fail-fast -p
+gitscratch`, on git 2.56.1. Each mutant was undone and the suite went green
+again. The fixtures of slices 2 to 4 are in `tests/integration/sweep.rs`. The helper
+`fabricated_leftover` makes a root folder with a given shape and a linked
+worktree in it. It takes the path of the worktree from the list of git, because
+macOS can spell `/var/...` as `/private/var/...`. Each test lists every case
+that failed, and not only the first.
+
+**Slice 1, `a_later_scratch_removes_the_worktree_of_a_replay_that_sigkill_stopped`.**
+The test kills a replay with SIGKILL and builds a new scratch. Three mutants
+make it fail, each for its own reason. Dropping the call of `sweep` in
+`Scratch::create` (1a) leaves the leftover registered:
+
+```text
+thread 'a_later_scratch_removes_the_worktree_of_a_replay_that_sigkill_stopped' panicked at src/gitscratch/tests/sweep.rs:183:5:
+the leftover is still registered: "/private/var/folders/.../T/.tmpT6qi5W/worktree"
+```
+
+Dropping the call of `write_marker` (1b) gives the same failure. The sweep runs,
+but the dead scratch has no marker, so it stays:
+
+```text
+the leftover is still registered: "/private/var/folders/.../T/.tmpVJw5Qf/worktree"
+```
+
+Dropping `remove_dir_all(root)` in `sweep` (1c) removes the worktree from the
+list and leaves the folder. The test fails at its last assertion:
+
+```text
+the folder of the leftover is still there: "/private/var/folders/.../T/.tmpxALafn"
+```
+
+No other test failed under 1a, 1b or 1c.
+
+**1d, a guard that nothing can redden.** Dropping `.skip(1)` in
+`linked_worktrees` puts the main worktree into the loop of the sweep. Each test
+of the crate stayed green, also after slice 8. Two facts explain this. No fixture
+has a main worktree with the name `worktree`, so the loop leaves it at the check
+of the name and reads no marker. And git refuses `git worktree remove` of a main
+worktree, so a main worktree that passes each check of the sweep stays too. The
+skip stays all the same. It costs one call. It matters only for a main worktree
+with the name `worktree` in a private folder that holds the marker of a dead
+process: the sweep then does not ask git to remove it. It is recorded here as a
+guard that no test can make fail, as the `--skip` round above is.
+
+**Slice 2, `a_leftover_whose_owner_is_alive_stays`.** Case one names this
+process, and case two names PID 1. For a user who is not root, `kill(1, 0)`
+gives `EPERM`. For root it gives success. Both answers mean "alive". Making
+`is_proven_dead` answer `true` for each PID (2a) fails both cases:
+
+```text
+thread 'a_leftover_whose_owner_is_alive_stays' panicked at src/gitscratch/tests/sweep.rs:286:5:
+[
+    "this process: the leftover is no longer registered",
+    "this process: the worktree folder is gone",
+    "this process: the root folder is gone",
+    "pid 1, EPERM for a user who is not root: the leftover is no longer registered",
+    "pid 1, EPERM for a user who is not root: the worktree folder is gone",
+    "pid 1, EPERM for a user who is not root: the root folder is gone",
+]
+```
+
+Reading `result == -1` alone (2b) treats `EPERM` as a death. Case one stays
+green, because `kill` gives success for this process. Only case two fails:
+
+```text
+[
+    "pid 1, EPERM for a user who is not root: the leftover is no longer registered",
+    "pid 1, EPERM for a user who is not root: the worktree folder is gone",
+    "pid 1, EPERM for a user who is not root: the root folder is gone",
+]
+```
+
+No other test failed under 2a or 2b.
+
+**Slice 3, `a_linked_worktree_with_no_valid_marker_stays`.** Case one is a plain
+`git worktree add`. Case two has a `hooks` folder and no `owner` file, the shape
+of a scratch from before the marker. Case three has a marker of format 2 with a
+dead PID, so only the format line keeps it. Reading a missing marker as the PID
+`i32::MAX` (3a) removes cases one and two:
+
+```text
+thread 'a_linked_worktree_with_no_valid_marker_stays' panicked at src/gitscratch/tests/sweep.rs:286:5:
+[
+    "a plain worktree: the leftover is no longer registered",
+    "a plain worktree: the worktree folder is gone",
+    "a plain worktree: the root folder is gone",
+    "the old shape, hooks and no owner: the leftover is no longer registered",
+    "the old shape, hooks and no owner: the worktree folder is gone",
+    "the old shape, hooks and no owner: the root folder is gone",
+    ...
+]
+```
+
+Case three failed too under 3a, because the format check never ran. Accepting
+any first line (3b) fails case three alone:
+
+```text
+[
+    "a marker of format 2 with a dead PID: the leftover is no longer registered",
+    "a marker of format 2 with a dead PID: the worktree folder is gone",
+    "a marker of format 2 with a dead PID: the root folder is gone",
+]
+```
+
+3a had collateral before the check of the name in slice 8. The fixture of each of
+three tests has a linked worktree `wt-left` in the folder of the fixture
+repository. The sweep removed `wt-left`, and then the folder above it, which was
+the fixture repository itself. Git then had no folder to start in:
+
+```text
+test replays_under_the_environment_a_git_hook_hands_down ... FAILED  (tests/hook_environment.rs)
+test never_disturbs_other_worktrees_whose_directories_are_temporarily_missing ... FAILED  (tests/safety.rs)
+test works_when_the_branches_are_checked_out_in_other_worktrees ... FAILED  (tests/safety.rs)
+
+create the scratch worktree: failed to run git worktree add -q --detach --end-of-options /var/folders/.../T/.tmpll8uUv/worktree main
+
+Caused by:
+    No such file or directory (os error 2)
+```
+
+The check of the name now keeps `wt-left`. After slice 8, the full command above
+makes only the test of slice 3 fail under 3a. 3b had no collateral.
+
+**Slice 4, `a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict`.**
+The leftover has a valid marker and a dead PID, and `git worktree lock` locks
+it. One `--force` does not remove a locked worktree. The test builds a scratch
+at `left`, replays `right`, and expects `Ok` with a cost that is not clean. It
+also expects the leftover and its folder to stay. Making `sweep` return an error
+when a removal fails, with `?` at the call (4a), fails the scratch:
+
+```text
+thread 'a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict' panicked at src/gitscratch/tests/sweep.rs:369:10:
+a failed removal must not fail the scratch: could not remove /private/var/folders/.../T/.tmpS4EnXU/worktree
+```
+
+Removing the root folder when git refused (4b) leaves a registered worktree with
+no folder. The replay still gives its verdict, and the folder assertion fails:
+
+```text
+thread 'a_sweep_that_cannot_remove_a_leftover_still_lets_the_replay_give_its_verdict' panicked at src/gitscratch/tests/sweep.rs:286:5:
+[
+    "a locked leftover: the worktree folder is gone",
+    "a locked leftover: the root folder is gone",
+]
+```
+
+No other test failed under 4a or 4b.
+
+**Slices 5 to 8, the private folder.** A review found that the sweep trusted an
+`owner` file in a folder that other users can write into. Each of these slices
+had a red commit. The run of each mutant was
+`CLICOLOR_FORCE=1 COLORTERM=truecolor cargo test --locked --no-fail-fast -p
+gitscratch --lib --test integration sweep::`, on git 2.56.1, with a umask of
+002. Mutants 1a, 1b, 1c, 2a, 2b, 3a, 3b, 4a, and 4b were run again with this
+command after the change, and each one still made its own test fail.
+
+**Slice 5, `a_scratch_folder_has_mode_0700`.** Dropping `.permissions(...)` in
+`private_dir` (5a) gives the folder the mode of the umask:
+
+```text
+thread 'sweep::a_scratch_folder_has_mode_0700' panicked at src/gitscratch/tests/integration/sweep.rs:425:5:
+assertion `left == right` failed: the mode of "/tmp/.tmpZGx6yu"
+  left: 509
+ right: 448
+```
+
+The SIGKILL test of slice 1 failed too, with `the leftover is still
+registered`, because the sweep keeps an entry in a folder of mode 0775.
+
+**Slice 6, `a_leftover_in_a_folder_that_other_users_can_write_stays` and
+`a_fifo_owner_file_in_a_shared_folder_does_not_block_a_scratch`.** Dropping the
+mode check in `is_private_to` (6a) removes both leftovers and the unrelated
+file:
+
+```text
+thread 'sweep::a_leftover_in_a_folder_that_other_users_can_write_stays' panicked at src/gitscratch/tests/integration/sweep.rs:463:5:
+[
+    "mode 1777: the leftover is no longer registered",
+    "mode 1777: the worktree folder is gone",
+    "mode 1777: the root folder is gone",
+    "mode 1777: the unrelated file is gone",
+    "mode 0775: the leftover is no longer registered",
+    ...
+]
+```
+
+The FIFO test and the unit test of the modes failed too. A mask with only the
+bit for other users (6b, `0o002`) fails the case of mode 0775 and the unit
+test:
+
+```text
+[
+    "mode 0775: the leftover is no longer registered",
+    "mode 0775: the worktree folder is gone",
+    "mode 0775: the root folder is gone",
+    "mode 0775: the unrelated file is gone",
+]
+```
+
+A mask with only the bit for the group (6c, `0o020`) keeps each integration
+test green, because both of their modes have that bit. Only the unit test with
+mode 0702 fails:
+
+```text
+thread 'sweep::tests::only_a_write_permission_of_other_users_makes_a_folder_not_private' panicked at src/gitscratch/src/sweep.rs:294:13:
+assertion `left == right` failed: mode 702
+  left: true
+ right: false
+```
+
+Reading the marker before the check of the folder (6d) blocks on the FIFO. The
+test fails after 60 s, and no other test fails:
+
+```text
+thread 'sweep::a_fifo_owner_file_in_a_shared_folder_does_not_block_a_scratch' panicked at src/gitscratch/tests/integration/sweep.rs:494:10:
+the sweep blocked on the FIFO with the name `owner`: Timeout
+```
+
+**Slice 7, the owner and the type of the folder.** A test cannot make a folder
+of a different user, thus unit tests of `is_private_to` hold these two rules.
+Dropping the `uid` check (7a) fails one test:
+
+```text
+thread 'sweep::tests::a_folder_is_not_private_to_a_different_user' panicked at src/gitscratch/src/sweep.rs:266:9:
+assertion failed: !is_private_to(folder.path(), uid.wrapping_add(1))
+```
+
+Dropping the `is_dir` check (7b) fails one test:
+
+```text
+thread 'sweep::tests::a_regular_file_is_not_a_private_folder' panicked at src/gitscratch/src/sweep.rs:276:9:
+assertion failed: !is_private_to(&file, uid)
+```
+
+**Slice 8, `a_linked_worktree_with_a_different_name_stays`.** Dropping the check
+of the name (8a) removes a worktree with the name `my-work`:
+
+```text
+thread 'sweep::a_linked_worktree_with_a_different_name_stays' panicked at src/gitscratch/tests/integration/sweep.rs:313:5:
+[
+    "a worktree with the name my-work: the leftover is no longer registered",
+    "a worktree with the name my-work: the worktree folder is gone",
+    "a worktree with the name my-work: the root folder is gone",
+]
+```
+
 ## This is not a one-time ritual
 
 The record above describes the code as it stands, and it decays the moment the
@@ -2503,6 +2827,16 @@ code moves. Every place below is load-bearing for the whole table:
   anywhere in the test process, holds the read of the master end open. A test
   that waits on that read then hangs and does not fail, so a change here needs
   its mutation run under a timeout, as the record above says.
+- **`sweep.rs`** — the marker is `gitscratch-owner 1\npid <digits>\n` in the
+  file `owner` of the scratch directory, and `tests/integration/sweep.rs` spells that
+  format out by hand. Only the error `ESRCH` of `kill(pid, 0)` proves a death.
+  Success and `EPERM` mean "alive". A missing or invalid marker keeps the entry.
+  Git removes the worktree first, and the folder goes only after that removal
+  succeeds. The sweep never fails a replay. The scratch folder has mode 0700.
+  The sweep looks only at a linked worktree with the name `worktree`. It reads
+  the marker only in a real folder of the same user, with no write permission
+  for the group or for other users. Change one of these and run the mutants 1a
+  to 8a above again.
 
 Anyone touching those should re-run the relevant mutation and update this file
 with what they saw. A guard added without ever being watched to fail is back to

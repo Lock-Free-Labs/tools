@@ -7,24 +7,38 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
-use crate::process::{format_not_listening, still_listening, ListeningProcess, Pid};
+use crate::process::{
+    format_not_listening, matches_filter, still_listening, KillSignal, ListeningProcess, Pid,
+};
 
 /// Whether a kill confirmation dialog is active.
 #[derive(Debug, Clone)]
 pub enum KillConfirm {
     /// No confirmation dialog shown.
     None,
-    /// Asking user to confirm killing a process.
-    Pending { pid: Pid, name: String, port: u16 },
+    /// Asking user to confirm killing a process with `signal`.
+    Pending {
+        pid: Pid,
+        name: String,
+        port: u16,
+        signal: KillSignal,
+    },
     /// Kill was attempted, showing result.
     Result { message: String, is_error: bool },
 }
 
 /// Application state for rendering.
 pub struct AppState {
-    /// Currently discovered listening processes.
-    pub listeners: Vec<ListeningProcess>,
-    /// Table selection state for ratatui.
+    /// Currently discovered listening processes. The table shows only the ones
+    /// that [`AppState::visible_listeners`] gives.
+    listeners: Vec<ListeningProcess>,
+    /// The text that the name or the port of each row contains. An empty text
+    /// shows each process.
+    filter: String,
+    /// Whether the user types the filter now, so a letter is text and not a
+    /// command.
+    typing_filter: bool,
+    /// Table selection state for ratatui. The index counts the visible rows.
     pub table_state: TableState,
     /// Current kill confirmation state.
     pub kill_confirm: KillConfirm,
@@ -41,28 +55,95 @@ impl AppState {
         }
         Self {
             listeners,
+            filter: String::new(),
+            typing_filter: false,
             table_state,
             kill_confirm: KillConfirm::None,
             refresh_error: None,
         }
     }
 
+    /// Returns the listeners that match the filter, one for each row of the
+    /// table.
+    fn visible_listeners(&self) -> impl Iterator<Item = &ListeningProcess> {
+        self.listeners
+            .iter()
+            .filter(|listener| matches_filter(listener, &self.filter))
+    }
+
     /// Returns the currently selected listener, if any.
     pub fn selected_listener(&self) -> Option<&ListeningProcess> {
         self.table_state
             .selected()
-            .and_then(|i| self.listeners.get(i))
+            .and_then(|i| self.visible_listeners().nth(i))
+    }
+
+    /// Returns `true` while the user types the filter.
+    pub fn is_typing_filter(&self) -> bool {
+        self.typing_filter
+    }
+
+    /// Starts the filter mode. The text of a filter that is there stays.
+    pub fn start_filter(&mut self) {
+        self.typing_filter = true;
+    }
+
+    /// Adds `c` to the end of the filter.
+    pub fn push_filter(&mut self, c: char) {
+        self.edit_filter(|filter| filter.push(c));
+    }
+
+    /// Removes the last character of the filter, if there is one.
+    pub fn pop_filter(&mut self) {
+        self.edit_filter(|filter| {
+            filter.pop();
+        });
+    }
+
+    /// Ends the filter mode, and keeps the text of the filter.
+    pub fn keep_filter(&mut self) {
+        self.typing_filter = false;
+    }
+
+    /// Ends the filter mode, removes the text of the filter, and thus shows each
+    /// process again.
+    pub fn clear_filter(&mut self) {
+        self.typing_filter = false;
+        self.edit_filter(String::clear);
+    }
+
+    /// Returns `true` when the filter has a text.
+    pub fn has_filter(&self) -> bool {
+        !self.filter.is_empty()
+    }
+
+    /// Changes the text of the filter through `edit`, and keeps the selection on
+    /// the same row. When the filter hides that row, the function selects the
+    /// first visible row. When the table shows the same rows as before, it does
+    /// not scroll.
+    fn edit_filter(&mut self, edit: impl FnOnce(&mut String)) {
+        let row = self.selected_row();
+        let rows = self.visible_rows();
+        edit(&mut self.filter);
+        if self.visible_rows() == rows {
+            return;
+        }
+        self.select_row(row, 0);
+        // The table never scrolls back to fill the screen. With the old offset,
+        // it hides the matching rows above the selected one.
+        *self.table_state.offset_mut() = 0;
     }
 
     /// Moves the selection up by one row.
     pub fn select_previous(&mut self) {
-        if self.listeners.is_empty() {
+        let rows = self.visible_listeners().count();
+        if rows == 0 {
             return;
         }
         let i = match self.table_state.selected() {
             Some(i) => {
                 if i == 0 {
-                    self.listeners.len() - 1
+                    rows - 1
                 } else {
                     i - 1
                 }
@@ -74,12 +155,13 @@ impl AppState {
 
     /// Moves the selection down by one row.
     pub fn select_next(&mut self) {
-        if self.listeners.is_empty() {
+        let rows = self.visible_listeners().count();
+        if rows == 0 {
             return;
         }
         let i = match self.table_state.selected() {
             Some(i) => {
-                if i >= self.listeners.len() - 1 {
+                if i >= rows - 1 {
                     0
                 } else {
                     i + 1
@@ -90,8 +172,23 @@ impl AppState {
         self.table_state.select(Some(i));
     }
 
+    /// Opens the dialog that asks to send `signal` to the selected process.
+    ///
+    /// An empty list has no selected process, and no dialog opens.
+    pub fn ask_to_kill(&mut self, signal: KillSignal) {
+        if let Some(listener) = self.selected_listener() {
+            self.kill_confirm = KillConfirm::Pending {
+                pid: listener.pid,
+                name: listener.name.clone(),
+                port: listener.port,
+                signal,
+            };
+        }
+    }
+
     /// Sends the kill that the confirmation dialog asked for.
     ///
+    /// `kill` gets the PID and the signal of the dialog.
     /// `fresh` is the list of listeners, read after the user confirmed. The
     /// signal goes out through `kill` only when `fresh` still has a row with
     /// the PID, the name, and the port of the dialog. Else the process exited,
@@ -102,12 +199,18 @@ impl AppState {
     pub fn confirm_kill(
         &mut self,
         fresh: Vec<ListeningProcess>,
-        kill: impl FnOnce(Pid) -> anyhow::Result<()>,
+        kill: impl FnOnce(Pid, KillSignal) -> anyhow::Result<()>,
     ) -> bool {
-        let KillConfirm::Pending { pid, name, port } = &self.kill_confirm else {
+        let KillConfirm::Pending {
+            pid,
+            name,
+            port,
+            signal,
+        } = &self.kill_confirm
+        else {
             return false;
         };
-        let (pid, name, port) = (*pid, name.clone(), *port);
+        let (pid, name, port, signal) = (*pid, name.clone(), *port, *signal);
         let listens = still_listening(&fresh, pid, &name, port);
         self.refresh(fresh);
         if !listens {
@@ -117,10 +220,10 @@ impl AppState {
             };
             return false;
         }
-        match kill(pid) {
+        match kill(pid, signal) {
             Ok(()) => {
                 self.kill_confirm = KillConfirm::Result {
-                    message: format!("Sent SIGTERM to {name} (PID {pid})"),
+                    message: format!("Sent {signal} to {name} (PID {pid})"),
                     is_error: false,
                 };
                 true
@@ -137,27 +240,42 @@ impl AppState {
 
     /// Refreshes the listener list, and keeps the selection on the same row.
     ///
-    /// A row is the same row when it has the same PID and port, because one
-    /// process can listen on more than one port. When the selected row is
-    /// gone, the selection stays at the same index, or moves to the last row
-    /// when the list is now shorter.
+    /// When the selected row is gone, the selection stays at the same index, or
+    /// moves to the last row when the table is now shorter.
     pub fn refresh(&mut self, new_listeners: Vec<ListeningProcess>) {
-        let old_index = self.table_state.selected();
-        let selected_row = self.selected_listener().map(|l| (l.pid, l.port));
+        let old_index = self.table_state.selected().unwrap_or(0);
+        let row = self.selected_row();
         self.listeners = new_listeners;
+        self.select_row(row, old_index);
+    }
 
-        let Some(last) = self.listeners.len().checked_sub(1) else {
-            self.table_state.select(None);
-            return;
-        };
-        let new_index = selected_row
-            .and_then(|(pid, port)| {
-                self.listeners
-                    .iter()
+    /// Returns the PID and the port of the selected row.
+    ///
+    /// The two together name a row, because one process can listen on more than
+    /// one port.
+    fn selected_row(&self) -> Option<(Pid, u16)> {
+        self.selected_listener().map(|l| (l.pid, l.port))
+    }
+
+    /// Returns the PID and the port of each visible row, from top to bottom.
+    fn visible_rows(&self) -> Vec<(Pid, u16)> {
+        self.visible_listeners().map(|l| (l.pid, l.port)).collect()
+    }
+
+    /// Selects the visible row with the PID and the port of `row`.
+    ///
+    /// When no visible row has them, the function selects the row at `fallback`,
+    /// or the last row when the table is shorter. A table with no row gets no
+    /// selection.
+    fn select_row(&mut self, row: Option<(Pid, u16)>, fallback: usize) {
+        let index = self.visible_listeners().count().checked_sub(1).map(|last| {
+            row.and_then(|(pid, port)| {
+                self.visible_listeners()
                     .position(|l| l.pid == pid && l.port == port)
             })
-            .unwrap_or_else(|| old_index.unwrap_or(0).min(last));
-        self.table_state.select(Some(new_index));
+            .unwrap_or(fallback.min(last))
+        });
+        self.table_state.select(index);
     }
 }
 
@@ -187,25 +305,70 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
     render_help_footer(frame, chunks[2], state);
 }
 
-/// Renders the process table.
+/// Formats the title of the table for `columns` columns, with the filter when
+/// there is one.
+///
+/// The cursor of the filter mode belongs directly after the title, so the title
+/// leaves one column for it. A filter that is too long loses its start, because
+/// the user types at its end.
+fn table_title(state: &AppState, columns: u16) -> Line<'static> {
+    let mut title = Line::from(" Listening Ports");
+    if state.typing_filter || state.has_filter() {
+        title.push_span(" - filter: ");
+        let budget = usize::from(columns).saturating_sub(title.width() + 1);
+        title.push_span(Span::styled(
+            textfit::truncate_left_to_budget(&state.filter, budget),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    title
+}
+
+/// Tells why the table has no row, or gives `None` when it has one.
+fn empty_table_message(state: &AppState) -> Option<&'static [&'static str]> {
+    if state.listeners.is_empty() {
+        Some(&["No processes listening on any ports"])
+    } else if state.visible_listeners().next().is_none() {
+        Some(&[
+            "No process name or port matches the filter",
+            "Press Esc to clear the filter",
+        ])
+    } else {
+        None
+    }
+}
+
+/// Renders the process table, and puts the cursor after the filter while the
+/// user types it.
 fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
+    // The title is between the left corner and the right corner of the border.
+    let mut title = table_title(state, area.width.saturating_sub(2));
+    if state.typing_filter {
+        let x = u16::try_from(title.width())
+            .unwrap_or(u16::MAX)
+            .saturating_add(area.x + 1)
+            .min(area.right().saturating_sub(1));
+        frame.set_cursor_position((x, area.y));
+    }
+    title.push_span(" ");
+
     let block = Block::default()
-        .title(" Listening Ports ")
+        .title(title)
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan));
 
-    if state.listeners.is_empty() {
-        let message = Paragraph::new(vec![
-            Line::from(""),
-            Line::from(Span::styled(
-                "No processes listening on any ports",
-                Style::default()
-                    .fg(Color::DarkGray)
-                    .add_modifier(Modifier::ITALIC),
-            )),
-        ])
-        .block(block)
-        .alignment(ratatui::layout::Alignment::Center);
+    if let Some(message) = empty_table_message(state) {
+        let style = Style::default()
+            .fg(Color::DarkGray)
+            .add_modifier(Modifier::ITALIC);
+        let lines: Vec<Line> = std::iter::once(Line::from(""))
+            .chain(message.iter().map(|text| Line::styled(*text, style)))
+            .collect();
+        let message = Paragraph::new(lines)
+            .block(block)
+            .alignment(ratatui::layout::Alignment::Center);
 
         frame.render_widget(message, area);
         return;
@@ -220,8 +383,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .bottom_margin(1);
 
     let rows: Vec<Row> = state
-        .listeners
-        .iter()
+        .visible_listeners()
         .map(|listener| {
             Row::new(vec![
                 listener.port.to_string(),
@@ -267,22 +429,33 @@ fn render_status_bar(frame: &mut Frame, area: Rect, state: &AppState) {
                 Line::from("")
             }
         }
-        KillConfirm::Pending { pid, name, port } => Line::from(vec![
-            Span::styled(" Kill ", Style::default().fg(Color::Yellow)),
-            Span::styled(
-                format!("{name} (PID {pid}, port {port})"),
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("? ", Style::default().fg(Color::Yellow)),
-            Span::styled(
-                "[y/n]",
-                Style::default()
-                    .fg(Color::Yellow)
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ]),
+        KillConfirm::Pending {
+            pid,
+            name,
+            port,
+            signal,
+        } => {
+            // The signal comes before the name, so a long name cannot push it
+            // off the screen.
+            let (question, color) = match signal {
+                KillSignal::Term => (" Kill ".to_string(), Color::Yellow),
+                KillSignal::Kill => (format!(" Force kill ({signal}) "), Color::Red),
+            };
+            Line::from(vec![
+                Span::styled(question, Style::default().fg(color)),
+                Span::styled(
+                    format!("{name} (PID {pid}, port {port})"),
+                    Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::styled("? ", Style::default().fg(color)),
+                Span::styled(
+                    "[y/n]",
+                    Style::default().fg(color).add_modifier(Modifier::BOLD),
+                ),
+            ])
+        }
         KillConfirm::Result { message, is_error } => {
             let color = if *is_error { Color::Red } else { Color::Green };
             Line::from(Span::styled(
@@ -296,75 +469,61 @@ fn render_status_bar(frame: &mut Frame, area: Rect, state: &AppState) {
     frame.render_widget(paragraph, area);
 }
 
+/// One entry of the help footer: the keys, and what they do.
+type KeyHint = (&'static [&'static str], &'static str);
+
 /// Renders the help footer with keyboard shortcuts.
 fn render_help_footer(frame: &mut Frame, area: Rect, state: &AppState) {
-    let help_spans = match &state.kill_confirm {
-        KillConfirm::Pending { .. } => vec![
-            Span::styled(" ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                "y",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" confirm  ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                "n",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("/", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                "Esc",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" cancel", Style::default().fg(Color::DarkGray)),
+    let hints: &[KeyHint] = match &state.kill_confirm {
+        KillConfirm::Pending { .. } => &[(&["y"], "confirm"), (&["n", "Esc"], "cancel")],
+        _ if state.typing_filter => &[
+            (&["Enter"], "keep filter"),
+            (&["Esc"], "clear filter"),
+            (&["Up/Down"], "navigate"),
         ],
-        _ => vec![
-            Span::styled(" ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                "Up/Down",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" navigate  ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                "d/Enter",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" kill  ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                "r",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" refresh  ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                "q",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled("/", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                "Esc",
-                Style::default()
-                    .fg(Color::White)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(" quit", Style::default().fg(Color::DarkGray)),
+        // Esc clears a kept filter first. This list has no space for the key /
+        // in 80 columns.
+        _ if state.has_filter() => &[
+            (&["Up/Down"], "navigate"),
+            (&["d/Enter"], "kill"),
+            (&["D"], "force kill"),
+            (&["r"], "refresh"),
+            (&["Esc"], "clear"),
+            (&["q"], "quit"),
+        ],
+        _ => &[
+            (&["Up/Down"], "navigate"),
+            (&["d/Enter"], "kill"),
+            (&["D"], "force kill"),
+            (&["r"], "refresh"),
+            (&["/"], "filter"),
+            (&["q", "Esc"], "quit"),
         ],
     };
 
-    let paragraph = Paragraph::new(Line::from(help_spans));
-    frame.render_widget(paragraph, area);
+    frame.render_widget(Paragraph::new(help_line(hints)), area);
+}
+
+/// Formats the entries of the help footer as one line, for example
+/// ` r refresh  q/Esc quit`. The keys are white, and the other text is gray.
+fn help_line(hints: &[KeyHint]) -> Line<'static> {
+    let gray = Style::default().fg(Color::DarkGray);
+    let white = Style::default()
+        .fg(Color::White)
+        .add_modifier(Modifier::BOLD);
+
+    let mut spans = Vec::new();
+    for (index, (keys, action)) in hints.iter().enumerate() {
+        spans.push(Span::styled(if index == 0 { " " } else { "  " }, gray));
+        for (index, key) in keys.iter().enumerate() {
+            if index > 0 {
+                spans.push(Span::styled("/", gray));
+            }
+            spans.push(Span::styled(*key, white));
+        }
+        spans.push(Span::styled(format!(" {action}"), gray));
+    }
+    Line::from(spans)
 }
 
 /// Renders the address column content for a `ListeningProcess`.
@@ -645,16 +804,102 @@ mod tests {
         }
     }
 
-    /// A state whose dialog asks to kill `row(100, 8080)`.
-    fn pending_kill_of_100() -> AppState {
-        let target = row(100, 8080);
-        let mut state = AppState::new(vec![target.clone()]);
-        state.kill_confirm = KillConfirm::Pending {
-            pid: target.pid,
-            name: target.name,
-            port: target.port,
-        };
+    /// A state whose dialog asks to send `signal` to `row(100, 8080)`.
+    fn pending(signal: KillSignal) -> AppState {
+        let mut state = AppState::new(vec![row(100, 8080)]);
+        state.ask_to_kill(signal);
         state
+    }
+
+    /// The size of the screen that [`draw`] uses.
+    const COLUMNS: u16 = 80;
+    const ROWS: u16 = 10;
+
+    /// The last two lines of the screen.
+    const STATUS_BAR: u16 = ROWS - 2;
+    const HELP_FOOTER: u16 = ROWS - 1;
+
+    /// Draws `state` on a screen of 80 columns.
+    fn draw(state: &mut AppState) -> ratatui::buffer::Buffer {
+        let backend = ratatui::backend::TestBackend::new(COLUMNS, ROWS);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        terminal.draw(|frame| render(frame, state)).unwrap();
+        terminal.backend().buffer().clone()
+    }
+
+    /// The text of the status bar and of the help footer.
+    fn bottom_lines(state: &mut AppState) -> [String; 2] {
+        let buffer = draw(state);
+        [STATUS_BAR, HELP_FOOTER].map(|y| {
+            let line: String = (0..COLUMNS).map(|x| buffer[(x, y)].symbol()).collect();
+            line.trim_end().to_string()
+        })
+    }
+
+    /// The colors of the text of the status bar, from left to right, with one
+    /// entry for each change of the color.
+    fn status_bar_colors(state: &mut AppState) -> Vec<Color> {
+        let buffer = draw(state);
+        let mut colors: Vec<Color> = (0..COLUMNS)
+            .map(|x| &buffer[(x, STATUS_BAR)])
+            .filter(|cell| cell.symbol() != " ")
+            .map(|cell| cell.fg)
+            .collect();
+        colors.dedup();
+        colors
+    }
+
+    #[test]
+    fn test_the_dialog_of_a_force_kill_says_that_it_is_one() {
+        let [term, _] = bottom_lines(&mut pending(KillSignal::Term));
+        assert_eq!(term, " Kill proc-100 (PID 100, port 8080)? [y/n]");
+
+        let [kill, _] = bottom_lines(&mut pending(KillSignal::Kill));
+        assert_eq!(
+            kill,
+            " Force kill (SIGKILL) proc-100 (PID 100, port 8080)? [y/n]"
+        );
+    }
+
+    #[test]
+    fn test_only_the_dialog_of_a_force_kill_is_red() {
+        // The name of the process is white between the question and `[y/n]`.
+        for (signal, color) in [
+            (KillSignal::Term, Color::Yellow),
+            (KillSignal::Kill, Color::Red),
+        ] {
+            assert_eq!(
+                status_bar_colors(&mut pending(signal)),
+                [color, Color::White, color],
+                "{signal}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_the_footer_shows_the_force_kill_key_in_80_columns() {
+        let [_, footer] = bottom_lines(&mut AppState::new(vec![row(100, 8080)]));
+        assert_eq!(
+            footer,
+            " Up/Down navigate  d/Enter kill  D force kill  r refresh  / filter  q/Esc quit"
+        );
+    }
+
+    #[test]
+    fn test_the_footer_of_the_dialog_shows_its_keys() {
+        let [_, footer] = bottom_lines(&mut pending(KillSignal::Term));
+        assert_eq!(footer, " y confirm  n/Esc cancel");
+    }
+
+    #[test]
+    fn test_only_the_keys_of_the_footer_are_white() {
+        let buffer = draw(&mut AppState::new(vec![row(100, 8080)]));
+        let white: String = (0..COLUMNS)
+            .map(|x| &buffer[(x, HELP_FOOTER)])
+            .filter(|cell| cell.fg == Color::White)
+            .map(ratatui::buffer::Cell::symbol)
+            .collect();
+        assert_eq!(white, "Up/Downd/EnterDr/qEsc");
     }
 
     fn result_of(state: &AppState) -> (String, bool) {
@@ -666,9 +911,9 @@ mod tests {
 
     #[test]
     fn test_confirm_kill_sends_nothing_when_the_process_exited() {
-        let mut state = pending_kill_of_100();
+        let mut state = pending(KillSignal::Term);
         let called = std::cell::Cell::new(false);
-        let sent = state.confirm_kill(vec![row(200, 3000)], |_| {
+        let sent = state.confirm_kill(vec![row(200, 3000)], |_, _| {
             called.set(true);
             Ok(())
         });
@@ -684,11 +929,11 @@ mod tests {
 
     #[test]
     fn test_confirm_kill_sends_nothing_when_the_pid_has_a_new_owner() {
-        let mut state = pending_kill_of_100();
+        let mut state = pending(KillSignal::Term);
         let mut reused = row(100, 8080);
         reused.name = "other-program".to_string();
         let called = std::cell::Cell::new(false);
-        let sent = state.confirm_kill(vec![reused], |_| {
+        let sent = state.confirm_kill(vec![reused], |_, _| {
             called.set(true);
             Ok(())
         });
@@ -698,18 +943,28 @@ mod tests {
 
     #[test]
     fn test_confirm_kill_sends_the_signal_when_the_row_is_still_there() {
-        let mut state = pending_kill_of_100();
+        let mut state = pending(KillSignal::Term);
         let target = Pid::try_from(100_u32).unwrap();
         let called_with = std::cell::Cell::new(None);
-        let sent = state.confirm_kill(vec![row(100, 8080)], |pid| {
-            called_with.set(Some(pid));
+        let sent = state.confirm_kill(vec![row(100, 8080)], |pid, signal| {
+            called_with.set(Some((pid, signal)));
             Ok(())
         });
         assert!(sent);
-        assert_eq!(called_with.get(), Some(target));
+        assert_eq!(called_with.get(), Some((target, KillSignal::Term)));
         let (message, is_error) = result_of(&state);
         assert!(!is_error);
         assert_eq!(message, "Sent SIGTERM to proc-100 (PID 100)");
+    }
+
+    #[test]
+    fn test_confirm_kill_names_sigkill_in_its_result() {
+        let mut state = pending(KillSignal::Kill);
+        assert!(state.confirm_kill(vec![row(100, 8080)], |_, _| Ok(())));
+        assert_eq!(
+            result_of(&state),
+            ("Sent SIGKILL to proc-100 (PID 100)".to_string(), false)
+        );
     }
 
     #[test]

@@ -6,9 +6,11 @@
 //! branch name was a typo is both slow and, worse, misleading — the failure
 //! arrives looking like a failed simulation rather than a bad argument.
 //!
-//! [`Repo`] is the pre-flight: open the repository, resolve the revisions, see
-//! whether the tree is dirty, and only then decide whether a replay is worth
-//! starting. It exists here rather than in each consuming tool because the git
+//! [`Repo`] is the pre-flight: open the repository, resolve the revisions, and
+//! only then decide whether a replay is worth starting. A tool that replays HEAD
+//! against one branch does not write that sequence. It calls
+//! [`Measurement`](crate::Measurement), which also chooses the default branch
+//! and counts the uncommitted files. The pre-flight exists here rather than in each consuming tool because the git
 //! runner is deliberately crate-private — nothing outside this crate may build
 //! one rooted at a real repository, and nothing outside is handed one either —
 //! so the queries a caller legitimately needs have to be part of this crate's
@@ -126,11 +128,20 @@ impl Repo {
     /// deliberately so: the path this type validated never leaves it, so the
     /// pre-flight cannot be walked around. See the module documentation.
     ///
+    /// Before it adds its own worktree, the call removes each scratch worktree
+    /// of this repository in a private folder whose owner marker names a process
+    /// that is proven dead. It looks only at a linked worktree with the name
+    /// `worktree`. A signal leaves such a worktree behind. The section "A
+    /// replay that a signal stopped" of the README of this crate gives the
+    /// rule.
+    ///
     /// # Errors
     ///
-    /// Returns an error if the temporary directory cannot be created, if its
-    /// path cannot be spelled for git as UTF-8, or if git refuses to add the
-    /// worktree — most commonly because `at` does not name a commit. "This is
+    /// Returns an error if the temporary directory cannot be created, if the
+    /// owner marker cannot be written into it, if its path cannot be spelled
+    /// for git as UTF-8, or if git refuses to add the worktree — most commonly
+    /// because `at` does not name a commit. A failure of the removal of a dead
+    /// scratch worktree is not among them. "This is
     /// not a repository" is not among them: [`Repo::open`] has already settled
     /// that, which is the whole point of arriving here through it.
     pub fn scratch(&self, at: &str) -> Result<Scratch> {
@@ -282,6 +293,11 @@ impl Repo {
     /// that drift - and the one that drifts is the one measuring a different
     /// branch than the one it printed.
     ///
+    /// Crate-private, because [`Measurement`](crate::Measurement) is the one
+    /// caller. It asks this question in its place in the sequence, and a tool
+    /// reads the answer from
+    /// [`Measurement::branch`](crate::Measurement::branch).
+    ///
     /// A named branch is handed straight back without being resolved. Resolving
     /// it is the caller's, and the caller's error message is the one that names
     /// the typo the developer actually made. Answering a typo with this
@@ -292,7 +308,7 @@ impl Repo {
     /// Returns an error if `named` is `None` and no candidate resolves. The
     /// message names every candidate that was tried, and carries why the first
     /// one failed as its cause - a caller that prints `{err:#}` gets both.
-    pub fn branch_or_default(&self, named: Option<&str>) -> Result<String> {
+    pub(crate) fn branch_or_default(&self, named: Option<&str>) -> Result<String> {
         if let Some(branch) = named {
             return Ok(branch.to_string());
         }
@@ -340,7 +356,12 @@ impl Repo {
     ///
     /// A replay only ever sees committed work, so this is how a caller can warn
     /// that the answer describes the tree as committed rather than as it sits
-    /// on disk. `--untracked-files=all` is what makes the number honest: git
+    /// on disk. Crate-private, because the count is only correct before a scratch
+    /// worktree exists. [`Measurement`](crate::Measurement) reads it at that
+    /// moment, and a tool reads the answer from
+    /// [`Measurement::uncommitted`](crate::Measurement::uncommitted).
+    ///
+    /// `--untracked-files=all` is what makes the number honest: git
     /// otherwise collapses an untracked directory into a single entry, so a
     /// hundred new files would be reported as one.
     ///
@@ -353,7 +374,7 @@ impl Repo {
     /// (`unwrap_or_default`, which [`Uncommitted`] derives for the purpose):
     /// a replay needs no working tree, so a repository that cannot answer this
     /// question can still answer the expensive one.
-    pub fn uncommitted_files(&self) -> Result<Uncommitted> {
+    pub(crate) fn uncommitted_files(&self) -> Result<Uncommitted> {
         let records = self
             .git()
             .nul_separated("status", &["--porcelain", "--untracked-files=all"])?;
@@ -414,4 +435,65 @@ fn moved_from_elsewhere(record: &[u8]) -> bool {
         .into_iter()
         .flatten()
         .any(|status| *status == b'R' || *status == b'C')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Repo;
+    use crate::metrics::Uncommitted;
+    use crate::testing::conflicting_repo;
+
+    /// A clean tree has to read as clean, or every caller that warns about
+    /// uncommitted work would cry wolf on every run.
+    ///
+    /// This test and the next one are here and not beside the other tests of the
+    /// count, because `Measurement` reads a count that failed as zero. Both of
+    /// them are about the difference.
+    #[test]
+    fn uncommitted_files_is_zero_on_a_clean_tree() {
+        let fixture = conflicting_repo();
+        let repo = Repo::open(fixture.path()).expect("open the fixture repository");
+
+        assert_eq!(
+            repo.uncommitted_files().expect("count uncommitted files"),
+            Uncommitted::new(0),
+            "a freshly committed fixture should have nothing uncommitted"
+        );
+    }
+
+    /// A repository with no working tree cannot answer this question at all, and
+    /// the error is part of the contract rather than an accident of it.
+    ///
+    /// `git status` needs a working tree to take a status of, and a bare repository
+    /// has none. `Repo::uncommitted_files` documents that as its ordinary failure,
+    /// and tells a caller who wants the count as a *caveat* to read the failure as
+    /// no caveat — `unwrap_or_default`, which `Uncommitted` derives for the purpose.
+    /// That reading is only safe while the answer really is an error: a count that
+    /// silently answered zero would say the tree is clean, which is a different
+    /// statement about a repository that has no tree.
+    ///
+    /// Nothing pinned the error. `grind`'s
+    /// `a_repository_with_no_working_tree_is_answered_rather_than_refused` asserts
+    /// the composite — no caveat printed, and the verdict still right — and an
+    /// `Ok(0)` here reads to that test exactly as an error does, so it would stay
+    /// green either way.
+    #[test]
+    fn uncommitted_files_refuses_a_repository_with_no_working_tree() {
+        let fixture = conflicting_repo();
+        let bare = fixture.bare_clone("main");
+
+        let repo = Repo::open(bare.path()).expect("a bare repository is a git repository");
+
+        let error = repo.uncommitted_files().map(|_| ()).expect_err(
+            "a bare repository has no working tree to take a status of, so the count has to fail \
+             rather than answer zero, which a caller reads as a clean tree",
+        );
+
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("status"),
+            "the error has to name the query that could not be answered, or a caller cannot tell \
+             this failure from any other: {message}"
+        );
+    }
 }

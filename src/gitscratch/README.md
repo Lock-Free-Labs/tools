@@ -181,7 +181,7 @@ both directions: `file_hunks()` yields a `&Path` and a `Hunks` for the same
 reason `hunks()` does, so a renderer never throws the type away and immediately
 rebuilds it, and counts that are all `usize` underneath can never be transposed
 on the way in or out. That holds off the conflict path too —
-`Repo::uncommitted_files()` returns an `Uncommitted`, whose noun is the whole
+`Measurement::uncommitted()` returns an `Uncommitted`, whose noun is the whole
 `"uncommitted file"`, so the one count that is *not* about conflicts still
 arrives knowing what to call itself.
 
@@ -355,6 +355,67 @@ let scratch = Repo::open(repo_path)?.scratch_with_progress("main", Print)?;
 
 A report never changes the answer of a replay. The observer only listens.
 
+## The measurement of HEAD against a branch
+
+A tool that asks "what does this operation cost, from HEAD?" does not write the
+sequence of calls. `Measurement` owns it, and `grind`, `grime`, and `gsw` each
+call it:
+
+```rust
+use gitscratch::{Measurement, Operation};
+
+// Open the repository, resolve HEAD, choose and resolve the branch, and count
+// the uncommitted files. No scratch worktree exists yet.
+let measurement = Measurement::prepare(cwd, Operation::Rebase, named.as_deref())?;
+
+measurement.branch();      // the name that the user gave, else `main`, else `master`
+measurement.uncommitted(); // an `Uncommitted`: staged + unstaged + untracked, per file
+
+// Each replay makes its own scratch worktree of HEAD, and removes it.
+let rebase = measurement.replay(Operation::Rebase)?;
+let merge = measurement.replay(Operation::Merge)?;
+```
+
+The sequence has two steps, because `gsw` does work between them. It shows the
+name of the branch before a replay starts, it runs no replay when HEAD is on the
+default branch, and it reads a stop flag before each of its two replays.
+
+A caller cannot change the order:
+
+- **Each revision resolves before a scratch worktree exists.** `prepare` resolves
+  HEAD and the branch. `replay` resolves the new base of
+  `Operation::RebaseOnto(new_base)`, which is `git rebase --onto`, before it makes
+  the scratch worktree. So a typing error in a name costs no `git worktree add`,
+  and the refusal gives the name.
+- **The count of uncommitted files comes from `prepare`.** A `TMPDIR` under the
+  repository puts a scratch worktree inside it, and `git status` then counts that
+  worktree as work of the user. A count that cannot be read is zero: `git status`
+  cannot run in a bare repository, but a replay can. So the count costs the note
+  and never the answer.
+
+`replay_with_progress` runs the same replay. It also takes a `Capture`, which asks
+for the halt diffs or for none, and an observer for the reports. Neither one
+changes the counts. The report of `Phase::Replay` arrives when the scratch
+worktree exists and the operation has not started, and the quit test of `gsw`
+holds a run at that point.
+
+`Operation` holds the words that belong to one operation, so two tools cannot
+word it in two ways:
+
+- `action(branch)` — what the replay does, for example `replaying HEAD onto main`.
+- `name()` — `rebase` or `merge`.
+- `names_stops()` — whether the words of a result name the count of stops. A merge
+  stops one time or not at all, so its count is a constant.
+- The refusal of a repository with no commit at HEAD. `prepare` takes the first
+  operation of the caller for these words.
+
+A tool cannot call `Repo::branch_or_default` or `Repo::uncommitted_files`. They
+answer the two questions that belong to the sequence and to nothing else, and both
+are crate-private. Two `compile_fail` doc-tests hold that — see **Testing** below.
+The other parts of the sequence are public, because `grist` uses them. It replays
+something other than HEAD, takes the name of the branch from its user, and counts
+nothing.
+
 ## The pre-flight
 
 Not every question is worth a worktree. `Repo` answers the cheap ones first, so
@@ -366,7 +427,6 @@ use gitscratch::Repo;
 
 let repo = Repo::open(cwd)?;           // any directory *inside* one; errors if there is none
 let onto = repo.resolve("main")?;      // errors naming the revision that did not resolve
-let dirty = repo.uncommitted_files()?; // an `Uncommitted`: staged + unstaged + untracked, per file
 let patch = repo.patch_of(&onto)?;     // the change of one commit, as bytes for `git apply`
 
 let scratch = repo.scratch(&onto)?;    // the only way to a worktree
@@ -415,18 +475,17 @@ the worktree comes out of the thing that validated it.
 ## The branch a caller did not name
 
 Almost every run of a tool built on this crate means the repository's default
-branch, so `Repo::branch_or_default` is where "which branch did they mean?" is
+branch, so `Measurement::prepare` is where "which branch did they mean?" is
 answered — once, for every consumer:
 
 ```rust
-let branch = repo.branch_or_default(named.as_deref())?; // `None` → main, else master
-let onto = repo.resolve(&branch)?;                      // still the caller's to resolve
+let measurement = Measurement::prepare(cwd, operation, named.as_deref())?;
+measurement.branch(); // `None` → main, else master
 ```
 
-A name the caller *was* given comes straight back, unresolved. Resolving it is
-the caller's line above, and the caller's message is the one that names the typo
-the developer actually made — folding the check in here would answer a typo with
-words about a default that was never reached.
+A name the caller *was* given is kept, and it resolves on its own. So the message
+names the typo the developer actually made, and it says nothing about a default
+that was never reached.
 
 A repository holding neither `DEFAULT_BRANCHES` candidate is an **error**, and
 the message names both — with the first candidate's own failure kept as the
@@ -452,23 +511,24 @@ questions and have to print the same shape — and two renderers would drift apa
 on exactly the details that make the two answers comparable at a glance:
 
 ```rust
-use gitscratch::Report;
+use gitscratch::{Measurement, Operation, Report};
 use termbar::TerminalWidth;
 
 // The tool's name alone, because the note below reads nothing else.
 let unworded = Report::for_tool("grind");
 
-// Read while no scratch worktree stands, and held: a caveat qualifies an
-// answer, so a run that fails before the answer must not print one.
-let note = unworded.dirty_note(repo.uncommitted_files()?);
+let operation = Operation::Rebase;
+let measurement = Measurement::prepare(cwd, operation, Some("main"))?;
+let conflicts = measurement.replay(operation)?;
 
-let conflicts = repo.scratch("HEAD")?.replay_rebase("main")?;
-
-if let Some(note) = note {
+// After the replay: a caveat qualifies an answer, so a run that fails before the
+// answer must not print one.
+if let Some(note) = unworded.dirty_note(measurement.uncommitted()) {
     eprintln!("{note}");
 }
 
-let report = unworded.describing("replaying HEAD onto main");
+let action = operation.action(measurement.branch());
+let report = unworded.describing(&action).naming_stops_of(operation);
 let columns = usize::from(TerminalWidth::get_or_default());
 println!("{}", report.render_within(&conflicts, columns));
 ```
@@ -481,7 +541,7 @@ transposed.
 
 The first call also hands back a *different type*, and that is what closes the
 other half of the same defect. `Report::for_tool` returns an `UnwordedReport`,
-which has no `render`, no `render_within` and no `without_stops`. Its one route
+which has no `render`, no `render_within` and no `naming_stops_of`. Its one route
 to the words is `describing`, and `describing` is what builds the `Report`. So
 the second call is not a step a caller can leave out: a report carrying half a
 sentence has no type to be. One used to, and it printed `grind: clean -  hit no
@@ -493,11 +553,11 @@ doc-test holds the door — see **Testing** below.
 
 `dirty_note` sits on the unworded type rather than on `Report`, because it reads
 the tool's name and nothing else. A caller can read that caveat before it has an
-action string at all. `grind` reads it before the replay and prints it after.
-The count has to be taken while no scratch worktree stands, since a scratch
-worktree can land inside the repository and be counted as the user's own work. A
-caveat qualifies an answer that has arrived. Both types are `Copy`, so neither
-`describing` nor `without_stops` spends the value it was called on.
+action string at all. `grind` prints it after the replay, because a caveat
+qualifies an answer that has arrived. The count in it is older than the replay:
+`Measurement::prepare` takes it while no scratch worktree stands. Both types are
+`Copy`, so neither `describing` nor `naming_stops_of` spends the value it was
+called on.
 
 ```console
 grind: conflicts - replaying HEAD onto main
@@ -507,10 +567,11 @@ grind: conflicts - replaying HEAD onto main
   src/main.rs    1 hunk
 ```
 
-The only variation the two tools get is `Report::without_stops()`, which drops
-the stop count for `grime`: a merge halts exactly once, so the number would be a
-constant dressed up as a measurement. Everything else is fixed — the indent is
-measured from the tool's own name, the counts are padded in *display* width so a
+The only variation the two tools get is `Report::naming_stops_of(operation)`,
+which drops the stop count for `grime`: a merge halts exactly once, so the number
+would be a constant dressed up as a measurement. The rule is
+`Operation::names_stops()`, and `gsw` words its own line from it. Everything else
+is fixed — the indent is measured from the tool's own name, the counts are padded in *display* width so a
 CJK filename still lines its column up, and every noun is pluralised by the
 metric newtype that owns it rather than by whoever is printing it. The dirty
 note is the shape of that last rule: `dirty_note` takes an `Uncommitted` and
@@ -665,9 +726,9 @@ index 1edf9f2,a1ec13b..0000000
 
 A section starts with a stop heading, `stop {i} of {n} - {stopped}`, which
 names the stop and the stopped commit. A halt with no stopped commit gets
-`stop {i} of {n}`. `Report::without_stops()` removes the stop headings and no
-other line. A merge halts once and has no stopped commit, so `grime` prints the
-halt diff of its one halt alone, under the empty line.
+`stop {i} of {n}`. `Report::naming_stops_of(Operation::Merge)` removes the stop
+headings and no other line. A merge halts once and has no stopped commit, so
+`grime` prints the halt diff of its one halt alone, under the empty line.
 
 Under the heading is the text `git diff` showed at that halt, less its last
 newline. Only that newline goes. A trim removes more: a line of a diff can end
@@ -940,6 +1001,61 @@ directory is merely *missing right now*, which is the normal condition for a
 worktree on an unmounted drive or a sleeping network mount. A dry run must not
 cost the developer a worktree.
 
+## A replay that a signal stopped
+
+Teardown runs in `Drop`. A signal stops the process with no `Drop`: SIGINT,
+SIGTERM, SIGHUP, or SIGKILL. An interrupt, `timeout`, and a closed terminal each
+send one. The scratch worktree then stays registered in your repository, and
+its folder stays in `$TMPDIR`.
+
+So the next scratch of the same repository removes it. The rule is in
+`src/sweep.rs`:
+
+1. Each scratch folder has mode 0700, so only its user can write into it. It
+   holds a file `owner`, beside `hooks` and `worktree`.
+   `Scratch::create` writes it before `git worktree add`. It holds the line
+   `gitscratch-owner 1`, and then the line `pid <pid>`.
+2. Before each new scratch, the sweep reads `git worktree list --porcelain -z`.
+   It looks only at a linked worktree with the name `worktree`. For each one, it
+   reads the file `owner` in the folder above it only when that folder is
+   private: a real folder of the same user, with no write permission for the
+   group or for other users.
+3. The sweep removes an entry only when that file has exactly this format and
+   `kill(pid, 0)` gives `ESRCH`. Git removes the worktree with
+   `git worktree remove --force`. Only when git succeeds does the folder go.
+
+The sweep keeps each entry that it cannot prove dead:
+
+- An entry in a folder that a different user owns or can write into. A
+  different user can put a forged `owner` file or a FIFO there. A worktree that
+  you made directly in `/tmp` is such an entry.
+- An entry whose folder does not have the name `worktree`. No scratch gives its
+  worktree a different name.
+- An entry with no `owner` file, or with a file of a different format. A
+  worktree that you made has no such file. A binary of an earlier version also
+  writes none, and one of them can run a replay now.
+- An entry whose process is alive, or for which `kill` gives `EPERM` (a process
+  of a different user). If the system gives the PID to a new process, the
+  leftover only stays for longer. That is the safe direction.
+- An entry that git refuses to remove, for example a locked worktree. Its
+  folder stays too.
+
+The sweep is best effort. It ignores each of its failures, as `Drop` does, so a
+failure of the sweep never fails a replay and never changes its verdict. It
+never runs `git worktree prune`, for the reason that the section above gives.
+
+A leftover of an earlier version has no `owner` file, so no run removes it.
+Find it, then remove it by hand:
+
+```bash
+git worktree list --porcelain
+git worktree remove --force <path>
+```
+
+CAUTION: REMOVE ONLY A DETACHED ENTRY IN `$TMPDIR` WHOSE FOLDER HOLDS `hooks`
+AND `worktree`. `--force` DISCARDS THE CHANGES IN THE WORKTREE, AND A WORKTREE
+THAT YOU MADE CAN HOLD WORK.
+
 ## Testing
 
 `tests/integration/replay_progress.rs` holds the reports of a replay. A merge reports its
@@ -952,6 +1068,19 @@ timing.
 that the test chose, with a delay of zero. The bar shows, and the rows of the
 verdict, the note, and the error hold no part of it. A run with `-q`, a delay
 of one hour, or stderr on a pipe writes no byte of the display.
+
+`tests/integration/sweep.rs` holds the sweep of a replay that a signal stopped. A child
+process starts a replay, and the `git` shim of `testing::git_shim` holds it
+before `git rebase`. The test sends SIGKILL to the process group of the child,
+and the next scratch removes the leftover and its folder. The other tests hold
+that the sweep keeps an entry whose owner is alive, an entry with no valid
+`owner` file, and an entry that git refuses to remove. In the last case, the
+replay still gives its verdict. They also hold that a scratch folder has mode
+0700, and that the sweep keeps an entry in a folder that other users can write
+into, also with a FIFO with the name `owner` in that folder. They also hold that
+the sweep keeps a linked worktree with a different name. The unit tests of
+`src/sweep.rs` hold that a private folder is a real folder of the same user.
+`MUTATIONS.md` records the mutant that turns each of them red.
 
 `tests/integration/safety.rs` pins nine properties across eight tests, each verified by
 mutation — break the guard, watch that specific test fail, put it back. The two
@@ -1204,11 +1333,11 @@ held the literal `1 passed`. `tests/integration/isolation.rs` carried a third co
 same weaker check. One runner is what stops three guards standing at two
 strengths.
 
-**Four properties are pinned by doc-tests**, because each is about what a
+**Five properties are pinned by doc-tests**, because each is about what a
 consumer can *compile* and no ordinary test can state that. Rustdoc compiles a
 doc-test as a program outside this crate, which is exactly the seat a consumer
 sits in, so a ` ```compile_fail ` block is the only place such a property can be
-written down. Each of the four was watched to fail before it was believed —
+written down. Each of the five was watched to fail before it was believed —
 rustdoc reports `Test compiled successfully, but it's marked compile_fail` —
 and each refusal was then read, because a block that failed over a typo, a
 renamed method or a missing import reports exactly the same green forever.
@@ -1230,25 +1359,34 @@ renamed method or a missing import reports exactly the same green forever.
   hands back an `UnwordedReport` that cannot render. Watched to fail with a
   `render` put back on the unworded type, and the refusal read as
   `error[E0599]: no method named render found for struct UnwordedReport<'a>`.
+- **The two questions**, on `Measurement`. Two blocks ask a `Repo` for the default
+  branch and for the count of uncommitted files. Each passes only while that
+  method is crate-private. Watched to fail with both methods public, and the
+  refusals read as `error[E0624]: method branch_or_default is private` and
+  `error[E0624]: method uncommitted_files is private`.
 
 A block asserting that something does *not* compile passes just as readily when
 it never compiled for an unrelated reason, so each guard carries a control: a
-block beside it that has to compile and that differs by exactly the line under
-test. `Scratch`'s control puts the named operations in place of the reach.
-`Conflicts`'s control puts a measured `replay_rebase` in place of the derive.
+block beside it that has the same setup and that has to compile. A setup that
+stops compiling thus fails the control. `Scratch`'s control puts the named
+operations in place of the reach. `Conflicts`'s control puts a measured
+`replay_rebase` in place of the derive.
 The counter's control puts `hunks.phrase()` in place of `{}`. `Report`'s control
-puts `describing` back on the first of the two lines. One line differs, so the
-one line is what each ` ```compile_fail ` block measures.
+puts `describing` back on the first of the two lines. `Measurement`'s control
+asks the prepared value in place of the `Repo`.
 
 Each mutation reddens its own guard and nothing else across `gitscratch`,
 `grind` and `grist`. [`MUTATIONS.md`](./MUTATIONS.md) records the first two in
 its map, because what each of them costs is a plausible wrong answer nobody
 sees: a runner in a consumer's hands, and a clean verdict for a replay that
-never happened. The other two are out of that map, on the basis the two
+never happened. The other three are out of that map. A copy of the sequence costs
+no wrong answer on the day somebody writes it, only a second place for the order
+to go wrong. The counter and the unworded report are out on the basis the two
 render-boundary tests in `src/report.rs` set — a `Display` on a counter costs
 `4 across 2` and an unworded report costs `grind: clean -  hit no conflicts`,
-and both of those are sentences a reader sees on screen. Each still carries its
-own record, in `MUTATIONS.md` under a heading that says why it is not a map row.
+and both of those are sentences a reader sees on screen. Each of the three still
+carries its own record, in `MUTATIONS.md` under a heading that says why it is not
+a map row.
 
 The rest are about this document rather than about the code.
 `every_guard_the_safety_config_pins_is_named_in_the_readme_inventory` asks
@@ -1746,20 +1884,36 @@ terminal of a child. A tool that measures `/dev/tty` then measures a known
 window, and not the window of whoever typed `cargo test`.
 `Pty::run_with_stdout_on_terminal` also puts standard output of the child on
 the terminal, and gives back a `std::process::Output`.
-`Pty::run_with_output_on_terminal` puts standard error on the terminal too, so a
-test sees the display that a person sees. So a test of `grind` or
-`grime` sees the color that a person at a terminal sees. A child whose command
-states no `TERM` gets `TERM=xterm-256color` (`Pty::TERM`), because a display
-draws nothing for no `TERM`, and a GitHub runner sets none. A `TERM` that the
-command sets or removes wins. Output processing is
-off, so the bytes come back as the child wrote them. The master end is read on
-a thread of its own, so output of any size comes back whole. The helper lives
-here because both tools need it, and two copies of the same `unsafe` code part
-company. `tests/integration/pty.rs` holds the helper to those claims.
-`tests/integration/pty_descriptors.rs` holds that the terminal reaches the child
-on its standard streams alone. Its test starts the test binary again on itself
-alone, through `run_child_half`, because a second test in the same process can
-open a terminal before the close-on-exec flag is set.
+`Pty::run_with_output_on_terminal` puts standard error on the terminal too, so
+a test sees the display that a person sees. `Pty::run_within` does the same,
+and waits for the child and not for the end of the output. It kills a child
+that does not end in the time limit, and it fails the test with the text of the
+terminal. So a test of `grind` or `grime` sees the color that a person at a
+terminal sees. A child whose command states no `TERM` gets
+`TERM=xterm-256color` (`Pty::TERM`), because a display draws nothing for no
+`TERM`, and a GitHub runner sets none. A `TERM` that the command sets or
+removes wins. Output processing is off, so the bytes come back as the child
+wrote them. The master end is read while the child runs, so output of any size
+comes back whole. The helper lives here because both tools need it, and two
+copies of the same `unsafe` code part company. `tests/integration/pty.rs` holds
+the helper to those claims. `tests/integration/pty_descriptors.rs` holds that
+the terminal reaches the child on its standard streams alone. Its test starts
+the test binary again on itself alone, through `run_child_half`, because a
+second test in the same process can open a terminal before the close-on-exec
+flag is set.
+
+It also holds `gitscratch::testing::background::run_in_background`, which runs
+the body of a test in a background process group of a pseudo-terminal. The
+command of a person is in such a group while a different group has the
+foreground. A child that asks for the terminal then suspends that whole group
+with SIGTTIN or SIGTTOU. The function starts the test binary again two times:
+the leader of a session, and the body in a group of its own. The leader waits
+with `waitid`, thus the test sees a stop, a signal, or an exit status. It also
+sees if the foreground group of the terminal changed. Then the leader kills
+each process that is left in the group of the body. The run does not wait for a
+child in a session of its own. The output of the run is the text of the
+terminal. `tests/integration/background.rs` holds the helper to those claims.
+The tests of `ttydetach`, `chf`, and `wdid` use it.
 
 It also holds `gitscratch::testing::git_shim`, a `git` that goes first on
 `PATH`. The shim logs each call, one record for each call and one field for each
@@ -1820,7 +1974,7 @@ gitscratch = { workspace = true, features = ["testing"] }
 - [`bibibi`](../bibibi/README.md) — which commit caused this
   regression, found with a test from a later commit?
 - [`gsw`](../gsw/README.md) — the rebase and the merge that one press of `m`
-  measures, with the same calls that `grind` and `grime` make
+  measures, through the same `Measurement` that `grind` and `grime` use
 
 The `testing` module is shared too. About 30 crates of this workspace take it
 as a dev-dependency, for `write_executable`, `git_shim`, and the fixture

@@ -4,7 +4,7 @@
 //! ramp starts it and a short linear ramp stops it, because a step is a click.
 //!
 //! [`KeepaliveSignal`] runs on the real-time audio thread. It allocates
-//! nothing and takes no lock. The main thread stops it through a
+//! nothing and takes no lock. The device thread stops it through a
 //! [`StopHandle`], and the two cross threads only through atomics.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,7 +44,7 @@ impl SampleRate {
 /// The state that the signal and its stop handle share.
 #[derive(Debug, Default)]
 struct Shared {
-    /// The main thread sets it to ask for the ramp down.
+    /// The device thread sets it to ask for the ramp down.
     stop_requested: AtomicBool,
     /// The render thread sets it after the ramp down reached silence.
     ramp_down_complete: AtomicBool,
@@ -82,7 +82,7 @@ pub struct KeepaliveSignal {
     shared: Arc<Shared>,
 }
 
-/// The handle that stops the signal. The main thread holds it.
+/// The handle that stops the signal. The device thread holds it.
 #[derive(Debug, Clone)]
 pub struct StopHandle {
     /// The state that the signal shares.

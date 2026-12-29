@@ -7,19 +7,20 @@
 #![cfg(target_os = "macos")]
 
 use std::env;
+use std::fs;
 use std::io::{self, BufRead, BufReader, Read};
 use std::mem::MaybeUninit;
-use std::os::unix::process::CommandExt;
-use std::path::Path;
-use std::process::{ChildStdout, Stdio};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{ChildStdout, ExitStatus, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::support::{
-    helper_arguments, helper_command, helper_deadline, link, link_this_binary, start_busy,
-    start_idle, test_directory, time_of, unique_name, wait_for_end_of_input, Running, BIN,
-    HELPER_VARIABLE, IDLE_HELPER,
+    copy_program, copy_this_binary, helper_arguments, helper_command, helper_deadline, start_busy,
+    start_idle, state_of, test_directory, time_of, unique_name, wait_for_end_of_input, Running,
+    BIN, HELPER_VARIABLE, IDLE_HELPER,
 };
 
 /// The variable that names the program that [`helper_parent`] starts.
@@ -32,6 +33,10 @@ const CHILD_ARGS_VARIABLE: &str = "WB_TEST_CHILD_ARGS";
 /// The variable that makes [`helper_parent`] start its child in a new
 /// process group, as a job-control shell starts a job.
 const CHILD_NEW_GROUP_VARIABLE: &str = "WB_TEST_CHILD_NEW_GROUP";
+
+/// The variable that names the file into which [`helper_parent`] writes the
+/// state of its child.
+const CHILD_STATE_VARIABLE: &str = "WB_TEST_CHILD_STATE";
 
 /// The separator of the arguments in [`CHILD_ARGS_VARIABLE`].
 const ARGUMENT_SEPARATOR: char = '\u{1f}';
@@ -69,6 +74,10 @@ const REASON_STOPPED: &str = "stopped when wb found it, and wb did not stop it";
 /// The helper that starts one child, and stops it when its own standard input
 /// reaches its end, or at its deadline. The child gets the standard output of
 /// the helper.
+///
+/// Before the helper stops its child, it writes [`state_of`] the child into the
+/// file of [`CHILD_STATE_VARIABLE`]. Only the parent of a process can wait for
+/// it, thus the test cannot read that state itself.
 #[test]
 #[ignore = "the dry-run tests start this helper in a child process"]
 fn helper_parent() {
@@ -78,6 +87,7 @@ fn helper_parent() {
     let deadline = helper_deadline();
     let program = env::var_os(CHILD_PROGRAM_VARIABLE).expect("the program of the child");
     let arguments = env::var(CHILD_ARGS_VARIABLE).unwrap_or_default();
+    let state_file = env::var_os(CHILD_STATE_VARIABLE).expect("the file of the state");
     let mut command = childenv::fixture_command(program);
     command
         .args(arguments.split(ARGUMENT_SEPARATOR))
@@ -90,6 +100,7 @@ fn helper_parent() {
 
     wait_for_end_of_input(deadline);
 
+    fs::write(state_file, state_of(&mut child)).expect("write the state of the child");
     drop(child_input);
     let _ = child.kill();
     let _ = child.wait();
@@ -138,7 +149,7 @@ impl Running {
             return Finished {
                 cpu: time_of(usage.ru_utime) + time_of(usage.ru_stime),
                 stops,
-                exit_code: libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status)),
+                status: ExitStatus::from_raw(status),
             };
         }
     }
@@ -151,11 +162,34 @@ struct Finished {
     cpu: Duration,
     /// The count of the stops and the continues that the wait saw.
     stops: u32,
-    /// The exit code, when the child exited.
-    exit_code: Option<i32>,
+    /// The exit code, or the signal that ended the child.
+    status: ExitStatus,
 }
 
-/// Starts [`helper_parent`] from `program`, a link of this test binary. The
+/// A process that runs [`helper_parent`].
+struct Parent {
+    /// The process.
+    process: Running,
+    /// The file into which the process writes the state of its child.
+    child_state: PathBuf,
+}
+
+impl Parent {
+    /// Gives the state of the process and the state of its child, for the
+    /// message of a failed test. The process writes the state of its child at
+    /// the end of its standard input, thus this function ends the process.
+    fn end_and_give_states(&mut self) -> String {
+        let own = self.process.state();
+        if !self.process.reaped {
+            self.process.finish();
+        }
+        let child = fs::read_to_string(&self.child_state)
+            .unwrap_or_else(|error| format!("the parent wrote no state: {error}"));
+        format!("the parent: {own}\nits child: {child}")
+    }
+}
+
+/// Starts [`helper_parent`] from `program`, a copy of this test binary. The
 /// helper starts `child` with `arguments`.
 fn start_parent(
     program: &Path,
@@ -163,10 +197,12 @@ fn start_parent(
     arguments: &[&str],
     new_group: bool,
     stdout: Stdio,
-) -> Running {
+) -> Parent {
+    let child_state = program.with_extension("child-state");
     let mut command = helper_command(program, PARENT_HELPER);
     command
         .env(CHILD_PROGRAM_VARIABLE, child)
+        .env(CHILD_STATE_VARIABLE, &child_state)
         .env(
             CHILD_ARGS_VARIABLE,
             arguments.join(&ARGUMENT_SEPARATOR.to_string()),
@@ -176,10 +212,13 @@ fn start_parent(
     if new_group {
         command.env(CHILD_NEW_GROUP_VARIABLE, "1");
     }
-    Running::start(command)
+    Parent {
+        process: Running::start(command),
+        child_state,
+    }
 }
 
-/// Starts `program`, a link of `wb` or `wb` itself, with a dry run of the
+/// Starts `program`, a copy of `wb` or `wb` itself, with a dry run of the
 /// processes of `name`, and gives its reports.
 fn start_wb(program: &Path, name: &str, limit: &[&str]) -> (Running, Reports) {
     let mut command = childenv::fixture_command(program);
@@ -401,7 +440,7 @@ const BUSY_REPORTS: usize = 3;
 fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link_this_binary(directory.path(), &name);
+    let program = copy_this_binary(directory.path(), &name);
     let (_wb, mut reports) = dry_run(&name);
     let first = reports.next();
     assert_eq!(first.processes, 0, "no busy process yet: {first:?}");
@@ -466,14 +505,18 @@ fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
 
     for result in &finished {
         assert_eq!(result.stops, 0, "wb stopped no process: {result:?}");
-        assert_eq!(
-            result.exit_code,
-            Some(0),
-            "it ended at the end of its standard input: {result:?}"
+        assert!(
+            result.status.success(),
+            "it ended with {}, and not at the end of its standard input: {result:?}",
+            result.status
         );
     }
     let most = during.iter().map(|report| report.processes).max();
-    assert_eq!(most, Some(BUSY_COUNT), "the reports: {during:#?}");
+    assert_eq!(
+        most,
+        Some(BUSY_COUNT),
+        "the reports: {during:#?}\nthe busy processes: {finished:?}"
+    );
 
     let used: f64 = finished.iter().map(|result| result.cpu.as_secs_f64()).sum();
     let reported: f64 = during.iter().map(Report::core_seconds).sum();
@@ -485,6 +528,17 @@ fn the_dry_run_reports_the_cpu_of_n_busy_processes_and_stops_none() {
     );
 }
 
+/// Gives the state of each process of `processes` on a line that starts with
+/// its name, for the message of a failed test.
+fn states(names: &[String], processes: &mut [Running]) -> String {
+    names
+        .iter()
+        .zip(processes)
+        .map(|(name, process)| format!("{name}: {}", process.state()))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// A process matches only on its exact name, also when the name is longer
 /// than the 15 bytes of the short name.
 #[test]
@@ -492,15 +546,20 @@ fn a_long_name_matches_only_the_processes_of_that_name() {
     let directory = test_directory();
     let base = unique_name(true);
     let names = [format!("{base}alpha"), format!("{base}bravo"), base];
-    let _processes: Vec<Running> = names
+    let mut processes: Vec<Running> = names
         .iter()
-        .map(|name| start_idle(&link_this_binary(directory.path(), name)))
+        .map(|name| start_idle(&copy_this_binary(directory.path(), name)))
         .collect();
 
     for name in &names {
         let (_wb, mut reports) = dry_run(name);
         let report = reports.second();
-        assert_eq!(report.processes, 1, "{name}: {report:?}");
+        assert_eq!(
+            report.processes,
+            1,
+            "{name}: {report:?}\n{}",
+            states(&names, &mut processes)
+        );
         assert!(report.skipped.is_empty(), "{name}: {report:?}");
     }
 }
@@ -544,7 +603,7 @@ fn start_sleeper() -> Running {
 /// processes can exist, thus the test reads only the pid of its own child.
 #[test]
 fn an_apple_platform_binary_is_skipped_without_allow_system() {
-    let sleeper = start_sleeper();
+    let mut sleeper = start_sleeper();
 
     let (_wb, mut reports) = dry_run("sleep");
     let report = reports.second();
@@ -552,13 +611,14 @@ fn an_apple_platform_binary_is_skipped_without_allow_system() {
         report
             .skipped
             .contains(&(sleeper.pid(), REASON_PLATFORM.to_owned())),
-        "{report:?}"
+        "{report:?}\nsleep: {}",
+        sleeper.state()
     );
 }
 
 #[test]
 fn allow_system_lifts_the_platform_rule() {
-    let sleeper = start_sleeper();
+    let mut sleeper = start_sleeper();
 
     let (_wb, mut reports) = dry_run_allow_system("sleep");
     let report = reports.second();
@@ -566,14 +626,18 @@ fn allow_system_lifts_the_platform_rule() {
         report.skipped.iter().all(|(pid, _)| *pid != sleeper.pid()),
         "{report:?}"
     );
-    assert!(report.processes >= 1, "{report:?}");
+    assert!(
+        report.processes >= 1,
+        "{report:?}\nsleep: {}",
+        sleeper.state()
+    );
 }
 
 #[test]
 fn wb_itself_is_skipped() {
     let directory = test_directory();
     let name = unique_name(false);
-    let program = link(directory.path(), &name, Path::new(BIN));
+    let program = copy_program(directory.path(), &name, Path::new(BIN));
     let (wb, mut reports) = start_wb(&program, &name, &["-c", "1"]);
     let report = reports.next();
     assert_eq!(
@@ -581,7 +645,7 @@ fn wb_itself_is_skipped() {
         vec![(wb.pid(), REASON_WB.to_owned())],
         "{report:?}"
     );
-    assert_eq!(report.processes, 0);
+    assert_eq!(report.processes, 0, "{report:?}");
 }
 
 /// A helper with the name runs `wb` as its child, thus it is the parent of
@@ -590,7 +654,7 @@ fn wb_itself_is_skipped() {
 fn an_ancestor_of_wb_is_skipped() {
     let directory = test_directory();
     let name = unique_name(false);
-    let parent_program = link_this_binary(directory.path(), &name);
+    let parent_program = copy_this_binary(directory.path(), &name);
     let mut parent = start_parent(
         &parent_program,
         Path::new(BIN),
@@ -598,14 +662,20 @@ fn an_ancestor_of_wb_is_skipped() {
         false,
         Stdio::piped(),
     );
-    let mut reports = Reports::read(parent.take_stdout(), &name);
+    let mut reports = Reports::read(parent.process.take_stdout(), &name);
     let report = reports.next();
     assert_eq!(
         report.skipped,
-        vec![(parent.pid(), REASON_ANCESTOR.to_owned())],
-        "{report:?}"
+        vec![(parent.process.pid(), REASON_ANCESTOR.to_owned())],
+        "{report:?}\n{}",
+        parent.end_and_give_states()
     );
-    assert_eq!(report.processes, 0);
+    assert_eq!(
+        report.processes,
+        0,
+        "{report:?}\n{}",
+        parent.end_and_give_states()
+    );
 }
 
 /// A helper with the name `zsh` starts a process in a new process group,
@@ -615,10 +685,10 @@ fn an_ancestor_of_wb_is_skipped() {
 fn a_job_of_a_shell_is_skipped_and_a_child_in_the_group_of_the_shell_is_not() {
     for new_group in [true, false] {
         let directory = test_directory();
-        let shell = link_this_binary(directory.path(), "zsh");
+        let shell = copy_this_binary(directory.path(), "zsh");
         let name = unique_name(false);
-        let child = link_this_binary(directory.path(), &name);
-        let parent = start_parent(
+        let child = copy_this_binary(directory.path(), &name);
+        let mut parent = start_parent(
             &shell,
             &child,
             &helper_arguments(IDLE_HELPER),
@@ -629,17 +699,35 @@ fn a_job_of_a_shell_is_skipped_and_a_child_in_the_group_of_the_shell_is_not() {
         let (_wb, mut reports) = dry_run(&name);
         let report = reports.second();
         if new_group {
-            let reason = format!("a job of the interactive shell zsh (pid {})", parent.pid());
-            assert_eq!(report.skipped.len(), 1, "{report:?}");
+            let reason = format!(
+                "a job of the interactive shell zsh (pid {})",
+                parent.process.pid()
+            );
+            assert_eq!(
+                report.skipped.len(),
+                1,
+                "{report:?}\n{}",
+                parent.end_and_give_states()
+            );
             assert_eq!(
                 report.skipped.first().map(|(_, why)| why.as_str()),
                 Some(reason.as_str()),
                 "{report:?}"
             );
-            assert_eq!(report.processes, 0, "{report:?}");
+            assert_eq!(
+                report.processes,
+                0,
+                "{report:?}\n{}",
+                parent.end_and_give_states()
+            );
         } else {
             assert!(report.skipped.is_empty(), "{report:?}");
-            assert_eq!(report.processes, 1, "{report:?}");
+            assert_eq!(
+                report.processes,
+                1,
+                "{report:?}\n{}",
+                parent.end_and_give_states()
+            );
         }
     }
 }
@@ -648,7 +736,7 @@ fn a_job_of_a_shell_is_skipped_and_a_child_in_the_group_of_the_shell_is_not() {
 fn a_process_that_is_stopped_when_wb_finds_it_is_skipped() {
     let directory = test_directory();
     let name = unique_name(false);
-    let mut stopped = start_idle(&link_this_binary(directory.path(), &name));
+    let mut stopped = start_idle(&copy_this_binary(directory.path(), &name));
     stopped.stop();
 
     let (_wb, mut reports) = dry_run(&name);
@@ -656,9 +744,15 @@ fn a_process_that_is_stopped_when_wb_finds_it_is_skipped() {
     assert_eq!(
         report.skipped,
         vec![(stopped.pid(), REASON_STOPPED.to_owned())],
-        "{report:?}"
+        "{report:?}\nthe stopped process: {}",
+        stopped.state()
     );
-    assert_eq!(report.processes, 0);
+    assert_eq!(
+        report.processes,
+        0,
+        "{report:?}\nthe stopped process: {}",
+        stopped.state()
+    );
 }
 
 /// A limit at or above the count of cores of this Mac gets a warning on the
@@ -703,7 +797,11 @@ fn the_dry_run_stops_by_itself_after_exit_after() {
     let mut reports = Reports::read(wb.take_stdout(), &name);
     let _ = reports.next();
     let finished = wb.finish();
-    assert_eq!(finished.exit_code, Some(0), "{finished:?}");
+    assert!(
+        finished.status.success(),
+        "wb ended with {}: {finished:?}",
+        finished.status
+    );
     assert!(
         started.elapsed() < REPORT_TIMEOUT,
         "the dry run ended after {:?}",

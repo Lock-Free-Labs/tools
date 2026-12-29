@@ -1,6 +1,7 @@
 use crate::output::{render_output, render_vec_table, OutputFormat, Report};
 use crate::site_manager::models::{Host, ReportedState};
 use crate::site_manager::SiteManagerClient;
+use crate::sorting::{Column, SortArgs, SortKey, SortPlan, Sortable};
 use anyhow::Result;
 use clap::Subcommand;
 
@@ -9,9 +10,6 @@ const UNKNOWN: &str = "Unknown";
 
 /// Shown in place of a value the API left out entirely.
 const NO_DATA: &str = "N/A";
-
-/// How a host's last state change is spelled in the listing.
-const LAST_SEEN_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// The note for an account that holds no hosts.
 const NO_HOSTS: &str = "No cloud-managed hosts found.";
@@ -40,8 +38,18 @@ pub struct HostRow {
     last_seen: String,
 }
 
-impl From<&Host> for HostRow {
-    fn from(host: &Host) -> Self {
+impl HostRow {
+    /// Build the row of one host.
+    ///
+    /// # Arguments
+    ///
+    /// * `host` - The host to show.
+    /// * `zone` - The time zone of the reader, for the Last Seen cell.
+    fn new<Tz>(host: &Host, zone: &Tz) -> Self
+    where
+        Tz: chrono::TimeZone,
+        Tz::Offset: std::fmt::Display,
+    {
         let reported = host.reported_state.as_ref();
 
         Self {
@@ -65,9 +73,46 @@ impl From<&Host> for HostRow {
                 .unwrap_or_else(|| NO_DATA.to_string()),
             host_type: host.host_type.clone(),
             owner: host.owner.to_string(),
-            last_seen: last_seen(host.last_connection_state_change.as_deref()),
+            last_seen: last_seen(host.last_connection_state_change.as_deref(), zone),
         }
     }
+}
+
+impl Sortable for Host {
+    type Row = HostRow;
+
+    const COLUMNS: &'static [Column<Self>] = &[
+        Column::new("ID", |host| SortKey::text(host.id.as_str())),
+        Column::new("Name", |host| {
+            SortKey::text(
+                host.reported_state
+                    .as_ref()
+                    .and_then(|state| state.name.as_deref()),
+            )
+        }),
+        Column::new("Model", |host| {
+            SortKey::text(
+                host.reported_state
+                    .as_ref()
+                    .and_then(|state| state.model.as_deref()),
+            )
+        }),
+        Column::new("Firmware", |host| {
+            SortKey::version(
+                host.reported_state
+                    .as_ref()
+                    .and_then(ReportedState::firmware),
+            )
+        }),
+        Column::new("IP Address", |host| {
+            SortKey::address(host.ip_address.as_deref())
+        }),
+        Column::new("Type", |host| SortKey::text(host.host_type.as_str())),
+        Column::new("Owner", |host| SortKey::flag(host.owner)),
+        Column::new("Last Seen", |host| {
+            SortKey::time(host.last_connection_state_change.as_deref())
+        }),
+    ];
 }
 
 /// Spell the time of a host's last state change for the listing.
@@ -75,22 +120,20 @@ impl From<&Host> for HostRow {
 /// # Arguments
 ///
 /// * `changed` - The time as the API sent it.
+/// * `zone` - The time zone of the reader.
 ///
 /// # Returns
 ///
-/// The time in UTC in [`LAST_SEEN_FORMAT`] when it is RFC 3339. [`NO_DATA`]
+/// The time in `zone`, as a date and a 12-hour clock, when it is RFC 3339. [`NO_DATA`]
 /// when it is absent or empty. The text as the API sent it otherwise.
-fn last_seen(changed: Option<&str>) -> String {
+fn last_seen<Tz>(changed: Option<&str>, zone: &Tz) -> String
+where
+    Tz: chrono::TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
     match changed {
         None | Some("") => NO_DATA.to_string(),
-        Some(text) => chrono::DateTime::parse_from_rfc3339(text).map_or_else(
-            |_| text.to_string(),
-            |time| {
-                time.with_timezone(&chrono::Utc)
-                    .format(LAST_SEEN_FORMAT)
-                    .to_string()
-            },
-        ),
+        Some(text) => clocktext::rfc3339_date_clock_seconds(text, zone),
     }
 }
 
@@ -104,6 +147,8 @@ fn last_seen(changed: Option<&str>) -> String {
 ///
 /// * `hosts` - The hosts to render.
 /// * `format` - The output format the user asked for.
+/// * `zone` - The time zone of the reader. The table shows times in it. The
+///   JSON keeps the times as the API sent them.
 ///
 /// # Returns
 ///
@@ -112,11 +157,15 @@ fn last_seen(changed: Option<&str>) -> String {
 /// # Errors
 ///
 /// Returns an error if the hosts cannot be serialized.
-fn render_hosts(hosts: &[Host], format: OutputFormat) -> Result<String> {
+fn render_hosts<Tz>(hosts: &[Host], format: OutputFormat, zone: &Tz) -> Result<String>
+where
+    Tz: chrono::TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
     match format {
         OutputFormat::Json => render_output(hosts, format),
         OutputFormat::Table => {
-            let rows: Vec<HostRow> = hosts.iter().map(HostRow::from).collect();
+            let rows: Vec<HostRow> = hosts.iter().map(|host| HostRow::new(host, zone)).collect();
             render_vec_table(&rows, format)
         }
     }
@@ -137,12 +186,14 @@ pub enum CloudCommand {
 pub async fn handle_cloud_command(
     command: CloudCommand,
     client: &SiteManagerClient,
+    sort: &SortArgs,
     output_format: OutputFormat,
 ) -> Result<()> {
     match command {
         CloudCommand::Hosts => {
-            let hosts = client.get_hosts().await?;
-            hosts_report(&hosts, output_format)?.print();
+            list_hosts(client, &sort.plan()?, output_format)
+                .await?
+                .print();
         }
 
         CloudCommand::Host { id } => {
@@ -152,6 +203,30 @@ pub async fn handle_cloud_command(
     }
 
     Ok(())
+}
+
+/// List every host of the account.
+///
+/// # Arguments
+///
+/// * `client` - The Site Manager client to list the hosts with.
+/// * `sort` - The order of the hosts.
+/// * `format` - The output format the user asked for.
+///
+/// # Returns
+///
+/// The rendered listing, ready to print.
+///
+/// # Errors
+///
+/// Returns an error if a request fails, or if the hosts cannot be serialized.
+async fn list_hosts(
+    client: &SiteManagerClient,
+    sort: &SortPlan<Host>,
+    format: OutputFormat,
+) -> Result<Report> {
+    let hosts = sort.apply(client.get_hosts().await?);
+    hosts_report(&hosts, format)
 }
 
 /// The report of `ufa cloud hosts`.
@@ -173,7 +248,7 @@ fn hosts_report(hosts: &[Host], format: OutputFormat) -> Result<Report> {
         return Ok(Report::of_empty_collection(format).with_note(NO_HOSTS));
     }
 
-    let report = Report::of_document(render_hosts(hosts, format)?);
+    let report = Report::of_document(render_hosts(hosts, format, &chrono::Local)?);
 
     // The count and the hint are for a person who reads the table. A program
     // that reads `--output json` has the array, and the array holds the count.
@@ -214,6 +289,84 @@ fn host_report(host: &Host, format: OutputFormat) -> Result<Report> {
 }
 
 #[cfg(test)]
+mod sort_tests {
+    use super::*;
+    use crate::sorting::testing::{assert_each_column_orders, column, flags};
+    use crate::test_server::{json_response, TestServer};
+
+    /// The table and the JSON document of the hosts have the same order.
+    #[tokio::test]
+    async fn the_sorted_hosts_have_one_order_in_both_formats() {
+        let page = format!(r#"{{"data":{HOSTS}}}"#);
+        let server = TestServer::replying(&json_response(&page)).await;
+        let client = SiteManagerClient::talking_to(server.origin(), "a-key");
+        let sort = flags("firmware", false)
+            .plan()
+            .expect("a host has a firmware version");
+
+        let table = list_hosts(&client, &sort, OutputFormat::Table)
+            .await
+            .expect("the API answered the hosts");
+        let json = list_hosts(&client, &sort, OutputFormat::Json)
+            .await
+            .expect("the API answered the hosts");
+
+        let table = table.document().expect("a listing has a document");
+        let ids_in_table: Vec<&str> = table
+            .lines()
+            .filter_map(|line| line.split('│').nth(1))
+            .map(str::trim)
+            .collect();
+        assert_eq!(ids_in_table, ["ID", "C:3", "B:1", "a:2"], "got:\n{table}");
+
+        let json = json.document().expect("a listing has a document");
+        let hosts: Vec<Host> = serde_json::from_str(json).expect("the document holds hosts");
+        let ids_in_json: Vec<&str> = hosts.iter().map(|host| host.id.as_str()).collect();
+        assert_eq!(ids_in_json, ["C:3", "B:1", "a:2"], "got:\n{json}");
+    }
+
+    /// Three hosts, in an order that no column of values gives. Host 2
+    /// reported no state and no address, and the API sent an empty text for
+    /// its time. Host 3 spells the key of its firmware in snake case. The names
+    /// and the models have different orders, so a column that reads the other
+    /// field fails.
+    const HOSTS: &str = r#"[
+                {"id":"a:2","hardwareId":"h","type":"network-server","isBlocked":false,
+                 "owner":false,"lastConnectionStateChange":""},
+                {"id":"B:1","hardwareId":"h","type":"console","isBlocked":false,"owner":true,
+                 "ipAddress":"192.168.1.10","lastConnectionStateChange":"2026-04-20T13:45:06Z",
+                 "reportedState":{"name":"Office","model":"UDM-Pro","firmwareVersion":"4.0.10"}},
+                {"id":"C:3","hardwareId":"h","type":"console","isBlocked":false,"owner":true,
+                 "ipAddress":"192.168.1.9",
+                 "lastConnectionStateChange":"2026-04-20T10:00:00-05:00",
+                 "reportedState":{"name":"home","model":"UDR","firmware_version":"4.0.6"}}
+            ]"#;
+
+    /// The hosts of [`HOSTS`].
+    fn hosts() -> Vec<Host> {
+        serde_json::from_str(HOSTS).expect("the hosts are valid")
+    }
+
+    #[test]
+    fn each_column_of_the_hosts_sorts_by_its_value() {
+        assert_each_column_orders(
+            hosts,
+            |host| host.id.chars().last().expect("an id is not empty"),
+            &[
+                column("ID", "213", "312"),
+                column("Name", "312", "132"),
+                column("Model", "132", "312"),
+                column("Firmware", "312", "132"),
+                column("IP Address", "312", "132"),
+                column("Type", "132", "213"),
+                column("Owner", "213", "132"),
+                column("Last Seen", "132", "312"),
+            ],
+        );
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -231,6 +384,12 @@ mod tests {
         "Owner",
         "Last Seen",
     ];
+
+    /// A time zone that is not UTC, so a test proves that the zone of the
+    /// reader reaches the Last Seen cell. It is two hours east of UTC.
+    fn reader_zone() -> chrono::FixedOffset {
+        chrono::FixedOffset::east_opt(2 * 3600).expect("a valid offset")
+    }
 
     /// A host carrying a value in every column.
     fn test_host(name: &str) -> Host {
@@ -262,7 +421,7 @@ mod tests {
     /// inconsistency and the reason its columns can come apart.
     #[test]
     fn the_host_listing_is_drawn_by_the_shared_table_renderer() {
-        let rendered = render_hosts(&[test_host("udm-pro")], OutputFormat::Table)
+        let rendered = render_hosts(&[test_host("udm-pro")], OutputFormat::Table, &reader_zone())
             .expect("rendering the host listing must succeed");
 
         assert!(
@@ -283,13 +442,26 @@ mod tests {
             "192.168.1.1",
             "console",
             "true",
-            "2026-04-20 13:45:06",
+            "2026-04-20 3:45:06 PM",
         ] {
             assert!(
                 rendered.contains(value),
                 "missing the value {value}, got:\n{rendered}"
             );
         }
+    }
+
+    /// `--output json` keeps the hosts as the API sent them, so the zone of
+    /// the reader does not change a time there.
+    #[test]
+    fn the_json_listing_keeps_the_time_as_the_api_sent_it() {
+        let rendered = render_hosts(&[test_host("udm-pro")], OutputFormat::Json, &reader_zone())
+            .expect("rendering the host listing must succeed");
+
+        assert!(
+            rendered.contains("2026-04-20T13:45:06Z"),
+            "the JSON must keep the time of the API, got:\n{rendered}"
+        );
     }
 
     /// The spec sends an empty string for a time that it does not know. The
@@ -301,7 +473,7 @@ mod tests {
             let mut host = test_host("edge");
             host.last_connection_state_change = Some(changed.to_string());
 
-            let rendered = render_hosts(&[host], OutputFormat::Table)
+            let rendered = render_hosts(&[host], OutputFormat::Table, &reader_zone())
                 .expect("rendering the host listing must succeed");
 
             let row = rendered
@@ -324,7 +496,7 @@ mod tests {
     fn a_long_host_name_cannot_break_the_column_alignment() {
         let hosts = vec![test_host("edge"), test_host(&"n".repeat(120))];
 
-        let rendered = render_hosts(&hosts, OutputFormat::Table)
+        let rendered = render_hosts(&hosts, OutputFormat::Table, &reader_zone())
             .expect("rendering the host listing must succeed");
 
         let widths: Vec<usize> = rendered.lines().map(|line| line.chars().count()).collect();
@@ -352,7 +524,7 @@ mod tests {
         let mut host = test_host("edge");
         host.id = REALISTIC_HOST_ID.to_string();
 
-        let rendered = render_hosts(&[host], OutputFormat::Table)
+        let rendered = render_hosts(&[host], OutputFormat::Table, &reader_zone())
             .expect("rendering the host listing must succeed");
 
         let row = rendered
@@ -377,7 +549,7 @@ mod tests {
     /// than with the handful of fields the table happens to show.
     #[test]
     fn the_json_listing_stays_the_raw_hosts() {
-        let rendered = render_hosts(&[test_host("udm-pro")], OutputFormat::Json)
+        let rendered = render_hosts(&[test_host("udm-pro")], OutputFormat::Json, &reader_zone())
             .expect("rendering the host listing must succeed");
 
         let parsed: serde_json::Value = serde_json::from_str(&rendered).unwrap_or_else(|error| {
@@ -466,7 +638,7 @@ mod tests {
             let hosts: Vec<Host> = serde_json::from_value(sent.clone())
                 .unwrap_or_else(|error| panic!("{example} must parse as hosts: {error}"));
 
-            let rendered = render_hosts(&hosts, OutputFormat::Json)
+            let rendered = render_hosts(&hosts, OutputFormat::Json, &reader_zone())
                 .expect("rendering the host listing must succeed");
             let written: serde_json::Value =
                 serde_json::from_str(&rendered).expect("--output json must produce JSON");
@@ -504,7 +676,7 @@ mod tests {
             state.insert(CAMEL_FIRMWARE_KEY.to_string(), serde_json::json!("4.0.6"));
         });
 
-        assert_eq!(HostRow::from(&host).firmware, "4.0.6");
+        assert_eq!(HostRow::new(&host, &reader_zone()).firmware, "4.0.6");
     }
 
     /// The `network-server` example of the spec spells the key
@@ -516,7 +688,7 @@ mod tests {
             state.insert(SNAKE_FIRMWARE_KEY.to_string(), serde_json::json!("8.3.0"));
         });
 
-        assert_eq!(HostRow::from(&host).firmware, "8.3.0");
+        assert_eq!(HostRow::new(&host, &reader_zone()).firmware, "8.3.0");
     }
 
     /// A host that sets no firmware version, with a null or with no key,
@@ -531,7 +703,7 @@ mod tests {
 
         for (case, host) in [("null", null), ("absent", absent)] {
             assert_eq!(
-                HostRow::from(&host).firmware,
+                HostRow::new(&host, &reader_zone()).firmware,
                 NETWORK_SERVER_VERSION,
                 "a host with a {case} firmware version must show its version"
             );
@@ -554,7 +726,7 @@ mod tests {
                 state.insert(SNAKE_FIRMWARE_KEY.to_string(), snake);
             });
 
-            assert_eq!(HostRow::from(&host).firmware, shown);
+            assert_eq!(HostRow::new(&host, &reader_zone()).firmware, shown);
         }
     }
 

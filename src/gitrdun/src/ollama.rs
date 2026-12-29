@@ -219,13 +219,14 @@ Focus on the big picture rather than repeating details from individual repositor
                 }
             }
 
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "a model reads the text in its prompt"
+            )]
+            let date = commit.date.format("%Y-%m-%d %H:%M:%S");
             detailed_commits.push_str(&format!(
                 "COMMIT: {}\nAUTHOR: {} <{}>\nDATE: {}\nMESSAGE:\n{}\n\n",
-                commit.hash,
-                commit.author_name,
-                commit.author_email,
-                commit.date.format("%Y-%m-%d %H:%M:%S"),
-                commit.full_message
+                commit.hash, commit.author_name, commit.author_email, date, commit.full_message
             ));
 
             detailed_commits.push_str("---\n");
