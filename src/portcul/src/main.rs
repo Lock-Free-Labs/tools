@@ -10,7 +10,7 @@ use std::io::{self, Write};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use buildinfo::version_string;
 use clap::{Parser, Subcommand};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -148,6 +148,14 @@ fn send_sigterm(pid: Pid) -> Result<()> {
 }
 
 /// Lists the processes that listen on a TCP port or have a UDP port (CLI mode).
+///
+/// A reader that closes the pipe before the end of the table, as `head -1` can do,
+/// is not an error.
+///
+/// # Errors
+///
+/// Returns an error when the read of the sockets fails, or when the table is
+/// incomplete because of a different failure of the write.
 fn cmd_list(port: Option<u16>) -> Result<()> {
     let listeners = collect_listeners()?;
 
@@ -164,9 +172,10 @@ fn cmd_list(port: Option<u16>) -> Result<()> {
         std::process::exit(1);
     }
 
-    print!("{}", format_table(&to_display));
-
-    Ok(())
+    match io::stdout().write_all(format_table(&to_display).as_bytes()) {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        written => written.context("cannot write the list"),
+    }
 }
 
 /// Runs the main application loop.
