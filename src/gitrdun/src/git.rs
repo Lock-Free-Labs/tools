@@ -46,7 +46,7 @@ impl ScanOptions {
 /// The committer of each commit that GitHub makes, for example a squash commit.
 const GITHUB_COMMITTER: &str = "noreply@github.com";
 
-/// Directories to skip while walking the filesystem
+/// The walk skips each directory with one of these names below a search path.
 const SKIP_DIRS: &[&str] = &[
     ".git",
     "node_modules",
@@ -307,15 +307,16 @@ struct Scan<'a> {
 impl Scan<'_> {
     /// Find each repository below `search_path`.
     ///
-    /// The walk goes into a repository only with `find_nested`, and it never
-    /// goes into a `.git` directory.
+    /// The walk goes into a repository only with `find_nested`. It skips each
+    /// directory of `SKIP_DIRS` below `search_path`. It does not skip
+    /// `search_path`, because a person named it.
     fn find_repositories(&self, search_path: &Path) {
         let mut walker = WalkDir::new(search_path)
             .follow_links(true)
             .into_iter()
             .filter_entry(|e| {
                 let name = e.file_name().to_str().unwrap_or("");
-                !e.file_type().is_dir() || !SKIP_DIRS.contains(&name)
+                e.depth() == 0 || !e.file_type().is_dir() || !SKIP_DIRS.contains(&name)
             });
 
         while let Some(entry) = walker.next() {

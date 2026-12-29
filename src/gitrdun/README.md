@@ -124,8 +124,12 @@ A start in the future is an error, and so is a text that has none of these forms
 
 The search looks for repositories below each path. When it finds one, it does not
 go into that repository. With `--find-nested`, it also finds the repositories
-inside, for example a submodule or a clone in an ignored directory. It never goes
-into a `.git` directory.
+inside, for example a submodule.
+
+Below a search path, the search never goes into a directory with the name `.git`,
+`.idea`, `.vscode`, `build`, `dist`, `node_modules`, or `vendor`, also with
+`--find-nested`. To search one of them, give it as a path
+(`gitrdun ~/code/app/vendor`).
 
 A linked worktree is not a second repository. `gitrdun` shows the path of the main
 worktree, and each commit comes one time, whatever the count of its branches and
