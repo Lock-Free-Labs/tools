@@ -408,6 +408,46 @@ fn a_unit_with_no_count_and_an_hour_after_the_day_are_refused() {
     assert_both_are_refused(&["2026-12-01 25:00", "2026-12-01 13pm", "2026-12-01 13:30pm"]);
 }
 
+/// The hour of the day that a clock text names, if a clock shows it.
+fn hour_of_the_day(hour: u32, half: &str) -> Option<u32> {
+    match half {
+        "am" => (hour <= 12).then_some(hour % 12),
+        "pm" => (hour <= 12).then_some(hour % 12 + 12),
+        _ => (hour < 24).then_some(hour),
+    }
+}
+
+/// `25 :00` was 1:00 AM of the next day, and `13am` was 1:00 PM.
+#[test]
+fn an_hour_that_no_clock_shows_is_refused_in_each_form() {
+    let now = sunday_afternoon();
+    for hour in 0..=30 {
+        for (minutes, minute) in [
+            ("", 0),
+            (":30", 30),
+            (" :30", 30),
+            (": 30", 30),
+            (".30", 30),
+        ] {
+            for (half, space) in [("", ""), ("am", ""), ("am", " "), ("pm", ""), ("pm", " ")] {
+                if minutes.is_empty() && half.is_empty() {
+                    continue;
+                }
+                let text = format!("2026-12-01 {hour}{minutes}{space}{half}");
+                match hour_of_the_day(hour, half) {
+                    Some(hour) => {
+                        let expected = local(2026, 12, 1, hour, minute);
+                        assert_end(&[&text], now, expected);
+                        assert_start(&[&text], now, expected);
+                    }
+                    None => assert_both_are_refused(&[&text]),
+                }
+            }
+        }
+    }
+    assert_both_are_refused(&["13pm yesterday", "may.13pm"]);
+}
+
 /// `this week` is a word for the current time, and no commit comes after it.
 #[test]
 fn a_start_of_this_week_is_refused() {
