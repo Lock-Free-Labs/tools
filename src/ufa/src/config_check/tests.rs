@@ -543,6 +543,7 @@ async fn a_reference_that_1password_cannot_read_is_a_problem_with_its_cause() {
             .await;
 
         let field = format!("`{}`", case.field);
+        let change = format!("To use a different key, change {field} in {path}, or run");
         assert_entry(
             &entries,
             case.check,
@@ -553,7 +554,7 @@ async fn a_reference_that_1password_cannot_read_is_a_problem_with_its_cause() {
                 "the vault of this test cannot be read",
                 case.reference,
             ],
-            &["Unlock 1Password", case.setup],
+            &["Unlock 1Password", &change, case.setup],
         );
         assert_skipped_because_of(&entries, case.connection, case.check);
     }
@@ -573,13 +574,14 @@ async fn a_reference_that_holds_a_blank_key_is_a_problem() {
             .await;
 
         let field = format!("`{}`", case.field);
+        let change = format!("To use a different key, change {field} in {path}, or run");
         assert_entry(
             &entries,
             case.check,
             Outcome::Problem,
             &[&field, &path],
             &["blank", case.reference],
-            &["Put the key", case.setup],
+            &["Put the key", &change, case.setup],
         );
         assert_skipped_because_of(&entries, case.connection, case.check);
     }
