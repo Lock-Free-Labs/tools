@@ -143,9 +143,15 @@ pub struct Backoff {
 
 impl Backoff {
     /// Builds a policy that starts at `first` and doubles up to `longest`.
+    ///
+    /// A `first` that is longer than `longest` becomes `longest`. Thus no
+    /// policy holds a first wait that is too long.
     #[must_use]
-    pub const fn new(first: Duration, longest: Duration) -> Self {
-        Self { first, longest }
+    pub fn new(first: Duration, longest: Duration) -> Self {
+        Self {
+            first: first.min(longest),
+            longest,
+        }
     }
 }
 
@@ -867,6 +873,28 @@ fn qos_number(qos: QoS) -> u8 {
     }
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// No wait panics, and no wait is longer than the longest wait: each pair
+    /// of durations, and each number of failures.
+    ///
+    /// The proof is an induction. A policy can start at each wait up to the
+    /// longest one, so the first `take` covers each state that obeys the limit.
+    /// The state after that `take` obeys the limit too, and so does a reset.
+    #[kani::proof]
+    fn take_gives_at_most_the_longest_wait() {
+        let longest: Duration = kani::any();
+        let mut waits = Waits::new(Backoff::new(kani::any(), longest));
+
+        assert!(waits.take() <= longest);
+        assert!(waits.next <= longest);
+        waits.reset();
+        assert!(waits.next <= longest);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -885,6 +913,19 @@ mod tests {
 
     /// What the credentials chain said when it found nothing.
     const NO_CREDENTIALS: &str = "no credentials";
+
+    /// A policy whose first wait is longer than its longest wait asks for the
+    /// longest wait, also after the first failure and after a reset.
+    #[test]
+    fn no_wait_is_longer_than_the_longest_wait() {
+        let longest = Duration::from_secs(1);
+        let mut waits = Waits::new(Backoff::new(Duration::from_secs(5), longest));
+
+        assert_eq!(waits.take(), longest);
+        assert_eq!(waits.take(), longest);
+        waits.reset();
+        assert_eq!(waits.take(), longest);
+    }
 
     #[tokio::test]
     async fn a_failure_to_prepare_a_connection_names_only_itself() {
