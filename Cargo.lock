@@ -5944,6 +5944,7 @@ dependencies = [
  "gix",
  "ignore",
  "libc",
+ "liveframe",
  "notify",
  "proctree",
  "proven",

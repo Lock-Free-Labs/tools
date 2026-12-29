@@ -10,7 +10,7 @@
 
 use std::cell::RefCell;
 use std::ffi::OsStr;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
@@ -18,11 +18,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use crossterm::cursor::MoveTo;
-use crossterm::event::{self, Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::execute;
-use crossterm::terminal::{Clear, ClearType};
+use crossterm::event::{Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use liveframe::{Forward, Mode, Painter};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::conflicts::ConflictsWorker;
@@ -50,18 +48,6 @@ mod start_branch;
 
 use arming::Arming;
 use start_branch::StartBranch;
-
-/// Which rendering mode `gsw` is running in. The mode — not ambient env
-/// detection — decides where terminal dimensions come from (see
-/// [`resolve_dimensions`]).
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Mode {
-    /// Single render and exit. Honors the viddy-aware `COLUMNS`/`LINES` env
-    /// logic so `gsw | …` and `viddy gsw` keep working unchanged.
-    OneShot,
-    /// Long-lived watch loop that owns the whole pane.
-    Watch,
-}
 
 /// Resolved terminal dimensions to render within.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -103,13 +89,14 @@ pub(crate) struct SizeInputs {
 const PROMPT_ROWS: usize = 1;
 
 /// Resolve the terminal dimensions `gsw` should render for, keyed off the mode.
+/// The mode — not ambient env detection — decides where the dimensions come from.
 ///
 /// - [`Mode::OneShot`] preserves the existing viddy-aware behavior: width and
 ///   height come from the `COLUMNS`/`LINES` env vars when stdout is captured by
 ///   a wrapper, reserving rows for the wrapper's chrome. This keeps `gsw | …`
 ///   and `viddy gsw` byte-identical to before. On a terminal, the height is the
 ///   height of the terminal minus [`PROMPT_ROWS`], and at least 1.
-/// - [`Mode::Watch`] owns the entire pane, so it takes width and height
+/// - [`Mode::Live`] owns the entire pane, so it takes width and height
 ///   straight from `termsize::stdout_size`, ignores `COLUMNS`/`LINES`, and reserves
 ///   **no** wrapper chrome rows. The one-cell width safety margin (DECAWM) and
 ///   the user's `width_offset` still apply.
@@ -135,7 +122,7 @@ pub(crate) fn resolve_dimensions(mode: Mode, inputs: &SizeInputs) -> Dimensions 
                 },
             }
         }
-        Mode::Watch => Dimensions {
+        Mode::Live => Dimensions {
             // Watch owns the whole pane: ignore COLUMNS/LINES, take the size
             // from termsize::stdout_size, and reserve no wrapper chrome. The one-cell
             // DECAWM safety margin and the user's width_offset still apply to
@@ -379,17 +366,6 @@ fn is_a_change(kind: notify::EventKind) -> bool {
         notify::EventKind::Access(_) => false,
         _ => true,
     }
-}
-
-/// Whether freshly-computed output warrants a repaint, i.e. it differs from
-/// what is already on screen.
-///
-/// Byte-identical output is suppressed. This is what makes watching all of
-/// `.git/` (and reacting to any accepted event) cheap: object/pack/log churn
-/// that doesn't change the visible state costs at most one status walk — never
-/// a repaint, never a flicker.
-fn should_repaint(new: &str, displayed: &str) -> bool {
-    new != displayed
 }
 
 /// Adaptive decay-timer cadence as a pure function of the freshest displayed
@@ -1950,8 +1926,8 @@ pub(crate) fn run(
         dims,
         timing(Duration::ZERO, &schedule, collected_at),
     );
-    paint_output(&first.output)?;
-    let mut displayed = first.output;
+    let mut painter = Painter::new();
+    painter.paint(&mut io::stdout(), &first.output)?;
     let initial_freshest = first.freshest_age;
 
     let cache = SnapshotCache {
@@ -1961,7 +1937,9 @@ pub(crate) fn run(
     };
 
     let (tx, rx) = mpsc::channel();
-    spawn_event_reader(tx.clone());
+    liveframe::spawn_event_reader(tx.clone(), |event| {
+        forward_input(event).map_or(Forward::Skip, Forward::Send)
+    });
 
     // The push thread reports back on the loop's own channel, so its outcome
     // re-enters the loop exactly like a filesystem event — applied between
@@ -2013,7 +1991,7 @@ pub(crate) fn run(
     let result = event_loop(
         &rx,
         DEBOUNCE,
-        &mut displayed,
+        &mut painter,
         LoopStart {
             cache,
             freshest: initial_freshest,
@@ -2075,7 +2053,10 @@ pub(crate) fn run(
                 render_list_frame(snap, dims, timing, list)
             },
             dimensions: || current_dimensions(cfg.width_offset),
-            paint: |output: &str| paint_output(output),
+            paint: |painter: &mut Painter, output: &str| {
+                painter.paint(&mut io::stdout(), output)?;
+                Ok(())
+            },
             clock: Instant::now,
             next_tick: |freshest: Option<Duration>| freshest.and_then(next_tick),
             start_issue: |steps: crate::issue::Steps,
@@ -2237,7 +2218,7 @@ pub(crate) fn run(
     // screen.
     conflicts.shutdown(|notice| {
         let width = current_dimensions(cfg.width_offset).width;
-        let _ = paint_output(&textfit::truncate_right(notice, width));
+        let _ = painter.paint(&mut io::stdout(), &textfit::truncate_right(notice, width));
     });
 
     result
@@ -3288,7 +3269,8 @@ struct LoopHooks<
     render_list: RenderList,
     /// Query the current terminal dimensions (re-evaluated on resize).
     dimensions: Dims,
-    /// Paint a finished frame.
+    /// Give a finished frame to the painter of the loop, with the output to
+    /// paint on. The painter skips a frame that is on the screen already.
     paint: Paint,
     /// Read the current instant (real `Instant::now` in production).
     clock: Clock,
@@ -4033,7 +4015,7 @@ fn event_loop<
 >(
     rx: &Receiver<Event>,
     debounce: Duration,
-    displayed: &mut String,
+    painter: &mut Painter,
     start: LoopStart,
     mut hooks: LoopHooks<
         Collect,
@@ -4063,7 +4045,7 @@ where
     RenderFn: FnMut(&Snapshot, Dimensions, FrameTiming) -> Render,
     RenderList: FnMut(&Snapshot, Dimensions, FrameTiming, &WorktreeList) -> Render,
     Dims: Fn() -> Dimensions,
-    Paint: FnMut(&str) -> Result<()>,
+    Paint: FnMut(&mut Painter, &str) -> Result<()>,
     Clock: Fn() -> Instant,
     Tick: Fn(Option<Duration>) -> Option<Duration>,
     StartPush: FnMut(PushCommand, &WorktreePath),
@@ -4466,12 +4448,12 @@ where
         // The painted screen is the frame with the push overlay under it. They
         // are compared as one string, so a frame that did not change but an
         // overlay that did still repaints — and neither can repaint alone and
-        // leave the other stale.
+        // leave the other stale. The painter suppresses byte-identical output.
+        // That is what makes watching all of `.git/` cheap: object, pack, and log
+        // churn that does not change the visible state costs at most one status
+        // walk, and never a repaint.
         let output = compose(render.output, &overlay.text());
-        if should_repaint(&output, displayed) {
-            (hooks.paint)(&output)?;
-            *displayed = output;
-        }
+        (hooks.paint)(painter, &output)?;
         freshest = render.freshest_age;
 
         if quitting {
@@ -4519,24 +4501,11 @@ fn compose(frame: String, overlay: &str) -> String {
     format!("{frame}{separator}{overlay}")
 }
 
-/// Paint `output` into the alternate screen, replacing whatever frame is there.
-fn paint_output(output: &str) -> Result<()> {
-    let mut out = io::stdout();
-    // In raw mode a bare '\n' moves down without returning to column 0, which
-    // would stair-step the output; translate to CRLF. Clear first so a shorter
-    // render can't leave stale glyphs from a taller previous frame.
-    let painted = output.replace('\n', "\r\n");
-    execute!(out, MoveTo(0, 0), Clear(ClearType::All))?;
-    write!(out, "{painted}")?;
-    out.flush()?;
-    Ok(())
-}
-
 /// Query the live terminal size and resolve watch-mode dimensions from it.
 fn current_dimensions(width_offset: usize) -> Dimensions {
     let tty = termsize::stdout_size().map(|(w, h)| (usize::from(w), usize::from(h)));
     resolve_dimensions(
-        Mode::Watch,
+        Mode::Live,
         &SizeInputs {
             tty_width: tty.map(|(w, _)| w),
             tty_height: tty.map(|(_, h)| h),
@@ -4548,9 +4517,9 @@ fn current_dimensions(width_offset: usize) -> Dimensions {
     )
 }
 
-/// The pure, unit-testable core of [`spawn_event_reader`]: map one crossterm
-/// terminal event to the [`Event`] the watch loop should react to, or `None`
-/// when the event is irrelevant.
+/// Map one crossterm terminal event to the [`Event`] the watch loop should react
+/// to, or `None` when the event is irrelevant. The reader thread of
+/// [`liveframe::spawn_event_reader`] sends what it gives.
 ///
 /// Deliberately does **not** decide what a key means. Key semantics depend on
 /// the loop's [`InputMode`], which this thread cannot read without racing the
@@ -4715,24 +4684,6 @@ fn classify_input(key: KeyEvent, mode: InputMode, keys: CommandKeys) -> Option<E
         },
     };
     Some(event)
-}
-
-/// Spawn the crossterm event-reader thread. It blocks on `event::read`, routes
-/// each event through [`forward_input`] (which passes key presses through whole
-/// and maps terminal resizes to [`Event::Resize`]), forwards any resulting
-/// [`Event`], and exits when the receiver is gone or reading fails.
-fn spawn_event_reader(tx: Sender<Event>) {
-    thread::spawn(move || {
-        // Loop until reading fails (terminal closed) — the `while let` exits on
-        // `Err` — or a forwarded send fails because the receiver is gone.
-        while let Ok(ct_event) = event::read() {
-            if let Some(event) = forward_input(ct_event) {
-                if tx.send(event).is_err() {
-                    break;
-                }
-            }
-        }
-    });
 }
 
 #[cfg(test)]
@@ -6928,6 +6879,26 @@ mod tests {
         }
     }
 
+    /// A paint hook that calls `f` for each frame that the painter paints, and not
+    /// for a frame that it skips.
+    pub(super) fn on_paint(
+        mut f: impl FnMut(&str) -> Result<()>,
+    ) -> impl FnMut(&mut Painter, &str) -> Result<()> {
+        move |painter, output| {
+            if painter.paint(&mut io::sink(), output)? {
+                f(output)?;
+            }
+            Ok(())
+        }
+    }
+
+    /// A painter with `frame` on its screen.
+    fn painter_showing(frame: &str) -> Painter {
+        let mut painter = Painter::new();
+        painter.paint(&mut io::sink(), frame).expect("paint");
+        painter
+    }
+
     /// A clock that steps forward by `step` on every read, from `base`. The loop
     /// reads the clock several times per iteration, so a stepping clock is what
     /// lets a test cross a scheduled deadline without sleeping — deterministic
@@ -6953,7 +6924,7 @@ mod tests {
         // event, the loop must still re-walk git once the interval elapses.
         // Without this, "next refresh" counts down to nothing.
         let (tx, rx) = mpsc::channel();
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut collects = 0_usize;
         let base = Instant::now();
         // Above FLOOR, so the interval is what sets the deadline: every walk's
@@ -6963,7 +6934,7 @@ mod tests {
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(base),
                 freshest: Some(Duration::ZERO),
@@ -6988,7 +6959,7 @@ mod tests {
                     frame("timed")
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 // Steps past the deadline by the time the loop re-reads it.
                 clock: stepping_clock(base, interval * 5),
                 // A decay tick on the same cadence, so the loop always wakes:
@@ -7026,14 +6997,14 @@ mod tests {
         // left until the next scheduled walk, alongside how stale the snapshot
         // already is. A tick 50s after collection, on a 60s interval, leaves 10s.
         let (tx, rx) = mpsc::channel();
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut seen: Option<FrameTiming> = None;
         let collected_at = Instant::now();
         let clock_at = collected_at + Duration::from_secs(50);
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(collected_at),
                 freshest: Some(Duration::ZERO),
@@ -7058,7 +7029,7 @@ mod tests {
                     frame("tick")
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: || clock_at,
                 next_tick: |_freshest| Some(Duration::from_millis(5)),
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -7097,14 +7068,14 @@ mod tests {
         // tick re-renders from cache and walks nothing, and the frame carries no
         // countdown because no walk is scheduled.
         let (tx, rx) = mpsc::channel();
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut collects = 0_usize;
         let mut seen: Option<FrameTiming> = None;
         let base = Instant::now();
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(base),
                 freshest: Some(Duration::ZERO),
@@ -7128,7 +7099,7 @@ mod tests {
                     frame("tick")
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: stepping_clock(base, Duration::from_secs(60)),
                 next_tick: |_freshest| Some(Duration::from_millis(5)),
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -7170,6 +7141,7 @@ mod tests {
         }
         drop(tx);
 
+        let mut painter = Painter::new();
         let mut displayed = String::new();
         let mut collects = 0_usize;
         let mut paints = 0_usize;
@@ -7177,7 +7149,7 @@ mod tests {
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(now),
                 freshest: None,
@@ -7197,10 +7169,11 @@ mod tests {
                 },
                 render: |_snap: &Snapshot, _dims: Dimensions, _timing: FrameTiming| frame("frame"),
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| {
+                paint: on_paint(|output: &str| {
+                    displayed = output.to_string();
                     paints += 1;
                     Ok(())
-                },
+                }),
                 clock: || now,
                 next_tick: timer_off,
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -7236,14 +7209,14 @@ mod tests {
         tx.send(Event::FsChanged).expect("queue event");
         drop(tx);
 
-        let mut displayed = "unchanged".to_string();
+        let mut painter = painter_showing("unchanged");
         let mut collects = 0_usize;
         let mut paints = 0_usize;
         let now = Instant::now();
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(now),
                 freshest: None,
@@ -7265,10 +7238,10 @@ mod tests {
                     frame("unchanged")
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| {
+                paint: on_paint(|_output: &str| {
                     paints += 1;
                     Ok(())
-                },
+                }),
                 clock: || now,
                 next_tick: timer_off,
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -7303,14 +7276,14 @@ mod tests {
         tx.send(Event::Quit).expect("queue quit");
         drop(tx);
 
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut collects = 0_usize;
         let mut paints = 0_usize;
         let now = Instant::now();
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(now),
                 freshest: None,
@@ -7330,10 +7303,10 @@ mod tests {
                 },
                 render: |_snap: &Snapshot, _dims: Dimensions, _timing: FrameTiming| frame("frame"),
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| {
+                paint: on_paint(|_output: &str| {
                     paints += 1;
                     Ok(())
-                },
+                }),
                 clock: || now,
                 next_tick: timer_off,
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -7366,14 +7339,14 @@ mod tests {
         // re-render so the age text and color fade stay current. The render hook
         // queues a Quit so the loop ends right after the tick-driven render.
         let (tx, rx) = mpsc::channel();
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut renders = 0_usize;
         let mut paints = 0_usize;
         let now = Instant::now();
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(now),
                 freshest: Some(Duration::ZERO),
@@ -7395,10 +7368,10 @@ mod tests {
                     frame(&format!("tick {renders}"))
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| {
+                paint: on_paint(|_output: &str| {
                     paints += 1;
                     Ok(())
-                },
+                }),
                 clock: || now,
                 // Tiny interval so the tick fires fast; the cadence-vs-age
                 // mapping is covered by the next_tick tests.
@@ -7436,14 +7409,14 @@ mod tests {
         // displayed it must skip the repaint — the same suppression that absorbs
         // no-op filesystem churn.
         let (tx, rx) = mpsc::channel();
-        let mut displayed = "steady".to_string();
+        let mut painter = painter_showing("steady");
         let mut renders = 0_usize;
         let mut paints = 0_usize;
         let now = Instant::now();
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(now),
                 freshest: Some(Duration::from_secs(30)),
@@ -7464,10 +7437,10 @@ mod tests {
                     frame("steady")
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| {
+                paint: on_paint(|_output: &str| {
                     paints += 1;
                     Ok(())
-                },
+                }),
                 clock: || now,
                 next_tick: |_freshest| Some(Duration::from_millis(5)),
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -7501,7 +7474,7 @@ mod tests {
         // clock 50s past collection, the render hook must see a 50s offset and
         // the git-collect hook must never run.
         let (tx, rx) = mpsc::channel();
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut collects = 0_usize;
         let mut renders = 0_usize;
         let mut seen_offset: Option<Duration> = None;
@@ -7510,7 +7483,7 @@ mod tests {
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(collected_at),
                 freshest: Some(Duration::ZERO),
@@ -7535,7 +7508,7 @@ mod tests {
                     frame(&format!("tick {renders}"))
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: || clock_at,
                 next_tick: |_freshest| Some(Duration::from_millis(5)),
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -7579,14 +7552,14 @@ mod tests {
             width: 123,
             height: 45,
         };
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut collects = 0_usize;
         let mut seen_dims: Option<Dimensions> = None;
         let now = Instant::now();
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(now),
                 freshest: None,
@@ -7609,7 +7582,7 @@ mod tests {
                     frame("resized")
                 },
                 dimensions: || new_dims,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: || now,
                 next_tick: timer_off,
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -7891,6 +7864,7 @@ mod tests {
         send_burst(wakes.first().expect("a run has at least one wake"));
 
         let cfg = fill_config();
+        let mut painter = Painter::new();
         let mut displayed = String::new();
         let mut frames: Vec<String> = Vec::new();
         let woken = std::cell::Cell::new(0_usize);
@@ -7900,7 +7874,7 @@ mod tests {
             event_loop(
                 &rx,
                 TEST_DEBOUNCE,
-                &mut displayed,
+                &mut painter,
                 LoopStart {
                     cache,
                     freshest: None,
@@ -7941,7 +7915,10 @@ mod tests {
                                 .rows,
                         )
                     },
-                    paint: |_output: &str| Ok(()),
+                    paint: on_paint(|output: &str| {
+                        displayed = output.to_string();
+                        Ok(())
+                    }),
                     clock: || now,
                     next_tick: timer_off,
                     start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -8467,13 +8444,13 @@ mod tests {
         tx.send(Event::FsChanged).expect("queue fs change");
         drop(tx);
 
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut limits: Vec<usize> = Vec::new();
         let now = Instant::now();
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(now),
                 freshest: None,
@@ -8494,7 +8471,7 @@ mod tests {
                 fetch_log: no_fetch,
                 render: |_snap: &Snapshot, _dims: Dimensions, _timing: FrameTiming| frame("walked"),
                 dimensions: || pane(60),
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: || now,
                 next_tick: timer_off,
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -8539,13 +8516,13 @@ mod tests {
         drop(tx);
 
         let other = WorktreePath::fake("/code/other");
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut switches: Vec<(WorktreePath, usize)> = Vec::new();
         let now = Instant::now();
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: SnapshotCache {
                     snapshot: empty_snapshot(),
@@ -8569,7 +8546,7 @@ mod tests {
                     frame("switched")
                 },
                 dimensions: || pane(60),
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: || now,
                 next_tick: timer_off,
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -8620,12 +8597,12 @@ mod tests {
         ];
         let clock_calls = std::cell::Cell::new(0_usize);
 
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut offsets: Vec<Duration> = Vec::new();
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(base),
                 freshest: Some(Duration::ZERO),
@@ -8650,7 +8627,7 @@ mod tests {
                     frame(&format!("frame {}", offsets.len()))
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: || {
                     let i = clock_calls.get();
                     clock_calls.set(i + 1);
@@ -8718,13 +8695,13 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(Event::FsChanged).expect("queue first change");
 
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut collects = 0_usize;
         let mut changes_sent = 1_usize;
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(base),
                 freshest: None, // decay timer off: isolate the throttle from tick behavior
@@ -8754,7 +8731,7 @@ mod tests {
                     frame(&format!("frame {changes_sent}"))
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: || {
                     let i = clock_calls.get();
                     clock_calls.set(i + 1);
@@ -8816,13 +8793,13 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(Event::FsChanged).expect("queue arming change");
 
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut collects = 0_usize;
         let mut stage = 0_usize;
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(base),
                 freshest: Some(Duration::ZERO),
@@ -8862,7 +8839,7 @@ mod tests {
                     frame(&format!("frame {stage}"))
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: || {
                     let i = clock_calls.get();
                     clock_calls.set(i + 1);
@@ -8911,13 +8888,13 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(Event::FsChanged).expect("queue arming change");
 
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut collects = 0_usize;
         let mut stage = 0_usize;
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(base),
                 freshest: Some(Duration::ZERO),
@@ -8955,7 +8932,7 @@ mod tests {
                     frame(&format!("frame {stage}"))
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: || base,
                 next_tick: |_freshest| Some(Duration::from_millis(5)),
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -9007,13 +8984,13 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(Event::FsChanged).expect("queue arming change");
 
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut collects = 0_usize;
         let mut stage = 0_usize;
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(base),
                 freshest: None, // decay timer off: isolate the throttle from tick behavior
@@ -9047,7 +9024,7 @@ mod tests {
                     frame(&format!("frame {stage}"))
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: || {
                     let i = clock_calls.get();
                     clock_calls.set(i + 1);
@@ -9103,13 +9080,13 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(Event::ForceRefresh).expect("queue forced refresh");
 
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut collects = 0_usize;
         let mut stage = 0_usize;
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(base),
                 freshest: None, // decay timer off: isolate the throttle from tick behavior
@@ -9142,7 +9119,7 @@ mod tests {
                     frame(&format!("frame {stage}"))
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: || {
                     let i = clock_calls.get();
                     clock_calls.set(i + 1);
@@ -9188,13 +9165,13 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(Event::ForceRefresh).expect("queue forced refresh");
 
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut collects = 0_usize;
         let mut paints = 0_usize;
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(base),
                 freshest: None, // decay timer off: isolate the forced walk from tick behavior
@@ -9218,10 +9195,10 @@ mod tests {
                     frame("forced")
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| {
+                paint: on_paint(|_output: &str| {
                     paints += 1;
                     Ok(())
-                },
+                }),
                 clock: || base,
                 next_tick: timer_off,
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -9276,13 +9253,14 @@ mod tests {
         let mut cache = seeded_cache(base);
         cache.snapshot.branch = "last-good".to_string();
 
+        let mut painter = Painter::new();
         let mut displayed = String::new();
         let mut collects = 0_usize;
         let mut rendered: Vec<(String, Duration)> = Vec::new();
         let result = event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache,
                 freshest: None, // decay timer off: isolate the failed walk from tick behavior
@@ -9309,7 +9287,10 @@ mod tests {
                     frame("last good frame")
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|output: &str| {
+                    displayed = output.to_string();
+                    Ok(())
+                }),
                 clock: || clock_at,
                 next_tick: timer_off,
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -9381,13 +9362,13 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(Event::FsChanged).expect("queue first change");
 
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut collects = 0_usize;
         let mut changes_sent = 1_usize;
         let result = event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: seeded_cache(base),
                 freshest: None, // decay timer off: isolate the throttle from tick behavior
@@ -9417,7 +9398,7 @@ mod tests {
                     frame(&format!("frame {changes_sent}"))
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|_output: &str| Ok(())),
                 clock: || {
                     let i = clock_calls.get();
                     clock_calls.set(i + 1);
@@ -9496,13 +9477,14 @@ mod tests {
         let mut cache = seeded_cache(base);
         cache.snapshot.branch = "last-good".to_string();
 
+        let mut painter = Painter::new();
         let mut displayed = String::new();
         let mut collects = 0_usize;
         let mut rendered: Vec<(String, Duration)> = Vec::new();
         let result = event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache,
                 freshest: None, // decay timer off: isolate recovery from tick behavior
@@ -9553,7 +9535,10 @@ mod tests {
                     }
                 },
                 dimensions: || TEST_DIMS,
-                paint: |_output: &str| Ok(()),
+                paint: on_paint(|output: &str| {
+                    displayed = output.to_string();
+                    Ok(())
+                }),
                 clock: || {
                     let i = clock_calls.get();
                     clock_calls.set(i + 1);
@@ -9615,13 +9600,18 @@ mod tests {
     fn should_repaint_suppresses_byte_identical_output() {
         // The suppression backstop: an unchanged snapshot must not trigger a
         // repaint, no matter how many accepted events drove the recompute.
+        let mut painter = painter_showing("branch • 0 commits");
         assert!(
-            !should_repaint("branch • 0 commits", "branch • 0 commits"),
+            !painter
+                .paint(&mut io::sink(), "branch • 0 commits")
+                .expect("paint"),
             "identical output must be suppressed",
         );
         // A genuine change must still paint.
         assert!(
-            should_repaint("branch • 1 commit", "branch • 0 commits"),
+            painter
+                .paint(&mut io::sink(), "branch • 1 commit")
+                .expect("paint"),
             "changed output must repaint",
         );
     }
@@ -9656,7 +9646,7 @@ mod tests {
             stdout_is_tty: true,
             ..inputs
         };
-        let watch = resolve_dimensions(Mode::Watch, &watch_inputs);
+        let watch = resolve_dimensions(Mode::Live, &watch_inputs);
         assert_eq!(
             watch.width, 199,
             "watch width must come from terminal_size, not COLUMNS",
@@ -9706,7 +9696,7 @@ mod tests {
 
         // Watch mode owns the whole pane and prints no prompt under it.
         assert_eq!(
-            resolve_dimensions(Mode::Watch, &terminal(30)).height,
+            resolve_dimensions(Mode::Live, &terminal(30)).height,
             30,
             "watch height must stay the full height of the terminal",
         );
@@ -9732,7 +9722,7 @@ mod tests {
 mod push_loop_tests {
     use super::tests::{
         frame, loop_home, no_fetch, no_list, no_pull, no_return, no_start_branch, no_switch,
-        no_tab, opened_idle, stepping_clock, timer_off, TEST_DEBOUNCE, TEST_DIMS,
+        no_tab, on_paint, opened_idle, stepping_clock, timer_off, TEST_DEBOUNCE, TEST_DIMS,
     };
     use super::*;
     use crate::conflicts::ConflictsOutcome;
@@ -10365,7 +10355,7 @@ mod push_loop_tests {
         // The worktrees that are gone: the removed ones from the start, and
         // each vanishing one from the switch that reached it.
         let removed = RefCell::new(world.removed.clone());
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         // Each read of a list of the worktrees moves the clock of the loop on
         // by `world.list_cost`, and `skew` holds the sum. Each read of the
         // loop clock reads `clock` exactly once, so a clock that counts its
@@ -10400,7 +10390,7 @@ mod push_loop_tests {
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: SnapshotCache {
                     snapshot: Snapshot {
@@ -10448,10 +10438,10 @@ mod push_loop_tests {
                     frame(&list_frame_of(snap, frame_dims, list))
                 },
                 dimensions: move || measured,
-                paint: |output: &str| {
+                paint: on_paint(|output: &str| {
                     seen.borrow_mut().paints.push(output.to_string());
                     Ok(())
-                },
+                }),
                 clock: loop_clock,
                 next_tick: timer_off,
                 start_push: |command: PushCommand, current: &WorktreePath| {
@@ -10542,7 +10532,9 @@ mod push_loop_tests {
         )
         .expect("loop");
 
-        (displayed, seen.into_inner())
+        // The last paint is the frame on the screen.
+        let seen = seen.into_inner();
+        (seen.paints.last().cloned().unwrap_or_default(), seen)
     }
 
     /// Purely event-driven: no timed refresh, so any walk came from an event.
@@ -11701,12 +11693,12 @@ mod push_loop_tests {
         let base = Instant::now();
         let jumped = std::cell::Cell::new(false);
         let painted = RefCell::new(Vec::<String>::new());
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
 
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: cache_at(base),
                 freshest: None, // decay timer off: the message is the only thing that ages
@@ -11723,7 +11715,7 @@ mod push_loop_tests {
                 collect: |_current: &WorktreePath, _limit: usize| Ok(pushable_snapshot()),
                 render: |_snap: &Snapshot, _dims: Dimensions, _timing: FrameTiming| frame("FRAME"),
                 dimensions: || TEST_DIMS,
-                paint: |output: &str| {
+                paint: on_paint(|output: &str| {
                     painted.borrow_mut().push(output.to_string());
                     // Every paint moves the clock past the message's lifetime,
                     // so the wake after the first one finds it expired.
@@ -11732,7 +11724,7 @@ mod push_loop_tests {
                         let _ = tx.send(Event::Quit);
                     }
                     Ok(())
-                },
+                }),
                 clock: || {
                     if jumped.get() {
                         base + PAST_ANY_LIFETIME
@@ -12596,13 +12588,13 @@ mod push_loop_tests {
             )))
             .expect("queue ctrl-c");
             let seen = RefCell::new(Seen::default());
-            let mut displayed = String::new();
+            let mut painter = Painter::new();
             let base = Instant::now();
 
             event_loop(
                 &rx,
                 TEST_DEBOUNCE,
-                &mut displayed,
+                &mut painter,
                 LoopStart {
                     cache: cache_at(base),
                     freshest: None,
@@ -12621,7 +12613,7 @@ mod push_loop_tests {
                         frame("FRAME")
                     },
                     dimensions: || TEST_DIMS,
-                    paint: |_output: &str| Ok(()),
+                    paint: on_paint(|_output: &str| Ok(())),
                     clock: move || base,
                     next_tick: timer_off,
                     start_push: |command: PushCommand, _current: &WorktreePath| {
@@ -12702,12 +12694,12 @@ mod push_loop_tests {
             painted_in_the_stream
         });
 
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let base = Instant::now();
         event_loop(
             &rx,
             DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: cache_at(base),
                 freshest: None,
@@ -12724,7 +12716,7 @@ mod push_loop_tests {
                 collect: |_current: &WorktreePath, _limit: usize| Ok(pushable_snapshot()),
                 render: |_snap: &Snapshot, _dims: Dimensions, _timing: FrameTiming| frame("FRAME"),
                 dimensions: || TEST_DIMS,
-                paint: |output: &str| {
+                paint: on_paint(|output: &str| {
                     if output.contains(
                         "Create new remote branch origin/gsw-push without the pre-push hook?",
                     ) {
@@ -12733,7 +12725,7 @@ mod push_loop_tests {
                         let _ = painted_tx.send(());
                     }
                     Ok(())
-                },
+                }),
                 clock: move || base,
                 next_tick: timer_off,
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
@@ -15800,14 +15792,14 @@ mod watched_tests {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     use super::tests::{
-        frame, no_fetch, no_list, no_pull, no_tab, timer_off, walk_config, TEST_DEBOUNCE,
+        frame, no_fetch, no_list, no_pull, no_tab, on_paint, timer_off, walk_config, TEST_DEBOUNCE,
         TEST_DIMS, WALK_LOG_LIMIT,
     };
     use super::{
         event_loop, listed, listed_paths, switch_watched, worktree_on_start_branch, Dimensions,
-        Event, FrameTiming, Generation, LiveWatcher, LogDemand, LoopHooks, LoopStart, PullWatch,
-        PushCommand, PushUi, Registration, SnapshotCache, StartBranch, StartPoint, WalkSchedule,
-        Watched, DIRECTORY_GONE, NOT_A_WORK_TREE,
+        Event, FrameTiming, Generation, LiveWatcher, LogDemand, LoopHooks, LoopStart, Painter,
+        PullWatch, PushCommand, PushUi, Registration, SnapshotCache, StartBranch, StartPoint,
+        WalkSchedule, Watched, DIRECTORY_GONE, NOT_A_WORK_TREE,
     };
     use crate::render::{Operation, Snapshot};
     use crate::repo::{RepoHandle, DETACHED_HEAD};
@@ -16894,12 +16886,12 @@ mod watched_tests {
         let shown = RefCell::new(Vec::<Shown>::new());
         let painted = RefCell::new(Vec::<String>::new());
         let mut failed_walks = Vec::<String>::new();
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
 
         event_loop(
             &rx,
             TEST_DEBOUNCE,
-            &mut displayed,
+            &mut painter,
             LoopStart {
                 cache: SnapshotCache {
                     snapshot: seed,
@@ -16940,10 +16932,10 @@ mod watched_tests {
                 },
                 render_list: no_list,
                 dimensions: || TEST_DIMS,
-                paint: |output: &str| {
+                paint: on_paint(|output: &str| {
                     painted.borrow_mut().push(output.to_string());
                     Ok(())
-                },
+                }),
                 clock: move || base + seed_age,
                 next_tick: timer_off,
                 start_push: |_command: PushCommand, _current: &WorktreePath| {},
