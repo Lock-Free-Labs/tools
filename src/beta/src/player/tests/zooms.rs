@@ -1,0 +1,230 @@
+//! Tests of the zooms: the dim of the cells outside a region.
+
+use termvideo::zoom::{Zoom, ZoomRegion};
+
+use super::*;
+
+/// The region of the cells from `first_row` to `last_row` and from `first_column`
+/// to `last_column`.
+fn region([first_row, last_row, first_column, last_column]: [u16; 4]) -> ZoomRegion {
+    ZoomRegion {
+        first_row,
+        last_row,
+        first_column,
+        last_column,
+    }
+}
+
+/// The rows and the columns of the region of [`zoom`].
+const REGION: [u16; 4] = [1, 2, 5, 9];
+
+/// A zoom into [`REGION`] from 1 s to 5 s, with a transition of 1 s.
+fn zoom() -> Zoom {
+    Zoom {
+        start: 1.0,
+        duration: 4.0,
+        level: 2.0,
+        region: region(REGION),
+        transition_duration: 1.0,
+    }
+}
+
+/// A viewer with a terminal of the size of the recording, who plays a recording
+/// with the output `screen` at 0 s, no other output, and `zooms`.
+fn viewer_of(screen: &str, zooms: Vec<Zoom>) -> Viewer {
+    let mut recording = recording(vec![output(0.0, screen)]);
+    recording.zooms = zooms;
+    Viewer::of(EXACT_VIEWER, recording)
+}
+
+/// The text color and the background of a cell.
+type Colors = (ColorSource, ColorSource);
+
+/// The colors of a cell with two 24-bit colors.
+fn rgb_colors(text: (u8, u8, u8), background: (u8, u8, u8)) -> Colors {
+    let rgb = |(red, green, blue)| ColorSource::Rgb(red, green, blue);
+    (rgb(text), rgb(background))
+}
+
+/// The sequence that gives each cell of a screen the colors `(200, 100, 50)` and
+/// `(40, 60, 120)`.
+const COLORED: &str = "\u{1b}[38;2;200;100;50;48;2;40;60;120m";
+
+/// A screen that fills the recording with the colors of [`COLORED`].
+fn colored_screen() -> String {
+    format!("{COLORED}{FULL_SCREEN}")
+}
+
+/// The colors of a cell of [`colored_screen`] that a zoom of the weight 0, 0.15625,
+/// 0.5, or 1 dims. The black over the cell has the opacity `0.6 * weight`.
+fn dimmed(weight: f64) -> Colors {
+    let shades = [
+        (0.0, (200, 100, 50), (40, 60, 120)),
+        (0.15625, (181, 91, 45), (36, 54, 109)),
+        (0.5, (140, 70, 35), (28, 42, 84)),
+        (1.0, (80, 40, 20), (16, 24, 48)),
+    ];
+    let (_, text, background) = shades
+        .into_iter()
+        .find(|(of, ..)| (of - weight).abs() < 1e-9)
+        .expect("a weight of the list");
+    rgb_colors(text, background)
+}
+
+/// Asserts that each cell of `viewer` has its text of [`FULL_SCREEN`] and the
+/// colors that `expected` gives for its row and its column.
+#[track_caller]
+fn assert_cells(viewer: &Viewer, expected: impl Fn(u16, u16) -> Colors) {
+    let time = viewer.player.time;
+    assert_eq!(viewer.rows(), full_rows(), "at {time} s");
+    for row in 0..ROWS {
+        for column in 0..COLUMNS {
+            assert_eq!(
+                viewer.colors(row.into(), column.into()),
+                expected(row, column),
+                "at {time} s, row {row}, column {column}"
+            );
+        }
+    }
+}
+
+/// Tells if the cell at `row` and `column` is in the region.
+fn is_in(
+    [first_row, last_row, first_column, last_column]: [u16; 4],
+    row: u16,
+    column: u16,
+) -> bool {
+    (first_row..=last_row).contains(&row) && (first_column..=last_column).contains(&column)
+}
+
+/// Asserts that `viewer` shows [`colored_screen`] with one [`zoom`] of `weight`.
+#[track_caller]
+fn assert_dim(viewer: &Viewer, weight: f64) {
+    assert_cells(viewer, |row, column| {
+        dimmed(if is_in(REGION, row, column) {
+            0.0
+        } else {
+            weight
+        })
+    });
+}
+
+#[test]
+fn a_zoom_dims_each_cell_outside_its_region_with_the_ease() {
+    let mut viewer = viewer_of(&colored_screen(), vec![zoom()]);
+
+    // At a quarter of a transition, the ease is at 0.15625 of the way.
+    for (time, weight) in [
+        (0.5, 0.0),
+        (1.0, 0.0),
+        (1.25, 0.15625),
+        (1.5, 0.5),
+        (2.0, 1.0),
+        (3.0, 1.0),
+        (4.0, 1.0),
+        (4.5, 0.5),
+        (4.75, 0.15625),
+        // No event comes after the output at 0 s.
+        (5.0, 0.0),
+    ] {
+        viewer.play_to(time);
+        assert_dim(&viewer, weight);
+    }
+}
+
+/// Two zooms at the same time share the dim by their weights. A cell outside the
+/// two regions stays at the full dim.
+#[test]
+fn the_view_goes_from_one_zoom_to_the_next_with_the_weights_of_the_two() {
+    const NEXT: [u16; 4] = [0, 1, 8, 12];
+    let next = Zoom {
+        start: 3.0,
+        region: region(NEXT),
+        ..zoom()
+    };
+    let mut viewer = viewer_of(&colored_screen(), vec![zoom(), next]);
+
+    // The first zoom ends at 5 s, and the second one ends at 7 s.
+    for (time, first, second) in [
+        (3.0, 1.0, 0.0),
+        (3.5, 0.5, 0.5),
+        (4.0, 0.0, 1.0),
+        (4.5, 0.0, 1.0),
+        (6.5, 0.0, 0.5),
+        (7.0, 0.0, 0.0),
+    ] {
+        viewer.play_to(time);
+        assert_cells(&viewer, |row, column| {
+            let weight_outside = |region, weight| {
+                if is_in(region, row, column) {
+                    0.0
+                } else {
+                    weight
+                }
+            };
+            dimmed(weight_outside(REGION, first) + weight_outside(NEXT, second))
+        });
+    }
+}
+
+/// A row with a cell of each kind of color: the default colors, the base colors 1
+/// and 4, the bright colors 9 and 12, the entries 3 and 6 of the palette, which are
+/// base colors too, and the entries 200 and 240.
+const EACH_KIND: &str = "\u{1b}[0ma\u{1b}[31;44mb\u{1b}[91;104mc\u{1b}[38;5;3;48;5;6md\u{1b}[38;5;200;48;5;240me\u{1b}[0m";
+
+/// The colors of each cell of [`EACH_KIND`], as a playback with no zoom gives them.
+const KINDS: [Colors; 5] = [
+    (ColorSource::Default, ColorSource::Default),
+    (ColorSource::Base(1), ColorSource::Base(4)),
+    (ColorSource::Base(9), ColorSource::Base(12)),
+    (ColorSource::Indexed(3), ColorSource::Indexed(6)),
+    (ColorSource::Indexed(200), ColorSource::Indexed(240)),
+];
+
+/// The colors of the first cells of `row`.
+fn first_colors<const N: usize>(viewer: &Viewer, row: usize) -> [Colors; N] {
+    std::array::from_fn(|column| viewer.colors(row, column))
+}
+
+/// Decision D-1018-1: the player does not know the colors of the terminal of the
+/// viewer. Thus the dim of such a color starts from the theme `auto`, and each cell
+/// that the zoom does not dim keeps the color of the viewer.
+#[test]
+fn a_dim_cell_takes_the_colors_that_the_recording_did_not_set_from_the_theme() {
+    let zoom = Zoom {
+        region: region([1, 1, 0, COLUMNS - 1]),
+        ..zoom()
+    };
+    let screen = format!("{EACH_KIND}\r\n{EACH_KIND}");
+    let mut viewer = viewer_of(&screen, vec![zoom]);
+    assert_eq!(first_colors(&viewer, 0), KINDS);
+
+    viewer.play_to(3.0);
+
+    assert_eq!(first_colors(&viewer, 1), KINDS, "in the region");
+    let dim = [
+        rgb_colors((102, 102, 102), (0, 0, 0)),
+        rgb_colors((102, 34, 34), (34, 34, 102)),
+        rgb_colors((102, 34, 34), (34, 34, 102)),
+        rgb_colors((102, 102, 34), (34, 102, 102)),
+        rgb_colors((102, 0, 86), (35, 35, 35)),
+    ];
+    assert_eq!(first_colors(&viewer, 0), dim, "outside the region");
+
+    viewer.play_to(5.0);
+    assert_eq!(first_colors(&viewer, 0), KINDS, "after the zoom");
+}
+
+#[test]
+fn a_dim_cell_takes_the_colors_that_the_recording_set() {
+    // The default colors, then the entries 1 and 200 of the palette.
+    let set = "\u{1b}]10;#0a141e\u{7}\u{1b}]11;#643219\u{7}\u{1b}]4;1;#c89664\u{7}\u{1b}]4;200;#50643c\u{7}";
+    let screen = format!("{set}a\u{1b}[31mb\u{1b}[38;5;200mc");
+    let mut viewer = viewer_of(&screen, vec![zoom()]);
+
+    viewer.play_to(3.0);
+
+    let background = (40, 20, 10);
+    let dim = [(4, 8, 12), (80, 60, 40), (32, 40, 24)].map(|text| rgb_colors(text, background));
+    assert_eq!(first_colors(&viewer, 0), dim);
+}
