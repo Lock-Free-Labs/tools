@@ -8,7 +8,9 @@
 use super::{check_configuration, has_a_problem, report, Check, Entry, Outcome, Settings};
 use crate::output::OutputFormat;
 use crate::site_manager::SiteManagerClient;
-use crate::test_server::{json_response, json_response_with_status, TestServer, INTEGRATION_API};
+use crate::test_server::{
+    json_response, json_response_with_status, TestServer, API_KEY_HEADER, INTEGRATION_API,
+};
 use crate::test_support::{parse_args_for_test, ScopedVar, FAKE_CLOUD_KEY, FAKE_CONTROLLER_KEY};
 use crate::test_vault::{TempConfigDir, TestVault};
 use std::fs;
@@ -43,9 +45,6 @@ const KNOWN_KEYS: [&str; 6] = [
     "op_path",
     "sm_op_path",
 ];
-
-/// The header that carries the key to each API.
-const API_KEY_HEADER: &str = "x-api-key";
 
 /// A key that 1Password held before a person made a new one.
 const OLD_KEY: &str = "old-key-from-before-the-rotation-5Wd8Rk";

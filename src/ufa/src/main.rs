@@ -1834,7 +1834,9 @@ mod key_rotation_tests {
     use crate::http::answered_status;
     use crate::models::ApplicationInfo;
     use crate::site_manager::SiteManagerClient;
-    use crate::test_server::{json_response, json_response_with_status, TestServer};
+    use crate::test_server::{
+        json_response, json_response_with_status, TestServer, API_KEY_HEADER,
+    };
     use crate::test_vault::TestVault;
     use reqwest::StatusCode;
     use std::cell::Cell;
@@ -1851,10 +1853,6 @@ mod key_rotation_tests {
 
     /// The key that 1Password holds after the rotation. The API takes it.
     const NEW_KEY: &str = "new-key-from-after-the-rotation-3Lp9Vz";
-
-    /// The header that carries the key. Stated here rather than read from the
-    /// production constant, so a renamed header fails this test.
-    const API_KEY_HEADER: &str = "x-api-key";
 
     /// An answer that refuses the key, with `status`.
     fn refusal(status: &str) -> String {

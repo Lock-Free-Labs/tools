@@ -298,7 +298,9 @@ fn is_tls_failure(error: &(dyn std::error::Error + 'static)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_server::{empty_json, plain_http_host, redirect_to, TestServer};
+    use crate::test_server::{
+        empty_json, plain_http_host, redirect_to, TestServer, API_KEY_HEADER,
+    };
     use std::io;
 
     /// The shape reqwest hands back when rustls rejects a peer: the rustls
@@ -468,7 +470,7 @@ mod tests {
         assert!(
             received
                 .iter()
-                .all(|request| request.header("x-api-key").is_none()),
+                .all(|request| request.header(API_KEY_HEADER).is_none()),
             "the API key reached the host the controller named: {received:?}"
         );
         assert!(

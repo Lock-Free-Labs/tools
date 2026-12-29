@@ -109,7 +109,7 @@ enum Reply {
 
 /// The header that carries the API key. Stated here rather than read from the
 /// constant of the client, so a renamed header fails a test.
-const API_KEY_HEADER: &str = "x-api-key";
+pub const API_KEY_HEADER: &str = "x-api-key";
 
 /// What the server does with one connection, once it has read the request.
 enum Action<'reply> {
