@@ -359,3 +359,36 @@ fn a_symbolic_ref_that_names_no_reference_is_not_a_failure() {
     assert_eq!(result.inaccessible_dirs, Vec::<String>::new());
     assert_eq!(commit_counts(&result), [(workspace.path().join("a"), 3)]);
 }
+
+#[test]
+fn a_repository_that_git_cannot_open_is_reported() {
+    let workspace = Workspace::new();
+    workspace.three_commits("a");
+    let broken = workspace.three_commits("broken");
+    std::fs::write(broken.repo.path().join("config"), "[core\n").expect("the config must write");
+
+    for options in [options(), with_lines(options())] {
+        let result = workspace.search(&options);
+
+        assert_failures(&result, &[path_of(&workspace, "broken")]);
+        assert_eq!(
+            commit_counts(&result),
+            [(workspace.path().join("a"), 3)],
+            "with {options:?}"
+        );
+    }
+}
+
+/// The `.git` file of a linked worktree names a directory in its main worktree.
+#[test]
+fn a_linked_worktree_whose_main_worktree_moved_is_reported() {
+    let workspace = Workspace::new();
+    let a = workspace.three_commits("a");
+    a.worktree("linked", &workspace.path().join("linked"));
+    std::fs::rename(workspace.path().join("a"), workspace.path().join("moved"))
+        .expect("the main worktree must move");
+
+    let result = search(&[workspace.path().join("linked")], &options());
+
+    assert_failures(&result, &[path_of(&workspace, "linked")]);
+}
