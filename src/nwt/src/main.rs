@@ -1585,7 +1585,8 @@ fn made_branch_stays_message(branch: &str) -> String {
     )
 }
 
-/// The stderr line after a signal stopped `git branch` and `branch` is there.
+/// The stderr line after a `git branch` that did not refuse `branch` failed, or
+/// a signal stopped it, and `branch` is there.
 ///
 /// This run, a different run, or a person before the run can have made the
 /// branch. So the line does not say who made it. The same command fails while
@@ -2576,12 +2577,15 @@ fn branch_failure_reason(status: ExitStatus, stderr: String) -> String {
 ///
 /// Returns the result of the whole run when a step fails:
 ///
-/// - [`WorktreeResult::BranchExists`] when `git branch` exits with a code, does
-///   not make the ref, and the branch is there.
+/// - [`WorktreeResult::BranchExists`] when the step that makes the ref exits
+///   with [`GIT_DIE_EXIT_CODE`], and the branch is there. Git refuses a name
+///   that is taken with that code.
 /// - [`WorktreeResult::GitError`] for each other failure. `made_branch` has a
-///   value only when the run made the ref and could not set its upstream. When
-///   a signal stops the step that makes the ref and the branch is there,
-///   `stderr` also says that `nwt` does not know who made it.
+///   value only when the step that sets the upstream fails. When the step that
+///   makes the ref ends with a different exit code or a signal, and the branch
+///   is there, `stderr` also says that `nwt` does not know who made it. With
+///   `branch.autoSetupMerge=always`, that step also writes an upstream. It
+///   exits 1 when it made the ref and the config file is locked.
 /// - [`WorktreeResult::CommandError`] when git does not start. `made_branch`
 ///   has a value when the step that sets the upstream does not start.
 fn make_new_branch(
@@ -2609,15 +2613,17 @@ fn make_new_branch(
             made_branch: None,
         })?;
     if !status.success() {
-        // A signal can stop git after it wrote the ref. So a branch that is
-        // there does not give the reason of the failure.
-        let exited = status.code().is_some();
+        // Git can write the ref and then fail, for example at the upstream, or
+        // a signal can stop it. So a branch that is there gives the reason of
+        // the failure only when git refused the name.
+        let refused = status.code() == Some(GIT_DIE_EXIT_CODE);
         let there = branch_exists(repo_root, branch_name);
-        if exited && there {
+        if refused && there {
             return Err(WorktreeResult::BranchExists(branch_name.to_string()));
         }
         let mut reason = branch_failure_reason(status, stderr);
         if there {
+            reason.truncate(reason.trim_end().len());
             reason.push('\n');
             reason.push_str(&unsure_branch_stays_message(branch_name));
         }
@@ -2925,7 +2931,8 @@ fn run_cleanup_step(mut command: Command) -> Result<(), String> {
 }
 
 /// The exit code of `git worktree add` when git itself refuses the add, or
-/// cannot do it. It is the code of `die` in git.
+/// cannot do it, and of `git branch` when git refuses the name. It is the code
+/// of `die` in git.
 const GIT_DIE_EXIT_CODE: i32 = 128;
 
 /// Find what a failed `git worktree add` left at `worktree_path`. `status` is
