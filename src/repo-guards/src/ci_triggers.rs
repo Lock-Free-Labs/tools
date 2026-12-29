@@ -12,6 +12,9 @@
 use thiserror::Error;
 use yaml_rust2::{Yaml, YamlLoader};
 
+/// The CI workflow, relative to the repository root.
+pub const WORKFLOW_FILE: &str = ".github/workflows/ci.yml";
+
 /// The key of a workflow that holds its triggers.
 const ON: &str = "on";
 
@@ -96,7 +99,7 @@ fn name<'a>(event: &'a Yaml, place: &str) -> Result<&'a str, TriggerError> {
 #[must_use]
 pub fn remediation(missing: &[&str]) -> String {
     format!(
-        ".github/workflows/ci.yml does not start on: {}.\n\n\
+        "{WORKFLOW_FILE} does not start on: {}.\n\n\
          Add each of these events as a key of the `on:` block. A merge queue tests each pull \
          request in a `merge_group` event, and a workflow that does not start for it never \
          reports its required checks.",

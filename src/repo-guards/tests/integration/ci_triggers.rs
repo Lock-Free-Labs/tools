@@ -6,7 +6,9 @@
 use std::fs;
 
 use crate::support::repository_root;
-use repo_guards::ci_triggers::{missing_triggers, remediation, TriggerError, REQUIRED_TRIGGERS};
+use repo_guards::ci_triggers::{
+    missing_triggers, remediation, TriggerError, REQUIRED_TRIGGERS, WORKFLOW_FILE,
+};
 
 /// The jobs of each fixture. The name of the job is the name of an event on
 /// purpose, because a mention is not a trigger.
@@ -20,7 +22,8 @@ fn workflow(on: &str) -> String {
     format!("name: CI\n\n{on}\n{JOBS}")
 }
 
-/// The missing events of `text`, which the guard must be able to read.
+/// The missing events of the fixture `text`, which the guard must be able to
+/// read.
 fn missing(text: &str) -> Vec<&'static str> {
     missing_triggers(text)
         .unwrap_or_else(|e| panic!("the guard must read the fixture: {e}\n{text}"))
@@ -28,8 +31,14 @@ fn missing(text: &str) -> Vec<&'static str> {
 
 /// The text of the CI workflow of this repository.
 fn real_workflow() -> String {
-    fs::read_to_string(repository_root().join(".github/workflows/ci.yml"))
-        .expect("read the CI workflow")
+    fs::read_to_string(repository_root().join(WORKFLOW_FILE))
+        .unwrap_or_else(|e| panic!("read {WORKFLOW_FILE}: {e}"))
+}
+
+/// The missing events of `text`, which is the real workflow or a mutant of it.
+/// A refusal names the file to correct, and it does not print the workflow.
+fn missing_in_real(text: &str) -> Vec<&'static str> {
+    missing_triggers(text).unwrap_or_else(|e| panic!("{WORKFLOW_FILE}: {e}"))
 }
 
 #[test]
@@ -155,7 +164,7 @@ fn each_refusal_and_the_remediation_give_the_next_step() {
 /// whose required checks do not report for its merge group.
 #[test]
 fn the_ci_workflow_of_this_repository_starts_on_each_required_event() {
-    let missing = missing(&real_workflow());
+    let missing = missing_in_real(&real_workflow());
     assert!(missing.is_empty(), "{}", remediation(&missing));
 }
 
@@ -169,5 +178,5 @@ fn the_ci_workflow_of_this_repository_fails_with_no_merge_group_trigger() {
         mutant != real,
         "the workflow has no line {MERGE_GROUP_LINE:?} for the mutant to remove"
     );
-    assert_eq!(missing(&mutant), ["merge_group"]);
+    assert_eq!(missing_in_real(&mutant), ["merge_group"]);
 }
