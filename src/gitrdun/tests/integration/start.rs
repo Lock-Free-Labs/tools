@@ -1,6 +1,4 @@
-//! Holds the start of a search: what each form of `--start` means.
-//!
-//! Each test gives `parse_start` a fixed `now`, thus no test reads the clock.
+//! Holds how `gitrdun` reads the text of `--start` and of `--end`.
 
 use chrono::{DateTime, Local, TimeZone};
 use gitrdun::date::{parse_start, parse_time_string};
