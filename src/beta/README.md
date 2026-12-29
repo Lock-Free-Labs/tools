@@ -302,20 +302,66 @@ A video shows the cursor that the recording sets:
 | `CSI Ps SP q` (DECSCUSR) | `0` and `1` give a blinking block, and `2` a steady one. `3` and `4` give an underline, and `5` and `6` a bar. An odd number blinks. |
 | `CSI ? 12 h`, `CSI ? 12 l` | A blinking cursor, or a steady one. The shape stays. |
 | `OSC 12`, `OSC 112` | A cursor of that color, or a cursor in the text color of its cell. |
+| `OSC 7990` | A cursor that blinks at a different rate. [The private cursor sequence](#the-private-cursor-sequence) gives its form. |
 
 For `OSC 12`, the video knows `#rrggbb`, `rgb:rr/gg/bb`, `rgb:rrrr/gggg/bbbb`,
 and a color name of X11 with no number in it, for example `orange`. Another
 value changes nothing.
 
 A recording with none of these sequences has a steady block. A reset of the
-terminal (RIS, DECSTR, or DECSCL) also gives a visible, steady block, and it
-keeps the color, as in xterm.
+terminal (RIS, DECSTR, or DECSCL) also gives a visible, steady block and the
+default blink rate, and it keeps the color, as in xterm.
 
 A block fills its cell, and the character below it shows in the background color
 of the cell. An underline is a line at the bottom of the cell, and a bar is a
-line at its left. A blinking cursor is on for 0.5 s and then off for 0.5 s, as
-in the HTML player. Each output event starts the blink again, thus the cursor
-stays on while a program writes.
+line at its left. A blinking cursor is on for the first half of each blink, and
+then off. With no rate in the recording, it is on for 0.5 s and then off for
+0.5 s, as in the HTML player. Each output event starts the blink again, thus the
+cursor stays on while a program writes.
+
+A video needs 2 frames or more for each blink. If `--fps` gives less, the cursor
+stays on. For example, a rate of 10 needs `--fps 20`.
+
+### The private cursor sequence
+
+No standard escape sequence sets the blink rate of a cursor. `beta` reads a
+private OSC sequence for it, and the
+[cursor filter of `nle`](../nle/README.md#the-cursor-filter) writes that sequence
+into a recording. The video export and the HTML player obey it. A terminal
+ignores it, thus `beta play` shows the blink rate of your terminal.
+
+| Sequence | Effect |
+|---|---|
+| `OSC 7990 ; name=value ; … ST` | Sets each setting that a field names. Each other setting stays. |
+| `OSC 7990 ST` | Sets each setting back to its default. |
+
+`OSC` is `ESC ]`, and `ST` is `ESC \` or `BEL`. RIS, DECSTR, and DECSCL also set
+each setting back to its default. The sequence has one setting now:
+
+| Name | Value | Default |
+|---|---|---|
+| `blink-rate` | The number of blinks in each second, from 0.1 to 10. | 1 |
+
+This example gives a blinking bar that blinks two times in each second:
+
+```bash
+printf '\033[5 q\033]7990;blink-rate=2\033\\'
+```
+
+- **Value**: a value is a word or a decimal number, for example `2` or `0.5`. A
+  number has no sign and no exponent. A value holds no `;`.
+- **Fields that `beta` ignores**: a field with an unknown name, with no `=`, or
+  with a value that the setting does not have. `beta` reads the other fields of
+  the same sequence. Thus a recording with a setting of a later version still
+  plays.
+- **Two fields of one name**: the last one counts.
+- **A steady cursor**: the rate starts no blink. DECSCUSR or mode 12 starts it.
+- **The HTML player**: the cursor blinks only while the terminal of the page has
+  the focus. Click the terminal to give it the focus. Without the focus, the
+  player shows the outline of the cursor.
+
+The module `cursor_settings` of `src/termstate` holds the number, the fields, and
+the reset of the sequence.
 
 ### Annotations in `beta play`
 

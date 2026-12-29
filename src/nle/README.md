@@ -237,9 +237,9 @@ timeline:
   and the scroll region, clears the screen, and moves the cursor home, so no
   output of one clip stays under the next clip. It also leaves the alternate
   screen, resets origin mode, selects G0 with the ASCII character set in G0
-  and G1, shows the cursor, and gives the cursor its default shape, blink, and
-  color back. Thus the next clip gets none of these modes of the earlier clip.
-  The cut resets no other mode, for example autowrap.
+  and G1, shows the cursor, and gives the cursor its default shape, blink, blink
+  rate, and color back. Thus the next clip gets none of these modes of the
+  earlier clip. The cut resets no other mode, for example autowrap.
 - When two clips overlap, for example on two tracks, the later start wins. The
   start of a clip ends each clip that still plays, and the rest of the earlier
   clip does not play. A clip with no length plays nothing, and it ends no clip.
@@ -259,10 +259,10 @@ timeline:
   at the in point, not only with the changes after the in point. This also
   applies to the first clip. The repaint brings a clear terminal to that
   screen: the cells, the scroll region, autowrap, the pen, the saved cursor,
-  the character sets, the cursor with its shape, blink, and color, and an
-  escape sequence that the source left open. An event at the in point is the
-  first event of the clip. In a padded terminal, the repaint covers only the
-  rows and the columns of the clip.
+  the character sets, the cursor with its shape, blink, blink rate, and color,
+  and an escape sequence that the source left open. An event at the in point is
+  the first event of the clip. In a padded terminal, the repaint covers only
+  the rows and the columns of the clip.
 - The transition of a clip is the transition at the cut that starts it. The
   default is a hard cut. A fade is the other choice, and the first clip that
   plays has no cut. See [Fade transitions](#fade-transitions).
@@ -541,9 +541,9 @@ The editing engine of the crate has eight parts:
   color scheme filter are in-place filters, the backspace removal filter is a
   cut filter, the keystroke HUD and the viewport filter are screen filters,
   and each other one is a span filter:
-  - `cursor` (`visibility`, `shape`, `blink`, `color`, issue #168): sets how
-    the cursor looks. [The cursor filter](#the-cursor-filter) below gives its
-    options.
+  - `cursor` (`visibility`, `shape`, `blink`, `blink_rate`, `color`, issue
+    #168): sets how the cursor looks.
+    [The cursor filter](#the-cursor-filter) below gives its options.
   - `color-scheme` (`theme`, `swap`, `cube`, `grayscale`, `truecolor`, issue
     #166): plays its region in the colors of another theme.
     [The color scheme filter](#the-color-scheme-filter) below gives its
@@ -974,8 +974,9 @@ The `cursor` filter sets how the cursor looks in the rendered recording. It
 rewrites the escape sequences that set the cursor in the output events. Thus
 `beta play` and the web export of `beta` show the result as a terminal shows
 it. The video export of `beta` also draws the visibility, the shape, the blink,
-and the color. The [README of beta](../beta/README.md#the-cursor-in-a-video)
-gives the rules of that draw.
+the blink rate, and the color. The
+[README of beta](../beta/README.md#the-cursor-in-a-video) gives the rules of that
+draw.
 
 The window cannot add this filter to a project yet. A project file names it in
 its `filters` list:
@@ -994,18 +995,28 @@ its `filters` list:
 | `burst_gap` | seconds, above zero, 0.1 by default | For `smart` only. A burst is two or more output events, each less than `burst_gap` after the one before it, with no input event between them. Thus the echo of typed keys is not a burst. |
 | `shape` | `block`, `underline`, `bar` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. A recording that sets no blink has a steady cursor. |
 | `blink` | `true`, `false` | Sets the blink through DECSCUSR, and drops mode 12 of the recording. The shape of the recording stays, unless `shape` is set. |
+| `blink_rate` | a number from 0.1 to 10 | Sets the number of blinks in each second through a private OSC sequence, and drops each `blink-rate` field of the recording. The blink of the recording stays, unless `blink` is set, and a steady cursor stays steady. The filter refuses this option together with `"blink": false`. |
 | `color` | `#rrggbb` | Sets the color through OSC 12, and drops each cursor color of the recording: OSC 12, OSC 112, and the cursor slot of an OSC 10 or 11 list. |
 
 An option that the options do not name obeys the recording. An unknown key or
 value fails the render, and the message names it.
 
+No standard escape sequence sets the blink rate. Thus `blink_rate` writes a
+private OSC sequence, for example `OSC 7990 ; blink-rate=2 ST`. The video export
+and the HTML player of `beta` read it, and a terminal ignores it. The README of
+`beta` gives
+[the number, the fields, and the reset](../beta/README.md#the-private-cursor-sequence)
+of the sequence. The filter keeps each field of the recording that is not a blink
+rate.
+
 On a range, the filter sets the cursor at the start of the range, and it sets
 the state of the recording back at the end. The filter sees only its range, thus
 it takes the state before the range to be a visible, steady cursor with the
-default shape and the default color. For a recording that sets no blink, the end
-of the range writes `CSI 0 SP q` and then `CSI ? 12 l`. After a full reset (RIS)
-or a soft reset (DECSTR or DECSCL) of the terminal in the recording, the filter
-sets the cursor again.
+default shape, the default color, and the default blink rate. For a recording that
+sets no blink, the end of the range writes `CSI 0 SP q` and then `CSI ? 12 l`. For
+a recording that sets no rate, it writes `OSC 7990 ; blink-rate=1 ST`. After a
+full reset (RIS) or a soft reset (DECSTR or DECSCL) of the terminal in the
+recording, the filter sets the cursor again.
 
 ## The color scheme filter
 
@@ -1103,11 +1114,13 @@ The output shows the screen as `termstate` models it, which is the model of the
 video export of `beta`. A sequence that `termstate` does not model, for example
 the insert mode or a second screen buffer for mode 1049, thus has no effect in
 the output. The filter keeps the OSC sequences (the title, the palette, the
-default colors, and the cursor color), DECSCUSR, mode 12, and BEL. In place of
-each full reset (RIS) and each soft reset (DECSTR or DECSCL), it writes a reset
-of the palette (OSC 104) and of the shape and the blink of the cursor
-(`CSI 0 SP q`, then `CSI ? 12 l`), because the terminal resets them there. The
-color of the cursor stays, as in xterm. The design is in
+default colors, the cursor color, and the
+[private cursor sequence](../beta/README.md#the-private-cursor-sequence)),
+DECSCUSR, mode 12, and BEL. In place of each full reset (RIS) and each soft reset
+(DECSTR or DECSCL), it writes a reset of the palette (OSC 104), of the shape and
+the blink of the cursor (`CSI 0 SP q`, then `CSI ? 12 l`), and of the private
+sequence (`OSC 7990 ST`), because the terminal resets them there. The color of the
+cursor stays, as in xterm. The design is in
 `specs/2026-11-27-nle-viewport-filter-design.md`. A zoom into a region over time
 cannot go into escape sequences, thus it is not a filter. [Zooms](#zooms) gives
 its rules.

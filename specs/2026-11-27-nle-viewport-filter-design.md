@@ -145,8 +145,9 @@ sets the state of the terminal back to the state of the emulator:
 1. The cells that differ from the full screen.
 2. The scrolling region, with DECSTBM.
 3. The autowrap mode (mode 7): `CSI ? 7 h` or `CSI ? 7 l`.
-4. The look of the cursor: a DECSCUSR for the shape and the blink, and OSC
-   12 for the color. Each part that is the default gets no bytes.
+4. The look of the cursor: a DECSCUSR for the shape and the blink, OSC 12
+   for the color, and the private OSC 7990 for the blink rate. Each part that
+   is the default gets no bytes.
 5. The pen, with one SGR.
 6. The saved cursor position: CUP to it, then `ESC 7`.
 7. The pending wrap, when the emulator has one: the cell at the cursor again,
@@ -219,16 +220,17 @@ The filter writes, at the time of the event:
 
 1. The sequences that do not change a cell, in their order:
    - each OSC, with its terminator. Thus the title, the palette (OSC 4 and
-     104), the default colors (OSC 10, 11, 110, 111), and the cursor color
-     (OSC 12, 112) stay.
+     104), the default colors (OSC 10, 11, 110, 111), the cursor color
+     (OSC 12, 112), and the private cursor sequence (OSC 7990) stay.
    - each DECSCUSR (`CSI Ps SP q`), the shape of the cursor.
    - mode 12 (`CSI ? 12 h` or `l`), the blink of the cursor, also from a list
      of modes.
    - BEL.
-   - a reset of the palette (OSC 104) and of the shape and the blink of the
-     cursor (`CSI 0 SP q`, then `CSI ? 12 l`) in place of each full reset (RIS,
-     `ESC c`) and each soft reset (DECSTR or DECSCL, `CSI ! p` or `CSI 61 " p`
-     to `CSI 64 " p`), because the terminal resets them there. The color of the
+   - a reset of the palette (OSC 104), of the shape and the blink of the
+     cursor (`CSI 0 SP q`, then `CSI ? 12 l`), and of the private cursor
+     sequence (`OSC 7990 ST`) in place of each full reset (RIS, `ESC c`) and
+     each soft reset (DECSTR or DECSCL, `CSI ! p` or `CSI 61 " p` to
+     `CSI 64 " p`), because the terminal resets them there. The color of the
      cursor stays, as in xterm.
 2. The paint of the screen after the event.
 
