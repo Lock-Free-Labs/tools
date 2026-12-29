@@ -19,9 +19,10 @@
 //! emulator has no origin mode (mode 6) and no side margins (mode 69 and
 //! DECSLRM).
 //!
-//! The emulator keeps the shape, the blink, and the color of the cursor
-//! ([`CursorLook`]). It draws nothing, thus the caller draws the cursor and
-//! sets the rate of its blink.
+//! The emulator keeps the shape, the blink, and the color of the cursor, and the
+//! settings of the private OSC sequence of [`cursor_settings`], for example the
+//! rate of the blink ([`CursorLook`]). It draws nothing, thus the caller draws the
+//! cursor.
 //!
 //! Two terminals are equal when each later byte has the same effect on both. The
 //! backspace removal filter of `nle` uses this equality: it compares the screen
@@ -984,7 +985,7 @@ pub struct TerminalState {
     wrap_pending: bool,
     // Cursor visibility
     cursor_visible: bool,
-    // The shape, the blink, and the color of the cursor
+    // The shape, the blink, the color, and the settings of the cursor
     cursor_look: CursorLook,
     // Dynamic color palette for OSC sequences. `None` is the standard color.
     dynamic_palette: Vec<Option<(u8, u8, u8)>>,
@@ -1239,9 +1240,10 @@ impl TerminalState {
         self.cursor_visible
     }
 
-    /// Returns the shape, the blink, and the color of the cursor. The save and
-    /// the restore of the cursor do not change them. RIS and a soft reset
-    /// (DECSTR or DECSCL) give a steady block, and they keep the color.
+    /// Returns the shape, the blink, the color, and the settings of the cursor.
+    /// The save and the restore of the cursor do not change them. RIS and a soft
+    /// reset (DECSTR or DECSCL) give a steady block with the default settings,
+    /// and they keep the color.
     pub fn cursor_look(&self) -> CursorLook {
         self.cursor_look
     }
@@ -1520,10 +1522,10 @@ impl TerminalState {
     /// Resets the state that a soft reset (DECSTR or DECSCL) and a full reset
     /// (RIS) both reset, as the common part of ReallyReset in xterm's
     /// charproc.c: the scrolling region, the pen, the character set, autowrap,
-    /// the visibility, the shape, and the blink of the cursor, and the palette of
-    /// OSC 4. The position of the cursor, a pending wrap, the cells, the
-    /// alternate screen, and the colors of OSC 10, OSC 11, and OSC 12 do not
-    /// change.
+    /// the visibility, the shape, the blink, and the settings of the cursor, and
+    /// the palette of OSC 4. The position of the cursor, a pending wrap, the
+    /// cells, the alternate screen, and the colors of OSC 10, OSC 11, and OSC 12
+    /// do not change.
     ///
     /// The whole pen is reset, as in the manual of the VT510. xterm keeps dim
     /// and strikethrough at a soft reset.
@@ -2026,6 +2028,10 @@ impl TerminalState {
         let Some((_, text)) = open.split_once(']') else {
             return;
         };
+        if let Some(change) = cursor_settings::Change::parse(text) {
+            change.apply_to(&mut self.cursor_look.settings);
+            return;
+        }
         let params: Vec<&[u8]> = text.split(';').map(str::as_bytes).collect();
 
         let first_param = std::str::from_utf8(params[0]).unwrap_or("");

@@ -56,17 +56,19 @@ impl BlinkRate {
     /// The rate of `blinks` for each second, or `None` when it is not from
     /// [`BlinkRate::MIN`] to [`BlinkRate::MAX`].
     pub fn new(blinks: f64) -> Option<Self> {
-        Some(Self(blinks))
+        (Self::MIN..=Self::MAX)
+            .contains(&blinks)
+            .then_some(Self(blinks))
     }
 
     /// The time of one blink, in seconds.
     pub fn period(self) -> f64 {
-        0.0
+        1.0 / self.0
     }
 
     /// The sequence that sets this rate, and no other setting.
     pub fn sequence(self) -> String {
-        String::new()
+        sequence_of(&[self.field()], ST)
     }
 
     /// The field of the sequence that holds this rate.
@@ -101,7 +103,11 @@ impl CursorSettings {
     /// The sequence that brings a terminal with the default settings to these
     /// settings. It is empty when each setting is the default.
     pub fn sequence(self) -> String {
-        String::new()
+        let mut fields = Vec::new();
+        if self.blink_rate != BlinkRate::default() {
+            fields.push(self.blink_rate.field());
+        }
+        sequence_of(&fields, ST)
     }
 }
 
@@ -118,20 +124,48 @@ impl<'a> Change<'a> {
     /// The change of the OSC sequence with `text` between its introducer and its
     /// terminator, or `None` when it is a different OSC sequence.
     pub fn parse(text: &'a str) -> Option<Self> {
-        (text == OSC_NUMBER).then_some(Self::Set(Vec::new()))
+        let (number, fields) = text.split_once(';').unwrap_or((text, ""));
+        if number != OSC_NUMBER {
+            return None;
+        }
+        Some(if fields.is_empty() {
+            Self::Reset
+        } else {
+            Self::Set(fields.split(';').collect())
+        })
     }
 
     /// Makes this change in `settings`.
     pub fn apply_to(&self, settings: &mut CursorSettings) {
-        let _ = settings;
+        let fields = match self {
+            Self::Reset => {
+                *settings = CursorSettings::default();
+                return;
+            }
+            Self::Set(fields) => fields,
+        };
+        for (name, value) in fields.iter().filter_map(|field| field.split_once('=')) {
+            if name == BLINK_RATE {
+                if let Some(rate) = read_decimal(value).and_then(BlinkRate::new) {
+                    settings.blink_rate = rate;
+                }
+            }
+        }
     }
 
     /// The sequence of this change without the fields that have the name `name`,
     /// with `terminator` at its end. It is `None` when the change has no such
     /// field, and it is empty when the change has no other field.
     pub fn without(&self, name: &str, terminator: &str) -> Option<String> {
-        let _ = (name, terminator);
-        None
+        let Self::Set(fields) = self else {
+            return None;
+        };
+        let kept: Vec<&str> = fields
+            .iter()
+            .copied()
+            .filter(|field| field.split_once('=').is_none_or(|(other, _)| other != name))
+            .collect();
+        (kept.len() < fields.len()).then(|| sequence_of(&kept, terminator))
     }
 }
 

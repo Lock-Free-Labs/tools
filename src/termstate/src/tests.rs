@@ -2716,6 +2716,7 @@ fn a_restore_of_the_cursor_keeps_its_look() {
 fn a_clone_keeps_the_look_of_the_cursor() {
     let state = feed_text(&format!("\x1b[3 q\x1b]12;#102030\x07{BLINK_TWICE}"));
     let copy = state.clone();
+    assert_eq!(copy.cursor_look(), state.cursor_look());
     assert_eq!(
         copy.cursor_look(),
         CursorLook {
