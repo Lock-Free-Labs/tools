@@ -23,9 +23,11 @@
 //!
 //! # What stays with the caller
 //!
-//! A maximum, a default, and the name of the flag or of the setting. A tool that
-//! has an error type wraps [`ParseError`] in it. `repo_guards::duration_wall`
-//! refuses a second parser in this workspace.
+//! A maximum, a minimum for [`parse`], a default, and the name of the flag or of
+//! the setting. A tool that has an error type wraps [`ParseError`] in it. But a
+//! tool that accepts different forms builds its message from
+//! [`ParseError::fault`]. `repo_guards::duration_wall` refuses a second parser in
+//! this workspace.
 
 use std::fmt;
 use std::time::Duration;

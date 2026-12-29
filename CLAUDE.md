@@ -1169,10 +1169,11 @@ refresh: Duration,
 - `parse` reads each text of `write` back, except `0s`. `write` drops a part below
   1 ms.
 - `ParseError` names the text, the fault, and the accepted forms. A tool with an
-  error type of its own wraps it. `ParseError::fault()` gives the fault, for a tool
-  that adds a rule, as `Span` of `faulte` does.
-- A maximum stays in the tool. Put it in a function that takes the `Duration`, as
-  `at_most_the_maximum` of `diskhog` does.
+  error type of its own wraps it. But a tool that accepts different forms builds its
+  message from `ParseError::fault()`, as `Span` of `faulte` does.
+- A maximum, and a minimum for `parse`, stay in the tool. Put each one in a function
+  that takes the `Duration`, as `at_most_the_maximum` of `diskhog` and
+  `at_least_the_minimum` of `ha` do.
 
 ### The Guard
 
