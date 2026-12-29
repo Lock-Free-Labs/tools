@@ -55,6 +55,9 @@ const HOOK_EXIT_STATUS: i32 = 3;
 /// it when such a command fails.
 const GIT_DIE_EXIT_CODE: i32 = 128;
 
+/// The exit code of a git command that gets a switch that it does not know.
+const GIT_UNKNOWN_SWITCH_EXIT_CODE: i32 = 129;
+
 /// The words that git writes about a path or a branch that is already there.
 ///
 /// A failed hook is no such collision, so `nwt` must not say them about one.
@@ -356,22 +359,62 @@ fn a_git_that_a_signal_stops_during_the_checkout_does_not_blame_a_hook() {
     assert_says_the_run_made(&branch, &output);
 }
 
-/// A fake git that refuses `git worktree list --porcelain -z`, and runs the
-/// real git for each other call. Git before 2.36 has no `-z` there.
+/// The exit status of a listing that
+/// [`git_that_gives_no_worktree_listing`] refuses.
+const REFUSED_LISTING_EXIT_CODE: i32 = 97;
+
+/// The line that each fake git of this file writes about a listing that it
+/// refuses.
+const REFUSED_LISTING_LINE: &str = "fake git refuses the listing";
+
+/// A fake git that refuses each `git worktree list` call after `nwt` started
+/// `git worktree add`, thus `nwt` gets no listing of the worktrees then.
 ///
-/// Other git calls of `nwt` also take `-z`, so the fake refuses only that one
-/// call.
+/// `nwt` runs `git worktree list --porcelain` before the add to find the main
+/// worktree, so the fake refuses only the later calls. The add runs through
+/// `exec`, so a signal stops the direct child of `nwt`.
 fn git_that_gives_no_worktree_listing() -> FakeGit {
-    FakeGit::scripted(|real, _dir| {
+    FakeGit::scripted(|real, dir| {
         format!(
             "#!/bin/sh\n\
-             case \"$*\" in\n\
-             \x20 'worktree list --porcelain -z') echo 'fake git refuses the listing' >&2; \
-             exit 97 ;;\n\
+             case \"$1 $2\" in\n\
+             \x20 'worktree add') : > '{dir}/add-started' ;;\n\
+             \x20 'worktree list') if [ -e '{dir}/add-started' ]; then\n\
+             \x20     echo '{REFUSED_LISTING_LINE}' >&2; exit {REFUSED_LISTING_EXIT_CODE}\n\
+             \x20   fi ;;\n\
              esac\n\
              exec '{real}' \"$@\"\n"
         )
     })
+}
+
+/// A fake git that refuses `git worktree list --porcelain -z`, as git before
+/// 2.36.0 does for a switch that it does not know. It gives the listing with no
+/// `-z`.
+///
+/// Other git calls of `nwt` also take `-z`, so the fake refuses only that one
+/// call.
+fn git_with_no_z_for_the_worktree_listing() -> FakeGit {
+    FakeGit::scripted(|real, _dir| {
+        format!(
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+             \x20 'worktree list --porcelain -z') echo '{REFUSED_LISTING_LINE}' >&2; \
+             exit {GIT_UNKNOWN_SWITCH_EXIT_CODE} ;;\n\
+             esac\n\
+             exec '{real}' \"$@\"\n"
+        )
+    })
+}
+
+/// Run `nwt` as [`run_nwt`] does, with `fake` first on the `PATH` of the child.
+fn run_nwt_with_fake(repo: &Path, fake: &FakeGit, arguments: &[&str]) -> Output {
+    nwt_command(repo)
+        .args(arguments)
+        .args(ONLY_THE_ADD)
+        .env("PATH", fake.path_env())
+        .output()
+        .expect("run the nwt binary")
 }
 
 /// A signal stops the add, the worktree stays, and git gives no listing. `nwt`
@@ -383,12 +426,7 @@ fn a_git_that_gives_no_listing_after_a_signal_does_not_deny_the_worktree() {
     let fake = git_that_gives_no_worktree_listing();
 
     let branch = unique_branch("no-listing");
-    let output = nwt_command(&repo)
-        .args(["-b", &branch])
-        .args(ONLY_THE_ADD)
-        .env("PATH", fake.path_env())
-        .output()
-        .expect("run the nwt binary");
+    let output = run_nwt_with_fake(&repo, &fake, &["-b", &branch]);
 
     assert_the_hook_is_not_blamed(&output);
     let worktree = worktrees_dir(temp.path()).join(&branch);
@@ -728,15 +766,11 @@ fn a_failed_post_checkout_hook_with_a_checkout_names_the_hook() {
     assert_names_no_collision(&output);
 }
 
-/// A hook that writes [`COLLISION_WORDS`] and then fails is a failed hook, and
-/// not a directory name that is taken.
-///
-/// The stderr of git holds all that the hook writes. `-c <ref>` picks a random
-/// directory name, and a taken name makes `nwt` try again with a new one. The
-/// ref is a tag, so each new attempt can check it out, and each one leaves one
-/// more worktree. [`only_worktree`] demands one worktree.
-#[test]
-fn a_hook_that_writes_the_words_of_a_collision_is_still_a_failed_hook() {
+/// The repository of [`init_repo`] with a new tag, and a `post-checkout` hook
+/// that writes [`COLLISION_WORDS`] and then exits with [`HOOK_EXIT_STATUS`].
+/// The values are the directory of the fixture, the repository, the tag, and
+/// the directory of the hook, which keeps the hook alive.
+fn repo_whose_hook_writes_the_words_of_a_collision() -> (TempDir, PathBuf, String, TempDir) {
     let (temp, repo) = init_repo();
     let tag = unique_branch("tag");
     assert!(run_git(&repo, &["tag", &tag]), "git tag failed");
@@ -746,6 +780,49 @@ fn a_hook_that_writes_the_words_of_a_collision_is_still_a_failed_hook() {
         hooks.path(),
         &format!("echo \"fatal: 'it' {COLLISION_WORDS}\" >&2\nexit {HOOK_EXIT_STATUS}\n"),
     );
+    (temp, repo, tag, hooks)
+}
+
+/// A git with no `-z` for `git worktree list` still names the failed hook of a
+/// `-b <branch>` run.
+#[test]
+fn a_git_with_no_z_for_the_listing_still_names_the_failed_hook() {
+    let (temp, repo) = init_repo();
+    let hooks = tempfile::TempDir::new().expect("create the hooks directory");
+    install_failing_post_checkout_hook(&repo, hooks.path());
+    let fake = git_with_no_z_for_the_worktree_listing();
+
+    let branch = unique_branch("no-z-hook-fails");
+    let output = run_nwt_with_fake(&repo, &fake, &["-b", &branch]);
+
+    let worktree = worktrees_dir(temp.path()).join(&branch);
+    assert_the_failed_hook_kept(&repo, &worktree, &output);
+    assert_names_no_collision(&output);
+}
+
+/// A git with no `-z` for `git worktree list` does not make a second worktree
+/// for a failed hook that writes [`COLLISION_WORDS`].
+#[test]
+fn a_git_with_no_z_for_the_listing_does_not_try_a_new_name_after_a_failed_hook() {
+    let (temp, repo, tag, _hooks) = repo_whose_hook_writes_the_words_of_a_collision();
+    let fake = git_with_no_z_for_the_worktree_listing();
+
+    let output = run_nwt_with_fake(&repo, &fake, &["-c", &tag]);
+
+    let worktree = only_worktree(&worktrees_dir(temp.path()));
+    assert_the_failed_hook_kept(&repo, &worktree, &output);
+}
+
+/// A hook that writes [`COLLISION_WORDS`] and then fails is a failed hook, and
+/// not a directory name that is taken.
+///
+/// The stderr of git holds all that the hook writes. `-c <ref>` picks a random
+/// directory name, and a taken name makes `nwt` try again with a new one. The
+/// ref is a tag, so each new attempt can check it out, and each one leaves one
+/// more worktree. [`only_worktree`] demands one worktree.
+#[test]
+fn a_hook_that_writes_the_words_of_a_collision_is_still_a_failed_hook() {
+    let (temp, repo, tag, _hooks) = repo_whose_hook_writes_the_words_of_a_collision();
 
     let output = run_nwt(&repo, &["-c", &tag]);
 
