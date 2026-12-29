@@ -1,4 +1,3 @@
-use anyhow::Result;
 use chrono::Local;
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -31,17 +30,13 @@ pub const NO_COMMITS_MESSAGE: &str = "😴 No commits found";
 /// `None` — the library-consumer / test path — each write is also
 /// streamed to stdout so callers without a TUI still see incremental
 /// output.
-///
-/// # Errors
-///
-/// Returns an error if duration parsing fails for the meta-summary path.
 pub async fn format_results(
     result: &SearchResult,
     args: &Args,
     use_ollama: bool,
     progress: Option<Arc<ProgressDisplay>>,
     cancellation_token: CancellationToken,
-) -> Result<String> {
+) -> String {
     let mut output_buffer = String::new();
     let has_progress = progress.is_some();
 
@@ -217,7 +212,7 @@ pub async fn format_results(
                         })
                     };
 
-                let start_duration = date::parse_duration(&args.start)?;
+                let start_duration = Local::now() - result.threshold;
 
                 tokio::select! {
                     result = client.generate_meta_summary(
@@ -293,7 +288,7 @@ pub async fn format_results(
         write_output("\n");
     }
 
-    Ok(output_buffer)
+    output_buffer
 }
 
 /// Generate an automatic filename for saving results.

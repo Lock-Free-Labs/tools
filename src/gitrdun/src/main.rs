@@ -198,11 +198,7 @@ async fn main() -> Result<()> {
     }
 
     let buffer = match format_result {
-        Ok(Ok(buffer)) => buffer,
-        Ok(Err(e)) => {
-            eprintln!("Error formatting results: {}", e);
-            return Ok(());
-        }
+        Ok(buffer) => buffer,
         Err(e) => {
             eprintln!("Error joining format task: {}", e);
             return Ok(());

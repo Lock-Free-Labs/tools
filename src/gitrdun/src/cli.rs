@@ -18,7 +18,7 @@ use std::path::PathBuf;
   gitrdun --output custom.txt                # Save to custom filename instead of auto"
 )]
 pub struct Args {
-    /// How far back to start looking for commits (e.g. 24h, 7d, 2w, 'monday', 'last month', 'february', etc.)
+    /// How far back to start looking for commits (e.g. 24h, 7d, 2w, 'today', 'monday', 'last month', 'february', '2026-01-31')
     #[arg(long, default_value = "24h")]
     pub start: String,
 
