@@ -243,11 +243,17 @@ fn cursor_in_each_frame(events: &[(f64, &str, &str)]) -> String {
     cursor_at_fps("4", events)
 }
 
-/// For each frame of a video of 2 s with `fps` frames each second, `#` when it
-/// shows a cursor and `.` when it shows none. Each of `events` is its time, its
-/// type (`o` for output, `i` for input), and its data. The events print no
-/// character.
+/// For each frame of an MP4 video of 2 s with `fps` frames each second, `#` when
+/// it shows a cursor and `.` when it shows none, as [`cursor_in`] tells.
 fn cursor_at_fps(fps: &str, events: &[(f64, &str, &str)]) -> String {
+    cursor_in("out.mp4", fps, events)
+}
+
+/// For each frame that FFmpeg gets for a video of 2 s at `--fps` `fps`, `#` when
+/// it shows a cursor and `.` when it shows none. The ending of `output_name`
+/// gives the format of the video. Each of `events` is its time, its type (`o`
+/// for output, `i` for input), and its data. The events print no character.
+fn cursor_in(output_name: &str, fps: &str, events: &[(f64, &str, &str)]) -> String {
     let events: Vec<_> = events
         .iter()
         .map(|(time, kind, data)| json!({"time": time, "type": kind, "data": data}))
@@ -256,7 +262,7 @@ fn cursor_at_fps(fps: &str, events: &[(f64, &str, &str)]) -> String {
         "version": 2, "width": 12, "height": 4, "timestamp": 0.0, "duration": 2.0,
         "command": "sh", "title": "video", "env": {}, "events": events,
     });
-    export_frames(&recording, "out.mp4", &["--fps", fps])
+    export_frames(&recording, output_name, &["--fps", fps])
         .iter()
         .map(|frame| {
             if frame.pixels().any(|pixel| *pixel != BACKGROUND) {
@@ -313,17 +319,31 @@ fn a_blink_has_the_same_number_of_frames_each_time() {
 fn a_cursor_that_blinks_too_fast_for_the_frame_rate_stays_on() {
     // With less than 2 frames for each blink, each frame can read the off half,
     // and the cursor then does not show until the next output event. Each event
-    // here is at a time that puts a frame into the off half.
-    for (fps, blinks, time) in [
-        ("1", "1", 0.25),
-        ("4", "4", 0.0625),
-        ("4", "2.1", 0.0),
-        ("10", "10", 0.025),
+    // here is at a time that puts a frame into the off half. A GIF has 15 frames
+    // each second at most, thus a larger `--fps` gives it no more frames.
+    for (output_name, fps, blinks, time) in [
+        ("out.mp4", "1", "1", 0.25),
+        ("out.mp4", "4", "4", 0.0625),
+        ("out.mp4", "4", "2.1", 0.0),
+        ("out.mp4", "10", "10", 0.025),
+        ("out.gif", "60", "10", 0.0),
+        ("out.gif", "60", "7.6", 0.0),
     ] {
         let output = format!("{BLINKING_BAR}\u{1b}]7990;blink-rate={blinks}\u{7}");
-        let frames = cursor_at_fps(fps, &[(time, "o", &output)]);
-        assert!(!frames.contains('.'), "{blinks} blinks at {fps}: {frames}");
+        let frames = cursor_in(output_name, fps, &[(time, "o", &output)]);
+        assert!(
+            !frames.contains('.'),
+            "{blinks} blinks at {fps} in {output_name}: {frames}"
+        );
     }
+}
+
+#[test]
+fn a_gif_shows_a_blink_that_has_2_of_its_frames() {
+    // The fake FFmpeg gets all of the 120 frames, before the GIF drops any.
+    let output = format!("{BLINKING_BAR}\u{1b}]7990;blink-rate=7.5\u{7}");
+    let frames = cursor_in("out.gif", "60", &[(0.0, "o", &output)]);
+    assert_eq!(frames, "####....".repeat(15));
 }
 
 #[test]
