@@ -14,7 +14,7 @@ use std::sync::mpsc::Sender;
 use std::thread;
 
 use crossterm::cursor::MoveTo;
-use crossterm::event::{Event, KeyEvent};
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::queue;
 use crossterm::terminal::{Clear, ClearType};
 
@@ -95,8 +95,15 @@ impl Painter {
 ///
 /// Some terminals also report the release of a key. A release is never a quit.
 #[must_use]
-pub fn is_quit_key(_event: &KeyEvent) -> bool {
-    false
+pub fn is_quit_key(event: &KeyEvent) -> bool {
+    if event.kind == KeyEventKind::Release {
+        return false;
+    }
+    match event.code {
+        KeyCode::Char('q') | KeyCode::Esc => true,
+        KeyCode::Char('c') => event.modifiers.contains(KeyModifiers::CONTROL),
+        _ => false,
+    }
 }
 
 /// What the reader does with one event of the terminal.
@@ -129,18 +136,26 @@ pub fn spawn_event_reader<E: Send + 'static>(
 /// the loop of the tool ended, or when `source` gives an error because the terminal
 /// is gone. A test gives a `source` of its own, thus it needs no terminal.
 pub fn forward_events<E>(
-    _source: impl FnMut() -> io::Result<Event>,
-    _tx: &Sender<E>,
-    _forward: impl Fn(Event) -> Forward<E>,
+    mut source: impl FnMut() -> io::Result<Event>,
+    tx: &Sender<E>,
+    forward: impl Fn(Event) -> Forward<E>,
 ) {
+    while let Ok(event) = source() {
+        let (event, is_last) = match forward(event) {
+            Forward::Skip => continue,
+            Forward::Send(event) => (event, false),
+            Forward::SendAndStop(event) => (event, true),
+        };
+        if tx.send(event).is_err() || is_last {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
     use std::sync::mpsc;
-
-    use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 
     use super::*;
 
