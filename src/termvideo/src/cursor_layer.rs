@@ -2,13 +2,13 @@
 
 use image::{Rgb, RgbImage};
 use imageproc::drawing::draw_text_mut;
-use termstate::cursor_settings::{CustomShape, Size};
+use termstate::cursor_settings::{CustomShape, Fill, Size};
 use termstate::{CursorLook, CursorShape, TerminalState};
 
 use super::canvas::blend_pixel;
 use super::highlight_layer::{part_of_255, with_opacity};
 use super::layout::{FrameLayout, PixelBox, SCALE};
-use super::rounded_box::RoundedBox;
+use super::rounded_box::{coverage, RoundedBox};
 use super::tmux::{adjust_coordinates_for_tmux, detect_tmux_layout, is_valid_cursor_position};
 use super::video::FontManager;
 
@@ -66,20 +66,21 @@ impl Cursor {
     /// Draws the cursor onto `image`, which shows the cells of the terminal.
     ///
     /// The cursor covers its part of the character of the cell, and that part shows
-    /// in the background color of the cell. But a thin line goes over the character.
+    /// in the background color of the cell. But a thin line and an outline go over
+    /// the character.
     pub fn draw(&self, image: &mut RgbImage, layout: &FrameLayout, fonts: &mut FontManager) {
         let cell = layout.cell(self.column, self.row);
-        let shape = self.shape(layout);
+        let ink = self.ink(layout);
         let covered = self.covered_cell(cell, layout, fonts);
         for (x, y, Rgb([red, green, blue])) in covered.enumerate_pixels() {
             let place = (cell.left.saturating_add(x), cell.top.saturating_add(y));
-            let part = part_of_255(shape.coverage(place));
+            let part = part_of_255(coverage(ink.distance(place)));
             blend_pixel(image, place, with_opacity((*red, *green, *blue), 1.0), part);
         }
     }
 
-    /// The shape of the cursor in the frame.
-    fn shape(&self, layout: &FrameLayout) -> RoundedBox {
+    /// What the cursor paints in the frame.
+    fn ink(&self, layout: &FrameLayout) -> Ink {
         let area = layout.cursor(self.column, self.row, &self.look);
         let radius = match self.look.settings.shape {
             CustomShape::Standard => 0.0,
@@ -87,7 +88,13 @@ impl Cursor {
             // The box makes it half of its side.
             CustomShape::Circle => f64::INFINITY,
         };
-        RoundedBox::new(area, radius)
+        Ink {
+            shape: RoundedBox::new(area, radius),
+            outline: match self.look.settings.fill {
+                Fill::Filled => None,
+                Fill::Outline => Some(f64::from(layout.cursor_line())),
+            },
+        }
     }
 
     /// The picture of `cell` under a cursor that fills it. The draw of the cursor
@@ -119,9 +126,30 @@ impl Cursor {
     /// Tells if the cursor is only a thin line, which hides too little of the
     /// character to show it in a different color.
     fn is_line(&self) -> bool {
-        self.look.settings.shape == CustomShape::Standard
+        let settings = &self.look.settings;
+        let is_thin = settings.shape == CustomShape::Standard
             && self.look.shape != CursorShape::Block
-            && self.look.settings.size == Size::Thin
+            && settings.size == Size::Thin;
+        is_thin || settings.fill == Fill::Outline
+    }
+}
+
+/// What a cursor paints: a box with round corners, or a line along the edge of it.
+struct Ink {
+    shape: RoundedBox,
+    /// The thickness of the line, which is inside the box. `None` for a full box.
+    outline: Option<f64>,
+}
+
+impl Ink {
+    /// The distance from the middle of the pixel at `place` to the edge of the ink.
+    /// It is below 0 in the ink.
+    fn distance(&self, place: (u32, u32)) -> f64 {
+        let distance = self.shape.distance(place);
+        match self.outline {
+            None => distance,
+            Some(line) => (distance + line / 2.0).abs() - line / 2.0,
+        }
     }
 }
 
