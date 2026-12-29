@@ -489,6 +489,19 @@ pub fn format_process_line(listener: &ListeningProcess, address: &str) -> String
 /// The display width of the name column of [`format_process_line`].
 const NAME_COLUMN_WIDTH: usize = 20;
 
+/// Formats the text that `portcul list` prints for `listeners`: one line for each
+/// process, port, and address.
+pub fn format_table(listeners: &[&ListeningProcess]) -> String {
+    let mut table = String::new();
+    for listener in listeners {
+        for address in &listener.addresses {
+            table.push_str(&format_process_line(listener, address));
+            table.push('\n');
+        }
+    }
+    table
+}
+
 /// Filters listeners to only those on the given port, TCP and UDP.
 pub fn filter_by_port(listeners: &[ListeningProcess], port: u16) -> Vec<&ListeningProcess> {
     listeners.iter().filter(|l| l.port.number == port).collect()

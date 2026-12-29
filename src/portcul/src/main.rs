@@ -21,8 +21,8 @@ mod ui;
 
 use process::{
     collect_listeners, filter_by_port, format_kill_header, format_kill_prompt, format_no_candidate,
-    format_process_line, kill_after_confirmation, kill_candidates, kill_process, kill_targets,
-    KillSignal, ListeningProcess, Pid, NO_PORTS_MESSAGE,
+    format_process_line, format_table, kill_after_confirmation, kill_candidates, kill_process,
+    kill_targets, KillSignal, ListeningProcess, Pid, NO_PORTS_MESSAGE,
 };
 use ui::{AppState, KillConfirm};
 
@@ -164,11 +164,7 @@ fn cmd_list(port: Option<u16>) -> Result<()> {
         std::process::exit(1);
     }
 
-    for listener in &to_display {
-        for address in &listener.addresses {
-            println!("{}", format_process_line(listener, address));
-        }
-    }
+    print!("{}", format_table(&to_display));
 
     Ok(())
 }
