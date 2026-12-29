@@ -82,7 +82,7 @@ impl CheckReport {
                         check: entry.check.clone(),
                         result: serde_json::to_string(&entry.result)
                             .expect("a report result is serializable")
-                            .trim_matches('"')
+                            .trim_matches('\"')
                             .to_owned(),
                         source: entry.source.clone(),
                         detail: entry.detail.clone(),
@@ -470,9 +470,7 @@ mod tests {
         let path = temp.config_file();
         write_config(
             &path,
-            "url = "https://controller.example"
-api_key = "marked-controller-secret"
-",
+            "url = \"https://controller.example\"\napi_key = \"marked-controller-secret\"\n",
         );
         let keys = TestVault::new("check-ok", &[], None);
         let config = config(Some(controller.origin().to_owned()));
@@ -502,9 +500,7 @@ api_key = "marked-controller-secret"
         assert!(!report.document().unwrap().contains("marked-cloud-secret"));
         assert_eq!(
             std::fs::read(path).unwrap(),
-            b"url = "https://controller.example"
-api_key = "marked-controller-secret"
-"
+            b"url = \"https://controller.example\"\napi_key = \"marked-controller-secret\"\n"
         );
     }
 
@@ -514,8 +510,7 @@ api_key = "marked-controller-secret"
             TestServer::replying(&json_response(r#"{"applicationVersion":"9.3.45"}"#)).await;
         let temp = TempConfigDir::new("check-controller-only");
         let path = temp.config_file();
-        write_config(&path, "
-");
+        write_config(&path, "\n");
         let keys = TestVault::new("check-controller-only", &[], None);
         let config = Config {
             url: Some(controller.origin().to_owned()),
@@ -551,8 +546,7 @@ api_key = "marked-controller-secret"
         .await;
         let temp = TempConfigDir::new("check-site-manager-only");
         let path = temp.config_file();
-        write_config(&path, "
-");
+        write_config(&path, "\n");
         let keys = TestVault::new("check-site-manager-only", &[], None);
         let config = Config {
             site_manager_api_key: Some("site-manager-only-secret".into()),
@@ -583,10 +577,7 @@ api_key = "marked-controller-secret"
     async fn reports_multiple_problems_without_secret_values() {
         let temp = TempConfigDir::new("check-errors");
         let path = temp.config_file();
-        let text = "url = "http://127.0.0.1:9"
-op_pth = "marked-op-secret"
-site_manager_api_key = "marked-cloud-secret"
-";
+        let text = "url = \"http://127.0.0.1:9\"\nop_pth = \"marked-op-secret\"\nsite_manager_api_key = \"marked-cloud-secret\"\n";
         write_config(&path, text);
         let keys = TestVault::new("check-errors", &[], None);
         let config = Config::load_from(&path).unwrap().unwrap();
@@ -624,8 +615,7 @@ site_manager_api_key = "marked-cloud-secret"
             .await;
             let temp = TempConfigDir::new("check-refusal");
             let path = temp.config_file();
-            write_config(&path, "url = "http://127.0.0.1:9"
-");
+            write_config(&path, "url = \"http://127.0.0.1:9\"\n");
             let keys = TestVault::new("check-refusal", &[], None);
             let mut config = config(Some(controller.origin().to_owned()));
             config.site_manager_api_key = None;
@@ -654,8 +644,7 @@ site_manager_api_key = "marked-cloud-secret"
         let temp = TempConfigDir::new("check-empty");
         let path = temp.config_file();
         let keys = TestVault::new("check-empty", &[], None);
-        write_config(&path, "
-");
+        write_config(&path, "\n");
         let (report, failed) = check(
             &path,
             None,
@@ -676,8 +665,7 @@ site_manager_api_key = "marked-cloud-secret"
             .contains("No settings are configured"));
         let controller =
             TestServer::replying(&json_response(r#"{"applicationVersion":"9.3.45"}"#)).await;
-        write_config(&path, "op_pth = "wrong"
-");
+        write_config(&path, "op_pth = \"wrong\"\n");
         let (_, failed) = check(
             &path,
             Some(&Config {
