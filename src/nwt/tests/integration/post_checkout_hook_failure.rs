@@ -902,6 +902,27 @@ fn a_worktrees_directory_that_is_a_file_holds_nothing() {
     assert!(!stderr.contains(&line), "nothing is at the path:\n{stderr}");
 }
 
+/// A signal stops the add of a run whose worktrees directory is a regular file.
+/// Nothing can be at the path, so the one error line says that no worktree stays.
+#[test]
+fn a_signal_below_a_file_leaves_no_worktree() {
+    let (temp, repo) = init_repo();
+    std::fs::write(worktrees_dir(temp.path()), "").expect("write the file");
+    let fake = FakeGit::scripted(|real, _dir| {
+        format!(
+            "#!/bin/sh\n\
+             [ \"$1 $2\" != 'worktree add' ] || kill -KILL $$\n\
+             exec '{real}' \"$@\"\n"
+        )
+    });
+
+    let branch = unique_branch("killed-below-a-file");
+    let output = run_nwt_with_fake(&repo, &fake, &["-b", &branch]);
+
+    assert_the_signal_left_no_worktree("signal: 9 (SIGKILL)", true, &output);
+    assert_says_the_run_made(&branch, &output);
+}
+
 /// A fake git that puts a directory with a file in it at the path of the first
 /// `git worktree add` call, one time, and then runs the real git. Another
 /// program that takes the path between the check and the add does the same.
