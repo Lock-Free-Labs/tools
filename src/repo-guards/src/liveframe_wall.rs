@@ -251,7 +251,97 @@ pub fn audit(repo_root: &Path) -> Result<Report, LiveframeWallError> {
 
 /// The functions of `tokens` that hold the two calls, sorted by line. Each one has
 /// the line of the call that completes the pair, and its name.
-fn paints_in(_tokens: TokenStream) -> Vec<(usize, String)> {
-    let _ = (Delimiter::Parenthesis, NO_FUNCTION, None::<TokenTree>);
-    Vec::new()
+fn paints_in(tokens: TokenStream) -> Vec<(usize, String)> {
+    let mut found = Vec::new();
+    let mut outside = Calls::default();
+    collect(tokens, &mut outside, &mut found);
+    found.extend(outside.pair(NO_FUNCTION));
+    found.sort();
+    found
+}
+
+/// The lines of the two calls that one function holds.
+#[derive(Default)]
+struct Calls {
+    /// The line of the first `MoveTo(0, 0)`.
+    home: Option<usize>,
+    /// The line of the first `Clear(ClearType::All)`.
+    clear: Option<usize>,
+}
+
+impl Calls {
+    /// The finding for `function`, when it holds both calls.
+    fn pair(&self, function: &str) -> Option<(usize, String)> {
+        Some((self.home?.max(self.clear?), function.to_owned()))
+    }
+}
+
+/// Walk `tokens`, and put the calls that are outside each inner function into
+/// `calls`. Add each inner function that holds both calls to `found`.
+///
+/// A block, a closure, and the body of a macro belong to the function around them.
+fn collect(tokens: TokenStream, calls: &mut Calls, found: &mut Vec<(usize, String)>) {
+    let trees: Vec<TokenTree> = tokens.into_iter().collect();
+    let mut next_function: Option<String> = None;
+
+    for (index, tree) in trees.iter().enumerate() {
+        match tree {
+            TokenTree::Ident(keyword) if keyword == "fn" => {
+                if let Some(TokenTree::Ident(name)) = trees.get(index.saturating_add(1)) {
+                    next_function = Some(name.to_string());
+                }
+            }
+            TokenTree::Group(group) => {
+                if group.delimiter() == Delimiter::Brace {
+                    if let Some(name) = next_function.take() {
+                        let mut inner = Calls::default();
+                        collect(group.stream(), &mut inner, found);
+                        found.extend(inner.pair(&name));
+                        continue;
+                    }
+                }
+                let callee = index.checked_sub(1).and_then(|before| trees.get(before));
+                if let (Some(TokenTree::Ident(callee)), Delimiter::Parenthesis) =
+                    (callee, group.delimiter())
+                {
+                    let line = callee.span().start().line;
+                    if callee == "MoveTo" && is_origin(group.stream()) {
+                        calls.home.get_or_insert(line);
+                    } else if callee == "Clear" && is_all(group.stream()) {
+                        calls.clear.get_or_insert(line);
+                    }
+                }
+                collect(group.stream(), calls, found);
+            }
+            TokenTree::Ident(_) | TokenTree::Punct(_) | TokenTree::Literal(_) => {}
+        }
+    }
+}
+
+/// The tokens of the arguments of a call, without the commas.
+fn arguments(tokens: TokenStream) -> Vec<TokenTree> {
+    tokens
+        .into_iter()
+        .filter(|tree| !matches!(tree, TokenTree::Punct(mark) if mark.as_char() == ','))
+        .collect()
+}
+
+/// Tells if the arguments of a `MoveTo` are two literals with the value 0.
+fn is_origin(tokens: TokenStream) -> bool {
+    let is_zero = |tree: &TokenTree| {
+        matches!(
+            tree,
+            TokenTree::Literal(literal) if matches!(
+                syn::Lit::new(literal.clone()),
+                syn::Lit::Int(number) if number.base10_digits() == "0"
+            )
+        )
+    };
+    matches!(arguments(tokens).as_slice(), [column, row] if is_zero(column) && is_zero(row))
+}
+
+/// Tells if the argument of a `Clear` is the variant `All`, with each path or with
+/// no path.
+fn is_all(tokens: TokenStream) -> bool {
+    matches!(arguments(tokens).last(), Some(TokenTree::Ident(variant)) if variant == "All")
 }
