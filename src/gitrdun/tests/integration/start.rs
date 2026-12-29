@@ -480,6 +480,7 @@ fn a_start_with_a_number_that_is_too_large_is_refused() {
         "1 may.4294967290pm",
         "1 jan.4294967295pm",
         "2026-01-01T12:00:00+4294967295:00",
+        "may 00015:30",
     ] {
         let message = refusal(text, sunday_afternoon());
         assert!(

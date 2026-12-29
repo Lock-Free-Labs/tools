@@ -1,7 +1,8 @@
 use anyhow::{anyhow, Result};
+use chrono::format::{parse, Parsed, StrftimeItems};
 use chrono::{
-    DateTime, Datelike, Days, Duration, Local, Months, NaiveDate, NaiveDateTime, Offset, TimeZone,
-    Weekday,
+    DateTime, Datelike, Days, Duration, FixedOffset, Local, Months, NaiveDate, NaiveDateTime,
+    Offset, TimeZone, Weekday,
 };
 use interim::{parse_date_string, parse_duration, Dialect, Interval};
 
@@ -161,7 +162,19 @@ fn known_word(word: &str) -> Option<&str> {
     (is_name || WORDS.contains(&word) || Unit::from_name(word).is_some()).then_some(word)
 }
 
-/// `text` in a form that `interim` reads correctly, or `None` if it is not a date.
+/// The offset from UTC that `text` names, for example `z`, `+02`, `+0200`, or
+/// `+02:00`.
+///
+/// Gives `None` for each other text, also for text after the offset, and for an
+/// offset of 24 hours or more.
+fn offset_from_utc(text: &str) -> Option<FixedOffset> {
+    let mut parsed = Parsed::new();
+    parse(&mut parsed, text, StrftimeItems::new("%#z")).ok()?;
+    parsed.to_fixed_offset().ok()
+}
+
+/// `text` in a form that `interim` reads correctly, and the offset from UTC that
+/// ends it. Gives `None` if it is not a date.
 ///
 /// `interim` 0.2.3 has these defects, thus no text goes to it as it is:
 ///
@@ -170,15 +183,20 @@ fn known_word(word: &str) -> Option<&str> {
 /// - After a date, `12pm` is the next day, and `12am` is noon. The two are correct
 ///   with their minutes, as in `12:00 pm`.
 /// - An hour after 23 is an hour of the next day, and `13am` is 1:00 PM.
-/// - A number of more than four digits is two numbers, thus `+4294967295:00` is an
-///   offset of 42 hours.
+/// - A number of more than four digits is two numbers, thus `may 00015:30` is May 1
+///   at 5:30 AM.
+/// - An offset of two digits is minutes, thus `+02` is 2 minutes.
+/// - All text after `pm` has no effect, also an offset.
 /// - A space can come between a point and its fraction of a second.
 /// - Two letters are sufficient for a unit, thus `weds` is a week.
 /// - A unit with no count is the current time.
 /// - `ago` after a date has no effect.
 /// - A count with no `ago` and no `-` goes forward, thus `last 2 weeks` is 2 weeks
 ///   after now.
-fn readable(text: &str) -> Option<String> {
+///
+/// Thus `interim` never gets an offset that comes after a clock time: this function
+/// cuts it off the end.
+fn readable(text: &str) -> Option<(String, Option<FixedOffset>)> {
     let is_digit = |c: char| c.is_ascii_digit();
     let text: Vec<char> = text.trim().to_ascii_lowercase().chars().collect();
     let mut readable = String::new();
@@ -218,6 +236,13 @@ fn readable(text: &str) -> Option<String> {
         readable.push_str(word);
     }
 
+    // The `-` of a date comes before the clock time, thus it is no offset.
+    let clock = readable.find([':', '.']).unwrap_or(readable.len());
+    let offset = match readable.split_at(clock).1.find(['+', '-', 'z']) {
+        Some(at) => Some(offset_from_utc(&readable.split_off(clock + at))?),
+        None => None,
+    };
+
     // Each clock time has a colon or a point here, also `5pm`.
     let has_half = ["am", "pm"].iter().any(|half| readable.contains(half));
     let last_hour = if has_half { 12 } else { 23 };
@@ -238,7 +263,7 @@ fn readable(text: &str) -> Option<String> {
             part.starts_with(is_digit) && numbers_fit(part.trim_start_matches(is_digit))
         });
 
-    (hour_fits && parts_fit && !count_goes_forward).then_some(readable)
+    (hour_fits && parts_fit && !count_goes_forward).then_some((readable, offset))
 }
 
 /// `at`, if `chrono` can also hold its local form. Without that form, the text and
@@ -258,7 +283,7 @@ pub(crate) fn with_local_form(at: DateTime<Local>) -> Option<DateTime<Local>> {
     reason = "`readable` gives only a text that `interim` reads correctly"
 )]
 fn read_date(text: &str, now: DateTime<Local>) -> Option<(DateTime<Local>, DateTime<Local>)> {
-    let text = readable(text)?;
+    let (text, offset) = readable(text)?;
     let one = |at| (at, at);
     match parse_duration(&text) {
         // A day is 24 hours, as for `--start 7d`. `interim` goes back to the same
@@ -276,13 +301,15 @@ fn read_date(text: &str, now: DateTime<Local>) -> Option<(DateTime<Local>, DateT
 
     // The clocks of UTC skip no time, thus `interim` reads the digits as they are.
     let digits = parse_date_string(&text, now.naive_local().and_utc(), Dialect::Uk).ok()?;
-    match text.split_once([':', '.']) {
-        None => start_of_day(digits.date_naive()).map(one),
-        // An offset names one instant, and `digits` is that instant.
-        Some((_, clock)) if clock.contains(['+', '-', 'z']) => {
-            Some(one(digits.with_timezone(&Local)))
+    let clock = digits.naive_utc();
+    match offset {
+        // An offset names one instant.
+        Some(offset) => {
+            let at = offset.from_local_datetime(&clock).single()?;
+            Some(one(at.with_timezone(&Local)))
         }
-        Some(_) => instants_of(digits.naive_utc()),
+        None if text.contains([':', '.']) => instants_of(clock),
+        None => start_of_day(clock.date()).map(one),
     }
 }
 
