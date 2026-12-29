@@ -1052,7 +1052,7 @@ mod tests {
     fn test_format_kill_header_single() {
         let nginx = port_listener(1234, "nginx", Port::tcp(8080), &["0.0.0.0"]);
         let header = format_kill_header(&[&nginx], 8080);
-        assert_eq!(header, "Found 1 process on port 8080:");
+        assert_eq!(header, "Found 1 process on TCP port 8080:");
     }
 
     #[test]
@@ -1061,7 +1061,7 @@ mod tests {
         let b = port_listener(200, "nginx", Port::tcp(443), &["127.0.0.1"]);
         let c = port_listener(300, "caddy", Port::tcp(443), &["::"]);
         let header = format_kill_header(&[&a, &b, &c], 443);
-        assert_eq!(header, "Found 3 processes on port 443:");
+        assert_eq!(header, "Found 3 processes on TCP port 443:");
     }
 
     #[test]
@@ -1070,7 +1070,7 @@ mod tests {
         // lines, but it is one process, and it gets one SIGTERM.
         let node = port_listener(4321, "node", Port::tcp(8080), &["0.0.0.0", "::"]);
         let header = format_kill_header(&[&node], 8080);
-        assert_eq!(header, "Found 1 process (2 addresses) on port 8080:");
+        assert_eq!(header, "Found 1 process (2 addresses) on TCP port 8080:");
     }
 
     #[test]
@@ -1078,7 +1078,7 @@ mod tests {
         let a = port_listener(100, "nginx", Port::tcp(80), &["0.0.0.0", "::"]);
         let b = port_listener(200, "nginx", Port::tcp(80), &["127.0.0.1"]);
         let header = format_kill_header(&[&a, &b], 80);
-        assert_eq!(header, "Found 2 processes (3 addresses) on port 80:");
+        assert_eq!(header, "Found 2 processes (3 addresses) on TCP port 80:");
     }
 
     #[test]
