@@ -531,44 +531,6 @@ fn miss_stderr(root: &Path, args: &[&str]) -> String {
     stderr
 }
 
-/// Directories that are sealed with mode 0o000 until the guard drops.
-#[cfg(unix)]
-struct Sealed(Vec<PathBuf>);
-
-#[cfg(unix)]
-impl Sealed {
-    /// Seals `dirs`. It returns `None` and restores them when this process can
-    /// read through the seal, for example under root.
-    fn new(dirs: &[PathBuf]) -> Option<Self> {
-        let sealed = Self(dirs.to_vec());
-        for dir in dirs {
-            set_mode(dir, 0o000);
-            if fs::metadata(dir.join("probe")).err().map(|e| e.kind())
-                != Some(std::io::ErrorKind::PermissionDenied)
-            {
-                return None;
-            }
-        }
-        Some(sealed)
-    }
-}
-
-#[cfg(unix)]
-impl Drop for Sealed {
-    fn drop(&mut self) {
-        for dir in &self.0 {
-            set_mode(dir, 0o755);
-        }
-    }
-}
-
-/// Sets the permission bits of `dir`.
-#[cfg(unix)]
-fn set_mode(dir: &Path, mode: u32) {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(dir, fs::Permissions::from_mode(mode)).unwrap();
-}
-
 #[test]
 fn a_miss_counts_accounts_and_backups_on_separate_lines() {
     let tmp = unique_root("miss-counts");
@@ -625,7 +587,7 @@ fn a_miss_with_an_unreadable_backup_names_its_path_and_gives_no_sudo() {
     let root = tmp.path();
     let projects = backup_projects(root, ALICE);
     fs::create_dir_all(&projects).unwrap();
-    let Some(seal) = Sealed::new(std::slice::from_ref(&projects)) else {
+    let Some(seal) = common::Sealed::new(std::slice::from_ref(&projects)) else {
         return;
     };
 
@@ -654,7 +616,7 @@ fn a_forks_miss_with_an_unreadable_backup_names_its_path_and_gives_no_sudo() {
     let root = tmp.path();
     let projects = backup_projects(root, ALICE);
     fs::create_dir_all(&projects).unwrap();
-    let Some(seal) = Sealed::new(std::slice::from_ref(&projects)) else {
+    let Some(seal) = common::Sealed::new(std::slice::from_ref(&projects)) else {
         return;
     };
 
@@ -678,7 +640,7 @@ fn a_miss_with_an_unreadable_folder_in_a_backup_names_the_folder() {
     let root = tmp.path();
     let folder = backup_projects(root, ALICE).join("-sealed");
     fs::create_dir_all(&folder).unwrap();
-    let Some(seal) = Sealed::new(std::slice::from_ref(&folder)) else {
+    let Some(seal) = common::Sealed::new(std::slice::from_ref(&folder)) else {
         return;
     };
 
@@ -700,7 +662,7 @@ fn a_miss_with_two_unreadable_backups_uses_the_plural() {
     for dir in &dirs {
         fs::create_dir_all(dir).unwrap();
     }
-    let Some(seal) = Sealed::new(&dirs) else {
+    let Some(seal) = common::Sealed::new(&dirs) else {
         return;
     };
 
@@ -728,7 +690,7 @@ fn a_miss_names_at_most_ten_unreadable_backup_paths() {
     for dir in &dirs {
         fs::create_dir_all(dir).unwrap();
     }
-    let Some(seal) = Sealed::new(&dirs) else {
+    let Some(seal) = common::Sealed::new(&dirs) else {
         return;
     };
 
@@ -761,7 +723,7 @@ fn the_sudo_commands_name_the_account_and_never_a_backup_label() {
     fs::create_dir_all(&locked).unwrap();
     let projects = backup_projects(root, ALICE);
     fs::create_dir_all(&projects).unwrap();
-    let Some(seal) = Sealed::new(&[locked, projects.clone()]) else {
+    let Some(seal) = common::Sealed::new(&[locked, projects.clone()]) else {
         return;
     };
 

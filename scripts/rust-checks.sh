@@ -7,8 +7,7 @@
 #     --skip-audit.
 #   - .husky/pre-push, for each push but one that only deletes refs. It gives
 #     --full. In a step of issue-fleet it gives --only-audit.
-#   - .github/workflows/ci.yml, for each pull request and each push to main. It
-#     gives --full.
+#   - .github/workflows/ci.yml, in each of its runs. It gives --full.
 #
 # Add a new check to this script, not to a caller. Only the options can make the
 # checks of two callers different.

@@ -2582,7 +2582,8 @@ is less than 7 days old.
 ### What CI does
 
 `.github/workflows/ci.yml` runs for each pull request, for each push to `main`,
-and when a person starts it by hand (`workflow_dispatch`). It runs the Rust
+for each merge group (`merge_group`), and when a person starts it by hand
+(`workflow_dispatch`). It runs the Rust
 checks in one job on `ubuntu-latest` and in one job on `macos-latest`. Some
 crates hold code that compiles only on macOS, and a Linux job does not compile,
 lint, or test that code. It runs the plugin checks in one job on
@@ -2605,8 +2606,8 @@ Each job of the Rust checks does these steps:
 4. Install the toolchain, the components, and the target `wasm32-wasip2` that
    `rust-toolchain.toml` names. The tests of `nle` build plugins for that target.
 5. Install `cargo-machete` and `cargo-audit`.
-6. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
-   request reads that cache.
+6. Restore the Cargo cache. Only a run on `main` saves a cache. A pull request
+   and a merge group read that cache.
 7. Run `scripts/rust-checks.sh --full`. The script installs Verus and Kani,
    because the script holds the version of each.
 
@@ -2625,6 +2626,33 @@ platform is sufficient.
 The workflow sets `CARGO_PROFILE_DEV_DEBUG=0` for each job, because debug
 information is most of the size of the target directory, and the disk of a
 Linux runner is small.
+
+### CI also runs for each merge group
+
+A GitHub merge queue tests each pull request in a `merge_group` event, on a
+merge of the pull request with `main` and with the pull requests before it in
+the queue. A workflow that does not start for that event never reports its
+required checks, and GitHub then removes each pull request from the queue. Thus
+the workflow has the `merge_group` trigger, and each of its jobs runs for that
+event.
+
+The event of a merge group holds no pull request number. Thus its run has a
+concurrency group of its own, and no newer run cancels it.
+
+GitHub gives a merge queue only to a repository that an organization owns.
+Without a merge queue, the trigger starts no run.
+
+`repo_guards::ci_triggers` (`src/repo-guards/src/ci_triggers.rs`) parses the
+workflow as YAML. It fails `cargo test` when the `on:` block lacks
+`merge_group`, `pull_request`, or `push`. The `on:` block can be one name, a
+list, or a mapping, and a comment or the name of a job can name an event, thus
+a text search is not sufficient. A workflow that the guard cannot read is a
+refusal. `src/repo-guards/tests/integration/ci_triggers.rs` holds one fixture
+for each form, a mutant of the real workflow with no `merge_group` line, and
+one test that audits this workspace.
+
+The guard does not read the filter of a trigger, for example `branches`, and it
+does not read the `if:` of a job.
 
 ### To add a check
 
