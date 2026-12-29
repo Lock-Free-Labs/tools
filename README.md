@@ -89,6 +89,11 @@ each input: the shell quoter, the splitter of a byte stream into lines, the payl
 protocol, and a ring buffer. The crate that owns the job calls the kernel, thus a tool runs the code that Verus proved.
 Used by `glance`, `gsw`, `shellquote`, and `termgfx`.
 
+### ttydetach
+A shared Rust library that starts a child process with no terminal. The child cannot ask for a passphrase on the
+terminal of the person, and an interactive shell cannot suspend the process group of its parent. It gives one function
+for each child, and one function for an interactive shell that runs a script. Used by `bibibi`, `gsw`, and `wdid`.
+
 ### termvideo
 A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
 - One entry point, `export_video()`, which hides the fonts, the draw of each frame, the annotations, the chapters, and

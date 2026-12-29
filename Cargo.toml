@@ -365,6 +365,7 @@ termwindow = { path = "src/termwindow" }
 testcolor = { path = "src/testcolor" }
 testwait = { path = "src/testwait" }
 textfit = { path = "src/textfit" }
+ttydetach = { path = "src/ttydetach" }
 
 # The debug info of a dev build and of a test build
 #

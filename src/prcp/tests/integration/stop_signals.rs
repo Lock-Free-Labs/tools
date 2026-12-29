@@ -10,8 +10,6 @@
 
 #![cfg(unix)]
 
-use crate::common;
-
 use std::ffi::{c_int, CString};
 use std::fs::{self, File, OpenOptions, Permissions};
 use std::io::{self, PipeReader, PipeWriter, Read, Write};
@@ -239,7 +237,7 @@ impl Run {
         let _alone = SPAWN.lock().unwrap_or_else(PoisonError::into_inner);
         match streams {
             Streams::Pipes => {
-                common::take_the_terminal_away(&mut command);
+                ttydetach::detach_from_terminal(&mut command);
                 let (reader, writer) = io::pipe().unwrap();
                 command
                     .stdin(Stdio::piped())

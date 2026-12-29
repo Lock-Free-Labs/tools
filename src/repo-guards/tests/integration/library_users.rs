@@ -715,6 +715,7 @@ const LISTS: [(Document, &[&str]); 2] = [
             "termvideo",
             "testcolor",
             "testwait",
+            "ttydetach",
         ],
     ),
     (
@@ -731,6 +732,7 @@ const LISTS: [(Document, &[&str]); 2] = [
             "repowalker",
             "runlimit",
             "termvideo",
+            "ttydetach",
         ],
     ),
 ];

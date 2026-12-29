@@ -26,6 +26,7 @@ use crate::rules::{runs, Run};
 use crate::starts::{
     Starts, Trigger, HOOK_ARRAY_SUFFIX, NOT_FOUND_HANDLER, SPECIAL_WIDGETS, TRAP_PREFIX, ZSH_HOOKS,
 };
+use crate::stop::RunningShell;
 use crate::tool::{ToolName, ToolNames};
 
 /// The file name of zsh.
@@ -244,6 +245,14 @@ const PIPE_GRACE: Duration = Duration::from_secs(2);
 
 /// The size of one read from a pipe.
 const READ_CHUNK: usize = 64 * 1024;
+
+/// The text of the two lines that `bash` writes first when it has no terminal.
+/// In a different language, `bash` writes a different text, and the lines stay in
+/// the error.
+const NO_TERMINAL_LINES: [&str; 2] = [
+    "cannot set terminal process group",
+    "no job control in this shell",
+];
 
 /// The default bound on the shell start.
 pub const TIMEOUT: Duration = Duration::from_secs(30);
@@ -600,7 +609,8 @@ pub enum ShellError {
     Failed {
         /// The text of the exit status.
         status: String,
-        /// The standard error of the shell, trimmed.
+        /// The standard error of the shell, trimmed. It does not start with the
+        /// lines in which `bash` tells that it has no terminal.
         stderr: String,
     },
     /// The output has no start marker or no end marker.
@@ -1094,7 +1104,8 @@ fn child_variable(command: &Command, name: &str) -> Option<OsString> {
 
 /// Points zsh at a new temporary `ZDOTDIR` that holds the file of
 /// [`zshenv`], and gives that directory. The directory removes itself when
-/// the caller drops it.
+/// the caller drops it. A stop signal removes it too, after the caller gives
+/// it to [`crate::stop`].
 ///
 /// # Errors
 /// Gives [`ShellError::Zdotdir`] when the directory or its file cannot be
@@ -1114,14 +1125,32 @@ fn wrap_zsh(command: &mut Command) -> Result<tempfile::TempDir, ShellError> {
     Ok(directory)
 }
 
-/// Runs `command -i -c <script>` and parses the output.
+/// Gives `stderr` with no [`NO_TERMINAL_LINES`] at its start, trimmed. `read`
+/// takes the terminal away from the shell, thus these lines are not the cause of a
+/// failure.
+fn cause_of_failure(stderr: &str) -> &str {
+    NO_TERMINAL_LINES
+        .iter()
+        .fold(stderr, |rest, text| match rest.split_once('\n') {
+            Some((line, after)) if line.contains(text) => after,
+            _ => rest,
+        })
+        .trim()
+}
+
+/// Runs `command -ic <script>` and parses the output.
 ///
 /// The caller makes the `Command`, thus a test can set `HOME` and `ZDOTDIR`.
+///
+/// The shell has no terminal, because an interactive shell takes the foreground
+/// of its terminal or stops its whole process group. See
+/// [`ttydetach::interactive_shell`]. Thus a Ctrl-C does not reach the shell, and
+/// [`crate::stop`] ends the shell when a stop signal ends `wdid`.
 ///
 /// For zsh, `read` first makes a temporary `ZDOTDIR` with a unique name, and
 /// its `.zshenv` records the origin of each alias (see [`zshenv`]). The
 /// directory is gone when `read` returns, after an error and after a timeout
-/// too.
+/// too. When a stop signal ends `wdid`, [`crate::stop`] removes the directory.
 ///
 /// # Errors
 /// Gives [`ShellError::Zdotdir`] when the temporary `ZDOTDIR` cannot be made,
@@ -1134,23 +1163,24 @@ pub fn read(
     kind: ShellKind,
     timeout: Duration,
 ) -> Result<Definitions, ShellError> {
-    let _zdotdir = match kind {
-        ShellKind::Zsh => Some(wrap_zsh(&mut command)?),
-        ShellKind::Bash => None,
-    };
     let shell = command.get_program().to_string_lossy().into_owned();
     let marker = Marker::unique();
-    let mut child = command
-        .args(["-i", "-c"])
-        .arg(script(kind, &marker))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|source| ShellError::Spawn {
+    let (mut child, _running) = RunningShell::start(|| {
+        let zdotdir = match kind {
+            ShellKind::Zsh => Some(wrap_zsh(&mut command)?),
+            ShellKind::Bash => None,
+        };
+        let mut command = ttydetach::interactive_shell(command, script(kind, &marker));
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = command.spawn().map_err(|source| ShellError::Spawn {
             shell: shell.clone(),
             source,
         })?;
+        Ok::<_, ShellError>((child, zdotdir))
+    })?;
     let stdout = collect(child.stdout.take());
     let stderr = collect(child.stderr.take());
     let timed_out = ShellError::TimedOut {
@@ -1175,7 +1205,7 @@ pub fn read(
     if !status.success() {
         return Err(ShellError::Failed {
             status: status.to_string(),
-            stderr: String::from_utf8_lossy(&stderr).trim().to_owned(),
+            stderr: cause_of_failure(&String::from_utf8_lossy(&stderr)).to_owned(),
         });
     }
     parse_output(&String::from_utf8_lossy(&stdout), &marker)

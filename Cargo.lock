@@ -1064,6 +1064,7 @@ dependencies = [
  "termbar",
  "testwait",
  "textfit",
+ "ttydetach",
  "unicode-width",
 ]
 
@@ -1779,6 +1780,7 @@ dependencies = [
  "tempfile",
  "testwait",
  "textfit",
+ "ttydetach",
  "unicode-width",
  "wait-timeout",
 ]
@@ -5934,6 +5936,7 @@ dependencies = [
  "testcolor",
  "testwait",
  "textfit",
+ "ttydetach",
  "unicode-width",
 ]
 
@@ -6417,6 +6420,7 @@ dependencies = [
  "termgfx",
  "termion",
  "testwait",
+ "ttydetach",
  "unicode-width",
 ]
 
@@ -9756,6 +9760,7 @@ dependencies = [
  "testcolor",
  "testwait",
  "tokio",
+ "ttydetach",
  "walkdir",
 ]
 
@@ -13783,6 +13788,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
 
 [[package]]
+name = "ttydetach"
+version = "0.1.0"
+dependencies = [
+ "childenv",
+ "gitscratch",
+ "libc",
+ "tempfile",
+ "testwait",
+]
+
+[[package]]
 name = "tubeboard"
 version = "0.1.0"
 dependencies = [
@@ -14813,14 +14829,17 @@ dependencies = [
  "clap",
  "comfy-table",
  "gitscratch",
+ "libc",
  "num-format",
  "serde",
  "serde_json",
  "shellquote",
+ "stopsignals",
  "tempfile",
  "termsize",
  "testwait",
  "thiserror 2.0.21",
+ "ttydetach",
  "unicode-width",
  "url",
  "wait-timeout",
