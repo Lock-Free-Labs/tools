@@ -10,6 +10,7 @@ mod chooser;
 mod client;
 mod commands;
 mod config;
+mod config_check;
 mod device_helper;
 mod discovery;
 mod http;
@@ -106,6 +107,35 @@ impl Credential {
         }
     }
 
+    /// Find the source that a command takes this credential from.
+    ///
+    /// This is the one place that holds the order of the sources. A supplied
+    /// value that holds only blank space names no credential, as
+    /// [`resolve_credential`] says.
+    ///
+    /// # Arguments
+    ///
+    /// * `supplied` - What the command line and the environment supplied.
+    /// * `config` - The configuration file, when there is one.
+    ///
+    /// # Returns
+    ///
+    /// The source, or `None` when no source names the credential.
+    fn find(
+        self,
+        supplied: Option<Secret>,
+        config: Option<&Config>,
+    ) -> Option<FoundCredential<'_>> {
+        supplied
+            .filter(|key| !config::is_blank(key.expose()))
+            .map(FoundCredential::Supplied)
+            .or_else(|| {
+                config
+                    .filter(|config| self.is_configured(config))
+                    .map(FoundCredential::Configured)
+            })
+    }
+
     /// How the credential is named when a resolution failure is reported.
     fn description(self) -> &'static str {
         match self {
@@ -121,6 +151,14 @@ impl Credential {
             Self::SiteManager => "Site Manager API key not provided. Set it via --site-manager-api-key, UNIFI_SITE_MANAGER_API_KEY environment variable, or run 'ufa config cloud' to set it up.",
         }
     }
+}
+
+/// The source that a command takes a credential from.
+enum FoundCredential<'a> {
+    /// The flag or the environment variable gave this key.
+    Supplied(Secret),
+    /// This configuration file names the key.
+    Configured(&'a Config),
 }
 
 /// Resolve a credential, preferring what the command line supplied over the
@@ -163,15 +201,12 @@ fn resolve_credential(
     config: Option<&Config>,
     keys: &impl KeyStore,
 ) -> Result<ResolvedKey> {
-    if let Some(key) = supplied.filter(|key| !config::is_blank(key.expose())) {
-        return Ok(ResolvedKey::without_reference(key));
-    }
-
-    match config {
-        Some(config) if credential.is_configured(config) => credential
+    match credential.find(supplied, config) {
+        Some(FoundCredential::Supplied(key)) => Ok(ResolvedKey::without_reference(key)),
+        Some(FoundCredential::Configured(config)) => credential
             .resolve(config, keys)
             .with_context(|| format!("Failed to read the configured {}", credential.description())),
-        _ => anyhow::bail!(credential.missing_message()),
+        None => anyhow::bail!(credential.missing_message()),
     }
 }
 
@@ -345,6 +380,39 @@ fn resolve_insecure(
     Ok(insecure)
 }
 
+/// The source that a command takes the URL of the controller from.
+enum FoundUrl<'a> {
+    /// The flag or the environment variable gave this URL.
+    Supplied(String),
+    /// The configuration file holds this URL.
+    Configured(&'a str),
+}
+
+/// Find the source that a command takes the URL of the controller from.
+///
+/// This is the one place that holds the order of the sources. A value that
+/// holds only blank space names no URL, as [`resolve_url`] says.
+///
+/// # Arguments
+///
+/// * `supplied` - What the command line and the environment supplied.
+/// * `config` - The configuration file, when there is one.
+///
+/// # Returns
+///
+/// The source, or `None` when no source names a URL.
+fn find_url(supplied: Option<String>, config: Option<&Config>) -> Option<FoundUrl<'_>> {
+    supplied
+        .filter(|url| !config::is_blank(url))
+        .map(FoundUrl::Supplied)
+        .or_else(|| {
+            config
+                .and_then(|config| config.url.as_deref())
+                .filter(|url| !config::is_blank(url))
+                .map(FoundUrl::Configured)
+        })
+}
+
 /// The advice shown when no source names the URL of the controller.
 const MISSING_URL_MESSAGE: &str = "UniFi URL not provided. Set it via --url, UNIFI_URL environment variable, or run 'ufa config setup' to create a configuration file.";
 
@@ -372,11 +440,11 @@ const MISSING_URL_MESSAGE: &str = "UniFi URL not provided. Set it via --url, UNI
 ///
 /// Returns the advice of [`MISSING_URL_MESSAGE`] if no source names a URL.
 fn resolve_url(supplied: Option<String>, config: Option<&Config>) -> Result<String> {
-    let names_a_url = |url: &String| !config::is_blank(url);
-    supplied
-        .filter(names_a_url)
-        .or_else(|| config.and_then(|config| config.url.clone().filter(names_a_url)))
-        .context(MISSING_URL_MESSAGE)
+    match find_url(supplied, config) {
+        Some(FoundUrl::Supplied(url)) => Ok(url),
+        Some(FoundUrl::Configured(url)) => Ok(url.to_string()),
+        None => anyhow::bail!(MISSING_URL_MESSAGE),
+    }
 }
 
 // The connection and output options are `global = true`, so they are accepted
@@ -555,7 +623,17 @@ enum ConfigCommand {
     Path,
     /// Setup cloud/Site Manager API credentials
     Cloud,
+    /// Do a check of the configuration that a command uses now, and change nothing
+    Check {
+        /// Site Manager API key (generate at unifi.ui.com API section)
+        // Hidden for the same reason the controller key is: see `Args`.
+        #[clap(long, env = "UNIFI_SITE_MANAGER_API_KEY", hide_env_values = true)]
+        site_manager_api_key: Option<Secret>,
+    },
 }
+
+/// The exit status of `ufa config check` when it found a problem.
+const FOUND_A_PROBLEM: i32 = 1;
 
 /// The report of `ufa config path`.
 ///
@@ -596,7 +674,9 @@ async fn main() -> Result<()> {
             .exit();
     }
 
-    // Handle config commands first (they don't need API connection)
+    // Handle config commands first. They resolve no setting before they run:
+    // the wizard asks for the settings, and the check reports a setting that
+    // cannot be resolved.
     if let Commands::Config { command } = &args.command {
         match command {
             ConfigCommand::Setup => {
@@ -609,6 +689,22 @@ async fn main() -> Result<()> {
             }
             ConfigCommand::Cloud => {
                 Config::setup_site_manager()?;
+                return Ok(());
+            }
+            ConfigCommand::Check { .. } => {
+                let settings =
+                    config_check::Settings::supplied_by(&args, Config::config_file_path()?);
+                let entries = config_check::check_configuration(
+                    &settings,
+                    &CachedOnePassword::beside_the_configuration()?,
+                    |key| site_manager::SiteManagerClient::new(key.expose()),
+                    &mut std::io::stderr(),
+                )
+                .await?;
+                config_check::report(&entries, args.output)?.print();
+                if config_check::has_a_problem(&entries) {
+                    std::process::exit(FOUND_A_PROBLEM);
+                }
                 return Ok(());
             }
         }
@@ -1187,7 +1283,7 @@ mod sort_flag_tests {
 
     /// A command line of each command that does not sort. `ID` stands for
     /// [`ID`].
-    const OTHER_COMMANDS: [&str; 18] = [
+    const OTHER_COMMANDS: [&str; 19] = [
         "ufa devices get ID",
         "ufa devices stats",
         "ufa devices stats ID",
@@ -1205,6 +1301,7 @@ mod sort_flag_tests {
         "ufa config setup",
         "ufa config path",
         "ufa config cloud",
+        "ufa config check",
         "ufa cloud host ID",
     ];
 
