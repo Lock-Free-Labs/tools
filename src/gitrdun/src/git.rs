@@ -1,10 +1,10 @@
-use anyhow::{anyhow, Result};
+use anyhow::Result;
 use chrono::{DateTime, Local, TimeZone};
-use git2::{BranchType, Commit, Oid, Repository, Time};
-use std::collections::{HashMap, HashSet};
+use git2::{BranchType, Commit, ErrorCode, Oid, Repository, Sort, Time};
+use parking_lot::Mutex;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
 use walkdir::WalkDir;
 
 use crate::stats::{GitStats, Timer};
@@ -26,27 +26,9 @@ pub struct ScanOptions {
     pub ignore_failures: bool,
 }
 
-/// Progress tracking for repository scanning
-pub struct ScanProgress<'a> {
-    /// Counter for directories checked
-    pub dirs_checked: &'a Arc<AtomicUsize>,
-    /// Counter for repositories found
-    pub repos_found: &'a Arc<AtomicUsize>,
-    /// Optional callback for progress updates
-    pub progress_callback: Option<&'a ProgressCallback<'a>>,
-}
-
-/// Options for processing a git repository
-#[derive(Debug, Clone)]
-pub struct RepoProcessOptions {
-    /// Whether to search all branches
-    pub search_all_branches: bool,
-    /// Whether to filter commits by user email
-    pub filter_by_user: bool,
-}
-
 /// Directories to skip while walking the filesystem
 const SKIP_DIRS: &[&str] = &[
+    ".git",
     "node_modules",
     "vendor",
     ".idea",
@@ -54,16 +36,6 @@ const SKIP_DIRS: &[&str] = &[
     "dist",
     "build",
 ];
-
-/// Check if a directory is a Git repository.
-///
-/// Returns `true` if the path is a valid git repository, `false` otherwise.
-pub fn is_git_repository(path: &Path, stats: &GitStats) -> bool {
-    let timer = Timer::new();
-    let result = Repository::open(path).is_ok();
-    stats.record_git_dir(timer.elapsed());
-    result
-}
 
 /// Get the current git user email
 ///
@@ -90,8 +62,11 @@ pub fn get_repository_root(path: &Path) -> Option<PathBuf> {
 }
 
 /// Convert git2::Time to DateTime<Local>
-fn git_time_to_datetime(time: &Time) -> DateTime<Local> {
-    Local.timestamp_opt(time.seconds(), 0).unwrap()
+///
+/// A commit can hold any number as its time. Gives `None` for a number that is
+/// not a time.
+fn git_time_to_datetime(time: &Time) -> Option<DateTime<Local>> {
+    Local.timestamp_opt(time.seconds(), 0).single()
 }
 
 /// Get the current branch name of a repository
@@ -123,7 +98,8 @@ pub struct CommitInfo {
 }
 
 impl CommitInfo {
-    fn from_commit(commit: &Commit) -> Self {
+    /// Read `commit`, whose author wrote it at `date`.
+    fn from_commit(commit: &Commit, date: DateTime<Local>) -> Self {
         let author = commit.author();
         Self {
             hash: commit.id().to_string(),
@@ -134,7 +110,7 @@ impl CommitInfo {
             ),
             author_name: author.name().unwrap_or("").to_string(),
             author_email: author.email().unwrap_or("").to_string(),
-            date: git_time_to_datetime(&author.when()),
+            date,
             full_message: commit.message().unwrap_or("").to_string(),
         }
     }
@@ -166,7 +142,22 @@ impl SearchResult {
     }
 }
 
+/// One repository that a scan found.
+#[derive(Debug)]
+struct FoundRepository {
+    /// The main worktree, or the directory of a bare repository.
+    path: PathBuf,
+    /// Whether the scan went to `path`. If not, `path` comes from the common
+    /// directory of a linked worktree.
+    scanned: bool,
+    /// The commit that `HEAD` names in each worktree that the scan found.
+    heads: Vec<Oid>,
+}
+
 /// Find the repositories below `paths`, and read their commits.
+///
+/// A repository is identified by its common directory. A linked worktree is
+/// thus not a second repository, also when a different path of `paths` holds it.
 ///
 /// # Panics
 ///
@@ -179,341 +170,213 @@ pub fn search(
     options: &ScanOptions,
     on_progress: &ProgressCallback<'_>,
 ) -> SearchResult {
-    let result = Arc::new(Mutex::new(SearchResult::new(threshold, end_time)));
-    let dirs_checked = Arc::new(AtomicUsize::new(0));
-    let repos_found = Arc::new(AtomicUsize::new(0));
+    let scan = Scan {
+        options,
+        on_progress,
+        stats: GitStats::new(),
+        dirs_checked: AtomicUsize::new(0),
+        repositories: Mutex::default(),
+        inaccessible_dirs: Mutex::default(),
+    };
     std::thread::scope(|scope| {
         for path in paths {
-            let (result, dirs_checked, repos_found) = (&result, &dirs_checked, &repos_found);
-            scope.spawn(move || {
-                let progress = ScanProgress {
-                    dirs_checked,
-                    repos_found,
-                    progress_callback: Some(on_progress),
-                };
-                if let Err(e) = scan_path(path, result, user_email, options, &progress) {
-                    eprintln!("Error scanning {}: {}", path.display(), e);
-                }
-            });
+            scope.spawn(|| scan.find_repositories(path));
         }
     });
-    let result = result.lock().expect("no scan thread panicked");
-    result.clone()
-}
 
-/// Scan a path for Git repositories and collect commits
-///
-/// # Errors
-///
-/// Returns an error if directory walking fails or if a repository cannot be processed.
-///
-/// # Panics
-///
-/// Panics if the result mutex is poisoned.
-pub fn scan_path(
-    search_path: &Path,
-    result: &Arc<Mutex<SearchResult>>,
-    user_email: &str,
-    options: &ScanOptions,
-    progress: &ScanProgress<'_>,
-) -> Result<()> {
-    // Add the search path to abs_paths in the result
-    if let Ok(mut result_guard) = result.lock() {
-        if let Ok(abs_path) = search_path.canonicalize() {
-            result_guard.abs_paths.push(abs_path);
+    let mut result = SearchResult::new(threshold, end_time);
+    result.abs_paths = paths
+        .iter()
+        .filter_map(|path| path.canonicalize().ok())
+        .collect();
+    let repositories = std::mem::take(&mut *scan.repositories.lock());
+    let count = repositories.len();
+    for (common_dir, found) in repositories {
+        scan.report_progress(count, &found.path);
+        match scan.read_commits(&common_dir, &found, &result, user_email) {
+            Ok(commits) if commits.is_empty() => {}
+            Ok(commits) => {
+                result.found_commits = true;
+                result.repositories.insert(found.path, commits);
+            }
+            Err(e) => scan.report_git_error(&found.path, &e),
         }
     }
-    let walker = WalkDir::new(search_path)
-        .follow_links(true)
-        .into_iter()
-        .filter_entry(|e| {
-            if !e.file_type().is_dir() {
-                return true;
-            }
+    result.inaccessible_dirs = scan.inaccessible_dirs.into_inner();
+    result.stats = scan.stats;
+    result
+}
 
-            let name = e.file_name().to_str().unwrap_or("");
-            !SKIP_DIRS.contains(&name)
-        });
+/// The shared state of the threads of one search.
+struct Scan<'a> {
+    options: &'a ScanOptions,
+    on_progress: &'a ProgressCallback<'a>,
+    stats: GitStats,
+    dirs_checked: AtomicUsize,
+    /// Each repository by its common directory.
+    repositories: Mutex<BTreeMap<PathBuf, FoundRepository>>,
+    inaccessible_dirs: Mutex<Vec<String>>,
+}
 
-    let mut unique_repos = HashSet::new();
+impl Scan<'_> {
+    /// Find each repository below `search_path`.
+    ///
+    /// The walk goes into a repository only with `find_nested`, and it never
+    /// goes into a `.git` directory.
+    fn find_repositories(&self, search_path: &Path) {
+        let mut walker = WalkDir::new(search_path)
+            .follow_links(true)
+            .into_iter()
+            .filter_entry(|e| {
+                let name = e.file_name().to_str().unwrap_or("");
+                !e.file_type().is_dir() || !SKIP_DIRS.contains(&name)
+            });
 
-    for entry in walker {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(e) => {
-                if !options.ignore_failures {
-                    if let Ok(mut result) = result.lock() {
-                        result.inaccessible_dirs.push(format!("Walk error: {}", e));
-                    }
-                }
-                continue;
-            }
-        };
-
-        if !entry.file_type().is_dir() {
-            continue;
-        }
-
-        let path = entry.path();
-
-        // Increment directories checked counter
-        let dirs_count = progress.dirs_checked.fetch_add(1, Ordering::Relaxed) + 1;
-
-        // Call progress callback if provided
-        if let Some(callback) = progress.progress_callback {
-            let repos_count = progress.repos_found.load(Ordering::Relaxed);
-            callback(dirs_count, repos_count, &path.display().to_string());
-        }
-
-        // Check if this is a git repository
-        let mut result_guard = result.lock().unwrap();
-        if is_git_repository(path, &result_guard.stats) {
-            let abs_path = path.canonicalize()?;
-
-            // Skip if we've already processed this repository
-            if unique_repos.contains(&abs_path) {
-                continue;
-            }
-            unique_repos.insert(abs_path.clone());
-
-            // Increment repositories found counter
-            let repos_count = progress.repos_found.fetch_add(1, Ordering::Relaxed) + 1;
-
-            // Update progress with new repo count
-            if let Some(callback) = progress.progress_callback {
-                let dirs_count = progress.dirs_checked.load(Ordering::Relaxed);
-                callback(dirs_count, repos_count, &path.display().to_string());
-            }
-
-            let repo_options = RepoProcessOptions {
-                search_all_branches: options.search_all_branches,
-                filter_by_user: options.filter_by_user,
-            };
-
-            // Process the repository
-            match process_git_repo(
-                path,
-                &result_guard.stats,
-                result_guard.threshold,
-                result_guard.end_time,
-                user_email,
-                &repo_options,
-            ) {
-                Ok(commits) => {
-                    if !commits.is_empty() {
-                        result_guard.found_commits = true;
-                        result_guard.repositories.insert(abs_path, commits);
-                    }
-                }
+        while let Some(entry) = walker.next() {
+            let entry = match entry {
+                Ok(entry) => entry,
                 Err(e) => {
-                    if !options.ignore_failures {
-                        result_guard.inaccessible_dirs.push(format!(
-                            "{} (git error: {})",
-                            path.display(),
-                            e
-                        ));
-                    }
+                    self.report_failure(format!("Walk error: {e}"));
+                    continue;
                 }
+            };
+            if !entry.file_type().is_dir() {
+                continue;
             }
 
-            // Skip subdirectories unless find_nested is enabled
-            if !options.find_nested {
-                continue;
+            self.dirs_checked.fetch_add(1, Ordering::Relaxed);
+            let found = self.repositories.lock().len();
+            self.report_progress(found, entry.path());
+
+            let timer = Timer::new();
+            let repo = Repository::open(entry.path());
+            self.stats.record_git_dir(timer.elapsed());
+            if let Ok(repo) = repo {
+                self.add_repository(entry.path(), &repo);
+                if !self.options.find_nested {
+                    walker.skip_current_dir();
+                }
             }
         }
     }
 
-    Ok(())
-}
-
-/// Process a Git repository and extract commits
-fn process_git_repo(
-    repo_path: &Path,
-    stats: &GitStats,
-    threshold: DateTime<Local>,
-    end_time: Option<DateTime<Local>>,
-    user_email: &str,
-    options: &RepoProcessOptions,
-) -> Result<Vec<CommitInfo>> {
-    let timer = Timer::new();
-
-    let repo = Repository::open(repo_path)?;
-    let mut commits = Vec::new();
-
-    if options.search_all_branches {
-        // Get all branches
-        match repo.branches(Some(BranchType::Local)) {
-            Ok(branches) => {
-                for branch_result in branches {
-                    match branch_result {
-                        Ok((branch, _)) => {
-                            if let Some(oid) = branch.get().target() {
-                                match get_commits_from_oid(
-                                    &repo,
-                                    oid,
-                                    threshold,
-                                    end_time,
-                                    user_email,
-                                    options.filter_by_user,
-                                ) {
-                                    Ok(branch_commits) => commits.extend(branch_commits),
-                                    Err(_) => continue, // Skip this branch if commits can't be read
-                                }
-                            }
-                        }
-                        Err(_) => continue, // Skip invalid branches
-                    }
-                }
-            }
-            Err(_) => {
-                // If we can't get branches, fall back to HEAD
-                return process_head_only(
-                    &repo,
-                    threshold,
-                    end_time,
-                    user_email,
-                    options.filter_by_user,
-                    stats,
-                );
-            }
-        }
-    } else {
-        // Just use HEAD
-        match repo.head() {
-            Ok(head) => {
-                if let Some(oid) = head.target() {
-                    match get_commits_from_oid(
-                        &repo,
-                        oid,
-                        threshold,
-                        end_time,
-                        user_email,
-                        options.filter_by_user,
-                    ) {
-                        Ok(head_commits) => commits = head_commits,
-                        Err(_) => {
-                            // If HEAD commits can't be read, return empty
-                            stats.record_log(timer.elapsed());
-                            return Ok(Vec::new());
-                        }
-                    }
-                } else {
-                    // HEAD has no target (unborn branch), return empty
-                    stats.record_log(timer.elapsed());
-                    return Ok(Vec::new());
-                }
-            }
+    /// Add the worktree at `path` to its repository.
+    fn add_repository(&self, path: &Path, repo: &Repository) {
+        let head = match repo.head().and_then(|head| head.peel_to_commit()) {
+            Ok(commit) => Some(commit.id()),
+            // The branch of the worktree has no commit.
+            Err(e) if matches!(e.code(), ErrorCode::UnbornBranch | ErrorCode::NotFound) => None,
             Err(e) => {
-                // Handle specific Git errors
-                match e.code() {
-                    git2::ErrorCode::UnbornBranch | git2::ErrorCode::NotFound => {
-                        // Repository has no commits or HEAD doesn't exist - this is OK, just empty
-                        stats.record_log(timer.elapsed());
-                        return Ok(Vec::new());
-                    }
-                    _ => {
-                        // Other errors should be propagated
-                        return Err(anyhow!("Git error in {}: {}", repo_path.display(), e));
-                    }
-                }
+                self.report_git_error(path, &e);
+                None
             }
-        }
-    }
-
-    stats.record_log(timer.elapsed());
-    Ok(commits)
-}
-
-/// Helper function to process HEAD only when branch enumeration fails
-fn process_head_only(
-    repo: &Repository,
-    threshold: DateTime<Local>,
-    end_time: Option<DateTime<Local>>,
-    user_email: &str,
-    filter_by_user: bool,
-    _stats: &GitStats,
-) -> Result<Vec<CommitInfo>> {
-    match repo.head() {
-        Ok(head) => {
-            if let Some(oid) = head.target() {
-                match get_commits_from_oid(
-                    repo,
-                    oid,
-                    threshold,
-                    end_time,
-                    user_email,
-                    filter_by_user,
-                ) {
-                    Ok(commits) => Ok(commits),
-                    Err(_) => Ok(Vec::new()),
-                }
-            } else {
-                Ok(Vec::new())
-            }
-        }
-        Err(_) => Ok(Vec::new()), // If HEAD fails, just return empty
-    }
-}
-
-/// Get commits from a specific OID
-fn get_commits_from_oid(
-    repo: &Repository,
-    oid: Oid,
-    threshold: DateTime<Local>,
-    end_time: Option<DateTime<Local>>,
-    user_email: &str,
-    filter_by_user: bool,
-) -> Result<Vec<CommitInfo>> {
-    let mut revwalk = match repo.revwalk() {
-        Ok(rw) => rw,
-        Err(e) => return Err(anyhow!("Failed to create revwalk: {}", e)),
-    };
-
-    if let Err(e) = revwalk.push(oid) {
-        return Err(anyhow!("Failed to push OID to revwalk: {}", e));
-    }
-
-    if let Err(e) = revwalk.set_sorting(git2::Sort::TIME) {
-        return Err(anyhow!("Failed to set revwalk sorting: {}", e));
-    }
-
-    let mut commits = Vec::new();
-
-    for commit_oid_result in revwalk {
-        let commit_oid = match commit_oid_result {
-            Ok(oid) => oid,
-            Err(_) => continue, // Skip invalid commit OIDs
         };
+        let common_dir = canonical(repo.commondir());
+        let mut repositories = self.repositories.lock();
+        let found = repositories
+            .entry(common_dir)
+            .or_insert_with_key(|common_dir| FoundRepository {
+                path: main_worktree(common_dir),
+                scanned: false,
+                heads: Vec::new(),
+            });
+        found.heads.extend(head);
+        if !repo.is_worktree() && !found.scanned {
+            found.path = canonical(path);
+            found.scanned = true;
+        }
+    }
 
-        let commit = match repo.find_commit(commit_oid) {
-            Ok(commit) => commit,
-            Err(_) => continue, // Skip commits that can't be found
-        };
-
-        let commit_time = git_time_to_datetime(&commit.author().when());
-
-        // Check if commit is within time range
-        if commit_time < threshold {
-            break; // Commits are sorted by time, so we can break here
+    /// Read the commits of one repository that are in the range of `result`.
+    ///
+    /// One walk starts from all of the start points, thus a commit on more than
+    /// one branch comes one time.
+    fn read_commits(
+        &self,
+        common_dir: &Path,
+        found: &FoundRepository,
+        result: &SearchResult,
+        user_email: &str,
+    ) -> Result<Vec<CommitInfo>, git2::Error> {
+        let timer = Timer::new();
+        let repo = Repository::open(common_dir)?;
+        let mut walk = repo.revwalk()?;
+        walk.set_sorting(Sort::TIME)?;
+        let mut starts = found.heads.clone();
+        if self.options.search_all_branches {
+            starts.extend(branch_tips(&repo, BranchType::Local)?);
+        }
+        for start in starts {
+            walk.push(start)?;
         }
 
-        if let Some(end) = end_time {
-            if commit_time > end {
+        let mut commits = Vec::new();
+        for oid in walk {
+            // A commit that git cannot read does not stop the others.
+            let Ok(commit) = oid.and_then(|oid| repo.find_commit(oid)) else {
                 continue;
+            };
+            // The walk goes from the newest commit time to the oldest. The author
+            // time has no such order, because a rebase keeps it.
+            if commit.time().seconds() < result.threshold.timestamp() {
+                break;
             }
-        }
-
-        // Filter by user if requested
-        if filter_by_user {
             let author = commit.author();
-            let author_email = author.email().unwrap_or("");
-            if author_email != user_email {
+            let Some(date) = git_time_to_datetime(&author.when()) else {
                 continue;
+            };
+            let in_range =
+                date >= result.threshold && result.end_time.is_none_or(|end| date <= end);
+            let by_user =
+                !self.options.filter_by_user || author.email_bytes() == user_email.as_bytes();
+            if in_range && by_user {
+                commits.push(CommitInfo::from_commit(&commit, date));
             }
         }
-
-        commits.push(CommitInfo::from_commit(&commit));
+        self.stats.record_log(timer.elapsed());
+        Ok(commits)
     }
 
-    Ok(commits)
+    /// Tell the caller where the search is.
+    fn report_progress(&self, repositories: usize, path: &Path) {
+        let dirs = self.dirs_checked.load(Ordering::Relaxed);
+        (self.on_progress)(dirs, repositories, &path.display().to_string());
+    }
+
+    /// Keep an error of git for the report.
+    fn report_git_error(&self, path: &Path, error: &git2::Error) {
+        self.report_failure(format!("{} (git error: {error})", path.display()));
+    }
+
+    /// Keep a failure for the report, but not with `ignore_failures`.
+    fn report_failure(&self, failure: String) {
+        if !self.options.ignore_failures {
+            self.inaccessible_dirs.lock().push(failure);
+        }
+    }
+}
+
+/// `path` with each symbolic link resolved, or `path` itself if that fails.
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The main worktree of the repository at `common_dir`, or `common_dir` itself
+/// for a bare repository.
+fn main_worktree(common_dir: &Path) -> PathBuf {
+    match Repository::open(common_dir) {
+        Ok(repo) => canonical(repo.workdir().unwrap_or(common_dir)),
+        Err(_) => common_dir.to_path_buf(),
+    }
+}
+
+/// The commit at the tip of each branch of `kind`. A branch that names no commit
+/// is left out.
+fn branch_tips(repo: &Repository, kind: BranchType) -> Result<Vec<Oid>, git2::Error> {
+    Ok(repo
+        .branches(Some(kind))?
+        .flatten()
+        .filter_map(|(branch, _)| branch.get().peel_to_commit().ok())
+        .map(|commit| commit.id())
+        .collect())
 }
