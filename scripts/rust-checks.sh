@@ -216,10 +216,16 @@ has_pinned_verus() {
 }
 
 # Download the archive $1 to the file $3, and stop when its SHA-256 is not $2.
+#
+# --retry-all-errors is necessary. With only --retry, the curl 8.14.1 of macOS
+# does not try again after a connection reset. It keeps a part of the archive and
+# exits 0, and the error of this function then names the digest and not the
+# network.
 download_archive() {
     local url="$1" digest="$2" archive="$3"
     echo "$LOG_PREFIX downloading $url"
-    if ! curl --fail --location --silent --show-error --retry 3 --output "$archive" "$url"; then
+    if ! curl --fail --location --silent --show-error --retry 3 --retry-all-errors \
+        --output "$archive" "$url"; then
         echo "$LOG_PREFIX cannot download $url" >&2
         echo "    Make sure that this machine can reach github.com, then run the checks again." >&2
         exit 1
