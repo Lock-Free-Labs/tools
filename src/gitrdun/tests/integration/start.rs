@@ -67,7 +67,7 @@ fn yesterday_crosses_the_start_of_a_year() {
 #[test]
 fn a_weekday_before_today_is_the_most_recent_one() {
     assert_start(
-        &["monday", "Monday", "mon"],
+        &["monday", "Monday", "mon", "last monday", "Last Monday"],
         sunday_afternoon(),
         local(2026, 12, 14, 0, 0),
     );
@@ -153,7 +153,7 @@ fn the_name_of_a_month_is_the_most_recent_one() {
 /// gave the commits of a range that nobody asked for.
 #[test]
 fn a_start_in_the_future_is_refused() {
-    for text in ["2027-01-15", "tomorrow", "next friday"] {
+    for text in ["2027-01-15", "tomorrow", "next friday", "Next Friday"] {
         let message = refusal(text, sunday_afternoon());
         assert!(
             message.contains(text) && message.contains("in the future"),
