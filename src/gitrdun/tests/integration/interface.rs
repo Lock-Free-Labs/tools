@@ -3,7 +3,7 @@
 //! Each run gets a home directory of its own, thus it reads the identity of the
 //! fixtures and not the identity of the person who runs the tests.
 
-use crate::support::{january, Workspace, USER};
+use crate::support::{january, Fixture, Workspace, MAIN, USER};
 use chrono::{DateTime, Utc};
 use std::process::{Command, Output};
 
@@ -180,4 +180,60 @@ fn an_end_with_no_local_form_is_an_error() {
 fn a_start_with_no_local_form_is_an_error() {
     let hours = (Utc::now() - DateTime::<Utc>::MIN_UTC).num_hours();
     assert_error_in_zone("EST5", &["--start", &format!("{hours}h")]);
+}
+
+/// The functions that read `--start` and `--end` do not agree on `tomorrow`. Only
+/// the function of `--start` refuses it.
+#[test]
+fn a_start_in_the_future_is_an_error() {
+    let workspace = workspace_with_one_commit();
+
+    let output = gitrdun(&workspace, &["--start", "tomorrow"]);
+    let message = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(message.contains("in the future"), "{message}");
+}
+
+/// The line that counts the commits of a run of Monday with `arguments`.
+fn count_of_monday(workspace: &Workspace, arguments: &[&str]) -> String {
+    let mut all = MONDAY.to_vec();
+    all.push("--no-file");
+    all.extend(arguments);
+    let output = stdout(&gitrdun(workspace, &all));
+    output
+        .lines()
+        .find(|line| line.contains("commits across"))
+        .unwrap_or_else(|| panic!("no count: {output}"))
+        .to_string()
+}
+
+/// No count holds the commit of the other author, thus each case also holds the
+/// filter of the user.
+#[test]
+fn each_option_of_the_search_reaches_it() {
+    let workspace = workspace_with_one_commit();
+    let repo =
+        git2::Repository::open(workspace.path().join("code/a")).expect("the repository must open");
+    let a = Fixture { repo };
+    a.point("refs/heads/second", a.tip(MAIN));
+    a.commit(january(5, 10)).on("refs/heads/second").create();
+    a.commit(january(5, 11))
+        .author("other@example.com")
+        .create();
+    workspace.three_commits("code/a/inner");
+    workspace.three_commits("code/b");
+
+    let cases: [(&[&str], &str); 4] = [
+        (&[], "Found 4 commits across 2 repositories"),
+        (&["--all"], "Found 5 commits across 2 repositories"),
+        (&["--find-nested"], "Found 7 commits across 3 repositories"),
+        (
+            &["--exclude-repo", "b"],
+            "Found 1 commits across 1 repositories",
+        ),
+    ];
+    for (arguments, expected) in cases {
+        let count = count_of_monday(&workspace, arguments);
+        assert!(count.ends_with(expected), "{arguments:?}: {count}");
+    }
 }
