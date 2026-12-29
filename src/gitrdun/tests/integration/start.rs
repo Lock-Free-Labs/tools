@@ -669,7 +669,11 @@ fn a_start_that_comes_two_times_is_the_first_one() {
             let now = local(2026, 12, 20, 17, 39);
             let first = local(2026, 11, 1, 0, 30) + Duration::hours(1);
             let second = first + Duration::hours(1);
-            let texts = ["2026-11-01T01:30:00", "2026-11-01 1:30am", "1 nov 1.30"];
+            let texts = [
+                "2026-11-01T01:30:00",
+                "2026-11-01 1:30am",
+                "2026-11-01 1.30",
+            ];
             assert_start(&texts, now, first);
             assert_end(&texts, now, second);
 

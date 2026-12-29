@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Result};
 use chrono::{
-    DateTime, Datelike, Days, Duration, Local, Months, NaiveDate, Offset, TimeZone, Weekday,
+    DateTime, Datelike, Days, Duration, Local, Months, NaiveDate, NaiveDateTime, Offset, TimeZone,
+    Weekday,
 };
 use interim::{parse_date_string, parse_duration, Dialect, Interval};
 
@@ -76,16 +77,32 @@ fn count_and_unit(text: &str) -> Option<(u32, Unit)> {
     Some((digits.parse().ok()?, Unit::from_name(name.trim())?))
 }
 
+/// The first and the last instant at which the local clocks show `clock`.
+///
+/// The two are not the same when the clocks go back over `clock`. Gives `None` when
+/// the clocks skip `clock`.
+///
+/// `Local.from_local_datetime` of `chrono` 0.4.46 gives the second instant as the
+/// `earliest`, and it also gives an instant that shows a different clock time. Thus
+/// this function takes the offset of the day before and of the day after, and keeps
+/// each instant that shows `clock`.
+fn instants_of(clock: NaiveDateTime) -> Option<(DateTime<Local>, DateTime<Local>)> {
+    let instants = [Duration::days(-1), Duration::days(1)]
+        .into_iter()
+        .filter_map(|distance| {
+            let near = Local.from_utc_datetime(&clock.checked_add_signed(distance)?);
+            let at = Local.from_utc_datetime(&clock.checked_sub_offset(near.offset().fix())?);
+            (at.naive_local() == clock).then_some(at)
+        });
+    Some((instants.clone().min()?, instants.max()?))
+}
+
 /// The first moment of `day` in the local time zone.
 ///
 /// This moment is 12:00 AM, but for a day that starts later because the clocks
 /// go forward at midnight.
 fn start_of_day(day: NaiveDate) -> Option<DateTime<Local>> {
-    (0..24).find_map(|hour| {
-        Local
-            .from_local_datetime(&day.and_hms_opt(hour, 0, 0)?)
-            .earliest()
-    })
+    (0..24).find_map(|hour| Some(instants_of(day.and_hms_opt(hour, 0, 0)?)?.0))
 }
 
 /// The largest count of digits of a number of a date, which is a year.
@@ -231,21 +248,38 @@ pub(crate) fn with_local_form(at: DateTime<Local>) -> Option<DateTime<Local>> {
     local.map(|_| at)
 }
 
-/// Read a date with `interim`. This is the only caller of that crate.
+/// The first and the last instant that `text` names. The two are not the same only
+/// for a clock time that comes two times.
 ///
 /// Gives `None` for a text that is not a date, and for a clock time that the local
-/// clocks skip.
+/// clocks skip. This is the only caller of `interim`.
 #[expect(
     clippy::disallowed_methods,
     reason = "`readable` gives only a text that `interim` reads correctly"
 )]
-fn read_date(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
+fn read_date(text: &str, now: DateTime<Local>) -> Option<(DateTime<Local>, DateTime<Local>)> {
     let text = readable(text)?;
+    let one = |at| (at, at);
     match parse_duration(&text) {
         // A day is 24 hours, as for `--start 7d`. `interim` goes back to the same
         // clock time, which is not 24 hours when the clocks change.
-        Ok(Interval::Days(days)) => now.checked_add_signed(Duration::days(days.into())),
-        _ => parse_date_string(&text, now, Dialect::Uk).ok(),
+        Ok(Interval::Days(days)) => {
+            return now.checked_add_signed(Duration::days(days.into())).map(one);
+        }
+        Ok(Interval::Seconds(seconds)) => {
+            return now
+                .checked_add_signed(Duration::seconds(seconds.into()))
+                .map(one);
+        }
+        _ => {}
+    }
+
+    let at = parse_date_string(&text, now, Dialect::Uk).ok()?;
+    match text.split_once([':', '.']) {
+        None => start_of_day(at.date_naive()).map(one),
+        // An offset from UTC names one instant.
+        Some((_, clock)) if clock.contains(['+', '-', 'z']) => Some(one(at)),
+        Some(_) => instants_of(at.naive_local()),
     }
 }
 
@@ -257,7 +291,8 @@ fn read_date(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
 /// - A count and a unit go back from `now`: `30m`, `24h`, `7d`, `2w`, `2 weeks
 ///   ago`. `last week` is `1 week`.
 /// - Each other text is a date for `interim`, for example `2026-01-31` or
-///   `february`. The name of a month is the most recent one.
+///   `february`. The name of a month is the most recent one. A clock time that
+///   comes two times is the first one.
 ///
 /// # Errors
 ///
@@ -294,12 +329,13 @@ pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> 
         }
     }
 
-    let start = read_date(text, now).ok_or_else(unknown)?;
+    let (start, _) = read_date(text, now).ok_or_else(unknown)?;
     if start <= now {
         return Ok(start);
     }
     // In January, `february` is the February of this year, which did not come yet.
     read_date(&format!("last {text}"), now)
+        .map(|(start, _)| start)
         .filter(|start| *start <= now)
         .ok_or_else(|| {
             anyhow!(
@@ -314,7 +350,8 @@ pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> 
 ///
 /// `yesterday`, `last week`, and a count such as `7d` or `2 weeks ago` go back from
 /// `now`. `last month` is 12:00 AM of the same day of that month. A date with no
-/// time is 12:00 AM of that day. A weekday is the next one.
+/// time is 12:00 AM of that day. A clock time that comes two times is the second
+/// one. A weekday is the next one.
 ///
 /// # Errors
 ///
@@ -323,7 +360,7 @@ pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> 
 pub fn parse_end(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> {
     match count_and_unit(&text.trim().to_ascii_lowercase()) {
         Some((count, unit)) => unit.go_back(count, now),
-        None => read_date(text, now),
+        None => read_date(text, now).map(|(_, end)| end),
     }
     .ok_or_else(|| anyhow!("Could not read the end `{text}`. Write, for example, {END_FORMS}."))
 }

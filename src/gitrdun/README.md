@@ -132,6 +132,9 @@ A start in the future is an error, and so is a text that has none of these forms
 A date with no time is 12:00 AM of that day, thus the commits of that day are not
 in the range. A text that names no time is an error.
 
+When the clocks go back, a clock time comes two times. `--start` takes the first
+one, and `--end` takes the second one, thus the range holds the two.
+
 ## Which Repositories
 
 The search looks for repositories below each path. When it finds one, it does not
