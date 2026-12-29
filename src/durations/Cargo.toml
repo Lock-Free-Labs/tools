@@ -2,7 +2,7 @@
 name = "durations"
 version = "0.1.0"
 edition.workspace = true
-description = "The one reader and the one writer of a duration in the text of a flag or of a setting"
+description = "The one reader and the one writer of a duration in text: a flag, a setting, or an elapsed time"
 license = "MIT"
 
 [lints]

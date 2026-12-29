@@ -1,8 +1,11 @@
-//! A duration as text: the text of a flag or of a setting, and the same text back.
+//! A duration as text: the text of a flag or of a setting, the same text back, and
+//! the elapsed time that a person reads.
 //!
 //! Eight tools of this workspace read a duration from text, and each one had its
 //! own parser. The parsers did not accept the same units, and their messages did
-//! not agree. This crate holds the two grammars and the one writer.
+//! not agree. Four tools wrote an elapsed time in its two largest units, and two of
+//! them did not pad the second unit. This crate holds the two grammars and the two
+//! writers.
 //!
 //! ```
 //! use std::time::Duration;
@@ -10,6 +13,7 @@
 //! let window = durations::parse("90m").unwrap();
 //! assert_eq!(window, Duration::from_mins(90));
 //! assert_eq!(durations::write(window), "90m");
+//! assert_eq!(durations::elapsed(window), "1h 30m");
 //! ```
 //!
 //! # The two grammars
@@ -21,13 +25,20 @@
 //!
 //! In each grammar, spaces around the text do not count. No input causes a panic.
 //!
+//! # The two writers
+//!
+//! - [`write()`] is for a duration that a person chose, such as a window or an
+//!   interval. The text is exact to 1 ms.
+//! - [`elapsed`] is for a time that the tool measured, such as an age. The text is
+//!   short, and it is never wider than 7 columns.
+//!
 //! # What stays with the caller
 //!
 //! A maximum, a minimum for [`parse`], a default, and the name of the flag or of
 //! the setting. A tool that has an error type wraps [`ParseError`] in it. But a
 //! tool that accepts different forms builds its message from
-//! [`ParseError::fault`]. `repo_guards::duration_wall` refuses a second parser in
-//! this workspace.
+//! [`ParseError::fault`]. `repo_guards::duration_wall` refuses a second parser and
+//! a second writer in this workspace.
 
 use std::fmt;
 use std::time::Duration;
@@ -264,22 +275,43 @@ pub fn write(duration: Duration) -> String {
     format!("{}{name}", millis / millis_per_unit)
 }
 
+/// The seconds in one minute.
+const MINUTE: u64 = 60;
+
+/// The seconds in one hour.
+const HOUR: u64 = 60 * MINUTE;
+
+/// The seconds in one day.
+const DAY: u64 = 24 * HOUR;
+
+/// The first duration that [`elapsed`] does not count, in seconds. A count of
+/// three digits makes the text wider than 7 columns.
+const HUNDRED_DAYS: u64 = 100 * DAY;
+
 /// Writes the two largest units of the duration, the second one with two digits:
 /// `45s`, `12m 03s`, `2h 14m`, `3d 04h`. From 100 days, the text is `>99d`.
 ///
 /// The text is never wider than 7 columns, thus a column of times has a fixed
 /// width. A part below 1 second is lost. [`parse`] does not read the text back.
 #[must_use]
-pub fn elapsed(_duration: Duration) -> String {
-    String::new()
+pub fn elapsed(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds < MINUTE {
+        format!("{seconds}s")
+    } else if seconds < HOUR {
+        format!("{}m {:02}s", seconds / MINUTE, seconds % MINUTE)
+    } else if seconds < DAY {
+        format!("{}h {:02}m", seconds / HOUR, seconds % HOUR / MINUTE)
+    } else if seconds < HUNDRED_DAYS {
+        format!("{}d {:02}h", seconds / DAY, seconds % DAY / HOUR)
+    } else {
+        ">99d".to_owned()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The seconds in one day.
-    const DAY: u64 = 86_400;
 
     /// The largest number of days that a `Duration` holds.
     const MOST_DAYS: u64 = u64::MAX / DAY;
@@ -511,7 +543,7 @@ mod tests {
         (8_040, "2h 14m"),
         (86_399, "23h 59m"),
         (86_400, "1d 00h"),
-        (3 * DAY + 4 * 3_600, "3d 04h"),
+        (3 * DAY + 4 * HOUR, "3d 04h"),
         (99 * DAY, "99d 00h"),
         (100 * DAY - 1, "99d 23h"),
         (100 * DAY, ">99d"),
