@@ -2,8 +2,9 @@
 //! `portcul kill` keeps.
 
 use std::net::TcpListener;
+use std::process::{Output, Stdio};
 
-use crate::support::{rows_of, stdout_of};
+use crate::support::{portcul, rows_of, stdout_of};
 
 /// The test takes a port of its own, and a filter for that port. Thus no
 /// different process changes the rows, but one on a different address can add
@@ -41,4 +42,56 @@ fn the_preview_of_kill_keeps_its_lines() {
         "{kill}"
     );
     assert!(!kill.contains("Process"), "{kill}");
+}
+
+/// Runs `portcul list <port>` with the standard output `stdout`.
+fn list_into(stdout: impl Into<Stdio>, port: &str) -> Output {
+    portcul(&["list", port])
+        .stdout(stdout)
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("start portcul")
+        .wait_with_output()
+        .expect("portcul ends")
+}
+
+/// `portcul list | head -1` can close the pipe before `portcul` writes. Here the
+/// pipe has no reader from the start, thus each run gives the same result.
+#[test]
+fn a_closed_pipe_ends_the_list_with_no_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a TCP port");
+    let port = listener
+        .local_addr()
+        .expect("the address")
+        .port()
+        .to_string();
+    let (reader, writer) = std::io::pipe().expect("the system gives a pipe");
+    drop(reader);
+
+    let output = list_into(writer, &port);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{}: {errors}", output.status);
+    assert_eq!(errors, "");
+}
+
+/// Each other failed write leaves an incomplete list, thus it is an error. Linux
+/// has a file that is always full.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_full_disk_fails_the_list_with_a_message() {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind a TCP port");
+    let port = listener
+        .local_addr()
+        .expect("the address")
+        .port()
+        .to_string();
+    let full = std::fs::File::options()
+        .write(true)
+        .open("/dev/full")
+        .expect("Linux has /dev/full");
+
+    let output = list_into(full, &port);
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{errors}");
+    assert!(errors.contains("cannot write the list"), "{errors}");
 }

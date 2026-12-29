@@ -1,20 +1,23 @@
 //! What the test files of this target share.
 
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 
 /// The name of each column of the table, in order.
 const COLUMNS: [&str; 5] = ["Port", "Proto", "PID", "Process", "Address"];
 
-/// Runs `portcul` with `arguments`, and gives its standard output.
+/// Gives the command that runs `portcul` with `arguments` and an empty standard
+/// input.
 ///
-/// The standard input is empty. An empty answer cancels `portcul kill`, thus no
-/// run sends a signal.
+/// An empty answer cancels `portcul kill`, thus no run sends a signal.
+pub fn portcul(arguments: &[&str]) -> Command {
+    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_portcul"));
+    command.args(arguments).stdin(Stdio::null());
+    command
+}
+
+/// Runs `portcul` with `arguments`, and gives its standard output.
 pub fn stdout_of(arguments: &[&str]) -> String {
-    let output = childenv::fixture_command(env!("CARGO_BIN_EXE_portcul"))
-        .args(arguments)
-        .stdin(Stdio::null())
-        .output()
-        .expect("run portcul");
+    let output = portcul(arguments).output().expect("run portcul");
     String::from_utf8(output.stdout).expect("the output is UTF-8")
 }
 
