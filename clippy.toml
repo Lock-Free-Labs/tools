@@ -131,6 +131,12 @@ disallowed-methods = [
     { path = "chrono::DateTime::format", reason = "write a time that a person reads with clocktext; write a date with no clock with date_naive().format(); a format that a program reads says so with an #[expect]" },
     { path = "chrono::NaiveDateTime::format", reason = "write a time that a person reads with clocktext; write a date with no clock with date().format(); a format that a program reads says so with an #[expect]" },
     { path = "chrono::NaiveTime::format", reason = "write a time that a person reads with clocktext; a format that a program reads says so with an #[expect]" },
+    # `chrono-english` panics for some texts that a person can write. A guard of
+    # one caller left the same defect in the other, thus one function holds the
+    # guard: `read_date` of `src/gitrdun/src/date.rs`. If a second crate needs
+    # it, move that function to a library.
+    { path = "chrono_english::parse_date_string", reason = "read a date that a person writes with read_date of src/gitrdun/src/date.rs; this call panics for a large number, for a character of more than one byte, and for a point with no digit after it" },
+    { path = "chrono_english::parse_duration", reason = "read a date that a person writes with read_date of src/gitrdun/src/date.rs; this call panics for a large number, for a character of more than one byte, and for a point with no digit after it" },
     # Three signals stop a tool: SIGHUP, SIGINT and SIGTERM. The tools that clean
     # up before they end held their own lists of them, their own arithmetic for
     # the exit status, and their own answers to one question: does the tool

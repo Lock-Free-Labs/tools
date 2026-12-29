@@ -121,6 +121,10 @@ fn with_local_form(at: DateTime<Local>) -> Option<DateTime<Local>> {
 ///
 /// Gives `None` for a text that is not a date, or that can panic the crate, and
 /// for a time with no local form.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "`is_safe_to_read` refused each text that can panic the crate"
+)]
 fn read_date(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
     if !is_safe_to_read(text) {
         return None;
