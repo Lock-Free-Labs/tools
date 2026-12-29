@@ -129,6 +129,30 @@ fn a_move_of_very_many_files_counts_nothing() {
     assert_eq!(moved, counted(0, 0, 0));
 }
 
+/// `git` does not compare more than 1,000 changed files with 1,000 others,
+/// because the time grows with the product of the two counts.
+#[test]
+fn a_move_of_too_many_changed_files_counts_each_file() {
+    const FILES: usize = 1_001;
+    let workspace = Workspace::new();
+    let a = workspace.repository("a");
+    let content = |file: usize| format!("// {file}\n{}", numbered_rows(3));
+    rows(&a, |commit| {
+        (0..FILES).fold(commit, |commit, file| {
+            commit.write(&format!("old/{file:04}.rs"), content(file))
+        })
+    });
+
+    let moved = rows(&a, |commit| {
+        (0..FILES).fold(commit, |commit, file| {
+            commit
+                .remove(&format!("old/{file:04}.rs"))
+                .write(&format!("new/{file:04}.rs"), content(file) + "// new\n")
+        })
+    });
+    assert_eq!(moved, counted(5 * 1_001, 0, 4 * 1_001));
+}
+
 #[test]
 fn a_deleted_file_counts_its_rows() {
     let workspace = Workspace::new();
