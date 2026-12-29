@@ -290,6 +290,15 @@ fn an_annotation_of_each_position_shows_at_its_time() {
 /// The JSON of an annotation above the terminal from 0 s to 1 s.
 const NOTE_ABOVE: &str = r##"[{"start":0.0,"duration":1.0,"text":"NOTE","position":{"kind":"above"},"style":{"background":"#ffd75f","foreground":"#1e1e1e","font_scale":1.0,"corner_radius":0.5},"transition":{"kind":"instant"}}]"##;
 
+/// The JSON of a zoom into the last two rows from 0 s to 1 s, with no transition.
+const ZOOM: &str = r#"[{"start":0.0,"duration":1.0,"level":2.0,"region":{"first_row":2,"last_row":3,"first_column":0,"last_column":19},"transition_duration":0.0}]"#;
+
+/// The JSON of the `recording` with `zooms`.
+fn with_zooms(recording: &str, zooms: &str) -> String {
+    let keys = recording.strip_suffix('}').expect("a JSON object");
+    format!(r#"{keys},"zooms":{zooms}}}"#)
+}
+
 #[test]
 fn a_terminal_smaller_than_an_annotated_recording_gets_a_notice() {
     let notice = "The terminal is smaller than the recording";
@@ -366,20 +375,25 @@ fn a_text_after_the_playback_has_the_default_colors() {
 }
 
 #[test]
-fn an_annotated_recording_with_too_many_cells_gives_an_error_before_the_start() {
-    let json = recording("[]", NOTE_ABOVE)
-        .replace(r#""width":20,"height":4"#, r#""width":2000,"height":1000"#);
-    let mut run = Run::open(&json, &[], (40, 10));
+fn a_recording_with_marks_and_too_many_cells_gives_an_error_before_the_start() {
+    for json in [
+        recording("[]", NOTE_ABOVE),
+        with_zooms(&recording("[]", "[]"), ZOOM),
+    ] {
+        let json = json.replace(r#""width":20,"height":4"#, r#""width":2000,"height":1000"#);
+        let mut run = Run::open(&json, &[], (40, 10));
 
-    // The program can write the error in parts, thus the wait is for its end.
-    run.wait_for("the error", |text| {
-        text.contains("to play it without them") || text.contains(START_PROMPT)
-    });
+        // The program can write the error in parts, thus the wait is for its end.
+        run.wait_for("the error", |text| {
+            text.contains("to play it without them") || text.contains(START_PROMPT)
+        });
 
-    let text = run.text();
-    assert!(!text.contains(START_PROMPT), "the playback starts: {text}");
-    // The lines before the error also show the size.
-    let (_, error) = text.split_once("Error:").expect("an error");
-    assert!(error.contains("2000x1000"), "{text}");
-    assert!(error.contains("`width` and `height`"), "{text}");
+        let text = run.text();
+        assert!(!text.contains(START_PROMPT), "the playback starts: {text}");
+        // The lines before the error also show the size.
+        let (_, error) = text.split_once("Error:").expect("an error");
+        assert!(error.contains("2000x1000"), "{text}");
+        assert!(error.contains("`width` and `height`"), "{text}");
+        assert!(error.contains("`annotations` and `zooms`"), "{text}");
+    }
 }
