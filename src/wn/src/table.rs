@@ -80,6 +80,10 @@ const EVERY_ISSUE_CLOSED: &str = "every issue closed";
 /// finished.
 const NO_ISSUE_OPEN: &str = "no issue open";
 
+/// The characters that part the letter of a stream from the name of it, as in
+/// `A — visualizers` and `A: visualizers`.
+const ID_SEPARATORS: [char; 6] = ['—', '–', '-', ':', '.', ')'];
+
 /// One stream of a plan, as the plan writes it.
 #[derive(Debug, Clone, Copy)]
 pub struct Stream<'a> {
@@ -485,14 +489,17 @@ fn name_in_a_note<'a>(label: &'a str, labels: &[&str]) -> &'a str {
 /// The id that opens `label`, such as the `S1` of `S1 — lifecycle` and the `A`
 /// of `A — visualizers`: one capital letter, and then digits or nothing.
 ///
-/// A word such as `daemon` or `The` is no id. A note that wrote it would name
-/// no stream.
+/// A word such as `daemon` or `The` is no id, and neither is the article of
+/// `A second pass`. A note that wrote it would name no stream. Thus a letter
+/// with no digit is an id only before one of [`ID_SEPARATORS`], or as the whole
+/// label.
 fn id_of(label: &str) -> Option<&str> {
     let word = label.split_whitespace().next()?;
     let id = word.trim_end_matches(|c: char| !c.is_alphanumeric());
-    let mut letters = id.chars();
-    let opens = letters.next().is_some_and(|c| c.is_ascii_uppercase());
-    (opens && letters.all(|c| c.is_ascii_digit())).then_some(id)
+    let digits = id.strip_prefix(|c: char| c.is_ascii_uppercase())?;
+    let rest = label.trim_start().strip_prefix(id)?.trim_start();
+    let parted = !digits.is_empty() || rest.is_empty() || rest.starts_with(ID_SEPARATORS);
+    (parted && digits.chars().all(|c| c.is_ascii_digit())).then_some(id)
 }
 
 #[cfg(test)]

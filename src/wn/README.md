@@ -597,9 +597,9 @@
   the sentence of the blocks takes its place, such as
   `The plan holds no work. Nothing to start.`
 - The notes stand under the table, with the name of the stream in front: `S2: #999 is not in
-  timmattison/tools.` The name is the id that opens the label, such as `S2` or `A`. A label with no
-  such id, or an id that two streams share, writes the whole label. The exit status is the exit
-  status of the blocks.
+  timmattison/tools.` The name is the id that opens the label, such as `S2`, or the `A` of
+  `A — visualizers`. A label with no such id, such as `A second pass`, writes the whole label, and
+  so does an id that two streams share. The exit status is the exit status of the blocks.
 - The window decides the width of the table. The titles take the columns that the other cells leave,
   and a window that leaves them fewer than 5 columns drops the `Title` column. A label that is too
   long is cut as well, but it keeps 8 columns, because a row that names no stream answers nothing.
