@@ -164,9 +164,14 @@ impl<T> History<T> {
         if width == 0 {
             return now;
         }
-        let elapsed = now.duration_since(self.epoch).as_nanos();
-        duration_of_nanos(elapsed.div_ceil(width) * width)
-            .and_then(|offset| self.epoch.checked_add(offset))
+        let to_grid_point = if let Some(after) = now.checked_duration_since(self.epoch) {
+            let after = after.as_nanos();
+            after.next_multiple_of(width) - after
+        } else {
+            self.epoch.saturating_duration_since(now).as_nanos() % width
+        };
+        duration_of_nanos(to_grid_point)
+            .and_then(|wait| now.checked_add(wait))
             .unwrap_or(now)
     }
 
