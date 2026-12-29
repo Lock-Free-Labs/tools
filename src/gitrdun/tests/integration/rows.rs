@@ -106,6 +106,29 @@ fn a_renamed_file_counts_only_its_changed_rows() {
     );
 }
 
+/// `git` finds each identical file, whatever the count of the files is.
+#[test]
+fn a_move_of_very_many_files_counts_nothing() {
+    const FILES: usize = 1_100;
+    let workspace = Workspace::new();
+    let a = workspace.repository("a");
+    let content = |file: usize| format!("let file_{file} = {file};\n");
+    rows(&a, |commit| {
+        (0..FILES).fold(commit, |commit, file| {
+            commit.write(&format!("old/{file:04}.rs"), content(file))
+        })
+    });
+
+    let moved = rows(&a, |commit| {
+        (0..FILES).fold(commit, |commit, file| {
+            commit
+                .remove(&format!("old/{file:04}.rs"))
+                .write(&format!("new/{file:04}.rs"), content(file))
+        })
+    });
+    assert_eq!(moved, counted(0, 0, 0));
+}
+
 #[test]
 fn a_deleted_file_counts_its_rows() {
     let workspace = Workspace::new();
