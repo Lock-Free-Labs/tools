@@ -23,8 +23,18 @@
   letter is text, and the arrow keys move the selection. Enter keeps the filter and returns to the normal keys,
   so `d` or Enter then opens the kill confirmation for the selected row. Press `/` again to change the filter.
   Esc clears the filter and returns to the normal keys. With the normal keys and no filter, Esc exits.
-- `portcul list [port]` prints one line for each process, protocol, and address, for example
-  `PID 812     systemd-resolve      UDP 127.0.0.53:53`. It shows the same TCP and UDP ports as the table.
+- `portcul list [port]` prints a plain table and exits. The table has one row for each process, port, protocol,
+  and address, and it shows the same TCP and UDP ports as the interactive table. No value loses its end:
+
+  ```text
+  Port  Proto  PID   Process          Address
+  53    UDP    812   systemd-resolve  127.0.0.53
+  80    TCP    1234  nginx            0.0.0.0
+  3000  TCP    5678  node             127.0.0.1
+  ```
+
+- If the standard output of `portcul` is not a terminal, `portcul` with no subcommand prints the table of
+  `portcul list`. Thus `portcul | grep node` and `portcul > ports.txt` work.
 - `portcul kill <port>` sends SIGTERM to each process that listens on the TCP port after a confirmation, and
   `--yes` skips the confirmation. After the confirmation, `kill` reads the list again, and it sends nothing to a
   process that no longer listens on the port. It never stops a process that has only the UDP port of that

@@ -5,8 +5,11 @@
 //! have a UDP port, with the protocol of each port.
 //! Navigate with arrow keys, kill with 'd' or Enter, force kill (SIGKILL) with
 //! 'D', refresh with 'r'. Filter the rows by process name or port with '/'.
+//!
+//! If standard output is not a terminal, prints the same processes as a plain
+//! table and exits, as `portcul list` does.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
@@ -29,7 +32,9 @@ use ui::{AppState, KillConfirm};
 /// A pretty TUI for viewing and killing processes that listen on TCP ports or
 /// have UDP ports.
 ///
-/// Run with no subcommand to launch the interactive TUI.
+/// Run with no subcommand to launch the interactive TUI. If standard output is
+/// not a terminal, for example in `portcul | grep node`, it prints the table of
+/// `portcul list` instead.
 /// Use subcommands for non-interactive CLI operations.
 #[derive(Parser)]
 #[command(name = "portcul", version = version_string!())]
@@ -77,11 +82,14 @@ fn main() -> Result<()> {
     match cli.command {
         Some(Command::Kill { port, yes }) => cmd_kill(port, yes),
         Some(Command::List { port }) => cmd_list(port),
-        None => cmd_tui(cli.refresh),
+        None if io::stdout().is_terminal() => cmd_tui(cli.refresh),
+        // The TUI draws on standard output, thus only a terminal can show it.
+        None => cmd_list(None),
     }
 }
 
-/// Runs the TUI (default when no subcommand given).
+/// Runs the TUI (default when no subcommand given and standard output is a
+/// terminal).
 fn cmd_tui(refresh: Duration) -> Result<()> {
     // Collect initial data before entering TUI
     let listeners = match collect_listeners() {

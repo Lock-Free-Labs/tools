@@ -470,7 +470,8 @@ pub fn format_kill_result(listener: &ListeningProcess) -> String {
     format!("Sent SIGTERM to {} (PID {})", listener.name, listener.pid)
 }
 
-/// Formats a single (process, address) pair as a line for CLI output.
+/// Formats a single (process, address) pair as a line of the preview of
+/// `portcul kill`. The list has a table of its own, [`format_table`].
 ///
 /// Output format: `  PID <pid>  <name>   <protocol> <address>:<port>`
 ///
