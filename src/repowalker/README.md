@@ -149,6 +149,13 @@ This library is used by several tools in this repository:
 - `nodeup`: Update Node.js dependencies across a repository
 - `rr`, `nodenuke` and `cdknuke`: Walk a repository to clean it, with the
   shared options of the feature `cli`
+- `repotidy`: Walk a repository to run `go mod tidy` in each directory that holds
+  a `go.mod`
+- `reposize`: Walk a repository to add the sizes of its files
+- `ccviz`: Find the main worktree of the repository that holds the current
+  directory
+- `gitdiggin`, `gitnuke` and `glo`: Find the repository that holds the current
+  directory
 
 ## Dependencies
 

@@ -26,15 +26,21 @@ num-format.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shellquote.workspace = true
+stopsignals.workspace = true
 tempfile.workspace = true
 termsize.workspace = true
 thiserror.workspace = true
+ttydetach.workspace = true
 unicode-width.workspace = true
 url.workspace = true
 wait-timeout.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 gitscratch = { workspace = true, features = ["testing"] }
+stopsignals = { workspace = true, features = ["testing"] }
 testwait.workspace = true
 
 [lints]

@@ -1,6 +1,38 @@
-use op_cache::ItemField;
+use crate::{compose, record};
+use anyhow::{anyhow, Result as AnyResult};
+use op_cache::{ItemField, OpCache, OpPath};
 use std::io;
 use std::process::Output;
+
+/// The label of the first credential field of an item. Each other credential
+/// field has this label, a hyphen, and more text, for example `credential-2`.
+const FIELD_PREFIX: &str = "credential";
+
+/// Reads the WireGuard credentials of a 1Password item through `cache`.
+///
+/// `other_item_step` is the sentence that tells the user of this caller how to
+/// use a different item. The error for an item with no credential field ends
+/// with it.
+///
+/// # Errors
+///
+/// Returns an error when `item` is not the path of an item, when 1Password
+/// gives no item, and when the item has no credential field.
+pub fn read_credentials(
+    cache: &OpCache,
+    item: &OpPath,
+    other_item_step: &str,
+) -> AnyResult<Vec<ItemField>> {
+    cache
+        .read_item_fields(item, FIELD_PREFIX)
+        .map_err(|error| match error {
+            op_cache::Error::NoMatchingFields { .. } => anyhow!(
+                "{error}\nAdd a field with the name {FIELD_PREFIX} to that item, and put a \
+                 WireGuard private key into it. {other_item_step}"
+            ),
+            other => anyhow!("{other}"),
+        })
+}
 
 /// A running container and the WireGuard key in its environment.
 ///
@@ -30,27 +62,24 @@ pub struct SelectedCredential {
 /// How [`select_credential`] came to the credential it selected.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
-    /// The first credential whose key no running tunnel holds.
-    FirstFree,
-    /// The credential that the existing `.env` names.
-    Reused,
-    /// The credential whose key the running tunnel of this directory holds,
-    /// because the existing `.env` names no credential. A directory that was
-    /// generated before the `CREDENTIAL_FIELD` line existed is such a
-    /// directory. A label that no credential carries any more is another.
+    /// The credential whose key the running tunnel of this directory holds.
     OwnTunnel {
         /// The name of the running tunnel that holds the key. It is the name
-        /// of the gluetun container that this run writes.
+        /// of the gluetun container of this directory.
         holder: String,
     },
+    /// The credential that the last start selected.
+    Reused,
     /// The first free credential, because a running tunnel of another name
-    /// holds the key of the credential that the existing `.env` names.
+    /// holds the key of the credential that the last start selected.
     Replaced {
-        /// The label that the existing `.env` names.
+        /// The label of the credential that the last start selected.
         named_label: String,
         /// The name of the running tunnel that holds the key of that label.
         holder: String,
     },
+    /// The first credential whose key no running tunnel holds.
+    FirstFree,
 }
 
 /// A credential that a running container holds.
@@ -66,37 +95,27 @@ pub struct AllCredentialsInUse {
     pub usage: Vec<CredentialInUse>,
 }
 
-/// Selects the credential a tunnel is generated from.
+/// Selects the credential that a tunnel starts with.
 ///
-/// A directory that already holds a `.env` names the credential its tunnel was
-/// generated from, and `existing_label` carries that name. `own_container` is
-/// the name of the gluetun container that this run writes.
+/// `own_container` is the name of the gluetun container of the directory that
+/// starts. Docker refuses two containers of one name. So a running tunnel of
+/// that name is the tunnel of this directory, or a tunnel that cannot run
+/// beside it. `existing_label` is the label that the last start of the
+/// directory selected.
 ///
-/// This function selects the named credential again, whole label against
-/// whole label, when no running tunnel of another name holds its key. So the
-/// credential stays when a tunnel of `own_container` holds its key. Docker
-/// refuses two containers of one name, so that tunnel is the tunnel of this
-/// directory, or a tunnel that cannot run beside it. A second run into the
-/// directory therefore does not move its tunnel to another key.
+/// The first rule that applies selects the credential:
 ///
-/// A running tunnel of another name that holds the named key is not the tunnel
-/// that this run writes. Two tunnels must not carry one key, so this function
-/// does not keep the named credential. It uses the ordinary rule, and
-/// [`Selection::Replaced`] names the holder.
-///
-/// No label can name a credential. That is the case when `existing_label` is
-/// [`None`], and when no credential carries it any more because the credential
-/// is no longer in 1Password. A directory that was generated before the
-/// `CREDENTIAL_FIELD` line existed has no label. In this case, this function
-/// keeps the credential whose key a running tunnel of `own_container` holds,
-/// when no running tunnel of another name holds that key. The argument is the
-/// same one: Docker refuses two containers of one name. So the tunnel of this
-/// directory does not move to another key. [`Selection::OwnTunnel`] names the
-/// tunnel. This rule does not apply when a credential carries
-/// `existing_label`.
-///
-/// The ordinary rule selects the first credential whose key no running tunnel
-/// holds. This function uses it when no other rule applies.
+/// 1. **The key of the own running tunnel.** This function keeps a credential
+///    whose key a running tunnel of `own_container` holds, when no running
+///    tunnel of another name holds that key. So a second start does not move a
+///    tunnel to another key. When the key is not in 1Password any more, no
+///    credential holds it, and the tunnel gets a key of a different rule.
+/// 2. **The credential of the last start.** This function selects the
+///    credential with the label `existing_label`, whole label against whole
+///    label, when no running tunnel holds its key.
+/// 3. **The first free credential**, whose key no running tunnel holds. When a
+///    running tunnel of another name holds the key of the last start,
+///    [`Selection::Replaced`] names that tunnel.
 ///
 /// `total` counts the available credentials and `in_use` counts the ones a
 /// running tunnel holds, under each rule.
@@ -104,66 +123,54 @@ pub struct AllCredentialsInUse {
 /// # Errors
 ///
 /// Returns `AllCredentialsInUse` when a running tunnel holds every credential
-/// and no rule above keeps one. That happens when no credential carries
-/// `existing_label` and no tunnel of `own_container` holds a credential alone,
-/// or when a running tunnel of another name holds the named key.
+/// and the first rule keeps none.
 pub fn select_credential(
     available: &[ItemField],
     running: &[RunningTunnel],
     existing_label: Option<&str>,
     own_container: &str,
 ) -> Result<SelectedCredential, AllCredentialsInUse> {
-    // The credential that `existing_label` names, and a running tunnel of
-    // another name that holds its key.
-    let mut named: Option<(&ItemField, Option<&RunningTunnel>)> = None;
-    let mut first_free: Option<&ItemField> = None;
-    // The first credential whose key a tunnel of `own_container` holds, and
-    // no tunnel of another name holds.
-    let mut own_only: Option<&ItemField> = None;
-    let mut in_use_count = 0_usize;
+    let holds = |tunnel: &&RunningTunnel, field: &ItemField| tunnel.wireguard_key == field.value;
+    let is_held = |field: &ItemField| running.iter().any(|tunnel| holds(&tunnel, field));
+    let held_by_own = |field: &ItemField| {
+        running
+            .iter()
+            .any(|tunnel| holds(&tunnel, field) && tunnel.container_name == own_container)
+    };
+    let other_holder = |field: &ItemField| {
+        running
+            .iter()
+            .find(|tunnel| holds(tunnel, field) && tunnel.container_name != own_container)
+    };
 
-    for field in available {
-        if named.is_none() && existing_label == Some(field.label.as_str()) {
-            let other_holder = running
-                .iter()
-                .find(|r| r.wireguard_key == field.value && r.container_name != own_container);
-            named = Some((field, other_holder));
-        }
-        if running.iter().any(|r| r.wireguard_key == field.value) {
-            in_use_count += 1;
-            let held_by_own = running
-                .iter()
-                .any(|r| r.wireguard_key == field.value && r.container_name == own_container);
-            let held_by_other = running
-                .iter()
-                .any(|r| r.wireguard_key == field.value && r.container_name != own_container);
-            if own_only.is_none() && held_by_own && !held_by_other {
-                own_only = Some(field);
-            }
-        } else if first_free.is_none() {
-            first_free = Some(field);
-        }
-    }
+    let own = available
+        .iter()
+        .find(|field| held_by_own(field) && other_holder(field).is_none());
+    let named = available
+        .iter()
+        .find(|field| existing_label == Some(field.label.as_str()));
+    let first_free = available.iter().find(|field| !is_held(field));
 
-    let chosen = match (named, first_free) {
-        (Some((field, None)), _) => Some((field, Selection::Reused)),
-        (Some((named_field, Some(holder))), Some(free)) => Some((
-            free,
-            Selection::Replaced {
-                named_label: named_field.label.clone(),
-                holder: holder.container_name.clone(),
+    let chosen = match (own, named) {
+        (Some(field), _) => Some((
+            field,
+            Selection::OwnTunnel {
+                holder: own_container.to_string(),
             },
         )),
-        (None, _) if own_only.is_some() => own_only.map(|field| {
-            (
-                field,
-                Selection::OwnTunnel {
-                    holder: own_container.to_string(),
-                },
-            )
-        }),
-        (None, Some(free)) => Some((free, Selection::FirstFree)),
-        (_, None) => None,
+        (None, Some(field)) => match other_holder(field) {
+            None => Some((field, Selection::Reused)),
+            Some(holder) => first_free.map(|free| {
+                (
+                    free,
+                    Selection::Replaced {
+                        named_label: field.label.clone(),
+                        holder: holder.container_name.clone(),
+                    },
+                )
+            }),
+        },
+        (None, None) => first_free.map(|free| (free, Selection::FirstFree)),
     };
 
     if let Some((field, selection)) = chosen {
@@ -171,7 +178,7 @@ pub fn select_credential(
             field_label: field.label.clone(),
             key: field.value.clone(),
             total: available.len(),
-            in_use: in_use_count,
+            in_use: available.iter().filter(|field| is_held(field)).count(),
             selection,
         });
     }
@@ -194,9 +201,6 @@ pub fn select_credential(
 
     Err(AllCredentialsInUse { usage })
 }
-
-/// The environment variable that carries a container's WireGuard private key.
-const WIREGUARD_KEY_ENV: &str = "WIREGUARD_PRIVATE_KEY=";
 
 /// The docker template that reports one container per line: its name, a tab,
 /// and its environment, both as JSON.
@@ -238,7 +242,7 @@ impl DockerError {
 fn wireguard_key_from_env(env: &[String]) -> Option<&str> {
     env.iter()
         .map(|entry| entry.trim_end_matches('\r'))
-        .find_map(|entry| entry.strip_prefix(WIREGUARD_KEY_ENV))
+        .find_map(|entry| record::assigned(entry, compose::KEY_VARIABLE))
 }
 
 /// Reads one line of the `docker inspect` answer: the name and the environment.
@@ -784,10 +788,10 @@ mod tests {
 
     #[test]
     fn a_named_label_is_kept_while_its_own_tunnel_runs() {
-        // A second run into a directory whose tunnel is up must not move that
-        // tunnel to another key. The tunnel that holds the key carries the
-        // name that this run writes. Docker refuses two containers of one
-        // name, so the two can never run with one key at the same time.
+        // A second start of a tunnel that runs must not move it to another
+        // key. The tunnel that holds the key carries the name of this
+        // directory. Docker refuses two containers of one name, so the two can
+        // never run with one key at the same time.
         let available = vec![field("credential", "key-1"), field("credential-2", "key-2")];
         let running = vec![tunnel("vpn-gluetun", "key-2")];
         let result =
@@ -796,7 +800,12 @@ mod tests {
         assert_eq!(result.key, "key-2");
         assert_eq!(result.total, 2);
         assert_eq!(result.in_use, 1);
-        assert_eq!(result.selection, Selection::Reused);
+        assert_eq!(
+            result.selection,
+            Selection::OwnTunnel {
+                holder: "vpn-gluetun".to_string()
+            }
+        );
     }
 
     #[test]
@@ -812,13 +821,18 @@ mod tests {
         assert_eq!(result.key, "key-1");
         assert_eq!(result.total, 2);
         assert_eq!(result.in_use, 2);
-        assert_eq!(result.selection, Selection::Reused);
+        assert_eq!(
+            result.selection,
+            Selection::OwnTunnel {
+                holder: "scraper-gluetun".to_string()
+            }
+        );
     }
 
     #[test]
     fn a_named_label_held_by_a_tunnel_of_another_name_gives_way_to_a_free_one() {
-        // generate ./a, generate ./b, up ./a, generate ./b again. Both .env
-        // files name `credential`, and the tunnel of ./a now holds its key.
+        // up ./b, down ./b, up ./a, up ./b. Each first start selected
+        // `credential`, and the tunnel of ./a now holds its key.
         let available = vec![field("credential", "key-1"), field("credential-2", "key-2")];
         let running = vec![tunnel("a-gluetun", "key-1")];
         let result =
@@ -912,8 +926,8 @@ mod tests {
 
     #[test]
     fn a_label_no_credential_carries_any_more_falls_back_to_the_first_free_one() {
-        // The credential was removed from 1Password since the directory was
-        // generated. That is not a failure: pick a free one as usual.
+        // The credential was removed from 1Password since the last start. That
+        // is not a failure: pick a free one as usual.
         let available = vec![field("credential", "key-1"), field("credential-2", "key-2")];
         let running = vec![tunnel("scraper-gluetun", "key-1")];
         let result =
@@ -996,12 +1010,30 @@ mod tests {
     }
 
     #[test]
-    fn a_label_that_a_credential_carries_beats_the_own_tunnel_rule() {
+    fn the_key_of_the_own_running_tunnel_beats_the_label_of_the_last_start() {
         let available = vec![field("credential", "key-1"), field("credential-2", "key-2")];
         let running = vec![tunnel("vpn-gluetun", "key-2")];
         let result =
             select_credential(&available, &running, Some("credential"), "vpn-gluetun").unwrap();
-        assert_eq!(result.field_label, "credential");
+        assert_eq!(result.field_label, "credential-2");
+        assert_eq!(
+            result.selection,
+            Selection::OwnTunnel {
+                holder: "vpn-gluetun".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn an_own_tunnel_on_a_key_that_no_credential_holds_moves_to_the_last_label() {
+        // The value of credential-2 changed in 1Password while the tunnel runs.
+        let available = vec![field("credential", "key-1"), field("credential-2", "new")];
+        let running = vec![tunnel("vpn-gluetun", "old")];
+        let result =
+            select_credential(&available, &running, Some("credential-2"), "vpn-gluetun").unwrap();
+        assert_eq!(result.field_label, "credential-2");
+        assert_eq!(result.key, "new");
+        assert_eq!(result.in_use, 0);
         assert_eq!(result.selection, Selection::Reused);
     }
 

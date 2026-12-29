@@ -28,69 +28,13 @@
 use std::ffi::OsString;
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{symlink, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use symfix::{Options, Summary};
+use symfix::Options;
 use tempfile::TempDir;
 
-/// The options every test starts from: this root, and nothing else asked for.
-///
-/// Later slices give the tool more to do, and this one function is where the
-/// tests say so.
-fn options(root: &Path) -> Options {
-    Options {
-        root: root.to_path_buf(),
-        prepend: None,
-        remove: None,
-        dry_run: false,
-        verbose: false,
-        skip: Vec::new(),
-    }
-}
-
-/// Everything one run of the tool produced.
-struct Run {
-    /// The report, which the tool wrote to the output writer.
-    out: String,
-    /// The diagnostics, which the tool wrote to the error writer.
-    err: String,
-    /// The counts the tool gave back.
-    summary: Summary,
-}
-
-/// Runs the tool over `options` and collects both streams and the summary.
-///
-/// The tool renders a path with `Path::display`, which is lossy, so both
-/// streams are text even when a tree holds a name that is not UTF-8.
-fn run_with(options: &Options) -> Run {
-    let mut out = Vec::new();
-    let mut err = Vec::new();
-    let summary = symfix::run(options, &mut out, &mut err);
-    Run {
-        out: String::from_utf8(out).unwrap(),
-        err: String::from_utf8(err).unwrap(),
-        summary,
-    }
-}
-
-/// Runs the tool over `root` with every other option left empty.
-fn run_in(root: &Path) -> Run {
-    run_with(&options(root))
-}
-
-/// Makes a symbolic link at `dir/name` that points at `target`, and gives back
-/// the path of the link.
-fn link_at(dir: &Path, name: &str, target: impl AsRef<Path>) -> PathBuf {
-    let link = dir.join(name);
-    symlink(target.as_ref(), &link).unwrap();
-    link
-}
-
-/// The line the tool writes for one broken link.
-fn broken_line(link: &Path, target: &str) -> String {
-    format!("Broken symlink: {} -> {target}\n", link.display())
-}
+use crate::support::{broken_line, link_at, options, run_in, run_with};
 
 /// The start of the line the tool writes for one link it cannot resolve.
 ///

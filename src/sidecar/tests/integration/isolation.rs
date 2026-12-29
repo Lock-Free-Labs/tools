@@ -2,10 +2,12 @@
 //! and the network.
 
 use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
-use crate::support::Fixture;
+use crate::support::{Fixture, HOST};
 
 /// The name of the sidecar in these tests.
 const NAME: &str = "testdata";
@@ -173,27 +175,46 @@ fn parsed_git_output_is_the_same_under_forced_color() {
     );
 }
 
+/// The value that `command` sets for the environment variable `variable`.
+fn variable_of<'a>(command: &'a Command, variable: &str) -> &'a OsStr {
+    command
+        .get_envs()
+        .find(|(key, _)| *key == variable)
+        .and_then(|(_, value)| value)
+        .unwrap_or_else(|| panic!("the fixture does not set {variable}"))
+}
+
 #[test]
 fn no_test_touches_the_network() {
     let fixture = Fixture::new(&[NAME]);
     let host = fixture.main_checkout();
     let command = fixture.sidecar(&host, &["status"]);
-    let path = command
-        .get_envs()
-        .find(|(key, _)| *key == "PATH")
-        .and_then(|(_, value)| value)
-        .expect("the fixture sets PATH");
-    let first = std::env::split_paths(path)
+    let first = std::env::split_paths(variable_of(&command, "PATH"))
         .next()
         .expect("PATH has an entry");
     assert_eq!(first, fixture.root().join("bin"));
     assert!(first.join("gh").is_file(), "the fake gh is missing");
+    assert!(first.join("ssh").is_file(), "the fake ssh is missing");
+    assert_eq!(
+        variable_of(&command, "GIT_SSH_COMMAND"),
+        OsStr::new(&fixture.ssh_command())
+    );
+    let before = fixture.ssh_calls().len();
     let setup = fixture.run(&host, &["setup"]);
     assert_eq!(setup.code, 0, "{setup:?}");
-    for repository in [host, fixture.main_clone(NAME)] {
+    // The clone of the sidecar went through the fake ssh.
+    assert!(
+        fixture.ssh_calls().len() > before,
+        "{:?}",
+        fixture.ssh_calls()
+    );
+    // Git starts `GIT_SSH_COMMAND` only for an SSH URL.
+    for (repository, expected) in [
+        (host, fixture.url(HOST)),
+        (fixture.main_clone(NAME), fixture.sidecar_url(NAME)),
+    ] {
         let url = fixture.git(&repository, &["remote", "get-url", "origin"]);
-        assert!(Path::new(&url).is_absolute(), "{url} is not a local path");
-        assert!(Path::new(&url).exists(), "{url} does not exist");
-        assert!(url.starts_with(&*fixture.root().to_string_lossy()), "{url}");
+        assert_eq!(url, expected);
+        assert!(url.starts_with("git@"), "{url} is not an SSH URL");
     }
 }

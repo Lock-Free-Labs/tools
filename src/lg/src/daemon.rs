@@ -393,6 +393,10 @@ fn prepare_process() {
     arm_life_limit(life_limit_from(
         std::env::var(LIFE_LIMIT_ENV).ok().as_deref(),
     ));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the daemon detaches its own process here, and ttydetach detaches a child"
+    )]
     // SAFETY: `setsid` takes nothing. It fails for a process group leader,
     // and then the daemon stays in its group, so the error has no use.
     unsafe {

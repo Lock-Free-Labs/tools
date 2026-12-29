@@ -142,6 +142,13 @@ disallowed-methods = [
     { path = "tokio::signal::ctrl_c", reason = "wait for stopsignals::first_stop_signal instead; this call reads SIGINT only, and it replaces a SIGINT that the parent set to ignore" },
     { path = "tokio::signal::unix::signal", reason = "wait for stopsignals::first_stop_signal instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "stopsignals::iterator", reason = "call stopsignals::read_in_thread instead; it starts the thread before the registration, thus a thread that cannot start leaves each signal its default action. A tool that must end its thread before the process ends says so at its call site with an #[expect]" },
+    # A child that keeps the terminal of the person can take the keyboard, and an
+    # interactive shell can suspend the whole `git commit` of that person. Four
+    # crates held copies of one `setsid` between the fork and the exec, and one of
+    # these copies dropped the error. `ttydetach` is the one entrance.
+    # `repo_guards::interactive_shell` refuses the shell itself, which clippy
+    # cannot do, because that predicate is about the arguments.
+    { path = "libc::setsid", reason = "call ttydetach::detach_from_terminal or ttydetach::interactive_shell instead; they start the child in a session of its own and give the error of a setsid that fails. A tool that detaches its own process, or that gives a child a different terminal, says so at its call site with an #[expect]" },
 ]
 
 # A full-screen tool enters the alternate screen so that the shell screen comes

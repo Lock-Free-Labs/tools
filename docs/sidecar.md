@@ -70,7 +70,7 @@ Nobody can then commit a link.
 
 ### The CI token
 
-If the variable that `token_env` names is set and not empty, `sidecar` gives the token to each git command it starts. It uses `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`, and `GIT_CONFIG_VALUE_0`, as the `http.https://github.com/.extraheader` setting. The token is never in a remote URL, in a git configuration file, on a command line, or in the output.
+If the variable that `token_env` names is set and not empty, `sidecar` gives the token to each git command it starts. It uses `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_0`, and `GIT_CONFIG_VALUE_0`, as the `http.https://github.com/.extraheader` setting. Git thus sends the token to `github.com` only, and not to a GitHub Enterprise host. The token is never in a remote URL, in a git configuration file, on a command line, or in the output.
 
 ### The two modes
 
@@ -92,7 +92,7 @@ If the variable that `token_env` names is set and not empty, `sidecar` gives the
 
 1. Refuse a name that the name rule refuses.
 2. Show the steps that remain, and ask for a yes. `--yes` skips the question. Without a terminal and without `--yes`, refuse. When no step remains, ask nothing.
-3. Read `repos/<owner>/<host>-data-<name>` through `gh api`. If it is private, use it. If it is public, refuse and change nothing. If it is missing, make it private.
+3. Read `repos/<owner>/<host>-data-<name>` through `gh api`, on the GitHub host of `origin`. If it is private, use it. If it is public, refuse and change nothing. If it is missing, make it private.
 4. If the sidecar has no `main` branch, push a first commit with `README.md` and `.gitattributes`.
 5. Add the name to `sidecar.toml`. If git does not ignore `link_dir`, add its line to `.gitignore`.
 6. Clone the sidecar and link it, as `sidecar setup` does.
@@ -100,9 +100,16 @@ If the variable that `token_env` names is set and not empty, `sidecar` gives the
 
 Each step does nothing when its work is already done. A second `sidecar add` of the same name thus finishes a partial one, and exits with `0` when nothing remains. For an existing private repository, `sidecar add` only registers, clones, and links it.
 
+`sidecar add` needs an `origin` on GitHub. The other commands accept any `origin`, also a local path.
+
+- The host of `origin` is `github.com`, `ssh.github.com`, or the GitHub Enterprise host that the variable `GH_HOST` names. For a different host, `sidecar add` refuses before it starts `gh`, and its message names that host. An SSH alias, for example `github-work`, is a different host.
+- `sidecar` reads the URL that git uses, with `git remote get-url origin`. A `url.<base>.insteadOf` rule thus applies before this check.
+- The path of `origin` is `OWNER/NAME`. The sidecar gets the same owner.
+- Each `gh api` call gets that host with `--hostname`. Thus `sidecar add` never asks `github.com` about a repository of an Enterprise host, or the reverse.
+
 The tool cannot do these three steps. It prints them at the end of each run:
 
-1. Give the CI token read access to the new repository at `https://github.com/settings/personal-access-tokens`. GitHub has no API that adds a repository to a fine-grained personal access token.
+1. Give CI read access to the new repository. For an `origin` on `github.com`, give the CI token read access at `https://github.com/settings/personal-access-tokens`. GitHub has no API that adds a repository to a fine-grained personal access token. For an `origin` on an Enterprise host, give CI its own credential, for example an SSH key or a git credential helper, because `sidecar` sends the token to `github.com` only.
 2. Name the sidecar in the README of the project.
 3. Commit `sidecar.toml` and `.gitignore`, and merge them through a pull request.
 
@@ -217,6 +224,8 @@ Run the setup from the install script, because a new worktree can start without 
 2. Make a fine-grained personal access token with read access to the contents of each sidecar.
 3. Store the token as a secret. Put the secret in the variable that `token_env` names.
 4. Run `sidecar setup`. It exits with `1` when a sidecar is not linked.
+
+For sidecars on a GitHub Enterprise host, this token has no effect, thus give CI its own credential for that host.
 
 A GitHub Actions step:
 

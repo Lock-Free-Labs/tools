@@ -13,6 +13,7 @@
 
 mod annotations;
 mod golden;
+mod highlights;
 mod play;
 mod progress;
 mod record;

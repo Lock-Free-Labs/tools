@@ -42,8 +42,7 @@ use std::fmt;
 
 use thiserror::Error;
 
-use crate::build::{BuildError, NO_CLAUDE_ENV};
-use crate::chain::Snippet;
+use crate::build::{BuildError, NO_CLAUDE_ENV, PROMPT};
 use crate::github::Repo;
 
 /// The variable that turns the clipboard fallback off. Any value with a
@@ -57,6 +56,20 @@ pub const NO_CLIPBOARD_ENV: &str = "WN_NO_CLIPBOARD";
 /// instructions, and the wording drifts the first time one of the three
 /// messages is edited on its own.
 const PASS_IT_AS_AN_ARGUMENT: &str = "Pass it as an argument, in quotes: wn \"#277 → #278\"";
+
+/// The instruction each refusal of an answer of `claude` ends with.
+///
+/// The reader paid for the answer, so the first step keeps what the answer is
+/// worth. A run can write prose around a good plan, or a plan with one fault,
+/// and `wn` reads a corrected plan from standard input at no cost. The second
+/// step is a new run, and the instruction names its price.
+const AFTER_AN_UNREAD_ANSWER: &str = "\
+The full answer is above. If it holds a plan, write that plan to a file, correct it, and give \
+the file to wn:
+
+    wn < FILE
+
+If it holds no plan, run the same command again to build a new one. The new run costs money too.";
 
 /// What a read of the clipboard gave back.
 ///
@@ -206,10 +219,11 @@ The next run builds a new one."
     /// A plan is the same kind of invisible input, and it costs more than the
     /// others. The reader typed the text of a plan nowhere and pasted it
     /// nowhere: `wn` ran `claude`, waited about a minute, and paid for the
-    /// run. So the message says where the text came from, and it quotes the
-    /// first line of the text, which is what tells the reader the shape of
-    /// what the run printed. It still names no clipboard, because the plan is
-    /// not on one.
+    /// run. So the message says where the text came from. It quotes no line of
+    /// the text, because [`answer_of_the_run`](Chain::answer_of_the_run) gives
+    /// the whole of it, and the caller prints that above this message. The
+    /// message ends with what the reader can do with such an answer. It still
+    /// names no clipboard, because the plan is not on one.
     ///
     /// `err` is the reason of whichever reader took the text: one chain that
     /// holds a word, and a plan whose `Order` field holds one, both arrive
@@ -219,6 +233,16 @@ The next run builds a new one."
     /// would tell the reader of a plan the wrong thing about what `wn`
     /// refused.
     ///
+    /// `claimed` is whether a reader knew the text for its own shape before it
+    /// refused the text. The chain reader knows no shape. It takes each text
+    /// that no other reader claimed, and it refuses the first word that is no
+    /// issue number. That is the correct reason for a text the reader typed,
+    /// piped, or copied, so `claimed` changes nothing for those inputs. It is
+    /// the wrong reason for an answer of `claude`: the prompt asked for a plan
+    /// written as JSON, and a word of the answer sends the reader to look for
+    /// a typo in a text they did not write. So the message of such an answer
+    /// leaves `err` out and names the run.
+    ///
     /// The message names the clipboard and it writes nothing out of it. The
     /// clipboard is the one input the reader did not choose, and it holds a
     /// password, a token, or a recovery code as readily as it holds a chain. A
@@ -227,7 +251,7 @@ The next run builds a new one."
     /// names as much of the text as the argument and the pipe already name,
     /// and no more.
     #[must_use]
-    pub fn blame<E>(&self, err: E) -> anyhow::Error
+    pub fn blame<E>(&self, err: E, claimed: bool) -> anyhow::Error
     where
         E: std::error::Error + Send + Sync + 'static,
     {
@@ -235,20 +259,50 @@ The next run builds a new one."
             Source::Argument | Source::Stdin => anyhow::Error::new(err),
             Source::Clipboard => anyhow::anyhow!("wn cannot read the clipboard: {err}"),
             // A plan `wn` built is a plan the reader neither typed nor pasted,
-            // so the message names the run that printed it and quotes its
-            // first line. It names no clipboard, because the plan is not on
-            // one, and a reader sent to look at a clipboard finds none of it.
-            //
-            // The quotation always says something. `built` refuses a run that
-            // printed nothing but space, so a plan holds one character that is
-            // not space, and the line that character stands on is the line
-            // `first_line` finds.
+            // so the message names the run that printed it. It names no
+            // clipboard, because the plan is not on one, and a reader sent to
+            // look at a clipboard finds none of it.
+            Source::Plan if claimed => anyhow::anyhow!(
+                "the run of claude printed a plan wn cannot read: {err}.\n\n{AFTER_AN_UNREAD_ANSWER}"
+            ),
             Source::Plan => anyhow::anyhow!(
-                "the run of claude printed a plan wn cannot read: {err}. \
-The first line of it is {line:?}.",
-                line = first_line(&self.text)
+                "the run of claude answered with a text that is no plan. \
+wn asked for a plan written as JSON, with the prompt {PROMPT}.\n\n{AFTER_AN_UNREAD_ANSWER}"
             ),
         }
+    }
+
+    /// The full answer of the run of `claude` that built this text, safe to
+    /// print, or `None` for a text no run of this process built.
+    ///
+    /// A caller prints it when no reader can read the text. The run cost
+    /// money, and such an answer never reaches the clipboard (see
+    /// [`keep`](Chain::keep)), so the terminal is the one place where the
+    /// reader can see what they paid for.
+    ///
+    /// A text from an argument or a pipe is a text the reader already has. A
+    /// text from the clipboard can hold a password, and
+    /// [`blame`](Chain::blame) states why no message writes it out. So none of
+    /// the three is an answer.
+    ///
+    /// The skill reads the text of each issue, and anybody can write an issue
+    /// in a public repository. So a control character of the answer comes back
+    /// as text, such as `\u{1b}`, and the terminal does not obey it. A line
+    /// feed and a tab stay, because they are the layout of the answer.
+    #[must_use]
+    pub fn answer_of_the_run(&self) -> Option<String> {
+        if self.source != Source::Plan {
+            return None;
+        }
+        let mut answer = String::with_capacity(self.text.len());
+        for character in self.text.trim_end().chars() {
+            if character.is_control() && !matches!(character, '\n' | '\t') {
+                answer.extend(character.escape_default());
+            } else {
+                answer.push(character);
+            }
+        }
+        Some(answer)
     }
 
     /// Refuse a plan on the clipboard that is for a repository other than the
@@ -307,25 +361,6 @@ The first line of it is {line:?}.",
 
 /// The note a run that kept its plan earns.
 const KEPT: &str = "The plan is on the clipboard. Run wn --refresh to build a new one.";
-
-/// The first line of `text` that holds something other than space, cut for a
-/// message.
-///
-/// The shape of what a run of `claude` printed is on that line: a run that
-/// wrapped its document in a code fence opens with the fence, and a run that
-/// wrote prose opens with a word. A line of nothing but space says nothing, so
-/// the search steps over it.
-///
-/// Gives an empty [`Snippet`] for a text whose lines all hold nothing but
-/// space. The one caller never meets such a text: [`built`] refuses a run that
-/// printed nothing but space, so every plan holds a line this finds.
-fn first_line(text: &str) -> Snippet {
-    Snippet::new(
-        text.lines()
-            .find(|line| !line.trim().is_empty())
-            .unwrap_or_default(),
-    )
-}
 
 /// Every input a chain can come out of, in the order `wn` tries them.
 pub struct Sources<'a> {
@@ -465,8 +500,7 @@ pub enum InputError {
     /// The run of `claude` gave nothing back at all.
     #[error(
         "claude gave no plan back. Run it yourself to see what it says: \
-         claude --print '{}'",
-        crate::build::PROMPT
+         claude --print '{PROMPT}'"
     )]
     EmptyPlan,
     /// The reader asked for a new plan and turned the run that builds one off.
@@ -856,7 +890,7 @@ Pass it as an argument, in quotes: wn \"#277 → #278\""
         // names the input and writes nothing out of it.
         let secret = "correct-horse-battery-staple";
         let err = parse_chain(secret).expect_err("the words are not a chain");
-        let message = clipboard_chain(secret).blame(err).to_string();
+        let message = clipboard_chain(secret).blame(err, false).to_string();
         assert!(message.contains("clipboard"), "{message}");
         assert!(!message.contains(secret), "{message}");
     }
@@ -866,7 +900,7 @@ Pass it as an argument, in quotes: wn \"#277 → #278\""
         let prose = "let me know what you think";
         let err = parse_chain(prose).expect_err("prose is not a chain");
         assert_eq!(
-            clipboard_chain(prose).blame(err).to_string(),
+            clipboard_chain(prose).blame(err, false).to_string(),
             "wn cannot read the clipboard: \"let\" is not an issue number"
         );
     }
@@ -876,7 +910,7 @@ Pass it as an argument, in quotes: wn \"#277 → #278\""
         let arrows = "→ → →";
         let err = parse_chain(arrows).expect_err("arrows alone are not a chain");
         assert_eq!(
-            clipboard_chain(arrows).blame(err).to_string(),
+            clipboard_chain(arrows).blame(err, false).to_string(),
             "wn cannot read the clipboard: no issue number found in \"→ → →\""
         );
     }
@@ -890,7 +924,7 @@ Pass it as an argument, in quotes: wn \"#277 → #278\""
         let plan = "Stream: S1 ic\nOrder: #277 an #278";
         let err = crate::plan::parse(plan).expect_err("the word is not an issue number");
         assert_eq!(
-            clipboard_chain(plan).blame(err).to_string(),
+            clipboard_chain(plan).blame(err, true).to_string(),
             "wn cannot read the clipboard: stream \"S1 ic\": \"an\" is not an issue number"
         );
     }
@@ -908,7 +942,7 @@ Pass it as an argument, in quotes: wn \"#277 → #278\""
         .chain()
         .expect("the argument holds text");
         let err = parse_chain(chain.text()).expect_err("the word is not an issue number");
-        let message = chain.blame(err).to_string();
+        let message = chain.blame(err, false).to_string();
         assert_eq!(message, "\"an\" is not an issue number");
         assert!(!message.contains("clipboard"), "{message}");
     }
@@ -919,7 +953,7 @@ Pass it as an argument, in quotes: wn \"#277 → #278\""
         // names the clipboard and stops there.
         let long = "word ".repeat(30);
         let err = parse_chain(&long).expect_err("words are not a chain");
-        let message = clipboard_chain(&long).blame(err).to_string();
+        let message = clipboard_chain(&long).blame(err, false).to_string();
         assert!(message.contains("clipboard"), "{message}");
         assert!(!message.contains(long.trim()), "{message}");
     }
@@ -932,7 +966,7 @@ Pass it as an argument, in quotes: wn \"#277 → #278\""
         for word in ["日本語", "🎉", "café"] {
             let text = format!("{word} ").repeat(40);
             let err = parse_chain(&text).expect_err("the text is not a chain");
-            let message = clipboard_chain(&text).blame(err).to_string();
+            let message = clipboard_chain(&text).blame(err, false).to_string();
             assert!(message.contains("clipboard"), "{message}");
             assert!(!message.contains(text.trim()), "{message}");
         }
@@ -1228,63 +1262,67 @@ Unset it to build one. Pass it as an argument, in quotes: wn \"#277 → #278\""
         // The reader paid for the run that printed the text, so the message
         // names the run. A message that named the clipboard would send the
         // reader to look at a clipboard that holds none of it.
-        let plan = || -> PlanBuild { Ok("#277 an #278".to_string()) };
-        let chain = Sources {
-            argument: &[],
-            stdin: None,
-            clipboard: None,
-            plan: Some(&plan),
-            refresh: false,
-        }
-        .chain()
-        .expect("the run gave a plan back");
-        let err = parse_chain(chain.text()).expect_err("the word is not an issue number");
-        let message = chain.blame(err).to_string();
+        let plan = "Stream: S1 ic\nOrder: #277 an #278";
+        let err = crate::plan::parse(plan).expect_err("the word is not an issue number");
+        let message = built_chain(plan).blame(err, true).to_string();
         assert_eq!(
             message,
             "the run of claude printed a plan wn cannot read: \
-\"an\" is not an issue number. The first line of it is \"#277 an #278\"."
+stream \"S1 ic\": \"an\" is not an issue number.\n\n"
+                .to_string()
+                + AFTER_AN_UNREAD_ANSWER
         );
         assert!(!message.contains("clipboard"), "{message}");
     }
 
     #[test]
-    fn the_first_line_of_a_text_is_the_first_one_that_holds_something() {
-        // The lines in front of a document carry nothing, so the search steps
-        // over them. A text of nothing but space gives an empty snippet, which
-        // `blame` never meets: `built` refuses such a plan, and
-        // `a_run_that_gives_nothing_back_names_claude` holds that.
-        assert_eq!(first_line("```json\n{}\n```").to_string(), "```json");
-        assert_eq!(first_line("\n\n  \nStream: S1\n").to_string(), "Stream: S1");
-        assert_eq!(first_line("  日本語  \n").to_string(), "日本語");
-        assert!(first_line("   \n\t\n  ").is_empty());
-        assert!(first_line("").is_empty());
+    fn only_a_text_a_run_built_is_an_answer_of_the_run() {
+        // The caller prints the answer on standard error. A clipboard can hold
+        // a password, and an argument and a pipe hold a text the reader
+        // already has, so none of the three is an answer.
+        assert_eq!(
+            built_chain("I read the backlog.\n\nIt is empty.\n").answer_of_the_run(),
+            Some("I read the backlog.\n\nIt is empty.".to_string())
+        );
+        let secret = "correct-horse-battery-staple";
+        let argument = arguments(&[secret]);
+        let stdin = || -> std::io::Result<String> { Ok(secret.to_string()) };
+        let typed = Sources {
+            argument: &argument,
+            stdin: None,
+            clipboard: None,
+            plan: None,
+            refresh: false,
+        };
+        let piped = Sources {
+            argument: &[],
+            stdin: Some(&stdin),
+            clipboard: None,
+            plan: None,
+            refresh: false,
+        };
+        for sources in [typed, piped] {
+            let chain = sources.chain().expect("the input holds text");
+            assert_eq!(chain.answer_of_the_run(), None);
+        }
+        assert_eq!(clipboard_chain(secret).answer_of_the_run(), None);
     }
 
     #[test]
-    fn a_fenced_plan_is_blamed_on_the_run_and_quotes_its_first_line() {
-        // The reader typed no text and pasted none. The run of `claude` wrote
-        // the document, and the fence on its first line is what tells the
-        // reader the shape of what the run printed.
-        let fenced = "```json\n{\"streams\": []}\n```";
-        let plan = || -> PlanBuild { Ok(fenced.to_string()) };
-        let chain = Sources {
-            argument: &[],
-            stdin: None,
-            clipboard: None,
-            plan: Some(&plan),
-            refresh: false,
+    fn an_answer_no_reader_claims_is_blamed_on_the_run_and_on_no_word_of_it() {
+        // The chain reader refuses the first word of prose, the fence of a
+        // text it cannot take, and a text of arrows alone. The reader wrote
+        // none of the three, so the message holds no part of the answer.
+        for answer in ["I read the backlog.", "```\nprose\n```", "→ → →"] {
+            let err = parse_chain(answer).expect_err("the answer is not a chain");
+            assert_eq!(
+                built_chain(answer).blame(err, false).to_string(),
+                "the run of claude answered with a text that is no plan. \
+wn asked for a plan written as JSON, with the prompt /plan-parallel-work --json.\n\n"
+                    .to_string()
+                    + AFTER_AN_UNREAD_ANSWER
+            );
         }
-        .chain()
-        .expect("the run gave a plan back");
-        let err = parse_chain(chain.text()).expect_err("a fence is not an issue number");
-        let message = chain.blame(err).to_string();
-        assert_eq!(
-            message,
-            "the run of claude printed a plan wn cannot read: \
-\"```json\" is not an issue number. The first line of it is \"```json\"."
-        );
-        assert!(!message.contains("clipboard"), "{message}");
     }
 
     /// A plan written as JSON for `owner/a`.

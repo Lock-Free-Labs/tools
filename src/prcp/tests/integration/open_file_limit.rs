@@ -5,8 +5,6 @@
 
 #![cfg(unix)]
 
-use crate::common;
-
 use std::fs;
 use std::path::Path;
 use std::process::{Output, Stdio};
@@ -36,7 +34,7 @@ fn copy_with_open_file_limit(limit: u32, source: &Path, destination: &Path) -> O
         .args([source, destination])
         .env("COLUMNS", TEST_COLUMNS)
         .stdin(Stdio::null());
-    common::take_the_terminal_away(&mut command);
+    ttydetach::detach_from_terminal(&mut command);
     command.output().unwrap()
 }
 

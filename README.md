@@ -10,7 +10,7 @@ to Rust for fun, and that conversion is now complete: no Go is left in this repo
 ## Shared Libraries
 
 ### repowalker
-A shared Rust library for walking repository directories with intelligent filtering and gitignore support. Used by `goup`, `polish`, and `nodeup` to provide consistent repository traversal with support for:
+A shared Rust library for walking repository directories with intelligent filtering and gitignore support. It gives consistent repository traversal with support for:
 - Git repository and worktree detection
 - Respecting `.gitignore` files and other ignore patterns
 - Skipping `node_modules` directories
@@ -18,10 +18,12 @@ A shared Rust library for walking repository directories with intelligent filter
 
 Its feature `cli` gives the cleanup tools `rr`, `nodenuke` and `cdknuke` one option set. `CleanupArgs` holds `--no-root`, `--dry-run` and `--worktrees`, and finds the directory where the walk starts. `Removals` is the list of the paths that one run of `nodenuke` or `cdknuke` removes, thus a dry run names exactly the paths that a real run removes. The feature keeps `clap` out of the other users of `repowalker`.
 
+Used by `ccviz`, `cdknuke`, `cwt`, `gitdiggin`, `gitnuke`, `glo`, `goup`, `nodenuke`, `nodeup`, `nwt`, `polish`, `reposize`, `repotidy`, and `rr`.
+
 See [src/repowalker/README.md](src/repowalker/README.md) for detailed documentation.
 
 ### filewalker
-A shared Rust library for walking directories and files with filtering capabilities. Used by `sf` and `cf` to provide consistent file traversal with support for:
+A shared Rust library for walking directories and files with filtering capabilities. Used by `bm`, `cf`, and `sf` to provide consistent file traversal with support for:
 - Walking multiple directories with deduplication
 - Filtering files by suffix, prefix, or substring
 - Formatted output for counts and byte sizes
@@ -32,7 +34,8 @@ A shared Rust library for monitoring and transforming clipboard content. Provide
 - Automatic clipboard polling and change detection
 - Transformer trait for implementing content transformations
 - Only processes relevant content based on custom rules
-- Used as the foundation for clipboard transformation tools like `htmlboard`, `jsonboard`, and `unescapeboard`
+
+Used by `htmlboard`, `jsonboard`, `safeboard`, `tubeboard`, and `unescapeboard`.
 
 ### portplz-core
 A shared Rust library that derives a deterministic, unprivileged TCP port for a project and a user. It gives:
@@ -63,21 +66,27 @@ nothing real. It gives:
 - A shared `testing` module (`write_executable`, `git_shim`, and fixture repositories), which about 30 crates of
   this workspace take as a dev-dependency
 
-Used by `bibibi`, `grime`, `grind`, `grist` and `gsw`, which replay git operations through it.
+Used by `bibibi`, `grime`, `grind`, `grist` and `gsw`, which replay git operations through it, and by `sysclip`,
+which writes the fake clipboard commands for the tests of other crates with it.
 
 See [src/gitscratch/README.md](src/gitscratch/README.md) for the full list of guarantees.
 
 ### runlimit
 A shared Rust library that runs a child program with a time limit. It drains stdout and stderr on reader threads,
 so a chatty child cannot fill a pipe. It kills and reaps a child that does not finish in time, so a hung child
-cannot hang the caller. Used by `cwt`, `drun`, `gsw`, and `ha`.
+cannot hang the caller. Used by `cctop`, `cwt`, `drun`, `gsw`, and `ha`.
 
 ### modtree
 A shared Rust library that reads the module tree of a Rust target. It gives the files of the tree, and it says whether
 the tree holds a test. It follows each `mod` item to the file that rustc reads for it, with `#[path]`. Used by
-`workit audit` to find a test harness that no test needs, and by the guards of this repository.
+`workit`, whose audit finds a test harness that no test needs, and by `repo-guards`, for the guards of this repository.
 
 See [src/modtree/README.md](src/modtree/README.md) for the rules.
+
+### ttydetach
+A shared Rust library that starts a child process with no terminal. The child cannot ask for a passphrase on the
+terminal of the person, and an interactive shell cannot suspend the process group of its parent. It gives one function
+for each child, and one function for an interactive shell that runs a script. Used by `bibibi`, `gsw`, and `wdid`.
 
 ### termvideo
 A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
@@ -90,12 +99,16 @@ A shared Rust library that makes an MP4 or a GIF of a terminal recording. It giv
 Used by `beta` and `nle`, which make their videos through it, and by `nle-plugins`, whose renderer plugins draw on its
 frames.
 
-### nle-plugins and nle-plugin-guest
-The two sides of a plugin of `nle`, which is a filter, an analyzer, or a renderer. `nle-plugins` loads a plugin folder
-and runs its WASM component in a sandbox, with limits for its work, its memory, and its time. `nle-plugin-guest` is
-the crate that the author of a plugin uses.
+### nle-plugins
+The host side of a plugin of `nle`, which is a filter, an analyzer, or a renderer. It loads a plugin folder and runs
+its WASM component in a sandbox, with limits for its work, its memory, and its time. Used by `nle`.
 
 See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guide.
+
+### nle-plugin-guest
+The guest side of a plugin of `nle`: the crate that the author of a plugin uses. Used by the example plugins
+`nle-example-analyzer`, `nle-example-filter`, `nle-example-in-place-filter`, `nle-example-renderer`, and
+`nle-example-span-filter`, and by `nle-conformance-guest`, which tests the sandbox.
 
 ## The tools
 
@@ -153,7 +166,7 @@ See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guid
 - [pk](src/pk/README.md) — Process Killer — kills processes (incl. ones `ps`/`pkill` can't see) with dry-run, regex, and signal options.
 - [polish](src/polish/README.md) — Updates Rust dependencies across all `Cargo.toml` files in a repo.
 - [popstop](src/popstop/README.md) — Keeps the default audio output awake with an inaudible signal, so USB speakers do not pop or cut the start of a sound.
-- [portcul](src/portcul/README.md) — Shows the processes that listen on ports in an interactive table, and sends SIGTERM to the selected one after a confirmation.
+- [portcul](src/portcul/README.md) — Shows the processes that listen on ports in an interactive table, and sends SIGTERM or SIGKILL to the selected one after a confirmation.
 - [portplz](src/portplz/README.md) — Generates a consistent unprivileged port number from directory name, git branch, and an optional `--name`.
 - [prcp](src/prcp/README.md) — Copies files and directory trees (`-R`) with a Unicode progress bar; wildcards, multi-file, verified move mode, and a final check for changes by others.
 - [prgz](src/prgz/README.md) — Like `prcp` but gzip-compresses the file, with the same one-line progress bar and a closing report.
@@ -172,7 +185,7 @@ See [src/nle-plugins/PLUGINS.md](src/nle-plugins/PLUGINS.md) for the author guid
 - [spv](src/spv/README.md) — Smart Process Viewer — find and view processes by PID/name/regex, with optional cwd, open files, environment, and network connections.
 - [subito](src/subito/README.md) — Subscribes to AWS IoT Core topics over a signed WebSocket and prints received messages, as text, indented JSON, or a hex dump.
 - [swt](src/swt/README.md) — Subagent Worktree — isolated-worktree helper for parallel TDD (create/merge with green checks, list the children of a branch).
-- [symfix](src/symfix/README.md) — Recursively finds broken symlinks and optionally repairs them, by prepending to or removing a prefix from the target, with a dry run.
+- [symfix](src/symfix/README.md) — Finds broken symlinks, and repairs them: from an old root to a new one (`--from`, `--to`), or by a prefix edit, with a dry run.
 - [tc](src/tc/README.md) — Token Count — counts estimated LLM tokens in files (multiple OpenAI tokenizers, stdin support).
 - [thermal-watch](src/thermal-watch/README.md) — Shows whether an Apple Silicon Mac decreases its clock under sustained load, measuring the P-cluster frequency against the DVFS table of the chip.
 - [tubeboard](src/tubeboard/README.md) — Extracts the video ID from a YouTube URL on the clipboard.

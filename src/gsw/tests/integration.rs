@@ -1088,6 +1088,45 @@ fn non_tty_renders_once_and_exits() {
     );
 }
 
+/// An index that is shorter than the 20 bytes of its checksum makes a one-shot
+/// run fail with an error. The run does not panic.
+///
+/// Git never leaves such an index, but a program that cuts the file, or a disk
+/// that fills during a write, does. Before release 0.56.0, `gix-index` read the
+/// checksum with no look at the length of the file, and it panicked. Rust ends
+/// a process that panicked with the exit status 101, and gsw ends a run that
+/// failed with 1.
+#[test]
+fn a_one_shot_run_on_a_short_index_exits_with_an_error_and_not_with_a_panic() {
+    for length in [0, 12] {
+        let dir = setup_repo();
+        // The fixture works before the change, so only the index can fail it.
+        run_gsw_args(dir.path(), &["--one-shot"]);
+        fs::write(dir.path().join(".git").join("index"), vec![0xAB_u8; length])
+            .expect("shorten the index");
+
+        let output = gsw_command(dir.path())
+            .args(["--no-color", "--one-shot"])
+            .output()
+            .expect("failed to invoke gsw");
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(
+            output.status.code(),
+            Some(1),
+            "an index of {length} bytes must fail the run: stderr = {stderr}",
+        );
+        assert!(
+            stderr.starts_with("Error: "),
+            "an index of {length} bytes must give an error message: {stderr}",
+        );
+        assert!(
+            !stderr.contains("panicked"),
+            "an index of {length} bytes must not cause a panic: {stderr}",
+        );
+    }
+}
+
 #[test]
 fn shows_merge_indicator_with_conflict_count_during_a_conflicted_merge() {
     // Drive a real merge conflict: two branches edit the same line of the same

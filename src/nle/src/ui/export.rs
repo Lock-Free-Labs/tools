@@ -13,7 +13,6 @@ use dioxus::prelude::*;
 use super::history::keep_keys_in_field;
 use super::renderers::ExportNotice;
 use super::{Document, Services};
-use crate::annotation::AnnotationShape;
 use crate::error::NleError;
 use crate::export::{
     output_path_text, ExportProgress, ExportRequest, ExportTarget, Resolution, Theme,
@@ -424,7 +423,7 @@ pub(super) fn ExportBar(
                 }
             }
             // Only a video has frames for the renderers of the project, and it draws no
-            // highlight and no zoom.
+            // zoom.
             if is_video {
                 VideoNotice { loaded }
             } else {
@@ -537,22 +536,13 @@ async fn export_once(
     })
 }
 
+/// The notice of a video whose project has a zoom.
+const NO_ZOOMS_NOTICE: &str = "A video does not show the zooms. Export a web page to show them.";
+
 /// The text of the notice of the export bar for a video, or `None` for a project
-/// whose video shows each part of it. A video draws no highlight and no zoom.
-fn video_notice(project: &EditProject) -> Option<String> {
-    let has_highlight = project
-        .annotations
-        .iter()
-        .any(|entry| matches!(entry.content.shape, AnnotationShape::Highlight { .. }));
-    let missing = match (has_highlight, !project.zooms.is_empty()) {
-        (true, true) => "the highlights and the zooms",
-        (true, false) => "the highlights",
-        (false, true) => "the zooms",
-        (false, false) => return None,
-    };
-    Some(format!(
-        "A video does not show {missing}. Export a web page to show them."
-    ))
+/// whose video shows each part of it. A video draws no zoom.
+fn video_notice(project: &EditProject) -> Option<&'static str> {
+    (!project.zooms.is_empty()).then_some(NO_ZOOMS_NOTICE)
 }
 
 /// The notice of the export bar for a video. It shows nothing when
