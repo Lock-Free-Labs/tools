@@ -228,6 +228,25 @@ fn assert_skipped_because_of(entries: &[Entry], check: Check, cause: Check) {
     assert_entry(entries, check, Outcome::Skipped, &[], &[&fact], &[]);
 }
 
+/// Assert that the config file is the one problem, and that ufa skips each
+/// other check because of it.
+#[track_caller]
+fn assert_only_the_file_is_a_problem(entries: &[Entry]) {
+    let skipped = [
+        Check::ControllerUrl,
+        Check::ControllerKey,
+        Check::ControllerConnection,
+        Check::SiteManagerKey,
+        Check::SiteManagerConnection,
+    ];
+    let mut expected = vec![(Check::ConfigFile, Outcome::Problem)];
+    expected.extend(skipped.map(|check| (check, Outcome::Skipped)));
+    assert_eq!(results(entries), expected);
+    for check in skipped {
+        assert_skipped_because_of(entries, check, Check::ConfigFile);
+    }
+}
+
 // --- The config file ---------------------------------------------------------
 
 /// The file of issue #1065: the report names the key with the typing error and
@@ -295,21 +314,7 @@ async fn a_file_that_cannot_be_parsed_is_a_problem_that_names_the_position() {
         &["line 2"],
         &["Correct", SETUP],
     );
-    for check in [
-        Check::ControllerUrl,
-        Check::ControllerKey,
-        Check::SiteManagerKey,
-    ] {
-        assert_entry(
-            &entries,
-            check,
-            Outcome::Skipped,
-            &[],
-            &["config file"],
-            &[],
-        );
-    }
-    assert!(has_a_problem(&entries));
+    assert_only_the_file_is_a_problem(&entries);
 }
 
 /// A directory in place of the config file cannot be read.
@@ -329,6 +334,7 @@ async fn a_file_that_cannot_be_read_is_a_problem() {
         &["read"],
         &["permission"],
     );
+    assert_only_the_file_is_a_problem(&entries);
 }
 
 /// A command reads a config file below a directory that it cannot open as no
@@ -343,11 +349,7 @@ async fn a_config_directory_that_cannot_be_opened_is_a_problem() {
     let entries = person.check(&no_1password()).await;
     let _ = fs::remove_file(&person.directory.dir);
 
-    assert_eq!(
-        entry(&entries, Check::ConfigFile).result,
-        Outcome::Problem,
-        "got {entries:#?}"
-    );
+    assert_only_the_file_is_a_problem(&entries);
 }
 
 // --- The controller URL ------------------------------------------------------
