@@ -380,6 +380,19 @@ mod tests {
         assert!(out.chars().all(|c| SPARK_GLYPHS.contains(&c)));
     }
 
+    #[test]
+    fn each_kind_draws_on_the_shared_scale_of_equal_shares() {
+        // The window goes from 0 to 12, and it has 7 equal shares:
+        //    1 -> floor(1/12 * 7) = floor(0.58) = 0 -> ▁
+        //    5 -> floor(5/12 * 7) = floor(2.92) = 2 -> ▃
+        // A scale that rounds to the nearest glyph draws ▂ and ▄ for the two.
+        for kind in [MetricKind::Count, MetricKind::Rate, MetricKind::Size] {
+            let cells = metric_spark_cells(kind, &[0.0, 1.0, 5.0, 12.0]);
+            let glyphs: String = cells.iter().map(|cell| cell.input.as_str()).collect();
+            assert_eq!(glyphs, "▁▁▃▇", "{kind:?}");
+        }
+    }
+
     // --- direction-colored rate sparklines --------------------------------
     //
     // Color assertions inspect the typed `ColoredString` cells directly (the
