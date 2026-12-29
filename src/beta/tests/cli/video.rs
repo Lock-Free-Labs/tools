@@ -307,11 +307,13 @@ fn a_blinking_cursor_blinks_at_the_rate_of_the_private_sequence() {
 #[test]
 fn a_blink_has_the_same_number_of_frames_each_time() {
     // The times of these frames have a rounding error, and it must not move a
-    // frame to the other half of its blink.
+    // frame to the other half of its blink. An event at 0 s does not show that
+    // error. The frames before the event show the steady cursor of a new terminal.
     let output = format!("{BLINKING_BAR}\u{1b}]7990;blink-rate=10\u{7}");
-    for (fps, blink) in [("20", "#."), ("60", "###...")] {
-        let frames = cursor_at_fps(fps, &[(0.0, "o", &output)]);
-        assert_eq!(frames, blink.repeat(20), "{fps} frames each second");
+    for (fps, before, blink) in [("20", "####", "#."), ("60", "############", "###...")] {
+        let frames = cursor_at_fps(fps, &[(0.2, "o", &output)]);
+        let expected = format!("{before}{}", blink.repeat(18));
+        assert_eq!(frames, expected, "{fps} frames each second");
     }
 }
 
