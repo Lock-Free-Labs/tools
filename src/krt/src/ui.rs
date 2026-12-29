@@ -1721,10 +1721,9 @@ mod tests {
     /// more spaces.
     ///
     /// The test spells the text, and the module spells it again. That is on
-    /// purpose, as it is for the bars of the sparkline: a test that read the
-    /// constant of the module would agree with every start the module ever
-    /// holds, and the start is a part of the line that a reader of the table
-    /// sees.
+    /// purpose: a test that read the constant of the module would agree with
+    /// every start the module ever holds, and the start is a part of the line
+    /// that a reader of the table sees.
     const HEADER_START: &str = " krt  ";
 
     /// The text between two fields of the header line.
@@ -2322,9 +2321,8 @@ mod tests {
 
     /// The heading of the Recent column.
     ///
-    /// The test spells the word, and the module spells it again, as it does for
-    /// the bars of the sparkline: the heading is what a reader of the table
-    /// sees above the column.
+    /// The test spells the word, and the module spells it again: the heading is
+    /// what a reader of the table sees above the column.
     const RECENT_HEADING: &str = "Recent";
 
     #[test]
@@ -2943,8 +2941,8 @@ mod tests {
 
     /// The mark that the Recent column draws for a probe that no hop answered.
     ///
-    /// The test spells the glyph, and the module spells it again, as it does
-    /// for the bars: this mark is what a reader of the table sees.
+    /// The test spells the glyph, and the module spells it again: this mark is
+    /// what a reader of the table sees.
     const NO_ANSWER: char = '╳';
 
     /// One rendered frame of the golden run, at a width and with a picture.

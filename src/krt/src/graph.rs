@@ -257,10 +257,9 @@ mod tests {
     /// The pixel that stands where nothing is painted.
     ///
     /// The test spells the four numbers, and the module spells them again. That
-    /// is on purpose, as it is for the bars of the sparkline: a test that read
-    /// the constant of the module would agree with every background the module
-    /// ever holds, and the background of this image is what lets the terminal
-    /// show through the cell.
+    /// is on purpose: a test that read the constant of the module would agree
+    /// with every background the module ever holds, and the background of this
+    /// image is what lets the terminal show through the cell.
     const CLEAR: Rgba<u8> = Rgba([0, 0, 0, 0]);
 
     /// The width in pixels of every image of one sample below.
