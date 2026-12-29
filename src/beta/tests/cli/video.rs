@@ -403,8 +403,7 @@ fn a_character_shows_in_its_own_color_while_a_blinking_block_is_off() {
 #[test]
 fn each_setting_of_the_private_sequence_changes_the_cursor_of_a_video() {
     // The unit tests of `termvideo` hold the look of each setting. Each event here
-    // starts with a reset, and its frame is the one at its time. The animation
-    // needs time, thus its frame is half a second after its event.
+    // starts with a reset, and its frame is the one at its time.
     const RESET: &str = "\u{1b}]7990\u{7}";
     let looks = [
         (STEADY_BLOCK, "blink-rate=1"),
