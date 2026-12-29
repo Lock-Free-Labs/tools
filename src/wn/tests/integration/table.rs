@@ -12,7 +12,7 @@
 
 use unicode_width::UnicodeWidthStr;
 
-use crate::cli::{run_with_stdin, stderr, stdout, FakeGh, REPO};
+use crate::cli::{run, run_with_stdin, stderr, stdout, FakeGh, REPO};
 
 /// The flag these tests are about.
 const TABLE: &str = "--table";
@@ -274,6 +274,35 @@ fn a_label_keeps_eight_columns_in_the_narrowest_window() {
         "\
 Stream    Next  Start
 S1 ever…  #1    si 1
+"
+    );
+}
+
+/// What GitHub says about the chain `#277 → #278 → #280`: the second issue is
+/// open, and the third one closed before it.
+fn one_chain() -> String {
+    answer_of(&[
+        issue(277, "First thing", false),
+        issue(278, "Second thing", true),
+        issue(280, "Fourth thing", false),
+    ])
+}
+
+#[test]
+fn a_chain_gives_one_row_and_no_stream_column() {
+    // A chain has no label, so a column for it holds nothing, and a note has
+    // no name to put in front.
+    let gh = FakeGh::new(&one_chain());
+    let args = ["--repo", REPO, TABLE, "#277 → #278 → #280"];
+    let output = run(&gh, &args, "80", false);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Next  Title         Start
+#278  Second thing  si 278
+
+#280 is already closed, out of order.
 "
     );
 }
