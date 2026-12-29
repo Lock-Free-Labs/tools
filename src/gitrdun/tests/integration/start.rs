@@ -695,6 +695,22 @@ fn a_start_that_comes_two_times_is_the_first_one() {
     );
 }
 
+/// The clocks of New York never showed 2:30 AM on March 8, 2026, but UTC did.
+#[test]
+#[cfg(unix)]
+fn a_utc_time_with_digits_that_the_local_clocks_skip_is_read() {
+    in_new_york(
+        "start::a_utc_time_with_digits_that_the_local_clocks_skip_is_read",
+        || {
+            let now = local(2026, 12, 20, 17, 39);
+            let texts = ["2026-03-08T02:30:00Z", "2026-03-08 04:30+02:00"];
+            let evening = local(2026, 3, 7, 21, 30);
+            assert_start(&texts, now, evening);
+            assert_end(&texts, now, evening);
+        },
+    );
+}
+
 /// The clocks of the Azores change at midnight. On October 25, 2026, 12:00 AM comes
 /// two times, and March 29 starts at 1:00 AM.
 #[test]
