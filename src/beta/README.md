@@ -383,7 +383,7 @@ outside the region dim at their place, and the cells in the region do not change
   the outside of the second one. A cell outside the two regions stays dim.
 - **Colors of your terminal**: `beta play` does not know the RGB values of the default
   colors and of the 16 base colors of your terminal. For a dim cell, it starts from
-  white text on black and from the 16 colors of the export theme `black`. If your
+  white text on black and from the 16 colors of the export theme `auto`. If your
   terminal has other colors, such a cell jumps to these colors when the dim starts,
   and it jumps back when the dim ends. A color that the recording sets does not jump.
   Each cell that is not dim keeps the colors of your terminal.
