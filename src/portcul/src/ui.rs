@@ -861,20 +861,21 @@ mod tests {
         colors
     }
 
-    /// The first and the last port of each range, with the color of the range.
-    const PORT_COLORS: [(u16, Color); 6] = [
-        (1, Color::Yellow),
-        (1023, Color::Yellow),
-        (1024, Color::Reset),
-        (49_151, Color::Reset),
-        (49_152, Color::DarkGray),
-        (65_535, Color::DarkGray),
+    /// The first and the last port of each range, with the color and the modifier
+    /// of the range.
+    const PORT_STYLES: [(u16, Color, Modifier); 6] = [
+        (1, Color::Yellow, Modifier::empty()),
+        (1023, Color::Yellow, Modifier::empty()),
+        (1024, Color::Reset, Modifier::empty()),
+        (49_151, Color::Reset, Modifier::empty()),
+        (49_152, Color::Reset, Modifier::DIM),
+        (65_535, Color::Reset, Modifier::DIM),
     ];
 
-    /// The text and the colors of the row of `port` in the table, with one entry
-    /// for each word. When `selected` is `false`, a different row has the
-    /// selection.
-    fn words_of_the_row(port: u16, selected: bool) -> Vec<(String, Color, Color)> {
+    /// The text, the colors, and the modifier of the row of `port` in the table,
+    /// with one entry for each word. When `selected` is `false`, a different row
+    /// has the selection.
+    fn words_of_the_row(port: u16, selected: bool) -> Vec<(String, Color, Color, Modifier)> {
         const PID: u32 = 4321;
         let mut state = AppState::new(vec![row(1, 2000), row(PID, port)]);
         if selected {
@@ -892,26 +893,37 @@ mod tests {
         // The first and the last column hold the border.
         let cells: Vec<_> = (1..COLUMNS - 1).map(|x| buffer[(x, y)].clone()).collect();
         cells
-            .chunk_by(|a, b| (a.symbol() == " ", a.fg, a.bg) == (b.symbol() == " ", b.fg, b.bg))
+            .chunk_by(|a, b| {
+                (a.symbol() == " ", a.fg, a.bg, a.modifier)
+                    == (b.symbol() == " ", b.fg, b.bg, b.modifier)
+            })
             .filter(|word| word[0].symbol() != " ")
             .map(|word| {
                 let text = word.iter().map(ratatui::buffer::Cell::symbol).collect();
-                (text, word[0].fg, word[0].bg)
+                (text, word[0].fg, word[0].bg, word[0].modifier)
             })
             .collect()
     }
 
     #[test]
     fn test_the_color_of_a_port_shows_its_range() {
-        for (port, color) in PORT_COLORS {
-            // Only the port has the color. The rest of the row keeps the default.
+        for (port, color, modifier) in PORT_STYLES {
+            // Only the port has the style. The rest of the row keeps the default.
+            let plain = |text: &str| {
+                (
+                    text.to_string(),
+                    Color::Reset,
+                    Color::Reset,
+                    Modifier::empty(),
+                )
+            };
             assert_eq!(
                 words_of_the_row(port, false),
                 [
-                    (port.to_string(), color, Color::Reset),
-                    ("4321".to_string(), Color::Reset, Color::Reset),
-                    ("proc-4321".to_string(), Color::Reset, Color::Reset),
-                    ("0.0.0.0".to_string(), Color::Reset, Color::Reset),
+                    (port.to_string(), color, Color::Reset, modifier),
+                    plain("4321"),
+                    plain("proc-4321"),
+                    plain("0.0.0.0"),
                 ],
                 "port {port}"
             );
@@ -920,12 +932,12 @@ mod tests {
 
     #[test]
     fn test_the_selected_row_is_white_on_gray_for_each_range() {
-        // A gray port on the gray background of the selection is not readable.
-        for (port, _) in PORT_COLORS {
-            for (text, fg, bg) in words_of_the_row(port, true) {
+        // A dimmed port on the gray background of the selection is hard to read.
+        for (port, _, _) in PORT_STYLES {
+            for (text, fg, bg, modifier) in words_of_the_row(port, true) {
                 assert_eq!(
-                    (fg, bg),
-                    (Color::White, Color::DarkGray),
+                    (fg, bg, modifier),
+                    (Color::White, Color::DarkGray, Modifier::BOLD),
                     "{text} in the row of port {port}"
                 );
             }
