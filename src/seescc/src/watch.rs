@@ -1,23 +1,20 @@
-//! Watch mode: the pure decision helpers that drive the live refresh loop.
+//! Watch mode: the poll state, the frame, and the live refresh loop.
 //!
-//! Phase 4 adds a self-refreshing watch view to seescc. Every *decision* the
-//! watch loop makes that does not require a live terminal — which rendering
-//! mode to run in, whether a key press means "quit", and whether colors should
-//! survive being piped through a watch-like wrapper — lives here as a pure,
-//! terminal-free function so it can be unit-tested without a pty. The terminal
-//! lifecycle and event loop that consume these helpers are wired in later in
-//! this phase.
+//! Each decision of the watch loop that needs no live terminal is a pure
+//! function here, thus a unit test can call it without a pty. The parts that each
+//! live text frame has come from two shared crates. `liveframe` decides between
+//! one frame and the live view, paints a frame, knows the quit keys, and reads the
+//! terminal events. `termwindow` gives the width of the frame, and it tells when a
+//! wrapper needs forced colors.
 
-use std::io::{self, Write};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::thread;
+use std::io;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use crossterm::cursor::MoveTo;
-use crossterm::event::{self, Event as CtEvent, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use crossterm::execute;
-use crossterm::terminal::{Clear, ClearType};
+use crossterm::event::Event as CtEvent;
+use liveframe::{is_quit_key, Forward, Painter};
+use termwindow::effective_terminal_width;
 
 /// An external event the watch loop reacts to between polls.
 ///
@@ -173,7 +170,8 @@ impl WatchState {
 ///   loop — a transient outage must not tear the watch view down.
 /// - `render` turns the current `state` into a frame string (production: query
 ///   terminal size + wall clock, draw the table with banner/footer).
-/// - `paint` writes a frame to the screen.
+/// - `paint` gives a frame to the `painter`, with the output to paint on. The
+///   painter skips a frame that is on the screen already.
 ///
 /// Behavior:
 ///
@@ -196,7 +194,7 @@ fn event_loop<P, R, Pa>(
     rx: &Receiver<Event>,
     poll_interval: Duration,
     state: &mut WatchState,
-    displayed: &mut String,
+    painter: &mut Painter,
     mut poll: P,
     mut render: R,
     mut paint: Pa,
@@ -204,20 +202,20 @@ fn event_loop<P, R, Pa>(
 where
     P: FnMut() -> Result<crate::stats::Stats>,
     R: FnMut(&WatchState) -> String,
-    Pa: FnMut(&str) -> Result<()>,
+    Pa: FnMut(&mut Painter, &str) -> Result<()>,
 {
     // The immediate first frame: poll, fold the outcome into state (a failure
-    // becomes a non-fatal banner here, never an early return), render, and paint
-    // unconditionally — there is nothing on screen yet to compare against. This
-    // is why the user sees data without waiting a full poll_interval.
-    poll_once(state, &mut poll, &mut render, &mut paint, displayed, true)?;
+    // becomes a non-fatal banner here, never an early return), render, and paint.
+    // A new painter knows no frame, so this frame always paints. This is why the
+    // user sees data without waiting a full poll_interval.
+    poll_once(state, painter, &mut poll, &mut render, &mut paint)?;
 
     loop {
         match rx.recv_timeout(poll_interval) {
             // A timeout is a tick: re-poll and repaint only if the frame
             // changed (suppression skips repaints within a clock second).
             Err(RecvTimeoutError::Timeout) => {
-                poll_once(state, &mut poll, &mut render, &mut paint, displayed, false)?;
+                poll_once(state, painter, &mut poll, &mut render, &mut paint)?;
             }
             // A resize re-renders from the *current* state at the new
             // dimensions (no poll — only the geometry changed) and paints
@@ -225,9 +223,8 @@ where
             // old size and are visually stale, so suppression must be bypassed
             // even when the new frame is byte-identical.
             Ok(Event::Resize) => {
-                let frame = render(state);
-                paint(&frame)?;
-                *displayed = frame;
+                painter.force_next();
+                paint(painter, &render(state))?;
             }
             // Quit, or every sender gone: clean shutdown.
             Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
@@ -235,168 +232,32 @@ where
     }
 }
 
-/// Run one poll → apply → render → paint cycle, repainting either always
-/// (`force`) or only when the new frame differs from `displayed`.
+/// Run one poll → apply → render → paint cycle.
 ///
-/// Factoring this out keeps the immediate first frame (`force = true`, nothing
-/// on screen to compare) and each timeout-driven tick (`force = false`,
-/// byte-compare suppression) on one code path, so they can never drift apart. A
-/// failed poll is absorbed by [`WatchState::apply_poll`] into a non-fatal
-/// banner, so this returns `Err` only when `paint` itself fails — never for a
-/// poll error.
+/// The immediate first frame and each timeout-driven tick share this one code
+/// path, so they can never drift apart. The `painter` skips the paint of a frame
+/// that did not change. A failed poll is absorbed by [`WatchState::apply_poll`]
+/// into a non-fatal banner, so this returns `Err` only when `paint` itself fails —
+/// never for a poll error.
 fn poll_once<P, R, Pa>(
     state: &mut WatchState,
+    painter: &mut Painter,
     poll: &mut P,
     render: &mut R,
     paint: &mut Pa,
-    displayed: &mut String,
-    force: bool,
 ) -> Result<()>
 where
     P: FnMut() -> Result<crate::stats::Stats>,
     R: FnMut(&WatchState) -> String,
-    Pa: FnMut(&str) -> Result<()>,
+    Pa: FnMut(&mut Painter, &str) -> Result<()>,
 {
     state.apply_poll(poll(), Instant::now());
-    let frame = render(state);
-    if force || frame != *displayed {
-        paint(&frame)?;
-        *displayed = frame;
-    }
-    Ok(())
+    paint(painter, &render(state))
 }
 
-/// Which rendering mode `seescc` runs in.
-///
-/// Watch mode is the default, but it only makes sense when there is a live
-/// terminal to take over; otherwise seescc renders a single frame and exits.
-/// The choice is made by [`decide_mode`].
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Mode {
-    /// Render a single frame and exit. Used for `--one-shot` and any non-TTY
-    /// (piped or captured) stdout.
-    OneShot,
-    /// Long-lived watch loop that owns the whole terminal pane.
-    Watch,
-}
-
-/// Which rendering mode to run in once sccache stats are available.
-///
-/// Watch mode is the default, but it only makes sense when there is a live
-/// terminal to take over: `--one-shot` and any non-TTY stdout (a pipe, a file,
-/// a watch-like wrapper) fall back to a single render.
-pub(crate) fn decide_mode(force_one_shot: bool, stdout_is_tty: bool) -> Mode {
-    if force_one_shot || !stdout_is_tty {
-        Mode::OneShot
-    } else {
-        Mode::Watch
-    }
-}
-
-/// Whether a key event should end the watch loop.
-///
-/// The watch loop quits on a **press** (never a key *release* — kitty and
-/// Windows report releases too) of any of the conventional quit keys: `q`,
-/// `Esc`, or Ctrl-C. Every other key — a plain `c` without Control, an
-/// unrelated character, `Enter` — leaves the loop running.
-pub(crate) fn is_quit_event(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> bool {
-    // Ignore key-release events (kitty/Windows report them); only a press
-    // should ever quit.
-    if kind == KeyEventKind::Release {
-        return false;
-    }
-    matches!(code, KeyCode::Char('q') | KeyCode::Esc)
-        || (modifiers.contains(KeyModifiers::CONTROL) && matches!(code, KeyCode::Char('c')))
-}
-
-/// What the event-reader thread should do after handling one key event.
-///
-/// Extracted so the reader thread's per-key shutdown decision is testable
-/// without a live terminal — the raw `event::read` loop can't be exercised in a
-/// unit test, but this pure routing function can. The loop
-/// ([`spawn_event_reader`]) routes every key event through
-/// [`reader_action_after_key`] and acts on the result.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum ReaderAction {
-    /// Keep reading terminal events.
-    Continue,
-    /// The reader's job is done; let the thread exit.
-    Stop,
-}
-
-/// Decide what the reader thread should do after handling one key event.
-///
-/// `is_quit` is whether the key was a quit key (per [`is_quit_event`]) and
-/// `send_ok` is whether forwarding the resulting [`Event::Quit`] to the watch
-/// loop succeeded. Any quit key stops the reader, whether or not the forward
-/// landed: once quit has been recognized the reader's job is done, so it must
-/// not keep reading (and consuming) further input. A failed forward stops it
-/// too — the loop already dropped the receiver, so there is nothing left to
-/// deliver. For a non-quit key there is nothing to forward, so the value of
-/// `send_ok` is irrelevant and the reader keeps running.
-pub(crate) fn reader_action_after_key(is_quit: bool, _send_ok: bool) -> ReaderAction {
-    if is_quit {
-        ReaderAction::Stop
-    } else {
-        ReaderAction::Continue
-    }
-}
-
-/// Whether colors should be force-enabled despite stdout not being a TTY.
-///
-/// True only when output is captured by a watch-like wrapper (stdout is not a
-/// TTY *and* `COLUMNS` is set in env), and the user has not asked to suppress
-/// colors via `NO_COLOR`. The wrapper renders the captured bytes inside its own
-/// TTY-backed UI, so colors should pass through rather than be stripped as they
-/// normally would be for a pipe.
-pub(crate) fn should_force_colors(
-    stdout_is_tty: bool,
-    columns_env_present: bool,
-    no_color_env: bool,
-) -> bool {
-    !stdout_is_tty && columns_env_present && !no_color_env
-}
-
-/// Render width assumed when no terminal-size signal is available at all — stdout
-/// is piped and the wrapper didn't export `COLUMNS`. The classic 80-column VT100
-/// default; the one-cell safety margin in [`effective_width`] still applies on
-/// top, so a plain pipe lays out at 79. One source of truth for both the one-shot
-/// and watch fallbacks so they can never disagree about the no-signal width.
-pub(crate) const FALLBACK_TERMINAL_WIDTH: usize = 80;
-
-/// Decide the effective terminal width seescc should render a frame for.
-///
-/// Mirrors `gsw`'s `effective_terminal_width` (sans gsw's extra `width_offset`,
-/// which seescc has no flag for). Always leaves one cell of margin against the
-/// detected column count, applied uniformly to every branch — including the
-/// fallback, for consistency:
-/// - **Watch-like wrapper** (`stdout_is_tty == false` *and* `COLUMNS` parsed,
-///   e.g. viddy/watch capturing stdout): trust `columns_env`. The wrapper reports
-///   the full terminal width via `COLUMNS` but renders into a content area one
-///   column narrower (its scroll/refresh chrome), so the margin keeps the
-///   rightmost cell clear. This is the same signal [`should_force_colors`] keys
-///   on, so colors and width now follow `COLUMNS` together instead of width
-///   stranding at 80 while colors pass through.
-/// - **Direct TTY, or no `COLUMNS`** (`stdout_is_tty == true`, or a plain pipe):
-///   use the queried `tty_width`, or [`FALLBACK_TERMINAL_WIDTH`] when none was
-///   reported. A leaked `COLUMNS` is ignored on a real TTY — the queried width is
-///   authoritative there. The margin still applies: rendering a row exactly
-///   `cols` cells wide collides with DECAWM auto-wrap and right-edge chrome on
-///   many terminals, pushing the last glyph onto the next line.
-///
-/// The result is always at least 1, so a 1-column terminal can never collapse the
-/// frame to zero width.
-pub(crate) fn effective_width(
-    tty_width: Option<usize>,
-    columns_env: Option<usize>,
-    stdout_is_tty: bool,
-) -> usize {
-    let detected = match (stdout_is_tty, columns_env) {
-        (false, Some(cols)) => cols,
-        _ => tty_width.unwrap_or(FALLBACK_TERMINAL_WIDTH),
-    };
-    detected.saturating_sub(1).max(1)
-}
+/// The width offset of each frame. `termwindow` subtracts such an offset from the
+/// width of the terminal, and seescc has no flag for one.
+pub(crate) const NO_WIDTH_OFFSET: usize = 0;
 
 /// The header label used when the config selects no specific languages, meaning
 /// per-language metrics are summed across every language.
@@ -554,10 +415,9 @@ fn attach_sparklines(
 /// sccache stats on a timer until the user quits with `q`, `Esc`, or Ctrl-C.
 ///
 /// This is the thin, untestable shell — every decision it makes is delegated to
-/// a tested pure function ([`compose_watch_frame`], [`is_quit_event`],
-/// [`decide_mode`]) or to the already-tested [`event_loop`]. Its job is purely
-/// to acquire the terminal, wire up the event reader, and supply the loop's
-/// three side-effecting closures:
+/// a tested pure function ([`compose_watch_frame`], [`forward_input`]) or to the
+/// already-tested [`event_loop`]. Its job is purely to acquire the terminal, wire
+/// up the event reader, and supply the loop's three side-effecting closures:
 ///
 /// - **poll** is the caller-supplied stats fetch (production: shell out to
 ///   sccache); a failure is folded into the loop's [`WatchState`] as a non-fatal
@@ -565,7 +425,7 @@ fn attach_sparklines(
 /// - **render** queries the live terminal width and wall-clock each frame and
 ///   composes the frame via [`compose_watch_frame`], so a resize redraws at the
 ///   new width and the clock stays current.
-/// - **paint** writes the frame into the alternate screen via [`paint_output`].
+/// - **paint** writes the frame into the alternate screen through the painter.
 ///
 /// The `altscreen` session restores the main screen, cursor, and cooked mode on
 /// every exit path — normal return, propagated error, or panic — so the terminal
@@ -577,7 +437,7 @@ pub(crate) fn run(
     let _session = altscreen::Session::enter(altscreen::Options::default())?;
 
     let (tx, rx) = mpsc::channel();
-    spawn_event_reader(tx);
+    liveframe::spawn_event_reader(tx, forward_input);
 
     // Anchor the sparkline slice grid once, here at watch startup, so every frame
     // buckets against the same grid and completed columns never shift under the
@@ -585,12 +445,12 @@ pub(crate) fn run(
     // history ring via `WatchState::new`.
     let epoch = Instant::now();
     let mut state = WatchState::new(config.window, epoch);
-    let mut displayed = String::new();
+    let mut painter = Painter::new();
     event_loop(
         &rx,
         config.poll_interval,
         &mut state,
-        &mut displayed,
+        &mut painter,
         poll,
         // Re-query the terminal size, clock, and monotonic instant every frame so
         // a resize lays out at the new width, the header clock stays live, and the
@@ -600,75 +460,38 @@ pub(crate) fn run(
             let clock = clocktext::clock_seconds(&chrono::Local::now(), &chrono::Local);
             compose_watch_frame(state, config, width, &clock, Instant::now())
         },
-        paint_output,
+        |painter, frame| {
+            painter.paint(&mut io::stdout(), frame)?;
+            Ok(())
+        },
     )
 }
 
 /// The width the watch frame should lay out for, from the live terminal size.
 ///
-/// A thin production wrapper over [`effective_width`]: the watch loop only runs
-/// behind a live TTY (see [`decide_mode`]), so it always takes the direct-TTY
-/// branch — `stdout_is_tty = true` makes the leaked `COLUMNS` irrelevant and
-/// trusts the queried column count, falling back to [`FALLBACK_TERMINAL_WIDTH`]
-/// when `termsize::stdout_columns` reports nothing. The one-cell DECAWM safety margin and
-/// the fallback both come from `effective_width`, so the watch and one-shot
-/// paths can never disagree about either.
+/// A thin production wrapper over [`effective_terminal_width`]: the watch loop
+/// only runs behind a live TTY (see [`liveframe::decide_mode`]), so it always takes
+/// the direct-TTY branch — `stdout_is_tty = true` makes the leaked `COLUMNS`
+/// irrelevant and trusts the queried column count, falling back to
+/// [`termwindow::DEFAULT_TERMINAL_WIDTH`] when `termsize::stdout_columns` reports
+/// nothing. The one-cell DECAWM safety margin and the fallback both come from
+/// `termwindow`, so the watch and one-shot paths can never disagree about either.
 fn current_watch_width() -> usize {
     let tty_width = termsize::stdout_columns().map(usize::from);
-    effective_width(tty_width, None, true)
+    effective_terminal_width(tty_width, None, true, NO_WIDTH_OFFSET)
 }
 
-/// Paint `output` into the alternate screen, replacing whatever frame is there.
+/// What the reader thread sends to the watch loop for one terminal event.
 ///
-/// Copied faithfully from `gsw`: move home, clear the whole screen (so a shorter
-/// frame can't leave stale glyphs from a taller previous one), then write the
-/// frame. In raw mode a bare `'\n'` moves down *without* returning to column 0,
-/// which would stair-step the table, so every newline is translated to CRLF.
-fn paint_output(output: &str) -> Result<()> {
-    let mut out = io::stdout();
-    let painted = output.replace('\n', "\r\n");
-    execute!(out, MoveTo(0, 0), Clear(ClearType::All))?;
-    write!(out, "{painted}")?;
-    out.flush()?;
-    Ok(())
-}
-
-/// Spawn the crossterm event-reader thread feeding the watch loop.
-///
-/// It blocks on `event::read`, translating any quit key recognized by the tested
-/// [`is_quit_event`] into [`Event::Quit`] and terminal resizes into
-/// [`Event::Resize`], and ignoring everything else. The per-key shutdown
-/// decision is routed through the tested [`reader_action_after_key`]: a quit key
-/// exits the thread immediately (its job is done once quit has been signalled,
-/// so it must not keep consuming input during shutdown), whether or not the
-/// forward landed. It also exits when a resize send fails (the loop ended, so
-/// the receiver is gone) or when reading fails (the terminal closed) — there is
-/// nothing left to deliver in either case.
-fn spawn_event_reader(tx: Sender<Event>) {
-    thread::spawn(move || loop {
-        match event::read() {
-            Ok(CtEvent::Key(KeyEvent {
-                code,
-                modifiers,
-                kind,
-                ..
-            })) => {
-                let is_quit = is_quit_event(code, modifiers, kind);
-                let send_ok = !is_quit || tx.send(Event::Quit).is_ok();
-                if reader_action_after_key(is_quit, send_ok) == ReaderAction::Stop {
-                    break;
-                }
-            }
-            Ok(CtEvent::Resize(_, _)) => {
-                if tx.send(Event::Resize).is_err() {
-                    break;
-                }
-            }
-            Ok(_) => {}
-            // The terminal closed or reading failed: nothing more to read.
-            Err(_) => break,
-        }
-    });
+/// A quit key gives [`Event::Quit`], and the thread then stops. Its job is done, so
+/// it must not consume more input during the shutdown. A resize gives
+/// [`Event::Resize`]. Each other event gives nothing.
+fn forward_input(event: CtEvent) -> Forward<Event> {
+    match event {
+        CtEvent::Key(key) if is_quit_key(&key) => Forward::SendAndStop(Event::Quit),
+        CtEvent::Resize(_, _) => Forward::Send(Event::Resize),
+        _ => Forward::Skip,
+    }
 }
 
 #[cfg(test)]
@@ -677,6 +500,9 @@ mod tests {
     use std::sync::mpsc;
 
     use ::sparkline::GLYPHS;
+    use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use liveframe::{decide_mode, forward_events, Mode};
+    use termwindow::{should_force_colors, DEFAULT_TERMINAL_WIDTH};
 
     use super::*;
 
@@ -1201,6 +1027,7 @@ mod tests {
         drop(tx);
 
         let mut state = WatchState::new(TEST_WINDOW, Instant::now());
+        let mut painter = Painter::new();
         let mut displayed = String::new();
         let mut polls = 0_usize;
         let mut renders = 0_usize;
@@ -1209,7 +1036,7 @@ mod tests {
             &rx,
             TEST_POLL_INTERVAL,
             &mut state,
-            &mut displayed,
+            &mut painter,
             || {
                 polls += 1;
                 Ok(fixture_stats())
@@ -1218,8 +1045,11 @@ mod tests {
                 renders += 1;
                 "first".to_string()
             },
-            |_frame| {
-                paints += 1;
+            |painter, frame| {
+                if painter.paint(&mut io::sink(), frame)? {
+                    paints += 1;
+                    displayed = frame.to_string();
+                }
                 Ok(())
             },
         )
@@ -1240,6 +1070,7 @@ mod tests {
         // it without one's mutable borrow conflicting with the other's read.
         let (tx, rx) = mpsc::channel();
         let mut state = WatchState::new(TEST_WINDOW, Instant::now());
+        let mut painter = Painter::new();
         let mut displayed = String::new();
         let polls = Cell::new(0_usize);
         let mut paints = 0_usize;
@@ -1247,7 +1078,7 @@ mod tests {
             &rx,
             TEST_POLL_INTERVAL,
             &mut state,
-            &mut displayed,
+            &mut painter,
             || {
                 polls.set(polls.get() + 1);
                 Ok(fixture_stats())
@@ -1263,8 +1094,11 @@ mod tests {
                 }
                 frame
             },
-            |_frame| {
-                paints += 1;
+            |painter, frame| {
+                if painter.paint(&mut io::sink(), frame)? {
+                    paints += 1;
+                    displayed = frame.to_string();
+                }
                 Ok(())
             },
         )
@@ -1284,14 +1118,14 @@ mod tests {
         // The first (immediate) frame paints; the identical tick frame does not.
         let (tx, rx) = mpsc::channel();
         let mut state = WatchState::new(TEST_WINDOW, Instant::now());
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let polls = Cell::new(0_usize);
         let mut paints = 0_usize;
         event_loop(
             &rx,
             TEST_POLL_INTERVAL,
             &mut state,
-            &mut displayed,
+            &mut painter,
             || {
                 polls.set(polls.get() + 1);
                 Ok(fixture_stats())
@@ -1304,8 +1138,8 @@ mod tests {
                 }
                 "steady".to_string()
             },
-            |_frame| {
-                paints += 1;
+            |painter, frame| {
+                paints += usize::from(painter.paint(&mut io::sink(), frame)?);
                 Ok(())
             },
         )
@@ -1327,21 +1161,21 @@ mod tests {
         drop(tx);
 
         let mut state = WatchState::new(TEST_WINDOW, Instant::now());
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut polls = 0_usize;
         let mut paints = 0_usize;
         let result = event_loop(
             &rx,
             TEST_POLL_INTERVAL,
             &mut state,
-            &mut displayed,
+            &mut painter,
             || {
                 polls += 1;
                 Ok(fixture_stats())
             },
             |_state| "frame".to_string(),
-            |_frame| {
-                paints += 1;
+            |painter, frame| {
+                paints += usize::from(painter.paint(&mut io::sink(), frame)?);
                 Ok(())
             },
         );
@@ -1360,19 +1194,19 @@ mod tests {
         drop(tx); // no events will ever arrive; channel is disconnected
 
         let mut state = WatchState::new(TEST_WINDOW, Instant::now());
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let mut polls = 0_usize;
         let result = event_loop(
             &rx,
             TEST_POLL_INTERVAL,
             &mut state,
-            &mut displayed,
+            &mut painter,
             || {
                 polls += 1;
                 Ok(fixture_stats())
             },
             |_state| "frame".to_string(),
-            |_frame| Ok(()),
+            |_painter, _frame| Ok(()),
         );
 
         assert!(result.is_ok(), "a disconnected channel is a clean shutdown");
@@ -1386,14 +1220,14 @@ mod tests {
         // shows). We fail the very first poll, then end on the next tick.
         let (tx, rx) = mpsc::channel();
         let mut state = WatchState::new(TEST_WINDOW, Instant::now());
-        let mut displayed = String::new();
+        let mut painter = Painter::new();
         let polls = Cell::new(0_usize);
         let saw_error_in_render = Cell::new(false);
         let result = event_loop(
             &rx,
             TEST_POLL_INTERVAL,
             &mut state,
-            &mut displayed,
+            &mut painter,
             || {
                 polls.set(polls.get() + 1);
                 // First poll fails; the loop must keep going regardless.
@@ -1415,7 +1249,7 @@ mod tests {
                 }
                 format!("frame {n}")
             },
-            |_frame| Ok(()),
+            |_painter, _frame| Ok(()),
         );
 
         assert!(
@@ -1442,6 +1276,7 @@ mod tests {
         drop(tx);
 
         let mut state = WatchState::new(TEST_WINDOW, Instant::now());
+        let mut painter = Painter::new();
         let mut displayed = String::new();
         let mut polls = 0_usize;
         let mut renders = 0_usize;
@@ -1450,7 +1285,7 @@ mod tests {
             &rx,
             TEST_POLL_INTERVAL,
             &mut state,
-            &mut displayed,
+            &mut painter,
             || {
                 polls += 1;
                 Ok(fixture_stats())
@@ -1462,8 +1297,11 @@ mod tests {
                 renders += 1;
                 "steady".to_string()
             },
-            |_frame| {
-                paints += 1;
+            |painter, frame| {
+                if painter.paint(&mut io::sink(), frame)? {
+                    paints += 1;
+                    displayed = frame.to_string();
+                }
                 Ok(())
             },
         )
@@ -1489,7 +1327,7 @@ mod tests {
         // A live terminal and no `--one-shot`: the default watch experience.
         assert_eq!(
             decide_mode(false, true),
-            Mode::Watch,
+            Mode::Live,
             "a live TTY with no --one-shot must enter the watch loop",
         );
 
@@ -1514,19 +1352,26 @@ mod tests {
         );
     }
 
+    /// Tells if this key ends the watch loop: the reader sends [`Event::Quit`] for
+    /// it, and stops.
+    fn quits(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> bool {
+        let key = KeyEvent::new_with_kind(code, modifiers, kind);
+        forward_input(CtEvent::Key(key)) == Forward::SendAndStop(Event::Quit)
+    }
+
     #[test]
     fn is_quit_event_only_quits_on_a_press_of_q_esc_or_ctrl_c() {
         // The three conventional quit keys, all as presses.
         assert!(
-            is_quit_event(KeyCode::Char('q'), KeyModifiers::NONE, KeyEventKind::Press),
+            quits(KeyCode::Char('q'), KeyModifiers::NONE, KeyEventKind::Press),
             "pressing q must quit",
         );
         assert!(
-            is_quit_event(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Press),
+            quits(KeyCode::Esc, KeyModifiers::NONE, KeyEventKind::Press),
             "pressing Esc must quit",
         );
         assert!(
-            is_quit_event(
+            quits(
                 KeyCode::Char('c'),
                 KeyModifiers::CONTROL,
                 KeyEventKind::Press
@@ -1537,7 +1382,7 @@ mod tests {
         // A key *release* must never quit, even for a quit key — kitty and
         // Windows report releases and the loop should ignore them.
         assert!(
-            !is_quit_event(
+            !quits(
                 KeyCode::Char('q'),
                 KeyModifiers::NONE,
                 KeyEventKind::Release
@@ -1547,19 +1392,40 @@ mod tests {
 
         // A plain 'c' without Control is just a character, not Ctrl-C.
         assert!(
-            !is_quit_event(KeyCode::Char('c'), KeyModifiers::NONE, KeyEventKind::Press),
+            !quits(KeyCode::Char('c'), KeyModifiers::NONE, KeyEventKind::Press),
             "plain c (no Control) must not quit",
         );
 
         // Unrelated keys leave the loop running.
         assert!(
-            !is_quit_event(KeyCode::Char('x'), KeyModifiers::NONE, KeyEventKind::Press),
+            !quits(KeyCode::Char('x'), KeyModifiers::NONE, KeyEventKind::Press),
             "an unrelated character must not quit",
         );
         assert!(
-            !is_quit_event(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Press),
+            !quits(KeyCode::Enter, KeyModifiers::NONE, KeyEventKind::Press),
             "Enter must not quit",
         );
+    }
+
+    /// Runs the reader on a press of each of `codes`, and then on a resize. Gives
+    /// how many of these events the reader did not read.
+    fn unread_after(codes: &[KeyCode], tx: &mpsc::Sender<Event>) -> usize {
+        let mut events: Vec<CtEvent> = codes
+            .iter()
+            .map(|code| CtEvent::Key(KeyEvent::new(*code, KeyModifiers::NONE)))
+            .collect();
+        events.push(CtEvent::Resize(80, 24));
+        let mut events = events.into_iter();
+        forward_events(
+            || {
+                events
+                    .next()
+                    .ok_or_else(|| io::ErrorKind::BrokenPipe.into())
+            },
+            tx,
+            forward_input,
+        );
+        events.len()
     }
 
     #[test]
@@ -1568,31 +1434,30 @@ mod tests {
         // job is done the moment it has signalled quit. Continuing to read would
         // leave the thread alive nondeterministically, consuming input events
         // until some later send happens to fail.
+        let (tx, rx) = mpsc::channel();
         assert_eq!(
-            reader_action_after_key(true, true),
-            ReaderAction::Stop,
+            unread_after(&[KeyCode::Char('q')], &tx),
+            1,
             "a successful quit send must still stop the reader",
         );
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Event::Quit]);
+
+        // A non-quit key leaves the reader running, and the loop gets no event
+        // for it.
+        assert_eq!(
+            unread_after(&[KeyCode::Char('x')], &tx),
+            0,
+            "a non-quit key must keep the reader running",
+        );
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Event::Resize]);
 
         // A quit key whose forward *failed* (the loop already dropped the
         // receiver) also ends the reader — there is nothing left to deliver.
+        drop(rx);
         assert_eq!(
-            reader_action_after_key(true, false),
-            ReaderAction::Stop,
+            unread_after(&[KeyCode::Char('q')], &tx),
+            1,
             "a failed quit send must stop the reader",
-        );
-
-        // A non-quit key leaves the reader running; nothing was forwarded, so
-        // the send outcome is irrelevant.
-        assert_eq!(
-            reader_action_after_key(false, true),
-            ReaderAction::Continue,
-            "a non-quit key must keep the reader running",
-        );
-        assert_eq!(
-            reader_action_after_key(false, false),
-            ReaderAction::Continue,
-            "a non-quit key keeps the reader running regardless of send outcome",
         );
     }
 
@@ -1631,7 +1496,7 @@ mod tests {
         // through the pipe, so the leaked tty_width here would be wrong; COLUMNS
         // wins.
         assert_eq!(
-            effective_width(Some(200), Some(120), false),
+            effective_terminal_width(Some(200), Some(120), false, NO_WIDTH_OFFSET),
             119,
             "a wrapper's COLUMNS (minus the 1-cell margin) must drive the width, \
              not the unreachable tty_width",
@@ -1644,7 +1509,7 @@ mod tests {
         // from the parent shell must be ignored and the queried width used (minus
         // the margin) → 100-1 = 99.
         assert_eq!(
-            effective_width(Some(100), Some(120), true),
+            effective_terminal_width(Some(100), Some(120), true, NO_WIDTH_OFFSET),
             99,
             "on a real TTY the queried width wins and a leaked COLUMNS is ignored",
         );
@@ -1653,17 +1518,17 @@ mod tests {
     #[test]
     fn effective_width_with_no_signal_falls_back_to_eighty_minus_margin() {
         // No TTY width reported and no COLUMNS (a plain pipe, or a TTY whose size
-        // query failed): fall back to FALLBACK_TERMINAL_WIDTH, still minus the
+        // query failed): fall back to DEFAULT_TERMINAL_WIDTH, still minus the
         // margin → 79. Both the TTY-with-no-size branch and the plain-pipe branch
         // land here.
         assert_eq!(
-            effective_width(None, None, false),
-            FALLBACK_TERMINAL_WIDTH - 1,
+            effective_terminal_width(None, None, false, NO_WIDTH_OFFSET),
+            DEFAULT_TERMINAL_WIDTH - 1,
             "no width signal must fall back to the shared default minus the margin",
         );
         assert_eq!(
-            effective_width(None, None, true),
-            FALLBACK_TERMINAL_WIDTH - 1,
+            effective_terminal_width(None, None, true, NO_WIDTH_OFFSET),
+            DEFAULT_TERMINAL_WIDTH - 1,
             "a TTY whose size query failed must also fall back to the default minus margin",
         );
     }
@@ -1673,17 +1538,17 @@ mod tests {
         // A 1-column terminal (or wrapper) must never collapse the frame to zero
         // width: the margin subtraction saturates and the result floors at 1.
         assert_eq!(
-            effective_width(Some(1), None, true),
+            effective_terminal_width(Some(1), None, true, NO_WIDTH_OFFSET),
             1,
             "a 1-column TTY must floor at width 1, not 0",
         );
         assert_eq!(
-            effective_width(None, Some(1), false),
+            effective_terminal_width(None, Some(1), false, NO_WIDTH_OFFSET),
             1,
             "a 1-column wrapper must floor at width 1, not 0",
         );
         assert_eq!(
-            effective_width(Some(0), None, true),
+            effective_terminal_width(Some(0), None, true, NO_WIDTH_OFFSET),
             1,
             "a 0-column query must saturate to 1, never underflow",
         );

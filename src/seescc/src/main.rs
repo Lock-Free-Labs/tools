@@ -12,6 +12,8 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use buildinfo::version_string;
 use clap::{Parser, ValueEnum};
+use liveframe::{decide_mode, Mode};
+use termwindow::{effective_terminal_width, should_force_colors};
 
 mod aggregate;
 mod config;
@@ -137,7 +139,7 @@ fn main() -> Result<()> {
             reason = "this process decides its own color output at startup; the ban covers the tests, which must go through testcolor::with_forced_ansi"
         )]
         colored::control::set_override(false);
-    } else if watch::should_force_colors(stdout_is_tty, columns_env.is_some(), no_color_env) {
+    } else if should_force_colors(stdout_is_tty, columns_env.is_some(), no_color_env) {
         #[expect(
             clippy::disallowed_methods,
             reason = "this process decides its own color output at startup; the ban covers the tests, which must go through testcolor::with_forced_ansi"
@@ -148,8 +150,8 @@ fn main() -> Result<()> {
     // Watch mode is the default on a live terminal; `--one-shot` and any non-TTY
     // stdout fall back to a single render. `--format` is one-shot-only — the
     // watch loop always renders the human view.
-    match watch::decide_mode(cli.one_shot, stdout_is_tty) {
-        watch::Mode::OneShot => {
+    match decide_mode(cli.one_shot, stdout_is_tty) {
+        Mode::OneShot => {
             let stats = poll_sccache()?;
             let output = match cli.format {
                 OutputFormat::Human => {
@@ -157,10 +159,15 @@ fn main() -> Result<()> {
                     // direct `--one-shot` TTY uses the queried terminal width, a
                     // watch-like wrapper uses its exported COLUMNS, and a plain
                     // pipe falls back to the shared default — all minus the
-                    // one-cell safety margin baked into `effective_width`. The
+                    // one-cell safety margin that `termwindow` keeps. The
                     // JSON path is width-independent, so it is resolved only here.
                     let tty_width = termsize::stdout_columns().map(usize::from);
-                    let width = watch::effective_width(tty_width, columns_env, stdout_is_tty);
+                    let width = effective_terminal_width(
+                        tty_width,
+                        columns_env,
+                        stdout_is_tty,
+                        watch::NO_WIDTH_OFFSET,
+                    );
                     render_oneshot(&config, &stats, width)
                 }
                 OutputFormat::Json => render_oneshot_json(&config, &stats),
@@ -168,7 +175,7 @@ fn main() -> Result<()> {
             println!("{output}");
             Ok(())
         }
-        watch::Mode::Watch => watch::run(&config, poll_sccache),
+        Mode::Live => watch::run(&config, poll_sccache),
     }
 }
 
@@ -320,7 +327,7 @@ fn run_stats_process(bin: &str, timeout: Duration) -> Result<String> {
 /// watch frame uses ([`watch::languages_label`] and [`watch::build_rows`]) so the
 /// one-shot and watch tables can never drift apart. The resulting rows are handed
 /// to [`render::build_human`] with the current wall-clock time. `width` is the
-/// caller-resolved frame width from [`watch::effective_width`] — the queried TTY
+/// caller-resolved frame width from [`effective_terminal_width`] — the queried TTY
 /// width, a wrapper's `COLUMNS`, or the shared fallback, each less the one-cell
 /// safety margin — so the clock right-justifies against the real terminal rather
 /// than a hardcoded column count.
