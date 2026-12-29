@@ -1,5 +1,7 @@
 //! Holds how `gitrdun` reads the text of `--start` and of `--end`.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, Duration, Local, TimeZone};
 use gitrdun::date::{parse_end, parse_start};
 #[cfg(unix)]
@@ -586,6 +588,101 @@ fn no_combination_of_the_words_of_a_date_causes_a_panic() {
     assert!(
         panicked.is_empty(),
         "these texts cause a panic: {panicked:?}"
+    );
+}
+
+/// Some words of a date and of a clock time, each one with its kind.
+const KINDS: [(&str, &str); 15] = [
+    ("2026-12-01", "date"),
+    ("1/12/2026", "date"),
+    ("2", "number"),
+    ("may", "month"),
+    ("mon", "weekday"),
+    ("weds", "weekday"),
+    ("yesterday", "day"),
+    ("last", "direction"),
+    ("week", "unit"),
+    ("ago", "ago"),
+    ("5:30", "clock"),
+    ("5pm", "clock half"),
+    ("pm", "half"),
+    ("z", "offset"),
+    ("+02:00", "offset"),
+];
+
+/// The forms of a date, as the kinds of its words. The empty form is today.
+const DATE_FORMS: [&str; 19] = [
+    "",
+    "date",
+    "day",
+    "weekday",
+    "month",
+    "month number",
+    "number",
+    "number month",
+    "number month number",
+    "number unit",
+    "number unit ago",
+    "direction date",
+    "direction weekday",
+    "direction unit",
+    "direction month",
+    "direction month number",
+    "direction number month",
+    "direction number month number",
+    "direction number unit ago",
+];
+
+/// The forms of a clock time, which can come after each form of a date.
+const CLOCK_FORMS: [&str; 7] = [
+    "",
+    "clock",
+    "clock half",
+    "clock offset",
+    "clock half offset",
+    "number half",
+    "number half offset",
+];
+
+/// `interim` gives no message for a word in a wrong place, and lists of known bad
+/// texts missed some of them. Thus this test reads each combination of the words.
+#[test]
+fn each_text_that_is_read_has_a_known_form() {
+    let now = sunday_afternoon();
+    let known: HashSet<String> = DATE_FORMS
+        .iter()
+        .flat_map(|date| {
+            CLOCK_FORMS
+                .iter()
+                .map(move |clock| format!("{date} {clock}").trim().to_owned())
+        })
+        .collect();
+    let mut texts = vec![(String::new(), String::new())];
+    let mut unknown = Vec::new();
+    for _ in 0..MAX_WORDS {
+        texts = texts
+            .iter()
+            .flat_map(|(text, kinds)| {
+                KINDS.iter().map(move |(word, kind)| {
+                    (
+                        format!("{text} {word}").trim_start().to_owned(),
+                        format!("{kinds} {kind}").trim_start().to_owned(),
+                    )
+                })
+            })
+            .collect();
+        for (text, kinds) in &texts {
+            let is_read = parse_start(text, now).is_ok() || parse_end(text, now).is_ok();
+            if is_read && !known.contains(kinds) {
+                unknown.push(text.clone());
+            }
+        }
+    }
+    assert!(
+        unknown.is_empty(),
+        "{} texts are read but have no known form, for example: {:?}",
+        unknown.len(),
+        unknown.iter().take(20).collect::<Vec<_>>()
     );
 }
 
