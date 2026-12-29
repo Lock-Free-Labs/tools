@@ -21,7 +21,7 @@ use std::thread::{self, JoinHandle};
 use termstate::{TerminalState, TerminalTheme};
 
 // Helper functions for color analysis
-fn color_similarity(color1: (u8, u8, u8), color2: (u8, u8, u8)) -> u32 {
+pub(super) fn color_similarity(color1: (u8, u8, u8), color2: (u8, u8, u8)) -> u32 {
     // Calculate Manhattan distance between colors
     let dr = (color1.0 as i32 - color2.0 as i32).unsigned_abs();
     let dg = (color1.1 as i32 - color2.1 as i32).unsigned_abs();
@@ -568,9 +568,9 @@ pub(super) fn render_terminal_to_image(
         }
     }
 
-    // The glow or the shadow of the cursor goes below the text.
+    // The glow, the shadow, or the ground of a light cursor goes below the text.
     if let Some(cursor) = cursor {
-        cursor.draw_effect(&mut image, layout);
+        cursor.draw_below_text(&mut image, layout);
     }
 
     // Pass 2: Render all text on top of backgrounds (including status bar)
@@ -621,7 +621,7 @@ pub(super) fn render_terminal_to_image(
 
     // Pass 3: Render the cursor
     if let Some(cursor) = cursor {
-        cursor.draw(&mut image, layout, font_manager);
+        cursor.draw_above_text(&mut image, layout, font_manager);
     }
 
     Ok(image)

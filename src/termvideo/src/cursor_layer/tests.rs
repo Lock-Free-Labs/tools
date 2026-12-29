@@ -549,7 +549,7 @@ fn an_effect_at_the_edge_of_the_frame_shows_only_its_part_in_the_frame() {
         let layout = FrameLayout::new(COLUMNS, ROWS, no_band, Some(size));
         let cursor = Cursor::at(&terminal, 0.0, FPS).expect("a cursor");
         let mut image = RgbImage::new(size.0, size.1);
-        cursor.draw_effect(&mut image, &layout);
+        cursor.draw_below_text(&mut image, &layout);
         let lit = image.pixels().filter(|pixel| **pixel != Rgb([0, 0, 0]));
         assert!(lit.count() > 0, "{size:?}");
     }

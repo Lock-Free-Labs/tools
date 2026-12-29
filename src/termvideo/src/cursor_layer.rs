@@ -5,12 +5,12 @@ use imageproc::drawing::draw_text_mut;
 use termstate::cursor_settings::{Animation, BlinkStyle, CustomShape, Effect, Fill, Size};
 use termstate::{CursorLook, CursorShape, TerminalState};
 
-use super::canvas::blend_pixel;
+use super::canvas::{blend, blend_pixel};
 use super::highlight_layer::{cover, part_of_255, with_opacity};
 use super::layout::{FrameLayout, PixelBox, SCALE};
 use super::rounded_box::{coverage, RoundedBox};
 use super::tmux::{adjust_coordinates_for_tmux, detect_tmux_layout, is_valid_cursor_position};
-use super::video::FontManager;
+use super::video::{color_similarity, FontManager};
 
 /// A part of a blink that is much larger than the rounding error in the time of a
 /// frame, and much smaller than the part between two frames. It holds a frame at
@@ -48,6 +48,11 @@ const SHADOW_OPACITY: f64 = 0.6;
 /// The color of a shadow.
 const SHADOW_COLOR: (u8, u8, u8) = (0, 0, 0);
 
+/// Below this opacity, the character below a filled cursor can keep its text
+/// color. An opaque cursor shows it in the background color, and a cursor near
+/// that opacity does too, thus a smooth blink does not change it near each peak.
+const TEXT_COLOR_OPACITY: f64 = 0.75;
+
 /// The cursor of one frame that shows it.
 pub struct Cursor {
     /// The column of its cell.
@@ -56,6 +61,8 @@ pub struct Cursor {
     row: usize,
     /// The character of its cell.
     character: char,
+    /// The text color of its cell.
+    text: (u8, u8, u8),
     /// The background color of its cell.
     background: (u8, u8, u8),
     /// The color of the cursor. A cursor with no color of its own has the text
@@ -92,6 +99,7 @@ impl Cursor {
             column,
             row,
             character: cell.ch,
+            text: text_color,
             background,
             color: look.color.unwrap_or(text_color),
             opacity,
@@ -100,12 +108,14 @@ impl Cursor {
         })
     }
 
-    /// Draws the effect of the cursor onto `image`, which shows the backgrounds of
-    /// the cells. The text goes over the effect, thus draw the text after it.
+    /// Draws the part of the cursor that goes below the text onto `image`, which
+    /// shows the backgrounds of the cells. Draw the text after it. This part is
+    /// the effect of the cursor. It is also the ground of a filled cursor, when
+    /// the character of the cell keeps its text color.
     ///
     /// The effect is only around the cursor. A cursor that does not hide all of its
     /// cell thus shows the cell, and not the effect.
-    pub fn draw_effect(&self, image: &mut RgbImage, layout: &FrameLayout) {
+    pub fn draw_below_text(&self, image: &mut RgbImage, layout: &FrameLayout) {
         let ink = self.ink(layout);
         let scale = layout.scale();
         let around = |place| 1.0 - coverage(ink.distance(place));
@@ -134,23 +144,74 @@ impl Cursor {
                 });
             }
         }
+        if self.keeps_text_color() {
+            self.cover_cell(image, layout, &ink);
+        }
     }
 
-    /// Draws the cursor onto `image`, which shows the cells of the terminal.
+    /// Draws the part of the cursor that goes over the text onto `image`, which
+    /// shows the cells of the terminal.
     ///
-    /// The cursor covers its part of the character of the cell, and that part shows
-    /// in the background color of the cell. But a thin line and an outline go over
-    /// the character.
-    pub fn draw(&self, image: &mut RgbImage, layout: &FrameLayout, fonts: &mut FontManager) {
-        let cell = layout.cell(self.column, self.row);
+    /// A thin line and an outline go over the character. Each other cursor shows
+    /// its part of the character in one color. That color is the text color of
+    /// the cell when [`Self::keeps_text_color`] tells so, and then this draws
+    /// nothing. Else it is the background color of the cell.
+    pub fn draw_above_text(
+        &self,
+        image: &mut RgbImage,
+        layout: &FrameLayout,
+        fonts: &mut FontManager,
+    ) {
+        if self.keeps_text_color() {
+            return;
+        }
         let ink = self.ink(layout);
+        // With no character to show, the cursor is only its color.
+        if self.is_line() || self.is_empty() {
+            self.cover_cell(image, layout, &ink);
+            return;
+        }
+        let cell = layout.cell(self.column, self.row);
         let covered = self.covered_cell(cell, layout, fonts);
         for (x, y, Rgb([red, green, blue])) in covered.enumerate_pixels() {
             let place = (cell.left.saturating_add(x), cell.top.saturating_add(y));
             let part = part_of_255(coverage(ink.distance(place)));
-            let color = with_opacity((*red, *green, *blue), self.opacity);
+            let color = with_opacity((*red, *green, *blue), 1.0);
             blend_pixel(image, place, color, part);
         }
+    }
+
+    /// Mixes the color of the cursor into the pixels of `ink`, with the opacity of
+    /// the cursor.
+    fn cover_cell(&self, image: &mut RgbImage, layout: &FrameLayout, ink: &Ink) {
+        let cell = layout.cell(self.column, self.row);
+        let color = with_opacity(self.color, self.opacity);
+        cover(image, cell, color, |x, y| coverage(ink.distance((x, y))));
+    }
+
+    /// Tells if the character of the cell keeps its text color below the cursor.
+    /// It does below a light filled cursor, when the text color has more contrast
+    /// to the ground than the background color has. The ground is the background
+    /// color with the color of the cursor mixed in.
+    fn keeps_text_color(&self) -> bool {
+        if self.is_line() || self.is_empty() || self.opacity >= TEXT_COLOR_OPACITY {
+            return false;
+        }
+        let Rgb([red, green, blue]) = self.ground();
+        let ground = (red, green, blue);
+        color_similarity(self.text, ground) > color_similarity(self.background, ground)
+    }
+
+    /// The color of the cell background with the color of the cursor mixed in.
+    fn ground(&self) -> Rgb<u8> {
+        let (red, green, blue) = self.background;
+        let color = with_opacity(self.color, self.opacity);
+        blend(Rgb([red, green, blue]), color, u8::MAX)
+    }
+
+    /// Tells if the cell of the cursor has no character.
+    fn is_empty(&self) -> bool {
+        matches!(self.character, ' ' | '\0')
     }
 
     /// What the cursor paints in the frame. It is always inside the cell.
@@ -185,8 +246,9 @@ impl Cursor {
         }
     }
 
-    /// The picture of `cell` under a cursor that fills it. The draw of the cursor
-    /// takes the pixels of its shape out of this picture.
+    /// The picture of `cell` under a filled cursor that shows the character in the
+    /// background color. The draw of the cursor takes the pixels of its shape out
+    /// of this picture.
     fn covered_cell(
         &self,
         cell: PixelBox,
@@ -195,19 +257,16 @@ impl Cursor {
     ) -> RgbImage {
         let rgb = |(red, green, blue)| Rgb([red, green, blue]);
         let (width, height) = cell.size();
-        let mut picture = RgbImage::from_pixel(width, height, rgb(self.color));
-        let is_empty = matches!(self.character, ' ' | '\0');
-        if !is_empty && !self.is_line() {
-            draw_text_mut(
-                &mut picture,
-                rgb(self.background),
-                0,
-                0,
-                layout.text_size(),
-                fonts.get_best_font_for_char(self.character),
-                &self.character.to_string(),
-            );
-        }
+        let mut picture = RgbImage::from_pixel(width, height, self.ground());
+        draw_text_mut(
+            &mut picture,
+            rgb(self.background),
+            0,
+            0,
+            layout.text_size(),
+            fonts.get_best_font_for_char(self.character),
+            &self.character.to_string(),
+        );
         picture
     }
 

@@ -374,8 +374,10 @@ printf '\033[1 q\033]7990;shape=circle;effect=glow;blink-rate=2;blink-style=smoo
 - **The cell**: no shape leaves its cell, also during an animation. Only an effect
   goes outside the cell, and it goes below the text of the other cells.
 - **The character of the cell**: the part below the cursor shows in the background
-  color of the cell. A thin line and an outline go over the character, which keeps
-  its color.
+  color of the cell. When the opacity is below 0.75, also in the fade of a smooth
+  blink, that part shows in the text color or in the background color of the cell:
+  the one with more contrast to the cursor. A thin line and an outline go over the
+  character, which keeps its color.
 - **The animations**: each one takes 1 s, and each output event starts it again. A
   `pulse` decreases the size of the cursor to 0.6 around the center of the cell, and
   increases it again. A `bounce` gives the cursor 0.75 of its size, and moves it from
