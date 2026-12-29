@@ -55,21 +55,31 @@
 //! the clock, or at the end of daylight saving time.
 
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
 /// The samples of the last `window` of time, oldest first.
+///
+/// [`push`](Self::push) adds a sample, and [`columns`](Self::columns) and
+/// [`bucket_last`](Self::bucket_last) read the samples as the columns of a
+/// picture. The [crate documentation](crate) gives the reasons for the rules.
 #[derive(Debug, Clone)]
 pub struct History<T> {
-    /// How long a sample stays.
+    /// How long a sample stays. A sample at `t` stays after a push at `at` when
+    /// `t >= at - window`.
     window: Duration,
-    /// The anchor of the grid.
+    /// The anchor of the grid. The grid points are `epoch + k * (window / columns)`.
     epoch: Instant,
-    /// The samples, oldest at the front.
+    /// The samples, oldest at the front. The order of the pushes is the order of
+    /// time, thus a push removes old samples only from the front.
     samples: VecDeque<(Instant, T)>,
 }
 
 impl<T> History<T> {
-    /// Makes an empty history.
+    /// Makes an empty history that keeps each sample for `window`.
+    ///
+    /// `epoch` anchors the grid of the columns. Take it one time, at the start of
+    /// the tool, because a different epoch moves the edges of the columns.
     pub fn new(window: Duration, epoch: Instant) -> Self {
         Self {
             window,
@@ -78,21 +88,116 @@ impl<T> History<T> {
         }
     }
 
-    /// Adds a sample.
-    pub fn push(&mut self, _at: Instant, _value: T) {}
-
-    /// The samples of each column.
-    pub fn columns(&self, _now: Instant, _columns: usize) -> Vec<Column<'_, T>> {
-        Vec::new()
+    /// Adds a sample, and removes each sample older than the window.
+    ///
+    /// `at` is the instant of the sample. Push the samples in the order of time. A
+    /// loop that reads [`Instant::now`] for each sample does this.
+    ///
+    /// The window ends at `at`, thus the history does not grow without a limit,
+    /// also when no one reads it. A sample that is exactly one window old stays.
+    pub fn push(&mut self, at: Instant, value: T) {
+        self.samples.push_back((at, value));
+        // With no such instant, the window is longer than the clock can go back,
+        // and no sample is older than it.
+        let Some(oldest) = at.checked_sub(self.window) else {
+            return;
+        };
+        while self
+            .samples
+            .front()
+            .is_some_and(|&(sample_at, _)| sample_at < oldest)
+        {
+            self.samples.pop_front();
+        }
     }
 
-    /// The last sample of each column.
-    pub fn bucket_last(&self, _now: Instant, _columns: usize) -> Vec<Option<&T>> {
-        Vec::new()
+    /// The samples of each of `columns` equal parts of the window, oldest column
+    /// first.
+    ///
+    /// The list has `columns` items, and a column with no sample is empty. The
+    /// right edge of the picture is the first grid point that is not before `now`,
+    /// and the left edge is one window before it. The picture includes a sample on
+    /// each of the two edges, and it leaves out each sample that is not between
+    /// them.
+    ///
+    /// When the window has less than one nanosecond for each column, no grid
+    /// exists, and the right edge is `now`.
+    pub fn columns(&self, now: Instant, columns: usize) -> Vec<Column<'_, T>> {
+        let Some(count) = NonZeroUsize::new(columns) else {
+            return Vec::new();
+        };
+        let right_edge = self.right_edge(now, count);
+        let mut parts: Vec<Column<'_, T>> = (0..columns)
+            .map(|_| Column {
+                samples: Vec::new(),
+            })
+            .collect();
+        for (at, value) in &self.samples {
+            let part = self
+                .column_of(*at, right_edge, count)
+                .and_then(|index| parts.get_mut(index));
+            if let Some(part) = part {
+                part.samples.push(value);
+            }
+        }
+        parts
+    }
+
+    /// The last sample of each column, or `None` for a column with no sample.
+    ///
+    /// The columns are those of [`columns`](Self::columns).
+    pub fn bucket_last(&self, now: Instant, columns: usize) -> Vec<Option<&T>> {
+        self.columns(now, columns)
+            .iter()
+            .map(Column::last)
+            .collect()
+    }
+
+    /// The first grid point that is not before `now`, or `now` when no grid
+    /// exists.
+    ///
+    /// The integers are nanoseconds in a `u128`, thus no rounding error grows with
+    /// the number of the grid point.
+    fn right_edge(&self, now: Instant, columns: NonZeroUsize) -> Instant {
+        let width = self.window.as_nanos() / columns.get() as u128;
+        if width == 0 {
+            return now;
+        }
+        let elapsed = now.duration_since(self.epoch).as_nanos();
+        self.epoch + nanos_to_duration(elapsed.div_ceil(width) * width)
+    }
+
+    /// The column of a sample at `at`, when the picture ends at `right_edge`, or
+    /// `None` for a sample that is not in the picture.
+    fn column_of(&self, at: Instant, right_edge: Instant, columns: NonZeroUsize) -> Option<usize> {
+        let age = right_edge.checked_duration_since(at)?;
+        // The time from the left edge to the sample. A sample before the left edge
+        // is older than the window, and it has no such time.
+        let from_left = self.window.checked_sub(age)?;
+
+        let last = columns.get() - 1;
+        // The product comes before the division, thus the width of a column is not
+        // rounded. A window of zero is one instant, and that is the right edge.
+        let index = (from_left.as_nanos() * columns.get() as u128)
+            .checked_div(self.window.as_nanos())
+            .and_then(|index| usize::try_from(index).ok())
+            .unwrap_or(last);
+        // A sample on the right edge gives `columns`, and it is in the last column.
+        Some(index.min(last))
     }
 }
 
-/// The samples of one column.
+/// The [`Duration`] of a count of nanoseconds. A count that is too large gives
+/// the longest one.
+fn nanos_to_duration(nanos: u128) -> Duration {
+    const NANOS_PER_SEC: u128 = 1_000_000_000;
+    let secs = u64::try_from(nanos / NANOS_PER_SEC).unwrap_or(u64::MAX);
+    let subsec_nanos = u32::try_from(nanos % NANOS_PER_SEC)
+        .expect("nanos % NANOS_PER_SEC is < 1e9 and always fits u32");
+    Duration::new(secs, subsec_nanos)
+}
+
+/// The samples of one column of a [`History`].
 #[derive(Debug, Clone)]
 pub struct Column<'a, T> {
     /// The samples, oldest first.
@@ -100,12 +205,12 @@ pub struct Column<'a, T> {
 }
 
 impl<'a, T> Column<'a, T> {
-    /// The last sample.
+    /// The newest sample of the column, or `None` when the column is empty.
     pub fn last(&self) -> Option<&'a T> {
-        None
+        self.samples.last().copied()
     }
 
-    /// The samples, oldest first.
+    /// Each sample of the column, oldest first.
     pub fn iter(&self) -> impl Iterator<Item = &'a T> + use<'_, 'a, T> {
         self.samples.iter().copied()
     }
