@@ -81,6 +81,13 @@ pub struct Port {
     pub protocol: Protocol,
 }
 
+impl fmt::Display for Port {
+    /// Writes, for example, `TCP port 8080`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} port {}", self.protocol, self.number)
+    }
+}
+
 #[cfg(test)]
 impl Port {
     /// The TCP port `number`.
@@ -309,12 +316,11 @@ pub fn still_listening(fresh: &[ListeningProcess], pid: Pid, name: &str, port: P
 
 /// Formats the message for a process that no longer listens on its port.
 ///
-/// For example, `server (PID 100) no longer listens on port 8080. Nothing was
+/// For example, `server (PID 100) no longer listens on TCP port 8080. Nothing was
 /// sent.`
 #[must_use]
 pub fn format_not_listening(name: &str, pid: Pid, port: Port) -> String {
-    let port = port.number;
-    format!("{name} (PID {pid}) no longer listens on port {port}. Nothing was sent.")
+    format!("{name} (PID {pid}) no longer listens on {port}. Nothing was sent.")
 }
 
 /// Sends SIGTERM to each target through `kill`, and prints one line for each
@@ -456,15 +462,16 @@ pub fn format_kill_result(listener: &ListeningProcess) -> String {
 
 /// Formats a single (process, address) pair as a line for CLI output.
 ///
-/// Output format: `  PID <pid>  <name>   <address>:<port>`
+/// Output format: `  PID <pid>  <name>   <protocol> <address>:<port>`
 ///
 /// The name is padded to [`NAME_COLUMN_WIDTH`] display columns, so a wide
 /// name (CJK, emoji) does not move the address column.
 pub fn format_process_line(listener: &ListeningProcess, address: &str) -> String {
     format!(
-        "  PID {:<7} {} {}:{}",
+        "  PID {:<7} {} {} {}:{}",
         listener.pid,
         textfit::pad_right(&listener.name, NAME_COLUMN_WIDTH),
+        listener.port.protocol,
         address,
         listener.port.number
     )
@@ -494,8 +501,19 @@ pub fn kill_candidates(listeners: &[ListeningProcess], port: u16) -> Vec<&Listen
 
 /// Formats the message for `portcul kill <port>` when [`kill_candidates`] gives no
 /// process.
-pub fn format_no_candidate(_listeners: &[ListeningProcess], port: u16) -> String {
-    format!("No processes found on port {port}")
+///
+/// `listeners` is the list that `portcul list` shows. If it holds the UDP port of
+/// that number, the message says why `kill` stops nothing, and what to do.
+pub fn format_no_candidate(listeners: &[ListeningProcess], port: u16) -> String {
+    if filter_by_port(listeners, port).is_empty() {
+        format!("No processes found on port {port}")
+    } else {
+        format!(
+            "No process listens on TCP port {port}. A process has UDP port {port}, but \
+             `portcul kill` stops only a process that listens on a TCP port. To stop the process \
+             with the UDP port, run `portcul`, select its row, and press `d`."
+        )
+    }
 }
 
 /// Tells whether the name or the port of `listener` contains `text`.

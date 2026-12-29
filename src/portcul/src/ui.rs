@@ -462,7 +462,7 @@ fn render_status_bar(frame: &mut Frame, area: Rect, state: &AppState) {
             Line::from(vec![
                 Span::styled(question, Style::default().fg(color)),
                 Span::styled(
-                    format!("{name} (PID {pid}, port {})", port.number),
+                    format!("{name} (PID {pid}, {port})"),
                     Style::default()
                         .fg(Color::White)
                         .add_modifier(Modifier::BOLD),
