@@ -296,3 +296,60 @@ fn a_custom_shape_shows_its_part_of_the_character_in_the_background_color() {
         }
     }
 }
+
+#[test]
+fn an_outline_is_a_line_along_the_edge_inside_the_shape() {
+    let cell = cell();
+    let inner = PixelBox {
+        left: cell.left + 4,
+        top: cell.top + 4,
+        right: cell.right - 4,
+        bottom: cell.bottom - 4,
+    };
+    // The character keeps its color, below the line and in the shape.
+    for character in [' ', 'g'] {
+        let plain = plain(character);
+        for look in ["\x1b[2 q|fill=outline", "\x1b[4 q|fill=outline;size=full"] {
+            let frame = frame_at(look, character, 0.0, FPS);
+            for (x, y, pixel) in frame.enumerate_pixels() {
+                let expected = if is_in(cell, x, y) && !is_in(inner, x, y) {
+                    CURSOR
+                } else {
+                    *plain.get_pixel(x, y)
+                };
+                assert_eq!(*pixel, expected, "{look:?}: the pixel at {x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_outline_of_a_round_shape_has_the_edge_of_the_filled_shape() {
+    for shape in ["rounded-block", "circle"] {
+        let filled = painted(&frame(&format!("\x1b[2 q|shape={shape}")));
+        let outline = frame(&format!("\x1b[2 q|shape={shape};fill=outline"));
+        let line = painted(&outline);
+
+        assert_eq!(bounds(&line), bounds(&filled), "{shape}");
+        let (left, top) = (cell().left, cell().top + 26);
+        assert_eq!(*outline.get_pixel(left + 11, top), BACKGROUND, "{shape}");
+        assert_eq!(*outline.get_pixel(left + 1, top), CURSOR, "{shape}");
+        // Each pixel of the line is a pixel of the shape.
+        let shape_pixels: HashMap<(u32, u32), f64> = filled
+            .into_iter()
+            .map(|(x, y, part)| ((x, y), part))
+            .collect();
+        for (x, y, part) in line {
+            let most = shape_pixels.get(&(x, y)).copied().unwrap_or(0.0);
+            assert!(part <= most + 0.01, "{shape}: {part} at {x}, {y}");
+        }
+    }
+}
+
+#[test]
+fn an_outline_of_a_thin_line_is_the_line() {
+    for style in ["\x1b[4 q", "\x1b[6 q"] {
+        let look = format!("{style}|fill=outline");
+        assert!(frame(&look) == frame(style), "{look:?}");
+    }
+}
