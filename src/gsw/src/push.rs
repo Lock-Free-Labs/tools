@@ -24,7 +24,6 @@ use std::time::{Duration, Instant};
 use colored::{ColoredString, Colorize};
 
 use crate::age::{format_age_detailed, scale_rgb};
-use crate::child::detach_from_terminal;
 use crate::lines::LineSplitter;
 use crate::render::{Snapshot, UpstreamStatus};
 use crate::repo::DETACHED_HEAD;
@@ -575,7 +574,8 @@ const RETRY_ADVICE: &str = "press p again";
 ///   for the user and nothing states them again. gsw spawns git itself, so no
 ///   rc file runs between the sweep and the push, and a user who holds a
 ///   non-default key cannot authenticate without `GIT_SSH_COMMAND`.
-/// - **The child is detached from the terminal** ([`detach_from_terminal`]) —
+/// - **The child is detached from the terminal**
+///   ([`ttydetach::detach_from_terminal`]) —
 ///   its own session on Unix, no inherited console on Windows — so the terminal
 ///   device cannot be opened by it or by anything it runs. This is the part
 ///   that actually holds the guarantee, because a terminal prompt usually comes
@@ -626,7 +626,7 @@ fn run_push(
         .current_dir(workdir)
         .stdin(Stdio::null())
         .env("GIT_TERMINAL_PROMPT", "0");
-    detach_from_terminal(&mut child);
+    ttydetach::detach_from_terminal(&mut child);
 
     // The words of a push for the failures of the run itself stay as they
     // were: `git` for a program that cannot start, and `git push` for a
@@ -6150,7 +6150,8 @@ mod run_tests {
     /// prompt actually comes from: the ssh transport, a credential helper, anything
     /// git execs. Unix-only because `/dev/tty` is: Windows denies the same access
     /// by denying the child a console, and nothing here runs on Windows to check
-    /// it — see [`detach_from_terminal`]'s Windows arm, which says so plainly.
+    /// it — see the Windows arm of [`ttydetach::detach_from_terminal`], which says
+    /// so plainly.
     #[cfg(unix)]
     mod terminal_tests {
         use super::*;

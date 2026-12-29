@@ -35,6 +35,7 @@ gitscratch = { workspace = true, features = ["testing"] }
 portable-pty.workspace = true
 tempfile.workspace = true
 testwait.workspace = true
+ttydetach.workspace = true
 wait-timeout.workspace = true
 
 [lints]

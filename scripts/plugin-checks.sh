@@ -5,7 +5,7 @@
 #
 #   - .husky/pre-commit, when a staged change touches plugins/,
 #     .claude-plugin/, or this script.
-#   - .github/workflows/ci.yml, for each pull request and each push to main.
+#   - .github/workflows/ci.yml, in each of its runs.
 #
 # Add a new check of a plugin to this script, not to a caller. Then the hook
 # and CI cannot run different checks.

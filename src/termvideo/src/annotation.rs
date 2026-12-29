@@ -4,7 +4,7 @@
 //!
 //! The web export has the same rules in the JavaScript of its page
 //! (`AnnotationLayer` and `annotationOpacity` in `src/beta/src/export/web.rs`).
-//! Only the web export draws the highlights.
+//! `beta play` does not draw the highlights.
 
 use serde::{de, Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -192,12 +192,47 @@ pub enum AnnotationTransition {
     },
 }
 
-/// The text annotations that show, in the order of their draw. A highlight is not
-/// in the list, because a video and `beta play` do not draw it.
+/// When an annotation shows, and how it appears and goes away.
+#[derive(Debug, Clone, Copy)]
+pub struct Timing<'a> {
+    start: f64,
+    duration: f64,
+    transition: &'a AnnotationTransition,
+}
+
+impl Timing<'_> {
+    /// Tells if the annotation shows at all. An annotation whose start is below 0
+    /// or whose duration is not above 0 does not show.
+    fn shows(self) -> bool {
+        self.start >= 0.0 && self.duration > 0.0
+    }
+}
+
+impl<'a> From<&'a TextAnnotation> for Timing<'a> {
+    fn from(note: &'a TextAnnotation) -> Self {
+        Self {
+            start: note.start,
+            duration: note.duration,
+            transition: &note.transition,
+        }
+    }
+}
+
+impl<'a> From<&'a HighlightAnnotation> for Timing<'a> {
+    fn from(mark: &'a HighlightAnnotation) -> Self {
+        Self {
+            start: mark.start,
+            duration: mark.duration,
+            transition: &mark.transition,
+        }
+    }
+}
+
+/// The text annotations that show, in the order of their draw. Each one goes over
+/// each highlight of [`highlights_in_draw_order`].
 ///
-/// An annotation whose start is below 0 or whose duration is not above 0 does
-/// not show. An overlay annotation comes after the annotations above and below
-/// the terminal, thus it goes over them.
+/// An overlay annotation comes after the annotations above and below the
+/// terminal, thus it goes over them.
 pub fn in_draw_order(annotations: &[Annotation]) -> Vec<TextAnnotation> {
     let mut shown: Vec<TextAnnotation> = annotations
         .iter()
@@ -205,11 +240,30 @@ pub fn in_draw_order(annotations: &[Annotation]) -> Vec<TextAnnotation> {
             Annotation::Text(note) => Some(note),
             Annotation::Highlight(_) => None,
         })
-        .filter(|note| note.start >= 0.0 && note.duration > 0.0)
+        .filter(|note| Timing::from(*note).shows())
         .cloned()
         .collect();
     // The sort is stable, thus a later annotation stays over an earlier one.
     shown.sort_by_key(|note| matches!(note.position, AnnotationPosition::Overlay { .. }));
+    shown
+}
+
+/// The highlights that show, in the order of their draw.
+///
+/// A row range comes before each box and each arrow, thus its dim area goes under
+/// them.
+pub fn highlights_in_draw_order(annotations: &[Annotation]) -> Vec<HighlightAnnotation> {
+    let mut shown: Vec<HighlightAnnotation> = annotations
+        .iter()
+        .filter_map(|annotation| match annotation {
+            Annotation::Highlight(mark) => Some(mark),
+            Annotation::Text(_) => None,
+        })
+        .filter(|mark| Timing::from(*mark).shows())
+        .cloned()
+        .collect();
+    // The sort is stable, thus a later highlight stays over an earlier one.
+    shown.sort_by_key(|mark| !matches!(mark.highlight, Highlight::Rows { .. }));
     shown
 }
 
@@ -219,21 +273,24 @@ pub fn in_draw_order(annotations: &[Annotation]) -> Vec<TextAnnotation> {
 /// the time of the annotation, 1 for an instant transition, and a ramp at each
 /// end for a fade. Each ramp lasts at most half the duration, thus each
 /// annotation reaches full opacity.
-pub fn opacity(annotation: &TextAnnotation, time: f64) -> f64 {
-    let end = annotation.start + annotation.duration;
-    if !(annotation.start..end).contains(&time) {
+pub fn opacity<'a>(annotation: impl Into<Timing<'a>>, time: f64) -> f64 {
+    let Timing {
+        start,
+        duration,
+        transition,
+    } = annotation.into();
+    let end = start + duration;
+    if !(start..end).contains(&time) {
         return 0.0;
     }
-    let AnnotationTransition::Fade { seconds } = annotation.transition else {
+    let AnnotationTransition::Fade { seconds } = *transition else {
         return 1.0;
     };
-    let ramp = seconds.min(annotation.duration / 2.0);
+    let ramp = seconds.min(duration / 2.0);
     if ramp <= 0.0 {
         return 1.0;
     }
-    ((time - annotation.start) / ramp)
-        .min((end - time) / ramp)
-        .min(1.0)
+    ((time - start) / ramp).min((end - time) / ramp).min(1.0)
 }
 
 /// The lines of `text` for a box that has `to_terminal_edge` columns up to the

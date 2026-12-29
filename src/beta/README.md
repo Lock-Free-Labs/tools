@@ -157,8 +157,8 @@ the export says how many chapters it skipped. A GIF has no chapters, and the
 export says so.
 
 A recording can also hold annotations. Each annotation is a text or a highlight,
-and it shows for a time. Only the HTML player shows a highlight, by the rules of
-[Highlights in the HTML player](#highlights-in-the-html-player).
+and it shows for a time. The HTML player, an MP4, and a GIF show the highlights, by
+the rules of [Highlights](#highlights). `beta play` does not show them.
 
 The HTML player, an MP4, and a GIF show a text annotation over or beside the
 terminal. A text above or below the terminal goes into a band. Each band keeps
@@ -177,17 +177,17 @@ code. The page of a recording with annotations keeps the terminal at the columns
 and the rows of the recording. If the recording is wider than the page, the
 terminal gets a smaller font.
 
-### Highlights in the HTML player
+### Highlights
 
 An annotation can hold a highlight of a region of the screen in place of a text.
-Only the HTML player draws the highlights. A video and `beta play` leave them out,
-and the report of `beta export video` says how many highlights are not in the
-video.
+The HTML player and a video draw the highlights by the same rules. `beta play`
+leaves them out.
 
 - **Row range**: the rows of the range stay clear, and a dim area covers the other
   rows: black, at an opacity of 0.6. Two row ranges at the same time each cover the
   rows of the other one.
-- **Box**: a border of 2 px goes around the region, outside its cells.
+- **Box**: a border of 2 px goes around the region, outside its cells. A video has 4
+  times the size of a page, thus its border is 8 px at the natural size.
 - **Arrow**: the tip touches the edge of its cell, and the arrow is outside the
   cell. Its direction is the way that it points: an arrow with the direction `left`
   is at the right of its cell. It is 3 cell heights long and 1 cell height wide.
@@ -197,6 +197,11 @@ video.
   one.
 - **Fade**: a highlight fades as a text does. Each fade lasts at most half the
   duration.
+- **Color**: a box or an arrow whose `color` is not a color does not show. A video
+  knows only the form `#rrggbb`.
+- **Edges of a video**: a highlight does not change the size of the frame, and it
+  scales with the terminal. The frame cuts the part that does not fit, for example
+  the tail of an arrow at the first column that points right.
 
 ### Zooms in the HTML player
 

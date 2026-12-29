@@ -87,8 +87,9 @@ const EXIT_BUDGET: Duration = testwait::EVENT_BOUND;
 
 /// Take the controlling terminal away from the child of `command`.
 ///
-/// `setsid` puts the child in a session of its own, and a session with no
-/// controlling terminal answers `ENXIO` to every open of `/dev/tty`. So the
+/// [`ttydetach::detach_from_terminal`] puts the child in a session of its own,
+/// and a session with no controlling terminal answers `ENXIO` to every open of
+/// `/dev/tty`. So the
 /// child measures no terminal, it reads no byte of the terminal of whoever
 /// started the run, and it writes none there. A run of `ic` that reached no
 /// terminal answers with the name the environment carries, which is the answer
@@ -106,7 +107,7 @@ const EXIT_BUDGET: Duration = testwait::EVENT_BOUND;
 ///
 /// # Why this call asks for the temporary directory
 ///
-/// The closure below makes the standard library call `fork`. On macOS, the child
+/// That detachment makes the standard library call `fork`. On macOS, the child
 /// then runs `_notify_fork_child`, and that function stops the child with
 /// SIGKILL if a different thread was in the middle of the first initialization
 /// of libnotify. If the environment holds no `TMPDIR`, `std::env::temp_dir` asks
@@ -123,21 +124,7 @@ pub fn take_the_terminal_away(command: &mut Command) {
     // The call is the purpose, and not its answer. The doc above says why.
     let _ = std::env::temp_dir();
 
-    // SAFETY: the closure runs in the child between the fork and the exec, and
-    // it calls one function. `setsid` is async-signal-safe, it takes no
-    // argument and it touches no memory of this process, so it is safe in that
-    // window. The child is never a process group leader there, because the fork
-    // gave it a new process id and the process group is still the one of the
-    // parent, so the one documented failure of `setsid` cannot happen.
-    unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                return Err(std::io::Error::last_os_error());
-            }
-
-            Ok(())
-        });
-    }
+    ttydetach::detach_from_terminal(command);
 }
 
 /// The window that a pseudo-terminal reports.

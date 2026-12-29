@@ -573,3 +573,28 @@ fn forks_scan_without_a_transcript_says_so() {
         "{output:?}"
     );
 }
+
+/// The sealed folder can hold the transcript, thus the scan must not say flatly
+/// that no transcript has the id.
+#[cfg(unix)]
+#[test]
+fn forks_scan_after_a_skipped_folder_makes_no_flat_claim() {
+    let tmp = unique_root("forks-scan-sealed");
+    let home = tmp.path().join("home");
+    fs::create_dir_all(&home).unwrap();
+    plant_log_line(&home, FORK_A, FORK_B, "2026-10-28T01:00:00Z", "/w/b");
+    let locked = tmp.path().join("other/.claude/projects/-locked");
+    fs::create_dir_all(&locked).unwrap();
+    let Some(seal) = common::Sealed::new(std::slice::from_ref(&locked)) else {
+        return;
+    };
+
+    let output = run_forks_scan(&home, FORK_B);
+    drop(seal);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    assert!(
+        stdout_of(&output).contains(&format!("no readable transcript has id {FORK_B}")),
+        "{output:?}"
+    );
+}
