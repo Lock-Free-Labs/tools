@@ -176,6 +176,10 @@ fn refuses_a_vec_of_glyphs() {
         "fn bars() -> Vec<char> {\n    vec!('▁', '▂', '▃')\n}",
         &[(2, Form::Array)],
     );
+    assert_reports(
+        "fn bars() -> Vec<char> {\n    std::vec!['▁', '▂', '▃']\n}",
+        &[(2, Form::Array)],
+    );
 }
 
 #[test]
@@ -220,9 +224,13 @@ fn refuses_a_row_of_a_golden_frame_in_a_constant() {
 }
 
 #[test]
-fn refuses_a_constant_inside_a_test_function_and_inside_a_trait() {
+fn refuses_a_constant_inside_a_test_function_an_impl_and_a_trait() {
     assert_reports(
         "#[cfg(test)]\nfn draws() {\n    const BARS: &str = \"▁▂▃\";\n}",
+        &[(3, Form::Constant)],
+    );
+    assert_reports(
+        "#[cfg(test)]\nimpl Row {\n    const BARS: &str = \"▁▂▃\";\n}",
         &[(3, Form::Constant)],
     );
     assert_reports(
