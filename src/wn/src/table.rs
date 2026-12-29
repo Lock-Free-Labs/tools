@@ -40,6 +40,13 @@ const TITLE_HEADER: &str = "Title";
 /// The header over the command that starts each step.
 const START_HEADER: &str = "Start";
 
+/// The title cell of a stream where every step is finished.
+const EVERY_ISSUE_CLOSED: &str = "every issue closed";
+
+/// The title cell of a stream where nothing is open and the stream is not
+/// finished.
+const NO_ISSUE_OPEN: &str = "no issue open";
+
 /// One stream of a plan, as the table answers it.
 pub struct Line {
     /// The label the plan gave the stream.
@@ -89,6 +96,7 @@ impl Row {
         let Some(entry) = line.report.next_entry() else {
             return Self {
                 stream,
+                title: why_nothing_is_open(&line.report).to_string(),
                 ..Self::default()
             };
         };
@@ -99,6 +107,19 @@ impl Row {
             title: entry.title.clone(),
             start: action.instruction(start),
         }
+    }
+}
+
+/// What the title cell says for a stream that has no open step.
+///
+/// A stream that names a number nobody could read is not finished, and neither
+/// is a stream with no step at all. To call either of them closed is a guess.
+fn why_nothing_is_open(report: &Report) -> &'static str {
+    let entries = report.entries();
+    if !entries.is_empty() && entries.iter().all(|entry| entry.status.is_finished()) {
+        EVERY_ISSUE_CLOSED
+    } else {
+        NO_ISSUE_OPEN
     }
 }
 
