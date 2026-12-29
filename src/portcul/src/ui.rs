@@ -927,6 +927,7 @@ mod tests {
                 words_of_the_row(port, false),
                 [
                     (port.to_string(), color, Color::Reset, modifier),
+                    plain("TCP"),
                     plain("4321"),
                     plain("proc-4321"),
                     plain("0.0.0.0"),
@@ -948,6 +949,60 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The words of each line of the table on a screen of `columns` columns, with
+    /// no border, no selection marker, and no empty line.
+    fn table_words(columns: u16, listeners: Vec<ListeningProcess>) -> Vec<Vec<String>> {
+        let backend = ratatui::backend::TestBackend::new(columns, ROWS);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let mut state = AppState::new(listeners);
+        terminal.draw(|frame| render(frame, &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        // The border of the table takes the first line and the line above the
+        // status bar.
+        (1..STATUS_BAR - 1)
+            .map(|y| {
+                let line: String = (1..columns - 1).map(|x| buffer[(x, y)].symbol()).collect();
+                line.trim_start_matches('>')
+                    .split_whitespace()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|words| !words.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn test_the_table_shows_the_protocol_of_each_port() {
+        let mut udp = row(100, 53);
+        udp.port = Port::udp(53);
+        assert_eq!(
+            table_words(COLUMNS, vec![row(100, 53), udp]),
+            [
+                ["Port", "Proto", "PID", "Process", "Address"],
+                ["53", "TCP", "100", "proc-100", "0.0.0.0"],
+                ["53", "UDP", "100", "proc-100", "0.0.0.0"],
+            ]
+        );
+    }
+
+    /// The longest port, the longest PID of Linux, the longest process name of
+    /// Linux (15 characters), and an IPv6 address of a UDP client.
+    #[test]
+    fn test_no_column_loses_text_in_80_columns() {
+        const NAME: &str = "systemd-resolve";
+        const ADDRESS: &str = "2001:1db8:1111:2222:3333:4444:5555:6666";
+        let longest = ListeningProcess {
+            pid: Pid::try_from(4_194_304_u32).unwrap(),
+            name: NAME.to_string(),
+            port: Port::udp(65_535),
+            addresses: vec![ADDRESS.to_string()],
+        };
+        assert_eq!(
+            table_words(COLUMNS, vec![longest])[1],
+            ["65535", "UDP", "4194304", NAME, ADDRESS]
+        );
     }
 
     #[test]
