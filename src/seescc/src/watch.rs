@@ -108,8 +108,10 @@ impl WatchState {
         self.error.as_deref()
     }
 
-    /// Bucket the retained history into `columns` time slices spanning
-    /// `[now - window, now]`, newest slice last.
+    /// Bucket the retained history into `columns` time slices, newest slice last.
+    ///
+    /// The slices are the columns of [`timeseries::History::columns`], thus the
+    /// last slice is the one in progress at `now`.
     ///
     /// A thin pass-through to [`timeseries::History::bucket_last`] that keeps
     /// the `history` field private: [`compose_watch_frame`] reaches the bucketed
