@@ -4,6 +4,7 @@
 use std::ops::RangeInclusive;
 
 use ab_glyph::PxScale;
+use termstate::cursor_settings::Size;
 use termstate::CursorShape;
 
 use crate::video::Grid;
@@ -34,7 +35,7 @@ const UNDERLINE_HEIGHT: u32 = SCALE;
 /// The distance from the top of an underline to the bottom of its cell.
 const UNDERLINE_RISE: u32 = 2 * SCALE;
 
-/// The thickness of an underline cursor and of a bar cursor, in pixels.
+/// The thickness of a thin underline cursor and of a thin bar cursor, in pixels.
 const CURSOR_LINE: u32 = SCALE;
 
 /// The space above and below the annotation box of a band, in pixels.
@@ -311,22 +312,32 @@ impl FrameLayout {
 
     /// The box of a cursor of `shape` on the cell at `column` and `row`. A
     /// block fills the cell. An underline is a line at the bottom of the cell,
-    /// and a bar is a line at its left. A line is at least 1 pixel thick, and
-    /// no shape goes outside the cell.
-    pub fn cursor(&self, column: usize, row: usize, shape: CursorShape) -> PixelBox {
+    /// and a bar is a line at its left. `size` gives the thickness of the line. A
+    /// line is at least 1 pixel thick, and no shape goes outside the cell.
+    pub fn cursor(&self, column: usize, row: usize, shape: CursorShape, size: Size) -> PixelBox {
         let cell = self.cell(column, row);
-        let line = to_pixels(f64::from(CURSOR_LINE) * self.scale).max(1);
+        let (width, height) = cell.size();
+        let line = |side: u32| match size {
+            Size::Thin => self.cursor_line(),
+            Size::Half => side.div_ceil(2),
+            Size::Full => side,
+        };
         match shape {
             CursorShape::Block => cell,
             CursorShape::Underline => PixelBox {
-                top: cell.bottom.saturating_sub(line).max(cell.top),
+                top: cell.bottom.saturating_sub(line(height)).max(cell.top),
                 ..cell
             },
             CursorShape::Bar => PixelBox {
-                right: cell.left.saturating_add(line).min(cell.right),
+                right: cell.left.saturating_add(line(width)).min(cell.right),
                 ..cell
             },
         }
+    }
+
+    /// The thickness of a thin line of a cursor, in pixels. It is at least 1.
+    pub fn cursor_line(&self) -> u32 {
+        to_pixels(f64::from(CURSOR_LINE) * self.scale).max(1)
     }
 
     /// The box of an annotation of `width` and `height` pixels at `place`. A

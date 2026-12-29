@@ -2,11 +2,15 @@
 
 use image::{Rgb, RgbImage};
 use imageproc::drawing::draw_text_mut;
+use termstate::cursor_settings::Size;
 use termstate::{CursorLook, CursorShape, TerminalState};
 
-use super::layout::{pixel_coord, FrameLayout};
+use super::canvas::blend_pixel;
+use super::highlight_layer::{part_of_255, with_opacity};
+use super::layout::{FrameLayout, PixelBox};
+use super::rounded_box::RoundedBox;
 use super::tmux::{adjust_coordinates_for_tmux, detect_tmux_layout, is_valid_cursor_position};
-use super::video::{fill_box, FontManager};
+use super::video::FontManager;
 
 /// A part of a blink that is much larger than the rounding error in the time of a
 /// frame, and much smaller than the part between two frames. It holds a frame at
@@ -58,26 +62,56 @@ impl Cursor {
 
     /// Draws the cursor onto `image`, which shows the cells of the terminal.
     ///
-    /// A block covers the character of its cell, thus the character shows in the
-    /// background color of the cell. The line of an underline or of a bar goes over
-    /// the character, which keeps its color.
+    /// The cursor covers its part of the character of the cell, and that part shows
+    /// in the background color of the cell. But a thin line goes over the character.
     pub fn draw(&self, image: &mut RgbImage, layout: &FrameLayout, fonts: &mut FontManager) {
-        let cursor_box = layout.cursor(self.column, self.row, self.look.shape);
-        fill_box(image, cursor_box, self.color);
+        let cell = layout.cell(self.column, self.row);
+        let shape = self.shape(layout);
+        let covered = self.covered_cell(cell, layout, fonts);
+        for (x, y, Rgb([red, green, blue])) in covered.enumerate_pixels() {
+            let place = (cell.left.saturating_add(x), cell.top.saturating_add(y));
+            let part = part_of_255(shape.coverage(place));
+            blend_pixel(image, place, with_opacity((*red, *green, *blue), 1.0), part);
+        }
+    }
 
+    /// The shape of the cursor in the frame.
+    fn shape(&self, layout: &FrameLayout) -> RoundedBox {
+        let Self { column, row, .. } = *self;
+        let area = layout.cursor(column, row, self.look.shape, self.look.settings.size);
+        RoundedBox::new(area, 0.0)
+    }
+
+    /// The picture of `cell` under a cursor that fills it. The draw of the cursor
+    /// takes the pixels of its shape out of this picture.
+    fn covered_cell(
+        &self,
+        cell: PixelBox,
+        layout: &FrameLayout,
+        fonts: &mut FontManager,
+    ) -> RgbImage {
+        let rgb = |(red, green, blue)| Rgb([red, green, blue]);
+        let (width, height) = cell.size();
+        let mut picture = RgbImage::from_pixel(width, height, rgb(self.color));
         let is_empty = matches!(self.character, ' ' | '\0');
-        if self.look.shape == CursorShape::Block && !is_empty {
-            let (red, green, blue) = self.background;
+        if !is_empty && !self.is_line() {
             draw_text_mut(
-                image,
-                Rgb([red, green, blue]),
-                pixel_coord(cursor_box.left),
-                pixel_coord(cursor_box.top),
+                &mut picture,
+                rgb(self.background),
+                0,
+                0,
                 layout.text_size(),
                 fonts.get_best_font_for_char(self.character),
                 &self.character.to_string(),
             );
         }
+        picture
+    }
+
+    /// Tells if the cursor is only a thin line, which hides too little of the
+    /// character to show it in a different color.
+    fn is_line(&self) -> bool {
+        self.look.shape != CursorShape::Block && self.look.settings.size == Size::Thin
     }
 }
 

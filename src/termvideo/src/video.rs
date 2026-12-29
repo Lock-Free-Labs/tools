@@ -524,7 +524,7 @@ fn generate_and_encode_video(
 
 /// Fills `area` with one color. The part outside the image is not drawn, and
 /// an empty area draws nothing.
-pub(super) fn fill_box(image: &mut RgbImage, area: PixelBox, (red, green, blue): (u8, u8, u8)) {
+fn fill_box(image: &mut RgbImage, area: PixelBox, (red, green, blue): (u8, u8, u8)) {
     let (width, height) = area.size();
     // `of_size` panics on a side of 0, which a very small resolution can give.
     if width == 0 || height == 0 {

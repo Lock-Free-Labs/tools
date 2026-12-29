@@ -6,9 +6,10 @@ use termstate::TerminalTheme;
 
 use super::highlight_layer::HighlightLayer;
 use super::layout::{
-    max_opened_height, pixel_coord, to_pixels, Bands, FrameLayout, Place, CELL_HEIGHT, CELL_WIDTH,
-    TEXT_SIZE,
+    max_opened_height, pixel_coord, to_pixels, Bands, FrameLayout, PixelBox, Place, CELL_HEIGHT,
+    CELL_WIDTH, TEXT_SIZE,
 };
+use super::rounded_box::RoundedBox;
 use super::text::draw_line;
 use super::video::FontManager;
 use super::zoom_layer;
@@ -271,8 +272,15 @@ impl TextBox {
         if let Some((red, green, blue)) = parse_color(&style.background) {
             let (smallest, largest) = CORNER_RADII;
             let radius = style.corner_radius.clamp(smallest, largest) * TEXT_SIZE * scale;
+            let area = PixelBox {
+                left: 0,
+                top: 0,
+                right: width,
+                bottom: height,
+            };
+            let shape = RoundedBox::new(area, radius);
             for (x, y, pixel) in image.enumerate_pixels_mut() {
-                let coverage = rounded_box_coverage((x, y), (width, height), radius);
+                let coverage = shape.coverage((x, y));
                 *pixel = Rgba(
                     [red, green, blue, u8::MAX]
                         .map(|channel| to_channel(f64::from(channel) * coverage)),
@@ -302,30 +310,6 @@ impl TextBox {
             );
         }
         image
-    }
-}
-
-/// The part of the pixel at `(x, y)` that a box with round corners covers,
-/// from 0 to 1. The box has `width` and `height` pixels, and it starts at
-/// `(0, 0)`. The `radius` of its corners is at most half its shorter side.
-pub(super) fn rounded_box_coverage(
-    (x, y): (u32, u32),
-    (width, height): (u32, u32),
-    radius: f64,
-) -> f64 {
-    let radius = radius.min(f64::from(width.min(height)) / 2.0);
-    // How far the middle of the pixel is in the corner part of one axis.
-    let into_corner = |position: u32, length: u32| {
-        let middle = f64::from(position) + 0.5;
-        (radius - middle)
-            .max(middle - (f64::from(length) - radius))
-            .max(0.0)
-    };
-    let distance = into_corner(x, width).hypot(into_corner(y, height));
-    if distance > 0.0 {
-        (radius - distance + 0.5).clamp(0.0, 1.0)
-    } else {
-        1.0
     }
 }
 

@@ -7,9 +7,9 @@ use std::ops::RangeInclusive;
 
 use image::RgbImage;
 
-use super::annotation_layer::rounded_box_coverage;
 use super::canvas::{blend_pixel, Color};
 use super::layout::{cells, to_pixels, FrameLayout, PixelBox, CELL_HEIGHT, SCALE};
+use super::rounded_box::RoundedBox;
 use crate::annotation::{
     highlights_in_draw_order, opacity, parse_color, to_channel, Annotation, ArrowDirection,
     Highlight, HighlightAnnotation, DIM_OPACITY,
@@ -231,6 +231,7 @@ fn draw_border(frame: &mut RgbImage, region: PixelBox, scale: f64, color: Color)
         right: region.right.saturating_add(border),
         bottom: region.bottom.saturating_add(border),
     };
+    let shape = RoundedBox::new(outer, BOX_RADIUS * scale);
     // The lines at the top and at the bottom hold the corners.
     for line in [
         PixelBox {
@@ -252,10 +253,7 @@ fn draw_border(frame: &mut RgbImage, region: PixelBox, scale: f64, color: Color)
             ..region
         },
     ] {
-        cover(frame, line, color, |x, y| {
-            let place = (x.saturating_sub(outer.left), y.saturating_sub(outer.top));
-            rounded_box_coverage(place, outer.size(), BOX_RADIUS * scale)
-        });
+        cover(frame, line, color, |x, y| shape.coverage((x, y)));
     }
 }
 
@@ -270,7 +268,7 @@ pub(super) fn with_opacity((red, green, blue): (u8, u8, u8), opacity: f64) -> Co
 }
 
 /// A part from 0 to 1 as a part of 255.
-fn part_of_255(part: f64) -> u8 {
+pub(super) fn part_of_255(part: f64) -> u8 {
     to_channel(part * f64::from(u8::MAX))
 }
 

@@ -25,6 +25,7 @@ mod canvas;
 mod cursor_layer;
 mod highlight_layer;
 mod layout;
+mod rounded_box;
 mod source;
 mod text;
 mod tmux;
