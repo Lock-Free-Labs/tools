@@ -2402,7 +2402,8 @@ enum WorktreeResult {
 /// the answer of [`what_a_failed_add_left`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AddLeftover {
-    /// Nothing is at the path.
+    /// Nothing is at the path. This is also the answer when a directory above
+    /// the path is a regular file.
     Nothing,
     /// Git confirms that the new worktree is at the path.
     Worktree,
@@ -2410,7 +2411,7 @@ enum AddLeftover {
     /// worktree. Git does not list the path. Or git refused the add or a signal
     /// stopped it, and the path never had the branch of the run checked out. Or
     /// a signal stopped the add of a run that made no branch. Or the path cannot
-    /// be read, for example because a directory above it is a regular file.
+    /// be read, for example because a directory above it gives no permission.
     Unconfirmed,
     /// Something is at the path, and git gave no listing of the worktrees. Thus
     /// nothing tells if a worktree of this run stays there.
@@ -3003,8 +3004,12 @@ fn what_a_failed_add_left(
 ) -> AddLeftover {
     let kept = match fs::canonicalize(worktree_path) {
         Ok(kept) => kept,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return AddLeftover::Nothing,
-        Err(_) => return AddLeftover::Unconfirmed,
+        Err(e) => {
+            return match e.kind() {
+                io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => AddLeftover::Nothing,
+                _ => AddLeftover::Unconfirmed,
+            }
+        }
     };
 
     let Ok(listing) = children::worktree_paths(repo_root) else {
