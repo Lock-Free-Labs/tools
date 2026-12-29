@@ -657,9 +657,9 @@ fn the_label_of_a_markdown_plan_holds_no_control_character() {
     assert_eq!(
         stdout(&output),
         "\
-Stream             Next  Title  Start
+Stream            Next  Title  Start
 S1 tab\\u{1b}[31m  #1    One    si 1
-S2                 #2    Two    si 2
+S2                #2    Two    si 2
 "
     );
 }
