@@ -105,6 +105,16 @@ The guard `repo_guards::sparkline_wall` refuses a second glyph table in this wor
 
 Used by `faulte`, `krt`, and `seescc`.
 
+### timeseries
+A shared Rust library that keeps the samples of a time window for a live view, and puts them into the columns of a
+picture. It gives:
+- `History`, which holds samples of each type. A push removes each sample older than the window
+- Columns on a grid that an epoch anchors, thus a sample stays in its column from one frame to the next
+- `History::columns`, which gives each sample of a column, and `History::bucket_last`, which gives only the last one
+- No clock of its own: the caller gives each instant, thus a test needs no sleep
+
+Used by `seescc`.
+
 ### termvideo
 A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
 - One entry point, `export_video()`, which hides the fonts, the draw of each frame, the annotations, the zooms, the
