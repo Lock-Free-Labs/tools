@@ -278,6 +278,7 @@ fn a_commit_with_a_missing_file_is_reported() {
     );
 }
 
+/// `HEAD` of a new repository names a branch with no commit.
 #[test]
 fn a_repository_with_no_commit_is_not_a_failure() {
     let workspace = Workspace::new();
