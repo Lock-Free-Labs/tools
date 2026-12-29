@@ -3942,7 +3942,7 @@ where
 ///   reaches, and a cached log with no start has no history to extend, so a
 ///   resize past either reads nothing;
 /// - a recompute whose output is byte-identical to what's displayed paints
-///   nothing (suppression);
+///   nothing (suppression), but after a resize it paints one more time;
 /// - a walk that *fails* does not end the loop: the last good snapshot is
 ///   re-rendered at its true age and the next event retries (see below);
 /// - a walk that fails because the worktree on the screen went away goes back
@@ -4453,6 +4453,11 @@ where
         // churn that does not change the visible state costs at most one status
         // walk, and never a repaint.
         let output = compose(render.output, &overlay.text());
+        // The terminal moved the text on the screen, thus an equal frame is painted
+        // too.
+        if saw_resize {
+            painter.force_next();
+        }
         (hooks.paint)(painter, &output)?;
         freshest = render.freshest_age;
 
