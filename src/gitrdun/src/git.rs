@@ -9,8 +9,9 @@ use walkdir::WalkDir;
 
 use crate::stats::{GitStats, Timer};
 
-/// Progress callback function type
-pub type ProgressCallback = dyn Fn(usize, usize, &str) + Send + Sync;
+/// Gets the count of the directories, the count of the repositories, and the
+/// current path.
+pub type ProgressCallback<'a> = dyn Fn(usize, usize, &str) + Send + Sync + 'a;
 
 /// Options for scanning repositories
 #[derive(Debug, Clone)]
@@ -32,7 +33,7 @@ pub struct ScanProgress<'a> {
     /// Counter for repositories found
     pub repos_found: &'a Arc<AtomicUsize>,
     /// Optional callback for progress updates
-    pub progress_callback: Option<&'a Arc<ProgressCallback>>,
+    pub progress_callback: Option<&'a ProgressCallback<'a>>,
 }
 
 /// Options for processing a git repository
@@ -163,6 +164,41 @@ impl SearchResult {
             stats: GitStats::new(),
         }
     }
+}
+
+/// Find the repositories below `paths`, and read their commits.
+///
+/// # Panics
+///
+/// Panics if a scan thread panics.
+pub fn search(
+    paths: &[PathBuf],
+    threshold: DateTime<Local>,
+    end_time: Option<DateTime<Local>>,
+    user_email: &str,
+    options: &ScanOptions,
+    on_progress: &ProgressCallback<'_>,
+) -> SearchResult {
+    let result = Arc::new(Mutex::new(SearchResult::new(threshold, end_time)));
+    let dirs_checked = Arc::new(AtomicUsize::new(0));
+    let repos_found = Arc::new(AtomicUsize::new(0));
+    std::thread::scope(|scope| {
+        for path in paths {
+            let (result, dirs_checked, repos_found) = (&result, &dirs_checked, &repos_found);
+            scope.spawn(move || {
+                let progress = ScanProgress {
+                    dirs_checked,
+                    repos_found,
+                    progress_callback: Some(on_progress),
+                };
+                if let Err(e) = scan_path(path, result, user_email, options, &progress) {
+                    eprintln!("Error scanning {}: {}", path.display(), e);
+                }
+            });
+        }
+    });
+    let result = result.lock().expect("no scan thread panicked");
+    result.clone()
 }
 
 /// Scan a path for Git repositories and collect commits

@@ -3,8 +3,7 @@ use chrono::Local;
 use clap::Parser;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
@@ -17,7 +16,7 @@ mod stats;
 mod ui;
 
 use cli::Args;
-use git::{get_git_user_email, ProgressCallback, ScanOptions, ScanProgress, SearchResult};
+use git::{get_git_user_email, ScanOptions};
 use results::{format_results, write_output_file};
 use ui::ProgressDisplay;
 
@@ -56,24 +55,8 @@ async fn main() -> Result<()> {
     // Get git user email
     let user_email = get_git_user_email(&stats::GitStats::new())?;
 
-    // Create search result
-    let search_result = Arc::new(Mutex::new(SearchResult::new(threshold_time, end_time)));
-
-    // Create shared atomic counters for progress tracking
-    let dirs_checked = Arc::new(AtomicUsize::new(0));
-    let repos_found = Arc::new(AtomicUsize::new(0));
-    let scanning_cancelled = Arc::new(AtomicBool::new(false));
-
     // Create progress display
     let progress = Arc::new(ProgressDisplay::new(threshold_time, end_time, use_ollama));
-
-    // Create progress callback
-    let progress_callback: Arc<ProgressCallback> = {
-        let progress = Arc::clone(&progress);
-        Arc::new(move |dirs: usize, repos: usize, current_path: &str| {
-            progress.update_progress(dirs, repos, current_path.to_string());
-        })
-    };
 
     // Create scan options
     let scan_options = ScanOptions {
@@ -83,57 +66,18 @@ async fn main() -> Result<()> {
         ignore_failures: args.ignore_failures,
     };
 
-    // Start the scanning process in background threads
-    let scan_handles: Vec<_> = paths
-        .iter()
-        .map(|path| {
-            let path = path.clone();
-            let result = Arc::clone(&search_result);
-            let dirs_checked = Arc::clone(&dirs_checked);
-            let repos_found = Arc::clone(&repos_found);
-            let scanning_cancelled = Arc::clone(&scanning_cancelled);
-            let user_email = user_email.clone();
-            let progress_callback = Arc::clone(&progress_callback);
-            let options = scan_options.clone();
-
-            thread::spawn(move || {
-                // Check for cancellation before starting
-                if scanning_cancelled.load(Ordering::Relaxed) {
-                    return;
-                }
-
-                let progress = ScanProgress {
-                    dirs_checked: &dirs_checked,
-                    repos_found: &repos_found,
-                    progress_callback: Some(&progress_callback),
-                };
-
-                // Perform the actual directory scan
-                if let Err(e) = git::scan_path(&path, &result, &user_email, &options, &progress) {
-                    eprintln!("Error scanning {}: {}", path.display(), e);
-                }
-            })
-        })
-        .collect();
-
     // Run the progress UI
     let ui_handle = {
         let progress = Arc::clone(&progress);
-        let scanning_cancelled = Arc::clone(&scanning_cancelled);
         thread::spawn(move || {
             if io::stdout().is_terminal() {
                 // Run interactive UI
                 if let Err(e) = progress.run_interactive() {
                     eprintln!("UI error: {}", e);
                 }
-                // Signal cancellation when UI exits
-                scanning_cancelled.store(true, Ordering::Relaxed);
             } else {
                 // Simple progress output
-                while !progress.is_cancelled()
-                    && !scanning_cancelled.load(Ordering::Relaxed)
-                    && !progress.is_all_complete()
-                {
+                while !progress.is_cancelled() && !progress.is_all_complete() {
                     progress.print_simple_progress();
                     thread::sleep(Duration::from_millis(100));
                 }
@@ -145,10 +89,14 @@ async fn main() -> Result<()> {
         })
     };
 
-    // Wait for scanning to complete or cancellation
-    for handle in scan_handles {
-        let _ = handle.join();
-    }
+    let search_result = git::search(
+        &paths,
+        threshold_time,
+        end_time,
+        &user_email,
+        &scan_options,
+        &|dirs, repos, path| progress.update_progress(dirs, repos, path.to_string()),
+    );
 
     // Signal that scanning is complete
     progress.set_scan_complete();
@@ -157,19 +105,14 @@ async fn main() -> Result<()> {
     // while the UI is still running. `format_results` is a pure function:
     // it builds the output string but does NOT write any files.
     let format_handle = {
-        let result = Arc::clone(&search_result);
         let args = args.clone();
         let progress_clone = Arc::clone(&progress);
         let cancellation_token = progress.cancellation_token();
 
         tokio::task::spawn_blocking(move || {
-            let result_data = {
-                let guard = result.lock().unwrap();
-                guard.clone()
-            };
             tokio::runtime::Handle::current().block_on(async move {
                 format_results(
-                    &result_data,
+                    &search_result,
                     &args,
                     use_ollama,
                     Some(progress_clone),
