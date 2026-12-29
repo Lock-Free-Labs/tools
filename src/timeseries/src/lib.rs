@@ -63,7 +63,7 @@ use std::time::{Duration, Instant};
 /// [`push`](Self::push) adds a sample, and [`columns`](Self::columns) and
 /// [`bucket_last`](Self::bucket_last) read the samples as the columns of a
 /// picture. The [crate documentation](crate) gives the reasons for the rules.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct History<T> {
     /// How long a sample stays. A sample at `t` stays after a push at `at` when
     /// `t >= at - window`.
@@ -120,8 +120,9 @@ impl<T> History<T> {
     /// each of the two edges, and it leaves out each sample that is not between
     /// them.
     ///
-    /// When the window has less than one nanosecond for each column, no grid
-    /// exists, and the right edge is `now`.
+    /// Two windows have no grid, and the right edge is then `now`: a window with
+    /// less than one nanosecond for each column, and a window so long that its next
+    /// grid point is out of the range of an [`Instant`].
     pub fn columns(&self, now: Instant, columns: usize) -> Vec<Column<'_, T>> {
         let Some(count) = NonZeroUsize::new(columns) else {
             return Vec::new();
@@ -164,7 +165,9 @@ impl<T> History<T> {
             return now;
         }
         let elapsed = now.duration_since(self.epoch).as_nanos();
-        self.epoch + nanos_to_duration(elapsed.div_ceil(width) * width)
+        duration_of_nanos(elapsed.div_ceil(width) * width)
+            .and_then(|offset| self.epoch.checked_add(offset))
+            .unwrap_or(now)
     }
 
     /// The column of a sample at `at`, when the picture ends at `right_edge`, or
@@ -187,18 +190,17 @@ impl<T> History<T> {
     }
 }
 
-/// The [`Duration`] of a count of nanoseconds. A count that is too large gives
-/// the longest one.
-fn nanos_to_duration(nanos: u128) -> Duration {
-    const NANOS_PER_SEC: u128 = 1_000_000_000;
-    let secs = u64::try_from(nanos / NANOS_PER_SEC).unwrap_or(u64::MAX);
-    let subsec_nanos = u32::try_from(nanos % NANOS_PER_SEC)
-        .expect("nanos % NANOS_PER_SEC is < 1e9 and always fits u32");
-    Duration::new(secs, subsec_nanos)
+/// The [`Duration`] of a count of nanoseconds, or `None` for a count that is more
+/// than [`Duration::MAX`].
+fn duration_of_nanos(nanos: u128) -> Option<Duration> {
+    let nanos_per_sec = Duration::from_secs(1).as_nanos();
+    let secs = u64::try_from(nanos / nanos_per_sec).ok()?;
+    let subsec_nanos = u32::try_from(nanos % nanos_per_sec).ok()?;
+    Some(Duration::new(secs, subsec_nanos))
 }
 
 /// The samples of one column of a [`History`].
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Column<'a, T> {
     /// The samples, oldest first.
     samples: Vec<&'a T>,
@@ -221,8 +223,7 @@ mod tests {
     use super::*;
 
     /// A sample with no more than a number, so that a test can name the sample
-    /// that a column holds. It has no `Clone` and no `Copy`, because a history
-    /// needs none of them.
+    /// that a column holds. It has no `Clone`, because a history needs none.
     #[derive(Debug, PartialEq, Eq)]
     struct Sample(u64);
 
@@ -563,12 +564,12 @@ mod tests {
 
     #[test]
     fn a_window_longer_than_the_clock_can_count_does_not_panic() {
-        // A person can write such a window: `seescc --window 18446744073709551615s`.
-        // The first grid point after the epoch is then out of the range of an
-        // `Instant`, thus no grid exists, and the right edge is `now`.
+        // With 1 or 2 columns, the first grid point after the epoch is out of the
+        // range of an `Instant`. Thus no grid exists, and the right edge is `now`.
+        // With 3 columns, that grid point is in the range.
         let epoch = Instant::now();
         for window in [Duration::from_secs(u64::MAX), Duration::MAX] {
-            for columns in [1, 4] {
+            for columns in [1, 2, 3] {
                 let mut history = History::new(window, epoch);
                 history.push(epoch + Duration::from_secs(1), Sample(1));
                 history.push(epoch + Duration::from_secs(2), Sample(2));
