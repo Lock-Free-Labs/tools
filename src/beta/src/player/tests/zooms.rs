@@ -294,3 +294,21 @@ fn a_recording_whose_zooms_do_not_show_plays_its_raw_bytes() {
 
     assert_eq!(drawn(&mut player), "\u{1b}]0;title\u{7}a");
 }
+
+/// A terminal gives the two cells of a wide character the look of the first one.
+/// Thus a character with one half in the region stays clear.
+#[test]
+fn a_wide_character_on_the_edge_of_the_region_stays_clear() {
+    // The region holds the columns 5 to 9. The second character is on the columns 4
+    // and 5, and the last one is on the columns 9 and 10.
+    let screen = format!("{COLORED}\r\n日aa本bbb日c");
+    let mut viewer = viewer_of(&screen, vec![zoom()]);
+
+    viewer.play_to(3.0);
+
+    assert_eq!(viewer.rows()[1], "日aa本bbb日c");
+    for column in 0..12 {
+        let weight = if (4..=10).contains(&column) { 0.0 } else { 1.0 };
+        assert_eq!(viewer.colors(1, column), dimmed(weight), "column {column}");
+    }
+}
