@@ -455,6 +455,26 @@ fn a_very_long_list_of_blockers_keeps_each_line_in_the_window() {
 }
 
 #[test]
+fn a_table_with_no_titles_gives_its_columns_to_the_blockers() {
+    // The window has 60 columns. It leaves the titles fewer than 5, so they
+    // go, and the list has 15 columns.
+    let (plan, answer) = long_list_of_blockers(6);
+    let gh = FakeGh::new(&answer);
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "61", &plan);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream                         Next  Waits for      Start
+S1 gitscratch → grind → grime  #344                 si 344
+S2 ic                          #350  #100, #101 +4
+S3 crap
+S4 prcp                        #265                 si 265
+"
+    );
+}
+
+#[test]
 fn a_plan_written_as_json_gives_a_row_for_each_stream_of_the_document() {
     // The document splits the `Stream` cell of a table into an `id` and a
     // `name`. The label joins them again, so one plan has one label in each of
