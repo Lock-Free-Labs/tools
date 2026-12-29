@@ -80,7 +80,7 @@ pub struct Args {
     #[arg(long)]
     pub root: Option<PathBuf>,
 
-    /// Custom file to write results to (default: auto-generated filename)
+    /// Custom file to write results to (default: auto-generated filename, but no file with --lines)
     #[arg(long)]
     pub output: Option<PathBuf>,
 
