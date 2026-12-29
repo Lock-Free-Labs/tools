@@ -3617,4 +3617,3 @@ mod key_prompt_tests {
         }
     }
 }
-
