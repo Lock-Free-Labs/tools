@@ -882,16 +882,16 @@ fn a_git_that_gives_no_listing_after_a_failed_add_names_the_path_before_the_bran
     );
 }
 
-/// A regular file is where the worktrees directory must be, so git can make no
-/// worktree. The path of the worktree gives an error that is not "not found".
-/// Nothing is at the path, and `nwt` does not say that something is there.
-#[test]
-fn a_worktrees_directory_that_is_a_file_holds_nothing() {
+/// Demand that a `-b <branch>` run does not say that something is at the path,
+/// when `spoil` made the worktrees directory a path where git can make no
+/// worktree. The path of the worktree then gives an error that is not "not
+/// found".
+fn assert_a_spoiled_worktrees_directory_holds_nothing(spoil: impl FnOnce(&Path)) {
     let (temp, repo) = init_repo();
     let worktrees = worktrees_dir(temp.path());
-    std::fs::write(&worktrees, "").expect("write the file at the worktrees directory");
+    spoil(&worktrees);
 
-    let branch = unique_branch("below-a-file");
+    let branch = unique_branch("spoiled");
     let output = run_nwt(&repo, &["-b", &branch]);
 
     assert_the_hook_is_not_blamed(&output);
@@ -900,6 +900,23 @@ fn a_worktrees_directory_that_is_a_file_holds_nothing() {
     let stated = worktrees.join(&branch);
     let line = unconfirmed_worktree_line(stated.to_str().expect("a UTF-8 path"));
     assert!(!stderr.contains(&line), "nothing is at the path:\n{stderr}");
+}
+
+/// A regular file is where the worktrees directory must be.
+#[test]
+fn a_worktrees_directory_that_is_a_file_holds_nothing() {
+    assert_a_spoiled_worktrees_directory_holds_nothing(|worktrees| {
+        std::fs::write(worktrees, "").expect("write the file at the worktrees directory");
+    });
+}
+
+/// The worktrees directory is a symbolic link to itself, so nothing can read a
+/// path below it. That is not a git that gives no listing.
+#[test]
+fn a_worktrees_directory_that_is_a_link_to_itself_holds_nothing() {
+    assert_a_spoiled_worktrees_directory_holds_nothing(|worktrees| {
+        std::os::unix::fs::symlink(worktrees, worktrees).expect("link the directory to itself");
+    });
 }
 
 /// A signal stops the add of a run whose worktrees directory is a regular file.
