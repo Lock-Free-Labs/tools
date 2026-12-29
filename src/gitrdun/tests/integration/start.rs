@@ -123,8 +123,7 @@ fn a_duration_goes_back_from_now() {
     );
 }
 
-/// `chrono-english` reads only the first three letters of a word, thus it reads
-/// `last month` as the last Monday.
+/// The first three letters of `month` are also the first three of `monday`.
 #[test]
 fn a_month_goes_back_to_the_midnight_of_the_same_day() {
     assert_start(
@@ -257,6 +256,7 @@ fn the_case_of_a_word_does_not_matter() {
 #[test]
 fn a_weekday_ends_at_the_next_one() {
     assert_end(&["friday"], sunday_afternoon(), local(2026, 12, 25, 0, 0));
+    assert_end(&["sunday"], sunday_afternoon(), local(2026, 12, 27, 0, 0));
 }
 
 /// `abs()` changed a start in the future to a start in the past, thus the report
@@ -334,8 +334,7 @@ fn assert_end_is_refused(texts: &[&str]) {
     }
 }
 
-/// `chrono-english` calculates with a number before it looks at its size, and
-/// that calculation panics.
+/// A calculation with one of these numbers does not fit in 32 bits.
 #[test]
 fn a_start_with_a_number_that_is_too_large_is_refused() {
     for text in [
@@ -361,7 +360,7 @@ fn an_end_with_a_number_that_is_too_large_is_refused() {
     assert_end_is_refused(&["-2000000000d", "-2147483648d", "may.4294967290pm"]);
 }
 
-/// `chrono-english` takes the character after a `.` as the fraction of a second.
+/// The digits directly after a `.` are the fraction of a second.
 #[test]
 fn a_point_with_no_digit_after_it_is_refused() {
     let texts = ["2026-01-01T12:00:00.Z", "2026-01-01 12:00:00. 5"];
@@ -375,7 +374,7 @@ fn a_point_with_no_digit_after_it_is_refused() {
     assert_end_is_refused(&texts);
 }
 
-/// `chrono-english` cuts words at a byte index.
+/// A cut of one of these words at a byte index panics.
 #[test]
 fn an_end_that_is_not_ascii_is_refused() {
     assert_end_is_refused(&["3 é€", "日本語"]);
@@ -396,8 +395,11 @@ fn a_number_at_the_limit_and_a_long_fraction_are_read() {
     assert!(start.is_ok(), "the start must be read: {start:?}");
 }
 
-/// The words of the grammar of `chrono-english`, and some texts near its limits.
-const WORDS: [&str; 21] = [
+/// The words of the grammar of `interim`, and some texts near its limits.
+///
+/// `interim` 0.2.3 panics for `PM` and for a word of 16 letters, if a date and an
+/// hour are before it.
+const WORDS: [&str; 24] = [
     "may",
     "may1",
     "1 may",
@@ -419,14 +421,16 @@ const WORDS: [&str; 21] = [
     "é",
     "last ",
     "Z",
+    "T",
+    "PM",
+    "wednesdaywednesday",
 ];
 
 /// The largest count of words in one text.
 const MAX_WORDS: usize = 4;
 
-/// `chrono-english` calculates before it looks at a size, and that calculation
-/// panics. A list of known texts missed such a text two times, thus this test
-/// reads each combination of the words.
+/// A list of known texts missed a text that panics two times, thus this test reads
+/// each combination of the words.
 #[test]
 fn no_combination_of_the_words_of_a_date_causes_a_panic() {
     let now = sunday_afternoon();
@@ -482,8 +486,13 @@ fn in_new_york(test: &str, body: impl FnOnce()) {
 #[cfg(unix)]
 fn a_day_is_24_hours_when_the_clocks_change() {
     in_new_york("start::a_day_is_24_hours_when_the_clocks_change", || {
-        let now = local(2026, 3, 9, 12, 0);
-        for (text, hours) in [("yesterday", 24), ("2 days ago", 48), ("1 week ago", 168)] {
+        let now = local(2026, 3, 8, 12, 0);
+        for (text, hours) in [
+            ("yesterday", 24),
+            ("last week", 168),
+            ("2 days ago", 48),
+            ("1 week ago", 168),
+        ] {
             assert_end(&[text], now, now - Duration::hours(hours));
         }
         assert_start(&["2 days ago", "2d"], now, now - Duration::hours(48));
@@ -493,7 +502,8 @@ fn a_day_is_24_hours_when_the_clocks_change() {
     });
 }
 
-/// The end was the current time for each of these texts, with no message.
+/// The end was the current time for each of these texts, with no message. For a time
+/// that comes two times, the end is the second one, thus no commit is lost.
 #[test]
 #[cfg(unix)]
 fn a_clock_time_that_comes_two_times_or_never_is_not_now() {
@@ -501,8 +511,8 @@ fn a_clock_time_that_comes_two_times_or_never_is_not_now() {
         "start::a_clock_time_that_comes_two_times_or_never_is_not_now",
         || {
             let now = local(2026, 12, 20, 17, 39);
-            let first_half_past_one = local(2026, 11, 1, 0, 30) + Duration::hours(1);
-            assert_end(&["2026-11-01T01:30:00"], now, first_half_past_one);
+            let second_half_past_one = local(2026, 11, 1, 0, 30) + Duration::hours(2);
+            assert_end(&["2026-11-01T01:30:00"], now, second_half_past_one);
             assert!(
                 parse_end("2026-03-08T02:30:00", now).is_err(),
                 "the clocks of New York never showed this time"

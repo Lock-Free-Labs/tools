@@ -1,8 +1,8 @@
 use anyhow::{anyhow, Result};
 use chrono::{
-    DateTime, Datelike, Days, Duration, Local, Months, NaiveDate, Offset, TimeZone, Weekday,
+    DateTime, Datelike, Days, Duration, Local, Month, Months, NaiveDate, Offset, TimeZone, Weekday,
 };
-use chrono_english::{parse_date_string, Dialect};
+use interim::{parse_date_string, parse_duration, Dialect, Interval};
 
 /// Format a local time for a person, for example
 /// `Thursday, December 03, 2026 at 3:45 PM`.
@@ -17,6 +17,9 @@ pub fn long_date_clock(at: &DateTime<Local>) -> String {
 
 /// The forms of a start that the error messages name.
 const START_FORMS: &str = "`--start 7d`, `--start monday`, or `--start 2026-01-31`";
+
+/// The forms of an end that the error message names.
+const END_FORMS: &str = "`--end yesterday`, `--end 'last week'`, or `--end 2026-01-31`";
 
 /// How far one unit of a start such as `2 weeks` goes back.
 enum Unit {
@@ -85,33 +88,97 @@ fn start_of_day(day: NaiveDate) -> Option<DateTime<Local>> {
     })
 }
 
-/// The largest count of digits of a number that goes to `chrono-english`. A count
-/// of weeks or of years with this many digits stays in the range of `chrono`.
-const MAX_DIGITS: usize = 6;
+/// The largest count of digits of a number of a date, which is a year.
+const MAX_DIGITS: usize = 4;
 
-/// Whether `chrono-english` can read `text` without a panic.
+/// The words that `interim` knows, but not the units, the weekdays, and the months.
+const WORDS: [&str; 11] = [
+    "ago",
+    "am",
+    "last",
+    "next",
+    "now",
+    "pm",
+    "this",
+    "today",
+    "tomorrow",
+    "yesterday",
+    "z",
+];
+
+/// `word` as `interim` must get it, or `None` if it is not a word of a date.
 ///
-/// - It cuts words at a byte index, thus each character must be one byte.
-/// - It calculates with a number before it looks at its size.
-/// - It takes the character after a `.` as the fraction of a second.
+/// The first three letters of a weekday or of a month name it. `word` is in lower
+/// case.
+fn known_word(word: &str) -> Option<&str> {
+    if WORDS.contains(&word) || Unit::from_name(word).is_some() {
+        return Some(word);
+    }
+    word.get(..3)
+        .filter(|name| name.parse::<Weekday>().is_ok() || name.parse::<Month>().is_ok())
+}
+
+/// `text` in a form that `interim` reads correctly, or `None` if it is not a date.
 ///
-/// Only the fraction of a second can have more digits. It comes after a `:` and
-/// the seconds, as in `12:30:00.123456789`. After a word, as in `may.5pm`, the
-/// crate reads the digits as an hour.
-fn is_safe_to_read(text: &str) -> bool {
+/// `interim` 0.2.3 has these defects, thus no text goes to it as it is:
+///
+/// - After a date, an hour with `PM` in upper case or with a word of 16 letters
+///   causes a panic.
+/// - After a date, `12pm` is the next day, and `12am` is noon. The two are correct
+///   with their minutes, as in `12:00 pm`.
+/// - An hour after 23 is an hour of the next day.
+/// - A number of more than four digits is two numbers, thus `+4294967295:00` is an
+///   offset of 42 hours.
+/// - A space can come between a point and its fraction of a second.
+/// - Two letters are sufficient for a unit, thus `weds` is a week.
+/// - A unit with no count is the current time.
+fn readable(text: &str) -> Option<String> {
     let is_digit = |c: char| c.is_ascii_digit();
-    let has_small_numbers = |text: &str| {
-        text.split(|c: char| !is_digit(c))
+    let text: Vec<char> = text.trim().to_ascii_lowercase().chars().collect();
+    let mut readable = String::new();
+    for run in text.chunk_by(|a, b| a.is_ascii_alphabetic() == b.is_ascii_alphabetic()) {
+        let run: String = run.iter().collect();
+        if !run.starts_with(|c: char| c.is_ascii_alphabetic()) {
+            readable.push_str(&run);
+            continue;
+        }
+        if run == "t" {
+            // The separator of `2026-01-31T14:30`.
+            readable.push(' ');
+            continue;
+        }
+        let word = known_word(&run)?;
+        if readable.is_empty() && Unit::from_name(word).is_some() {
+            return None;
+        }
+        if ["am", "pm"].contains(&word) {
+            let before = readable.trim_end().trim_end_matches(is_digit);
+            if !before.ends_with([':', '.']) {
+                readable.truncate(readable.trim_end().len());
+                readable.push_str(":00 ");
+            }
+        }
+        readable.push_str(word);
+    }
+
+    let last_hour = if readable.ends_with("pm") { 12 } else { 23 };
+    let hour = readable
+        .split_once([':', '.'])
+        .and_then(|(before, _)| before.rsplit(|c| !is_digit(c)).next()?.parse::<u32>().ok());
+    let hour_fits = hour.is_none_or(|hour| hour <= last_hour);
+
+    // Only the fraction of a second comes after a point.
+    let numbers_fit = |text: &str| {
+        text.split(|c| !is_digit(c))
             .all(|digits| digits.len() <= MAX_DIGITS)
     };
-    let mut after_seconds = false;
-    text.is_ascii()
-        && text.split('.').enumerate().all(|(index, part)| {
-            let rest = part.trim_start_matches(is_digit);
-            let numbers = if after_seconds { rest } else { part };
-            after_seconds = part.trim_end_matches(is_digit).ends_with(':');
-            (index == 0 || rest.len() < part.len()) && has_small_numbers(numbers)
-        })
+    let mut parts = readable.split('.');
+    let parts_fit = parts.next().is_some_and(numbers_fit)
+        && parts.all(|part| {
+            part.starts_with(is_digit) && numbers_fit(part.trim_start_matches(is_digit))
+        });
+
+    (hour_fits && parts_fit).then_some(readable)
 }
 
 /// `at`, if `chrono` can also hold its local form. Without that form, the text and
@@ -121,29 +188,22 @@ pub(crate) fn with_local_form(at: DateTime<Local>) -> Option<DateTime<Local>> {
     local.map(|_| at)
 }
 
-/// Read a date with `chrono-english`. This is the only caller of that crate.
+/// Read a date with `interim`. This is the only caller of that crate.
 ///
-/// Gives `None` for a text that is not a date, or that can panic the crate, and
-/// for a time with no local form.
+/// Gives `None` for a text that is not a date, and for a clock time that the local
+/// clocks skip.
 #[expect(
     clippy::disallowed_methods,
-    reason = "`is_safe_to_read` refused each text that can panic the crate"
+    reason = "`readable` gives only a text that `interim` reads correctly"
 )]
 fn read_date(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
-    if !is_safe_to_read(text) {
-        return None;
+    let text = readable(text)?;
+    match parse_duration(&text) {
+        // A day is 24 hours, as for `--start 7d`. `interim` goes back to the same
+        // clock time, which is not 24 hours when the clocks change.
+        Ok(Interval::Days(days)) => now.checked_add_signed(Duration::days(days.into())),
+        _ => parse_date_string(&text, now, Dialect::Uk).ok(),
     }
-    // The crate knows `last` and `next` only in lower case. The other words keep
-    // their case, because the `T` and the `Z` of a time need it.
-    let text = match text.split_once(' ') {
-        Some((word, rest)) if ["last", "next"].contains(&word.to_ascii_lowercase().as_str()) => {
-            format!("{} {rest}", word.to_ascii_lowercase())
-        }
-        _ => text.to_string(),
-    };
-    parse_date_string(&text, now, Dialect::Uk)
-        .ok()
-        .and_then(with_local_form)
 }
 
 /// Find the start of a search from the text of `--start`.
@@ -153,7 +213,7 @@ fn read_date(text: &str, now: DateTime<Local>) -> Option<DateTime<Local>> {
 ///   counts.
 /// - A count and a unit go back from `now`: `30m`, `24h`, `7d`, `2w`, `2 weeks
 ///   ago`. `last week` is `1 week`.
-/// - Each other text is a date for `chrono-english`, for example `2026-01-31` or
+/// - Each other text is a date for `interim`, for example `2026-01-31` or
 ///   `february`. The name of a month is the most recent one.
 ///
 /// # Errors
@@ -184,6 +244,13 @@ pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> 
         return unit.go_back(count, now).ok_or_else(unknown);
     }
 
+    // `this week` is the current time for `interim`, and no commit comes after it.
+    if let Some(("this", name)) = lower.split_once(' ') {
+        if Unit::from_name(name.trim_start()).is_some() {
+            return Err(unknown());
+        }
+    }
+
     let start = read_date(text, now).ok_or_else(unknown)?;
     if start <= now {
         return Ok(start);
@@ -202,34 +269,26 @@ pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> 
 
 /// Find the end of a search from the text of `--end`.
 ///
-/// `yesterday` and a count such as `2 weeks ago` go back from `now`. A date with no
-/// time is 12:00 AM of that day. A weekday is the next one.
+/// `yesterday`, `last week`, and a count such as `2 weeks ago` go back from `now`.
+/// `last month` is 12:00 AM of the same day of that month. A date with no time is
+/// 12:00 AM of that day. A weekday is the next one.
 ///
 /// # Errors
 ///
-/// Returns an error if the text is not a time.
+/// Returns an error if the text is not a time. The message gives the forms that
+/// work.
 pub fn parse_end(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> {
-    // Try parsing with chrono-english first
-    if let Some(end) = read_date(text, now) {
-        return Ok(end);
+    let lower = text.trim().to_ascii_lowercase();
+    // `interim` reads a count of at most four digits.
+    let ago = lower
+        .ends_with(" ago")
+        .then(|| count_and_unit(&lower))
+        .flatten();
+    match ago {
+        Some((count, unit)) => unit.go_back(count, now),
+        None => read_date(text, now),
     }
-
-    // Try standard date formats
-    let formats = [
-        "%Y-%m-%d",
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%dT%H:%M:%S%z",
-        "%Y-%m-%dT%H:%M:%S%.3fZ",
-    ];
-
-    for format in &formats {
-        if let Ok(naive_dt) = chrono::NaiveDateTime::parse_from_str(text, format) {
-            return Ok(Local.from_local_datetime(&naive_dt).single().unwrap_or(now));
-        }
-    }
-
-    Err(anyhow!("Could not parse date: {text}"))
+    .ok_or_else(|| anyhow!("Could not read the end `{text}`. Write, for example, {END_FORMS}."))
 }
 
 #[cfg(test)]

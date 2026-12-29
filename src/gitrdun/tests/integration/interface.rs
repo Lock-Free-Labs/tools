@@ -218,19 +218,23 @@ fn lines_refuses_the_summaries_of_ollama() {
     }
 }
 
-/// `chrono` can hold the UTC form of this time, but not its form 9 hours to the
-/// east, and the report writes that form.
-#[test]
-fn an_end_with_no_local_form_is_an_error() {
-    assert_error_in_zone("JST-9", &["--end", "262142-12-31T23:59:59Z"]);
+/// A count of hours that goes back to less than one hour after the first time that
+/// `chrono` can hold. `chrono` can hold the UTC form of this time, but not its form
+/// 5 hours to the west, and the report writes that form.
+fn hours_to_the_first_time() -> i64 {
+    (Utc::now() - DateTime::<Utc>::MIN_UTC).num_hours()
 }
 
-/// The same limit at the other end: the count of hours goes back to less than one
-/// hour after the first time that `chrono` can hold.
+#[test]
+fn an_end_with_no_local_form_is_an_error() {
+    let end = format!("{} hours ago", hours_to_the_first_time());
+    assert_error_in_zone("EST5", &["--end", &end]);
+}
+
 #[test]
 fn a_start_with_no_local_form_is_an_error() {
-    let hours = (Utc::now() - DateTime::<Utc>::MIN_UTC).num_hours();
-    assert_error_in_zone("EST5", &["--start", &format!("{hours}h")]);
+    let start = format!("{}h", hours_to_the_first_time());
+    assert_error_in_zone("EST5", &["--start", &start]);
 }
 
 /// A commit can hold any number as its author time. The report leaves out a commit
