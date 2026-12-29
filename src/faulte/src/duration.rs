@@ -138,11 +138,53 @@ mod tests {
         assert_eq!(fault("0s"), Fault::Zero);
     }
 
+    /// The message of the refusal of `text`.
+    fn refusal(text: &str) -> String {
+        seconds(text)
+            .expect_err("the text is not a span")
+            .to_string()
+    }
+
     #[test]
-    fn a_refusal_names_the_text_and_the_rules_of_a_span() {
-        let message = seconds("5x").expect_err("x is not a unit").to_string();
-        assert!(message.starts_with("`5x` has an unknown unit"), "{message}");
-        assert!(message.ends_with(RULES), "{message}");
+    fn a_refusal_gives_the_text_of_the_person_and_the_forms_of_a_span() {
+        const EXPECTED_FORMS: &str = "write a whole number above 0, alone for seconds \
+             or with `s`, `m`, `h`, or `d`, as in `5`, `10m`, or `7d`";
+        let cases = [
+            ("0", "`0` is zero"),
+            (
+                "18446744073709551616",
+                "`18446744073709551616` is too large",
+            ),
+            ("5x", "`5x` has an unknown unit"),
+            (" 5x ", "`5x` has an unknown unit"),
+            ("", "the duration is empty"),
+            ("500ms", "`500ms` holds a part of a second"),
+        ];
+        for (text, fact) in cases {
+            assert_eq!(
+                refusal(text),
+                format!("{fact}: {EXPECTED_FORMS}"),
+                "the text {text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_example_of_a_refusal_is_a_span() {
+        let message = refusal("5x");
+        let (_, examples) = message
+            .split_once("as in ")
+            .expect("the message gives examples");
+        // The texts between backticks are each second part of the split.
+        let examples: Vec<&str> = examples.split('`').skip(1).step_by(2).collect();
+
+        assert_eq!(examples.len(), 3, "{message}");
+        for example in examples {
+            assert!(
+                example.parse::<Span>().is_ok(),
+                "the example {example:?} of {message:?} is not a span"
+            );
+        }
     }
 
     #[test]
@@ -150,12 +192,10 @@ mod tests {
         assert_eq!(seconds("2000ms"), Ok(2));
 
         for text in ["1500ms", "500ms"] {
-            let message = seconds(text)
-                .expect_err("a part of a second is not a span")
-                .to_string();
+            let refused = seconds(text);
             assert!(
-                message.contains(&format!("`{text}`")) && message.contains("whole seconds"),
-                "the message names the text and the rule: {message}"
+                matches!(refused, Err(ParseSpanError::PartOfASecond { .. })),
+                "{text:?} holds a part of a second, but it gives {refused:?}"
             );
         }
     }

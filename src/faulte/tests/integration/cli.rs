@@ -224,35 +224,20 @@ fn version_names_the_tool_the_release_and_the_build() {
 
 /// Each flag that takes a duration reads it with the parser of the library.
 /// A bad duration is a usage error that names the flag and the bad text, and
-/// no command starts. The message of the parser gives a bare number the unit that
-/// it stands for.
+/// no command starts. The message of the refusal gives the text as the person
+/// gave it.
 #[test]
 fn a_bad_duration_in_any_flag_is_a_usage_error_that_names_the_text() {
-    let cases: [(&[&str], &str, &str, &str); 7] = [
-        (&["--interval", "0s"], "--interval", "0s", "`0s`"),
-        (&["--interval", "5x"], "--interval", "5x", "`5x`"),
-        (&["--interval", "500ms"], "--interval", "500ms", "`500ms`"),
-        (&["kill", "--interval", "0"], "--interval", "0", "`0s`"),
-        (
-            &["kill", "--older-than=-7d"],
-            "--older-than",
-            "-7d",
-            "`-7d`",
-        ),
-        (
-            &["kill", "--older-than", "7日"],
-            "--older-than",
-            "7日",
-            "`7日`",
-        ),
-        (
-            &["kill", "--idle-for", "1.5h"],
-            "--idle-for",
-            "1.5h",
-            "`1.5h`",
-        ),
+    let cases: [(&[&str], &str, &str); 7] = [
+        (&["--interval", "0s"], "--interval", "0s"),
+        (&["--interval", "5x"], "--interval", "5x"),
+        (&["--interval", "500ms"], "--interval", "500ms"),
+        (&["kill", "--interval", "0"], "--interval", "0"),
+        (&["kill", "--older-than=-7d"], "--older-than", "-7d"),
+        (&["kill", "--older-than", "7日"], "--older-than", "7日"),
+        (&["kill", "--idle-for", "1.5h"], "--idle-for", "1.5h"),
     ];
-    for (args, flag, text, named) in cases {
+    for (args, flag, text) in cases {
         let output = run(args);
         let stderr = glyphs(&output.stderr);
 
@@ -266,8 +251,8 @@ fn a_bad_duration_in_any_flag_is_a_usage_error_that_names_the_text() {
             "clap names the flag {flag} and the text {text:?}: {stderr:?}"
         );
         assert!(
-            stderr.contains(named),
-            "the message of the parser names the text {named}: {stderr:?}"
+            stderr.contains(&format!("`{text}`")),
+            "the message of the refusal names the text {text:?}: {stderr:?}"
         );
     }
 }
