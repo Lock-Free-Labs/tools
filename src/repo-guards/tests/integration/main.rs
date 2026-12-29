@@ -24,6 +24,7 @@ mod gix_open_ban;
 mod interactive_shell;
 mod kani_harnesses;
 mod library_users;
+mod liveframe_wall;
 mod manifest_dir_read;
 mod op_wall;
 mod pre_commit_hook;
