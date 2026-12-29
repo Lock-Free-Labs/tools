@@ -185,7 +185,7 @@ impl WatchState {
 ///   closure embeds a live 12-hour clock header that advances each second).
 /// - **Resize ⇒ forced repaint.** A resize re-renders from the *current* state
 ///   (no poll — the numbers haven't changed) and paints **unconditionally**,
-///   even when the bytes match `displayed`, because the on-screen layout is
+///   even when the bytes match the frame on the screen, because that layout is
 ///   stale after the resize and suppression would wrongly skip the redraw.
 /// - **Quit / disconnect ⇒ clean return.** [`Event::Quit`] returns `Ok(())`
 ///   with no further work; a disconnected channel (every sender dropped) is
