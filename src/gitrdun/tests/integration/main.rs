@@ -8,6 +8,7 @@ mod commit_set;
 mod current_branch;
 mod filters;
 mod library;
+mod rows;
 mod start;
 mod support;
 mod vendored_libgit2;

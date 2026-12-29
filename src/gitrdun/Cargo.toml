@@ -9,6 +9,7 @@ description = "Find and summarize recent git commits across multiple repositorie
 altscreen = { workspace = true, features = ["ratatui"] }
 anyhow.workspace = true
 buildinfo.workspace = true
+cdva.workspace = true
 chrono.workspace = true
 chrono-english.workspace = true
 clocktext.workspace = true

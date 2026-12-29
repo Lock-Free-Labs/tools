@@ -5,7 +5,7 @@
 //! runs the tests.
 
 use chrono::{DateTime, Local, TimeZone};
-use git2::{build::TreeUpdateBuilder, Oid, Repository, Signature, Time};
+use git2::{build::TreeUpdateBuilder, FileMode, Oid, Repository, Signature, Time};
 use gitrdun::git::{self, ScanOptions, SearchResult};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -151,6 +151,26 @@ impl NewCommit<'_> {
 
     pub fn message(mut self, message: &str) -> Self {
         self.message = message.to_string();
+        self
+    }
+
+    /// Writes a file.
+    pub fn write(self, path: &str, content: impl AsRef<[u8]>) -> Self {
+        let blob = self
+            .repo
+            .blob(content.as_ref())
+            .expect("a fixture file must write");
+        self.entry(path, blob, FileMode::Blob)
+    }
+
+    /// Puts any object into the tree.
+    pub fn entry(mut self, path: &str, object: Oid, mode: FileMode) -> Self {
+        self.changes.upsert(path, object, mode);
+        self
+    }
+
+    pub fn remove(mut self, path: &str) -> Self {
+        self.changes.remove(path);
         self
     }
 
