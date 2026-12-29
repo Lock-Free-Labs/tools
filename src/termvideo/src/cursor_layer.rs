@@ -93,3 +93,6 @@ fn is_on(look: CursorLook, since_output: f64, fps: u32) -> bool {
     let blinks = look.blink && f64::from(fps) >= 2.0 * rate;
     !blinks || (since_output * rate + BLINK_ROUNDING).rem_euclid(1.0) < 0.5
 }
+
+#[cfg(test)]
+mod tests;
