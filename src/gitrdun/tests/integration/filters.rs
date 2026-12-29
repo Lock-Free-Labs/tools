@@ -253,6 +253,11 @@ fn a_commit_is_a_squash_commit_only_with_the_committer_and_the_line() {
     let (subjects, not_counted) = counted(&workspace, false);
     assert_eq!(subjects, ["no line", "no name", "not from GitHub"]);
     assert_eq!(not_counted, NotCounted::default());
+    // With `--claude`, the footer gives each squash commit that has no trailer.
+    assert_eq!(
+        counted(&workspace, true),
+        (Vec::new(), NotCounted::default())
+    );
 }
 
 #[test]
