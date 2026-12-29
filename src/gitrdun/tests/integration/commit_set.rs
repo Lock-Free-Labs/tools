@@ -219,6 +219,24 @@ fn a_bare_repository_and_its_worktree_give_the_path_of_the_bare_one() {
     );
 }
 
+/// The path of the repository `name`, as a failure starts with it.
+fn path_of(workspace: &Workspace, name: &str) -> String {
+    workspace.path().join(name).display().to_string()
+}
+
+/// Makes sure that the report holds one failure for each of `starts`, in order.
+fn assert_failures(result: &SearchResult, starts: &[String]) {
+    let failures = &result.inaccessible_dirs;
+    assert!(
+        failures.len() == starts.len()
+            && failures
+                .iter()
+                .zip(starts)
+                .all(|(failure, start)| failure.starts_with(start)),
+        "the report must hold {starts:?}: {failures:?}"
+    );
+}
+
 /// The walk of `libgit2` reads the whole history before it gives the first
 /// commit, thus one missing commit takes away all of them.
 #[test]
@@ -232,13 +250,7 @@ fn a_history_with_a_missing_commit_is_reported() {
         .id();
     a.lose(oldest);
 
-    let result = workspace.search(&options());
-    let path = workspace.path().join("a").display().to_string();
-    assert!(
-        matches!(&result.inaccessible_dirs[..], [failure] if failure.starts_with(&path)),
-        "the report must name the repository: {:?}",
-        result.inaccessible_dirs
-    );
+    assert_failures(&workspace.search(&options()), &[path_of(&workspace, "a")]);
 
     let ignore = ScanOptions {
         ignore_failures: true,
@@ -260,11 +272,79 @@ fn a_commit_with_a_missing_file_is_reported() {
         .create();
     a.lose(file);
 
-    let result = workspace.search(&with_lines(options()));
-    let path = workspace.path().join("a").display().to_string();
-    assert!(
-        matches!(&result.inaccessible_dirs[..], [failure] if failure.starts_with(&path)),
-        "the report must name the repository: {:?}",
-        result.inaccessible_dirs
+    assert_failures(
+        &workspace.search(&with_lines(options())),
+        &[path_of(&workspace, "a")],
     );
+}
+
+/// Git gives the same error code for a lost commit and for a missing name, but
+/// only a branch with no commit is not a failure.
+#[test]
+fn a_head_that_names_a_lost_commit_is_reported() {
+    let workspace = Workspace::new();
+    let a = workspace.three_commits("a");
+    a.lose(a.tip("refs/heads/main"));
+    let path = path_of(&workspace, "a");
+    let head = format!("{path} (git error: ");
+
+    assert_failures(&workspace.search(&options()), std::slice::from_ref(&head));
+    // `--lines` also starts from the branch that `HEAD` names.
+    assert_failures(
+        &workspace.search(&with_lines(options())),
+        &[head, format!("{path}, branch main (git error: ")],
+    );
+}
+
+#[test]
+fn a_branch_with_a_lost_tip_is_reported_and_the_other_branches_are_read() {
+    let all = ScanOptions {
+        search_all_branches: true,
+        ..options()
+    };
+    let cases = [
+        ("refs/heads/lost", "lost", all),
+        ("refs/heads/lost", "lost", with_lines(options())),
+        (
+            "refs/remotes/origin/lost",
+            "origin/lost",
+            with_lines(options()),
+        ),
+    ];
+    for (reference, branch, options) in cases {
+        let workspace = Workspace::new();
+        let a = workspace.three_commits("a");
+        a.point(reference, a.tip("refs/heads/main"));
+        a.lose(a.commit(january(6, 9)).on(reference).create());
+
+        let result = workspace.search(&options);
+
+        let path = path_of(&workspace, "a");
+        assert_failures(&result, &[format!("{path}, branch {branch} (git error: ")]);
+        assert_eq!(
+            commit_counts(&result),
+            [(workspace.path().join("a"), 3)],
+            "with {options:?}"
+        );
+    }
+}
+
+/// `origin/HEAD` often names a remote branch that is gone. No commit is lost.
+#[test]
+fn a_symbolic_ref_that_names_no_reference_is_not_a_failure() {
+    let workspace = Workspace::new();
+    let a = workspace.three_commits("a");
+    a.repo
+        .reference_symbolic(
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/gone",
+            true,
+            "fixture",
+        )
+        .expect("the symbolic reference must write");
+
+    let result = workspace.search(&with_lines(options()));
+
+    assert_eq!(result.inaccessible_dirs, Vec::<String>::new());
+    assert_eq!(commit_counts(&result), [(workspace.path().join("a"), 3)]);
 }
