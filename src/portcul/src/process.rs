@@ -280,8 +280,7 @@ pub fn kill_process(pid: Pid, signal: KillSignal) -> anyhow::Result<()> {
     }
 }
 
-/// Tells whether a process still listens on a port, by the list that was read
-/// last.
+/// Tells whether a process still has a port, by the list that was read last.
 ///
 /// The OS can give the PID of a process that exited to a different process, so
 /// a row with the same PID but a different name or port is a different
@@ -290,7 +289,7 @@ pub fn kill_process(pid: Pid, signal: KillSignal) -> anyhow::Result<()> {
 pub fn still_listening(fresh: &[ListeningProcess], pid: Pid, name: &str, port: Port) -> bool {
     fresh
         .iter()
-        .any(|l| l.pid == pid && l.port.number == port.number && l.name == name)
+        .any(|l| l.pid == pid && l.port == port && l.name == name)
 }
 
 /// Formats the message for a process that no longer listens on its port.
@@ -464,9 +463,18 @@ pub fn filter_by_port(listeners: &[ListeningProcess], port: u16) -> Vec<&Listeni
     listeners.iter().filter(|l| l.port.number == port).collect()
 }
 
-/// Gives the processes that `portcul kill <port>` stops.
+/// Gives the processes that `portcul kill <port>` stops: each one that listens
+/// on the TCP port.
+///
+/// A process that has only the UDP port of the same number is not in the result.
+/// The list also holds the UDP ports of clients, and a kill by number must not
+/// stop a client.
 pub fn kill_candidates(listeners: &[ListeningProcess], port: u16) -> Vec<&ListeningProcess> {
-    filter_by_port(listeners, port)
+    let port = Port {
+        number: port,
+        protocol: Protocol::TCP,
+    };
+    listeners.iter().filter(|l| l.port == port).collect()
 }
 
 /// Tells whether the name or the port of `listener` contains `text`.
