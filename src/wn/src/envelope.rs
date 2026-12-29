@@ -43,6 +43,31 @@
 //! output tokens, against the 30 and the 417 that `modelUsage` gives for the
 //! parent model alone. It counts the last turn of the parent and nothing else,
 //! so the token counts of this report come out of `modelUsage`.
+//!
+//! # The envelope cannot say how long the run took
+//!
+//! An envelope has a `duration_ms`, and this module does not read it. That
+//! field counts one turn, and a run that starts a subagent in the background
+//! has more than one turn. The run writes one envelope for each turn, and the
+//! last one counts the last turn only. The envelope of the fixture says 1309
+//! milliseconds, and its own `duration_api_ms` says 7105.
+//!
+//! Four runs of `claude` 2.1.358, each against a clock. The times are
+//! milliseconds, and the numbers after the clock are the numbers of the
+//! last envelope of each run:
+//!
+//! | Subagents of the run | Clock | `duration_ms` | `duration_api_ms` | Envelopes |
+//! | --- | ---: | ---: | ---: | ---: |
+//! | none | 28746 | 21383 | 3551 | 1 |
+//! | one, in the foreground | 38544 | 36204 | 8005 | 1 |
+//! | one, in the background | 35363 | 55 | 0 | 3 |
+//! | two, in the background | 36452 | 9 | 0 | 5 |
+//!
+//! `duration_api_ms` counts the calls of the API and not the wait, so it is no
+//! replacement. [`crate::build`] thus times the run, and [`Envelope::report`]
+//! takes that time from its caller.
+
+use std::time::Duration;
 
 use serde_json::Value;
 
@@ -60,9 +85,6 @@ const TOTAL_COST_USD: &str = "total_cost_usd";
 
 /// The key that holds one entry for each model the run used.
 const MODEL_USAGE: &str = "modelUsage";
-
-/// The key that holds how long the run took, in milliseconds.
-const DURATION_MS: &str = "duration_ms";
 
 /// The key of a model entry that holds what that model cost, in dollars.
 const COST_USD: &str = "costUSD";
@@ -92,8 +114,8 @@ const BETWEEN: &str = " \u{b7} ";
 /// a run that was free.
 const CENT: f64 = 0.01;
 
-/// The milliseconds of a second.
-const A_SECOND: u64 = 1_000;
+/// The milliseconds of a tenth of a second.
+const A_TENTH: u32 = 100;
 
 /// A thousand, which is where a written count picks up a `k`.
 const A_THOUSAND: u64 = 1_000;
@@ -139,8 +161,6 @@ pub struct Envelope {
     dollars: Option<f64>,
     /// Every model the run used, the dearest first.
     models: Vec<Model>,
-    /// How long the run took, in milliseconds, for an envelope that says.
-    milliseconds: Option<u64>,
 }
 
 impl Envelope {
@@ -175,7 +195,6 @@ impl Envelope {
                 .unwrap_or(false),
             dollars: document.get(TOTAL_COST_USD).and_then(Value::as_f64),
             models: models_of(document.get(MODEL_USAGE)),
-            milliseconds: document.get(DURATION_MS).and_then(Value::as_u64),
         })
     }
 
@@ -202,13 +221,17 @@ impl Envelope {
     /// `effort` is the level the run was asked for. The envelope carries no
     /// field that names a level, so the caller passes the level it asked for,
     /// and every run asks for one.
+    ///
+    /// `took` is how long the run took, by the clock of the caller. The
+    /// envelope has a field that looks like this time, and the module doc says
+    /// why that field is not it.
     #[must_use]
-    pub fn report(&self, effort: &str) -> String {
+    pub fn report(&self, effort: &str, took: Duration) -> String {
         let clauses: Vec<String> = [
             self.dollars.map(dollars),
             Some(self.models_clause(effort)),
             self.tokens_clause(),
-            self.milliseconds.map(elapsed),
+            Some(elapsed(took)),
         ]
         .into_iter()
         .flatten()
@@ -346,7 +369,7 @@ fn short(counted: u64, divisor: u64, decimal: bool, suffix: &str) -> String {
     format!("{}.{}{suffix}", tenths / 10, tenths % 10)
 }
 
-/// `milliseconds`, as the report writes them.
+/// `took`, as the report writes it.
 ///
 /// Under a minute it writes seconds with one decimal place, because a fast run
 /// and a slow one differ by fractions there. A minute and up it writes whole
@@ -355,11 +378,10 @@ fn short(counted: u64, divisor: u64, decimal: bool, suffix: &str) -> String {
 /// The seconds are cut and never rounded, for the reason [`short`] gives: a
 /// run of 59900 milliseconds is `59.9s` and never `60.0s`, which is a minute
 /// written in the shape of the branch below a minute.
-fn elapsed(milliseconds: u64) -> String {
-    let whole = milliseconds / A_SECOND;
+fn elapsed(took: Duration) -> String {
+    let whole = took.as_secs();
     if whole < A_MINUTE {
-        let tenths = milliseconds / (A_SECOND / 10);
-        return format!("{}.{}s", tenths / 10, tenths % 10);
+        return format!("{whole}.{}s", took.subsec_millis() / A_TENTH);
     }
     let hours = whole / AN_HOUR;
     let minutes = (whole % AN_HOUR) / A_MINUTE;
@@ -374,6 +396,12 @@ fn elapsed(milliseconds: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How long the runs of these tests took, by the clock of the caller.
+    ///
+    /// No envelope of this file names this time, so a report that shows it did
+    /// not take it out of one.
+    const TOOK: Duration = Duration::from_secs(628);
 
     /// An envelope of the shape a run really prints, with `document` in its
     /// `result`.
@@ -490,7 +518,10 @@ mod tests {
         // near side of the gate `answer` holds, so the price is written
         // whether the run answered with a plan or with a reason.
         let read = Envelope::read(&refused("the model is overloaded")).expect("the envelope reads");
-        assert_eq!(read.report("low"), "plan: $0.05 · effort low · 1.8s");
+        assert_eq!(
+            read.report("low", TOOK),
+            "plan: $0.05 · effort low · 10m 28s"
+        );
     }
 
     /// The envelope of one measured run, with a plan in its `result`.
@@ -511,13 +542,16 @@ mod tests {
     }
 
     #[test]
-    fn the_report_names_the_dollars_the_models_the_tokens_and_the_seconds() {
+    fn the_report_names_the_dollars_the_models_the_tokens_and_the_time() {
         // The whole line, from a recorded envelope. The reader pays for the
         // run and this line is the only place the price is written.
+        //
+        // The time is the time of the caller. The `duration_ms` of this
+        // envelope is 1309, which is its last turn and not the run.
         assert_eq!(
-            measured().report("low"),
+            measured().report("low", TOOK),
             "plan: $0.28 · claude-opus-5[1m], claude-haiku-4-5 at effort low · \
-             32 in, 420 out, 94k cache read, 61k cache write · 1.3s"
+             32 in, 420 out, 94k cache read, 61k cache write · 10m 28s"
         );
     }
 
@@ -525,7 +559,7 @@ mod tests {
     fn an_envelope_of_two_models_names_both_the_dearest_first() {
         // A run that dispatched a subagent used two models, and the reader who
         // thinks the plan cost too much reads the expensive one first.
-        let line = measured().report("low");
+        let line = measured().report("low", TOOK);
         let opus = line.find("claude-opus-5[1m]").expect("the subagent model");
         let haiku = line.find("claude-haiku-4-5").expect("the parent model");
         assert!(opus < haiku, "{line}");
@@ -536,7 +570,7 @@ mod tests {
         // The envelope carries no effort field, so the level is the caller's
         // to name. This one is a recorded envelope, and the level it earns is
         // the word the caller handed over and no word out of the run.
-        let line = measured().report("xhigh");
+        let line = measured().report("xhigh", TOOK);
         assert!(line.contains("effort xhigh"), "{line}");
     }
 
@@ -548,8 +582,8 @@ mod tests {
         assert_eq!(
             Envelope::read(&said)
                 .expect("the envelope reads")
-                .report("low"),
-            "plan: $0.0046 · effort low"
+                .report("low", TOOK),
+            "plan: $0.0046 · effort low · 10m 28s"
         );
     }
 
@@ -562,12 +596,10 @@ mod tests {
             (192_000, "3m 12s"),
             (3_852_000, "1h 4m 12s"),
         ] {
-            let said =
-                serde_json::json!({ "result": "x", "duration_ms": milliseconds }).to_string();
             assert_eq!(
-                Envelope::read(&said)
+                Envelope::read(r#"{"result":"x"}"#)
                     .expect("the envelope reads")
-                    .report("high"),
+                    .report("high", Duration::from_millis(milliseconds)),
                 format!("plan: effort high · {written}"),
                 "{milliseconds} milliseconds"
             );
@@ -594,9 +626,9 @@ mod tests {
         assert_eq!(
             Envelope::read(&said)
                 .expect("the envelope reads")
-                .report("high"),
+                .report("high", TOOK),
             "plan: claude-opus-5 at effort high · \
-             118k in, 9.4k out, 1.2M cache read, 999 cache write"
+             118k in, 9.4k out, 1.2M cache read, 999 cache write · 10m 28s"
         );
     }
 
@@ -612,22 +644,22 @@ mod tests {
         assert_eq!(
             Envelope::read(&said)
                 .expect("the envelope reads")
-                .report("low"),
-            "plan: claude-opus-5 at effort low · 12 in, 34 out"
+                .report("low", TOOK),
+            "plan: claude-opus-5 at effort low · 12 in, 34 out · 10m 28s"
         );
     }
 
     #[test]
-    fn an_envelope_that_carries_no_number_at_all_is_the_level_alone() {
+    fn an_envelope_that_carries_no_number_at_all_is_the_level_and_the_time() {
         // A report is a courtesy, and a missing number costs a clause. The
-        // level is the one clause no envelope can cost, because the caller
-        // holds it, so an envelope of a plan and nothing else still earns a
-        // line.
+        // level and the time are the two clauses no envelope can cost, because
+        // the caller holds them, so an envelope of a plan and nothing else
+        // still earns a line.
         assert_eq!(
             Envelope::read(r#"{"result":"the plan"}"#)
                 .expect("the envelope reads")
-                .report("medium"),
-            "plan: effort medium"
+                .report("medium", TOOK),
+            "plan: effort medium · 10m 28s"
         );
     }
 
@@ -639,8 +671,8 @@ mod tests {
         assert_eq!(
             Envelope::read(&envelope("the plan"))
                 .expect("the envelope reads")
-                .report("high"),
-            "plan: $0.05 · effort high · 1.8s"
+                .report("high", TOOK),
+            "plan: $0.05 · effort high · 10m 28s"
         );
     }
 
@@ -667,9 +699,9 @@ mod tests {
             .to_string();
             let line = Envelope::read(&said)
                 .expect("the envelope reads")
-                .report("low");
+                .report("low", TOOK);
             assert!(
-                line.ends_with(&format!("{written} in")),
+                line.contains(&format!(" · {written} in · ")),
                 "{counted}: {line}"
             );
         }
@@ -680,12 +712,10 @@ mod tests {
         // 59900 milliseconds must not read as 60.0s, which is a minute written
         // in the shape of the branch below a minute.
         for (milliseconds, written) in [(59_900_u64, "59.9s"), (59_999, "59.9s")] {
-            let said =
-                serde_json::json!({ "result": "x", "duration_ms": milliseconds }).to_string();
             assert_eq!(
-                Envelope::read(&said)
+                Envelope::read(r#"{"result":"x"}"#)
                     .expect("the envelope reads")
-                    .report("medium"),
+                    .report("medium", Duration::from_millis(milliseconds)),
                 format!("plan: effort medium · {written}"),
                 "{milliseconds} milliseconds"
             );

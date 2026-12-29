@@ -442,16 +442,23 @@
   because such a run spent the money before it failed. One line follows it on standard error,
   where the moving line stood:
   `plan: $0.28 · claude-opus-5[1m], claude-haiku-4-5 at effort high · 32 in, 420 out, 94k cache
-  read, 61k cache write · 1.3s`. The document still goes to standard output alone, so a reader
+  read, 61k cache write · 38.5s`. The document still goes to standard output alone, so a reader
   who pipes that output gets the plan and nothing else. The numbers cover the subagents the skill
   dispatches: one measured run of a parent and a subagent on two different models carried both
   models in its `modelUsage`, and its `total_cost_usd` was the sum of the two to the last digit.
   The token counts come out of `modelUsage` for that same reason — the top-level `usage` of that
   run counted the last turn of the parent alone, 10 input tokens against the 30 the parent really
-  read. The token counts and the seconds are cut and never rounded, so neither of them names more
-  than the run reached. The dollars are rounded to the place they are written at, so the price is
-  not a ceiling. A number the run leaves out costs its clause of the line and never the plan,
-  because the plan is already paid for.
+  read. The token counts are cut and never rounded, so none of them names more than the run
+  reached. The dollars are rounded to the place they are written at, so the price is not a
+  ceiling. A number the run leaves out costs its clause of the line and never the plan, because
+  the plan is already paid for.
+- **The time at the end of that line is a time that `wn` measures**, from the start of `claude` to
+  its end. `wn` looks at the run each 100 milliseconds, thus the time can be that much too long.
+  `wn` does not read the `duration_ms` of the envelope, because that field counts one turn. A run
+  that starts a subagent in the background has more than one turn, and one such run said `6.2s`
+  after it wrote 63k output tokens. In a measured run of `claude` 2.1.358 with one subagent in the
+  background, the clock said 35.3 seconds and the last `duration_ms` said 55 milliseconds. The
+  module doc of `src/wn/src/envelope.rs` gives the four measured runs.
 - **The run names its own model and its own level of effort**, and neither is the machine's
   default. How long a plan takes and what it costs are properties of the model that builds it
   and of the level it works at, so a tool that named neither had neither property: the same
@@ -526,7 +533,7 @@
   ```
   $ wn
   wn: no plan to read. Building one with claude…
-  plan: $0.05 · claude-opus-5 at effort low · 118k in, 9.4k out, 13k cache read, 26k cache write · 1.8s
+  plan: $0.05 · claude-opus-5 at effort low · 118k in, 9.4k out, 13k cache read, 26k cache write · 3m 4s
   wn: this is the full answer of claude:
 
   I read the backlog of 58 issues.

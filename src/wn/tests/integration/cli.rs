@@ -2384,12 +2384,14 @@ fn envelope(document: &str) -> String {
 }
 
 /// The report line the envelope of [`envelope`] earns, with no level of
-/// effort in it.
+/// effort in it, and with no time after it.
 ///
 /// Every run asks for a level, so no run earns this line as it stands.
-/// [`report_at`] puts the level in, and the tests read that.
+/// [`report_at`] puts the level in, and the tests read that. The time is the
+/// time the run of the test took, so no test can know it. [`time_of_the_report`]
+/// reads it.
 const REPORT: &str =
-    "plan: $0.05 · claude-opus-5 · 118k in, 9.4k out, 13k cache read, 26k cache write · 1.8s";
+    "plan: $0.05 · claude-opus-5 · 118k in, 9.4k out, 13k cache read, 26k cache write";
 
 /// The report line of [`REPORT`], for a run that asked for level `effort`.
 ///
@@ -2399,6 +2401,19 @@ fn report_at(effort: &str) -> String {
         "claude-opus-5",
         &format!("claude-opus-5 at effort {effort}"),
     )
+}
+
+/// The mark between two clauses of the report line.
+const BETWEEN_CLAUSES: &str = " \u{b7} ";
+
+/// The last clause of the report line in `message`, which is how long the run
+/// took.
+fn time_of_the_report(message: &str) -> &str {
+    message
+        .lines()
+        .find(|line| line.starts_with("plan: "))
+        .and_then(|line| line.rsplit(BETWEEN_CLAUSES).next())
+        .unwrap_or_else(|| panic!("the run says what it cost, in {message}"))
 }
 
 /// The shell of a fake `claude` that prints an envelope holding `document`.
@@ -2715,8 +2730,9 @@ fn the_full_answer_of_a_run_that_no_reader_can_read_goes_to_standard_error() {
         assert_eq!(gh.recorded_clipboard(), ONE_OPEN_CHAIN);
         let message = stderr(&output);
         let shown = format!(
-            "{}\n{FULL_ANSWER}\n\n{answer}\n\n{refusal}",
-            report_at("low")
+            "{}{BETWEEN_CLAUSES}{}\n{FULL_ANSWER}\n\n{answer}\n\n{refusal}",
+            report_at("low"),
+            time_of_the_report(&message)
         );
         assert!(message.contains(&shown), "{message}");
         assert!(
@@ -2954,19 +2970,6 @@ fn the_report_of_the_run_goes_to_standard_error_and_the_plan_goes_to_standard_ou
     // The document reaches standard output alone, so the report cannot be on
     // both pipes.
     assert!(!stdout(&output).contains("plan: $"), "{}", stdout(&output));
-}
-
-/// The mark between two clauses of the report line.
-const BETWEEN_CLAUSES: &str = " \u{b7} ";
-
-/// The last clause of the report line in `message`, which is how long the run
-/// took.
-fn time_of_the_report(message: &str) -> &str {
-    message
-        .lines()
-        .find(|line| line.starts_with("plan: "))
-        .and_then(|line| line.rsplit(BETWEEN_CLAUSES).next())
-        .unwrap_or_else(|| panic!("the run says what it cost, in {message}"))
 }
 
 #[test]
