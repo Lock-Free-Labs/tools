@@ -972,11 +972,12 @@ open.
 
 The `cursor` filter sets how the cursor looks in the rendered recording. It
 rewrites the escape sequences that set the cursor in the output events. Thus
-`beta play` and the web export of `beta` show the result as a terminal shows
-it. The video export of `beta` also draws the visibility, the shape, the blink,
-the blink rate, and the color. The
-[README of beta](../beta/README.md#the-cursor-in-a-video) gives the rules of that
-draw.
+`beta play` and the web export of `beta` show the visibility, the shape, the
+blink, and the color as a terminal shows them. The video export of `beta` also
+draws them. The web export and the video export also show the blink rate, but
+`beta play` does not. The
+[README of beta](../beta/README.md#the-cursor-in-a-video) gives the rules of the
+draw in a video.
 
 The window cannot add this filter to a project yet. A project file names it in
 its `filters` list:
