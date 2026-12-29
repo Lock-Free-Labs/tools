@@ -203,12 +203,11 @@ leaves them out.
   scales with the terminal. The frame cuts the part that does not fit, for example
   the tail of an arrow at the first column that points right.
 
-### Zooms in the HTML player
+### Zooms
 
-A recording can hold zooms. During a zoom, the view of the HTML player moves into
-a region of the screen, and the other cells become dim. Only the HTML player shows
-the zooms. A video and `beta play` leave them out, and the report of
-`beta export video` says how many zooms are not in the video.
+A recording can hold zooms. During a zoom, the view moves into a region of the
+screen, and the other cells become dim. The HTML player, an MP4, and a GIF show the
+zooms. `beta play` leaves them out.
 
 - **Move**: the view moves in after the start, and it is back at the full screen at
   the end. Each move starts and stops slowly, and it lasts at most half the
@@ -221,18 +220,35 @@ the zooms. A video and `beta play` leave them out, and the report of
 - **Dim**: black at an opacity of 0.6 covers the cells outside the region.
 - **Annotations**: the highlights and the texts over the terminal move with it, and
   they are not dim. A text above or below the terminal stays at its place.
-- **Selection**: while the terminal is scaled, it gets no pointer, because
-  xterm.js then finds the wrong cell. To select text or to open a link, pause at a
-  time when the full screen shows.
 - **Two zooms at the same time**: the view goes from the region of the first zoom to
   the region of the second zoom with no jump, except for a transition of 0 s.
 - **Outside the screen**: a row or a column outside the screen becomes the last
   one.
 
-The player keeps its time running after the last event until the last zoom ends. A
-page with a zoom keeps the terminal at the columns and the rows of the recording, as
-a page with an annotation does. The page of a recording with no zoom holds no zoom
-code.
+The HTML player has these rules too:
+
+- **Selection**: while the terminal is scaled, it gets no pointer, because
+  xterm.js then finds the wrong cell. To select text or to open a link, pause at a
+  time when the full screen shows.
+- **End**: the player keeps its time running after the last event until the last
+  zoom ends.
+- **Size**: a page with a zoom keeps the terminal at the columns and the rows of the
+  recording, as a page with an annotation does. The page of a recording with no zoom
+  holds no zoom code.
+
+A video has these rules too:
+
+- **Size**: a zoom does not change the size of the frame. The terminal shows in the
+  same area as with no zoom. While the view is not at the full screen, the margin
+  around the terminal stays empty.
+- **`--resolution`**: when it cuts the terminal, the view is the part of the
+  terminal that the frame shows. The zoom fits and centers the region in that
+  part, thus it can show cells that are outside the frame at the full screen. When
+  the region is larger than that part, the video shows the region from its first
+  row or its first column, and the frame cuts the rest.
+- **Limit**: a zoom needs a picture of the full terminal, also when `--resolution`
+  cuts the frame. An export with a zoom that moves the view thus fails when that
+  picture is larger than about 268 million pixels.
 
 ### Annotations in a video
 
@@ -375,7 +391,7 @@ The recording format is JSON-based and compatible with asciinema v2 format struc
   "timestamp": 1234567890.123,
   "duration": 123.456,
   "command": "bash",
-  "title": "Terminal recording at 2024-01-01 12:00:00",
+  "title": "Terminal recording at 2024-01-01 12:00:00 PM",
   "env": {},
   "events": [
     {"time": 0.0, "type": "o", "data": "$ "},
@@ -560,7 +576,7 @@ beta export video demo.json -o demo.mp4 --font ~/fonts/SourceCodePro-Regular.ttf
 - Records terminal dimensions for accurate playback
 - Direct stdin/stdout to PTY forwarding for zero interference
 - Async playback engine for smooth performance
-- The video export is the shared crate `termvideo` (`src/termvideo/`): the fonts, the draw of each frame, the annotations, the chapters, and the pipe to FFmpeg. `beta` keeps the command line and the text of the report
+- The video export is the shared crate `termvideo` (`src/termvideo/`): the fonts, the draw of each frame, the annotations, the zooms, the chapters, and the pipe to FFmpeg. `beta` keeps the command line and the text of the report
 - **Automatic recording save** on shell exit, a closed terminal, or a stop signal
 
 ## Recording Controls

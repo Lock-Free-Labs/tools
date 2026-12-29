@@ -2384,12 +2384,14 @@ fn envelope(document: &str) -> String {
 }
 
 /// The report line the envelope of [`envelope`] earns, with no level of
-/// effort in it.
+/// effort in it, and with no time after it.
 ///
 /// Every run asks for a level, so no run earns this line as it stands.
-/// [`report_at`] puts the level in, and the tests read that.
+/// [`report_at`] puts the level in, and the tests read that. The time is the
+/// time the run of the test took, so no test can know it. [`time_of_the_report`]
+/// reads it.
 const REPORT: &str =
-    "plan: $0.05 · claude-opus-5 · 118k in, 9.4k out, 13k cache read, 26k cache write · 1.8s";
+    "plan: $0.05 · claude-opus-5 · 118k in, 9.4k out, 13k cache read, 26k cache write";
 
 /// The report line of [`REPORT`], for a run that asked for level `effort`.
 ///
@@ -2399,6 +2401,19 @@ fn report_at(effort: &str) -> String {
         "claude-opus-5",
         &format!("claude-opus-5 at effort {effort}"),
     )
+}
+
+/// The mark between two clauses of the report line.
+const BETWEEN_CLAUSES: &str = " \u{b7} ";
+
+/// The last clause of the report line in `message`, which is how long the run
+/// took.
+fn time_of_the_report(message: &str) -> &str {
+    message
+        .lines()
+        .find(|line| line.starts_with("plan: "))
+        .and_then(|line| line.rsplit(BETWEEN_CLAUSES).next())
+        .unwrap_or_else(|| panic!("the run says what it cost, in {message}"))
 }
 
 /// The shell of a fake `claude` that prints an envelope holding `document`.
@@ -2715,8 +2730,9 @@ fn the_full_answer_of_a_run_that_no_reader_can_read_goes_to_standard_error() {
         assert_eq!(gh.recorded_clipboard(), ONE_OPEN_CHAIN);
         let message = stderr(&output);
         let shown = format!(
-            "{}\n{FULL_ANSWER}\n\n{answer}\n\n{refusal}",
-            report_at("low")
+            "{}{BETWEEN_CLAUSES}{}\n{FULL_ANSWER}\n\n{answer}\n\n{refusal}",
+            report_at("low"),
+            time_of_the_report(&message)
         );
         assert!(message.contains(&shown), "{message}");
         assert!(
@@ -2957,6 +2973,28 @@ fn the_report_of_the_run_goes_to_standard_error_and_the_plan_goes_to_standard_ou
 }
 
 #[test]
+fn the_time_of_the_report_is_not_the_duration_of_the_envelope() {
+    // `duration_ms` counts one turn of the run, and a run that starts a
+    // subagent in the background has more than one. This envelope names a full
+    // day, and the run of this test does not take a day.
+    let mut closing: serde_json::Value =
+        serde_json::from_str(&envelope(&undated(JSON_PLAN))).expect("the envelope is JSON");
+    closing["duration_ms"] = serde_json::json!(86_400_000);
+    let body = format!("cat <<'WN_FAKE_CLAUDE_ENVELOPE'\n{closing}\nWN_FAKE_CLAUDE_ENVELOPE\n");
+    let gh = FakeGh::new(JSON_ISSUES).with_claude(&body);
+    let output = run_building(&gh, &["--repo", REPO], &[]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let message = stderr(&output);
+    let time = time_of_the_report(&message);
+    assert_ne!(time, "24h 0m 0s", "{message}");
+    // The clause is still there, and it is still a time.
+    assert!(
+        time.starts_with(|first: char| first.is_ascii_digit()) && time.ends_with('s'),
+        "{message}"
+    );
+}
+
+#[test]
 fn the_level_the_environment_named_reaches_the_run_and_the_report() {
     // The envelope carries no field that names a level, so the report can
     // only name the level the run asked for. The variable is that level, and
@@ -3132,10 +3170,10 @@ fn the_run_asks_for_the_stream_of_events_it_reads() {
 }
 
 #[test]
-fn the_plan_of_a_stream_is_the_result_of_its_last_line() {
+fn the_plan_of_a_stream_is_the_result_of_its_envelope() {
     // Standard output carries one JSON object for each event of the run, and
-    // the plan is the `result` of the last of them. A reader handed the whole
-    // stream gets JSON that is no plan at all.
+    // the plan is the `result` of the one envelope that this stream holds. A
+    // reader handed the whole stream gets JSON that is no plan at all.
     let gh = FakeGh::new(JSON_ISSUES).with_claude(&writes_the_stream(&undated(JSON_PLAN)));
     let output = run_building(&gh, &["--repo", REPO], &[]);
     assert!(output.status.success(), "stderr: {}", stderr(&output));
@@ -3149,6 +3187,25 @@ fn the_plan_of_a_stream_is_the_result_of_its_last_line() {
         "{}",
         stderr(&output)
     );
+}
+
+#[test]
+fn the_plan_stands_when_a_later_turn_of_the_run_answers_nothing() {
+    // A run that starts a subagent in the background writes one `result` line
+    // for each turn, and the last of them can hold an empty `result`. The plan
+    // is in the line before it, and the reader paid for that plan.
+    let stream = [
+        opens_the_run(),
+        envelope("The subagent runs. I write the plan when it ends."),
+        envelope(&undated(JSON_PLAN)),
+        envelope(""),
+    ]
+    .join("\n");
+    let body = format!("cat <<'WN_FAKE_CLAUDE_STREAM'\n{stream}\nWN_FAKE_CLAUDE_STREAM\n");
+    let gh = FakeGh::new(JSON_ISSUES).with_claude(&body);
+    let output = run_building(&gh, &["--repo", REPO], &[]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), JSON_ANSWER);
 }
 
 #[test]

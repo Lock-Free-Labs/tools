@@ -207,9 +207,18 @@ pub struct ForkLine<'a> {
 /// The report has a section for the forks of `id` and a section for its chain
 /// of sources. A section with nothing in it does not print. When both are empty,
 /// the report is one line that says so. The text has no colors and ends with a
-/// newline.
+/// newline. Each time is in `zone`, the time zone of the reader, in the
+/// 12-hour format.
 #[must_use]
-pub fn format_log_report(id: &str, forks: &[ForkLine<'_>], chain: &SourceChain<'_>) -> String {
+pub fn format_log_report<Tz: chrono::TimeZone>(
+    id: &str,
+    forks: &[ForkLine<'_>],
+    chain: &SourceChain<'_>,
+    zone: &Tz,
+) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     use std::fmt::Write;
 
     if forks.is_empty() && chain.links.is_empty() {
@@ -229,8 +238,11 @@ pub fn format_log_report(id: &str, forks: &[ForkLine<'_>], chain: &SourceChain<'
             };
             let _ = writeln!(
                 out,
-                "  {}  {}  {status:<9}  {}{mark}",
-                fork.record.fork_id, fork.record.time, fork.record.fork_dir
+                "  {}  {:<width$}  {status:<9}  {}{mark}",
+                fork.record.fork_id,
+                clocktext::rfc3339_date_clock_seconds(&fork.record.time, zone),
+                fork.record.fork_dir,
+                width = clocktext::DATE_CLOCK_SECONDS_WIDTH
             );
         }
     }
@@ -252,7 +264,10 @@ pub fn format_log_report(id: &str, forks: &[ForkLine<'_>], chain: &SourceChain<'
             let _ = writeln!(
                 out,
                 "  {} is a fork of {}, made {} ({kind}) in {}",
-                record.fork_id, record.source_id, record.time, record.fork_dir
+                record.fork_id,
+                record.source_id,
+                clocktext::rfc3339_date_clock_seconds(&record.time, zone),
+                record.fork_dir
             );
         }
         match (&chain.looped_at, chain.links.last()) {
@@ -491,7 +506,8 @@ mod tests {
     #[test]
     fn report_for_forks_only() {
         let one = made(ID_A, ID_B, ForkKind::Here, "/w/one");
-        let two = made(ID_A, ID_C, ForkKind::ForkAt, "/w/two");
+        let mut two = made(ID_A, ID_C, ForkKind::ForkAt, "/w/two");
+        two.time = "2026-10-28T03:00:41Z".to_string();
         let forks = [
             ForkLine {
                 record: &one,
@@ -507,11 +523,11 @@ mod tests {
             looped_at: None,
         };
         assert_eq!(
-            format_log_report(ID_A, &forks, &chain),
+            format_log_report(ID_A, &forks, &chain, &crate::tests::reader_zone()),
             format!(
                 "Forks of {ID_A} in the fork log:\n\
-                 \x20 {ID_B}  2026-10-28T01:51:22Z  saved      /w/one\n\
-                 \x20 {ID_C}  2026-10-28T01:51:22Z  not saved  /w/two\n"
+                 \x20 {ID_B}  2026-10-27 9:51:22 PM   saved      /w/one\n\
+                 \x20 {ID_C}  2026-10-27 11:00:41 PM  not saved  /w/two\n"
             )
         );
     }
@@ -525,11 +541,11 @@ mod tests {
             looped_at: None,
         };
         assert_eq!(
-            format_log_report(ID_C, &[], &chain),
+            format_log_report(ID_C, &[], &chain, &crate::tests::reader_zone()),
             format!(
                 "Sources of {ID_C} in the fork log:\n\
-                 \x20 {ID_C} is a fork of {ID_B}, made 2026-10-28T01:51:22Z (fork-at) in /w/c\n\
-                 \x20 {ID_B} is a fork of {ID_A}, made 2026-10-28T01:51:22Z (here) in /w/b\n\
+                 \x20 {ID_C} is a fork of {ID_B}, made 2026-10-27 9:51:22 PM (fork-at) in /w/c\n\
+                 \x20 {ID_B} is a fork of {ID_A}, made 2026-10-27 9:51:22 PM (here) in /w/b\n\
                  \x20 {ID_A} is not a fork in the fork log.\n"
             )
         );
@@ -548,13 +564,13 @@ mod tests {
             looped_at: None,
         };
         assert_eq!(
-            format_log_report(ID_B, &forks, &chain),
+            format_log_report(ID_B, &forks, &chain, &crate::tests::reader_zone()),
             format!(
                 "Forks of {ID_B} in the fork log:\n\
-                 \x20 {ID_C}  2026-10-28T01:51:22Z  saved      /w/c\n\
+                 \x20 {ID_C}  2026-10-27 9:51:22 PM   saved      /w/c\n\
                  \n\
                  Sources of {ID_B} in the fork log:\n\
-                 \x20 {ID_B} is a fork of {ID_A}, made 2026-10-28T01:51:22Z (here) in /w/b\n\
+                 \x20 {ID_B} is a fork of {ID_A}, made 2026-10-27 9:51:22 PM (here) in /w/b\n\
                  \x20 {ID_A} is not a fork in the fork log.\n"
             )
         );
@@ -567,7 +583,7 @@ mod tests {
             looped_at: None,
         };
         assert_eq!(
-            format_log_report(ID_A, &[], &chain),
+            format_log_report(ID_A, &[], &chain, &crate::tests::reader_zone()),
             format!(
                 "The fork log has no fork of {ID_A}, and {ID_A} is not a fork in the fork log.\n"
             )
@@ -583,11 +599,11 @@ mod tests {
             looped_at: Some(ID_A.to_string()),
         };
         assert_eq!(
-            format_log_report(ID_A, &[], &chain),
+            format_log_report(ID_A, &[], &chain, &crate::tests::reader_zone()),
             format!(
                 "Sources of {ID_A} in the fork log:\n\
-                 \x20 {ID_A} is a fork of {ID_B}, made 2026-10-28T01:51:22Z (here) in /w/a\n\
-                 \x20 {ID_B} is a fork of {ID_A}, made 2026-10-28T01:51:22Z (here) in /w/b\n\
+                 \x20 {ID_A} is a fork of {ID_B}, made 2026-10-27 9:51:22 PM (here) in /w/a\n\
+                 \x20 {ID_B} is a fork of {ID_A}, made 2026-10-27 9:51:22 PM (here) in /w/b\n\
                  \x20 The chain stops: the fork log names {ID_A} again.\n"
             )
         );
@@ -648,11 +664,11 @@ mod tests {
             looped_at: None,
         };
         assert_eq!(
-            format_log_report(ID_A, &forks, &chain),
+            format_log_report(ID_A, &forks, &chain, &crate::tests::reader_zone()),
             format!(
                 "Forks of {ID_A} in the fork log:\n\
-                 \x20 {ID_B}  2026-10-28T01:51:22Z  saved      /w/one  (expanded)\n\
-                 \x20 {ID_C}  2026-10-28T01:51:22Z  saved      /w/two\n"
+                 \x20 {ID_B}  2026-10-27 9:51:22 PM   saved      /w/one  (expanded)\n\
+                 \x20 {ID_C}  2026-10-27 9:51:22 PM   saved      /w/two\n"
             )
         );
     }
@@ -667,11 +683,11 @@ mod tests {
             looped_at: None,
         };
         assert_eq!(
-            format_log_report(ID_C, &[], &chain),
+            format_log_report(ID_C, &[], &chain, &crate::tests::reader_zone()),
             format!(
                 "Sources of {ID_C} in the fork log:\n\
-                 \x20 {ID_C} is a fork of {ID_B}, made 2026-10-28T01:51:22Z (fork-at, expanded) in /w/c\n\
-                 \x20 {ID_B} is a fork of {ID_A}, made 2026-10-28T01:51:22Z (here) in /w/b\n\
+                 \x20 {ID_C} is a fork of {ID_B}, made 2026-10-27 9:51:22 PM (fork-at, expanded) in /w/c\n\
+                 \x20 {ID_B} is a fork of {ID_A}, made 2026-10-27 9:51:22 PM (here) in /w/b\n\
                  \x20 {ID_A} is not a fork in the fork log.\n"
             )
         );

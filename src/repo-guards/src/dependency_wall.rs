@@ -9,6 +9,8 @@
 //!   order rule of the clipboard and uses the mosh-rs shims.
 //! - [`VIDEO_FRAME`]: only `termvideo` may depend on `ab_glyph` or on
 //!   `imageproc`. `termvideo` holds the fonts and the draw of a video frame.
+//! - [`VERUS`]: only `proven` may depend on `vstd`. The check list proves only the
+//!   kernels of `proven`.
 //!
 //! [`Wall::audit`] reads the workspace members from `cargo metadata`. It does
 //! not read the manifests as text. The metadata answers three questions
@@ -73,6 +75,13 @@ pub static VIDEO_FRAME: Wall = Wall {
     packages: &["ab_glyph", "imageproc"],
     owner: "termvideo",
     remedy: "draw the frames through `termvideo::export_video`",
+};
+
+/// Only `proven` may depend on `vstd`, which gives the macro `verus!`.
+pub static VERUS: Wall = Wall {
+    packages: &["vstd"],
+    owner: "proven",
+    remedy: "put the kernel into it, as \"Verus Proofs\" in CLAUDE.md tells",
 };
 
 /// Everything that can stop the audit from reaching a verdict.

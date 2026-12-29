@@ -657,7 +657,21 @@ fn install_fake_cargo(dir: &Path) -> FakeRecording {
 
 /// The programs of the machine that the hooks, the scripts, and the fake
 /// programs run.
-const SYSTEM_PROGRAMS: [&str; 7] = [HUSKY_SHELL, "bash", "dirname", "env", "git", "grep", "sed"];
+const SYSTEM_PROGRAMS: [&str; 13] = [
+    HUSKY_SHELL,
+    "bash",
+    "chmod",
+    "dirname",
+    "env",
+    "git",
+    "grep",
+    "mkdir",
+    "mktemp",
+    "mv",
+    "rm",
+    "sed",
+    "shasum",
+];
 
 /// The `PATH` for a child with fake programs: the fake directory, then links to
 /// [`SYSTEM_PROGRAMS`], and nothing else. The child does not find a tool with no
@@ -1876,10 +1890,11 @@ struct PushRun {
     output: String,
 }
 
-/// Make a repository with one commit, the real `scripts/rust-checks.sh`, and an
-/// empty bare repository to push to.
+/// Make a repository with one commit, the real `scripts/rust-checks.sh`, an
+/// installed fake Verus, and an empty bare repository to push to.
 fn push_fixture() -> PathBuf {
     let dir = unique_fixture_dir();
+    install_fake_verus(&dir);
     write_toolchain_and_check_script(&dir);
     commit_fixture(&dir, "rust-toolchain.toml");
     run_git(&dir, &["init", "-q", "--bare", PUSH_REMOTE]);
@@ -1915,6 +1930,7 @@ fn push_refspecs(
     let mut command = childenv::fixture_command("git");
     command
         .env_remove(ISSUE_FLEET_RUN)
+        .env("HOME", home_of(dir))
         .env(HOOK_UNDER_TEST, pre_push_hook_path());
     configure(&mut command);
     let completed = command
@@ -1950,7 +1966,7 @@ const AUDIT_CARGO_CALL: &str = "audit";
 fn install_fake_cargo_and_tools(dir: &Path, fails_on: Option<&str>) -> FakeRecording {
     install_fake_program(dir, MACHETE_BINARY_NAME, None);
     install_fake_program(dir, AUDIT_BINARY_NAME, None);
-    install_fake_kani(dir, &pinned_kani());
+    install_fake_kani(dir, &pinned(KANI_PIN));
     install_fake_program(dir, "cargo", fails_on)
 }
 
@@ -2091,7 +2107,7 @@ fn push_runs_the_full_list_without_git_variables() {
 
     assert_clean_recording(
         &calls,
-        &["fmt", "machete", "audit", "clippy", "test", "kani"],
+        &["fmt", "machete", "audit", "clippy", "test", "verus", "kani"],
         "pre-push hook",
     );
     assert!(accepted, "the push must pass with a fake cargo: {output}");
@@ -2104,20 +2120,21 @@ const KANI_BINARY_NAME: &str = "cargo-kani";
 /// crates come after it.
 const KANI_CARGO_CALL: &str = "kani -j --output-format terse -p ";
 
-/// The version of Kani that the check script pins. The script is the one place
-/// that holds it.
-fn pinned_kani() -> String {
+/// The constant of the check script that holds the version of Kani.
+const KANI_PIN: &str = "KANI_VERSION";
+
+/// The value of the constant `name` of the check script. The script is the one
+/// place that holds the version of each tool that it installs.
+fn pinned(name: &str) -> String {
     let path = rust_checks_path();
     let script = fs::read_to_string(&path).expect("read the check script");
+    let start = format!("readonly {name}=\"");
     script
         .lines()
-        .find_map(|line| {
-            line.strip_prefix("readonly KANI_VERSION=\"")?
-                .strip_suffix('"')
-        })
+        .find_map(|line| line.strip_prefix(&start)?.strip_suffix('"'))
         .unwrap_or_else(|| {
             panic!(
-                "no line `readonly KANI_VERSION=\"<version>\"` in {}: write the pin in that form",
+                "no line `{start}<version>\"` in {}: write the pin in that form",
                 path.display()
             )
         })
@@ -2155,34 +2172,48 @@ fn install_fake_cargo_that_installs_kani(dir: &Path, version: &str) -> FakeRecor
     install_fake_program_running(dir, "cargo", &install)
 }
 
+/// Run the real check script of the fixture `dir` with `options`, with the fake
+/// programs on a closed `PATH`. Give back true when it exited zero, and what it
+/// printed.
+fn run_check_script(dir: &Path, cargo: &FakeRecording, options: &[&str]) -> (bool, String) {
+    let mut command = childenv::fixture_command(dir.join(RUST_CHECKS_SCRIPT));
+    command.env("HOME", home_of(dir));
+    plant_fake_and_git_variables(&mut command, cargo);
+    let completed = command
+        .args(options)
+        .output()
+        .expect("failed to spawn the check script");
+    let output = format!(
+        "{}{}",
+        String::from_utf8_lossy(&completed.stdout),
+        String::from_utf8_lossy(&completed.stderr)
+    );
+    (completed.status.success(), output)
+}
+
 /// Run the real check script with `options` in a new fixture, with the fake
 /// programs on a closed `PATH`, and give back the arguments of each cargo call.
 fn cargo_calls_of_the_check_script(options: &[&str]) -> Vec<String> {
     let dir = unique_fixture_dir();
     write_toolchain_and_check_script(&dir);
+    install_fake_verus(&dir);
     let cargo = install_fake_cargo_and_tools(&dir, None);
 
-    let mut command = childenv::fixture_command(dir.join(RUST_CHECKS_SCRIPT));
-    plant_fake_and_git_variables(&mut command, &cargo);
-    let output = command
-        .args(options)
-        .output()
-        .expect("failed to spawn the check script");
+    let (passed, output) = run_check_script(&dir, &cargo, options);
     let calls = read_recording(&cargo);
     cleanup(&dir);
 
     assert!(
-        output.status.success(),
-        "the check script must pass with a fake cargo ({options:?}): {}",
-        String::from_utf8_lossy(&output.stderr)
+        passed,
+        "the check script must pass with a fake cargo ({options:?}): {output}"
     );
     assert_clean_recording(&calls, &[], "check script");
     calls.arguments
 }
 
 /// With `--full`, the check script must run each check of a run with no option,
-/// and then the proofs. No other option may run the proofs, because Kani is too
-/// slow for a commit.
+/// and then the proofs of Verus and of Kani. A commit runs no proof, because the
+/// proofs are too slow. `--only-verus` runs the proofs of Verus and nothing else.
 #[test]
 fn only_the_full_option_runs_the_proofs() {
     let plain = cargo_calls_of_the_check_script(&[]);
@@ -2196,17 +2227,37 @@ fn only_the_full_option_runs_the_proofs() {
 
     let skip_audit = cargo_calls_of_the_check_script(&["--skip-audit"]);
     assert!(
-        !skip_audit.iter().any(|call| call.starts_with("kani")),
+        !skip_audit
+            .iter()
+            .any(|call| call.starts_with("kani") || call.starts_with("verus")),
         "a commit must not run the proofs: {skip_audit:?}"
     );
 
     let full = cargo_calls_of_the_check_script(&["--full"]);
     assert_eq!(full[..plain.len()], plain, "the same checks come first");
-    assert_eq!(full.len(), plain.len() + 1, "one call more: {full:?}");
-    assert!(
-        full[plain.len()].starts_with(KANI_CARGO_CALL),
-        "the last call must run the proofs: {full:?}"
+    assert_eq!(full.len(), plain.len() + 3, "three calls more: {full:?}");
+    assert_eq!(
+        full[plain.len()..plain.len() + 2],
+        [VERUS_CLEAN_CALL, VERUS_CARGO_CALL],
+        "{full:?}"
     );
+    assert!(
+        full[plain.len() + 2].starts_with(KANI_CARGO_CALL),
+        "the last call must run the proofs of Kani: {full:?}"
+    );
+
+    let only_verus = cargo_calls_of_the_check_script(&["--only-verus"]);
+    assert_eq!(only_verus, [VERUS_CLEAN_CALL, VERUS_CARGO_CALL]);
+}
+
+/// The names that `call`, the arguments of one cargo call, gives with `-p`.
+fn packages_of(call: &str) -> Vec<String> {
+    let words: Vec<&str> = call.split_whitespace().collect();
+    words
+        .windows(2)
+        .filter(|pair| pair[0] == "-p")
+        .map(|pair| pair[1].to_owned())
+        .collect()
 }
 
 /// The proofs must cover each crate that has a Kani harness, and only those.
@@ -2215,13 +2266,7 @@ fn only_the_full_option_runs_the_proofs() {
 #[test]
 fn the_full_list_proves_each_crate_with_a_harness() {
     let calls = cargo_calls_of_the_check_script(&["--full"]);
-    let call = calls.last().expect("the run starts cargo");
-    let words: Vec<&str> = call.split_whitespace().collect();
-    let proved: Vec<String> = words
-        .windows(2)
-        .filter(|pair| pair[0] == "-p")
-        .map(|pair| pair[1].to_owned())
-        .collect();
+    let proved = packages_of(calls.last().expect("the run starts cargo"));
 
     let with_harness: Vec<String> = repo_guards::kani_harnesses::crates(&repository_root())
         .expect("the guard reads the workspace")
@@ -2255,7 +2300,7 @@ fn failed_proof_refuses_the_push() {
 /// verdict from CI, and nothing says so.
 #[test]
 fn the_full_list_installs_the_pinned_kani_one_time() {
-    let pinned = pinned_kani();
+    let pinned = pinned(KANI_PIN);
     let install = format!("install --locked --version {pinned} kani-verifier");
     let install_calls = [install.as_str(), "kani setup"];
     // A version that only ends in the pinned one is a different version.
@@ -2333,6 +2378,335 @@ fn a_different_kani_after_the_install_refuses_the_push() {
         output.contains(&*found.to_string_lossy()),
         "the error must name {}: {output}",
         found.display()
+    );
+}
+
+/// The one cargo call that runs the proofs of Verus. `--no-cheating` refuses a
+/// proof that assumes what it must prove. Only the root crate gets that option,
+/// because `vstd` has axioms.
+const VERUS_CARGO_CALL: &str = "verus verify --locked --target-dir target/verus -p proven \
+     --fwd-verus-args-to roots -- --no-cheating";
+
+/// The cargo call that comes before [`VERUS_CARGO_CALL`]. Cargo does not see the
+/// options of Verus. After a run by hand with no `--no-cheating`, the crate thus
+/// counts as proved, also when a kernel holds an `assume`. The check script must
+/// remove that result, so that each run proves each kernel again.
+const VERUS_CLEAN_CALL: &str = "clean --locked --target-dir target/verus -p proven";
+
+/// The constant of the check script that holds the version of Verus.
+const VERUS_PIN: &str = "VERUS_VERSION";
+
+/// The call must name each crate that Verus proves, and only those. `cargo verus`
+/// passes on a crate whose manifest does not ask for proofs, and nothing proves a
+/// crate that the call does not name.
+#[test]
+fn the_full_list_names_each_crate_that_verus_proves() {
+    let calls = cargo_calls_of_the_check_script(&["--only-verus"]);
+    let named = packages_of(calls.last().expect("the run starts cargo"));
+
+    let proved: Vec<String> = repo_guards::verus_crates::crates(&repository_root())
+        .expect("the guard reads the workspace")
+        .into_iter()
+        .collect();
+    assert_eq!(
+        named, proved,
+        "run_verus of scripts/rust-checks.sh must name each crate whose Cargo.toml has \
+         `[package.metadata.verus]` with `verify = true`, in alphabetical order. Add the \
+         setting, or change the call."
+    );
+}
+
+/// `vstd` and the programs of Verus must come from one release. The version of
+/// each one holds the date of the release: `0.0.0-2026-09-06-0133` and
+/// `0.2026.09.06.8dea4a2`.
+#[test]
+fn vstd_and_the_pinned_verus_are_of_one_release() {
+    let manifest: toml::Table = fs::read_to_string(repository_root().join("Cargo.toml"))
+        .expect("read the root manifest")
+        .parse()
+        .expect("the root manifest is TOML");
+    let vstd = manifest["workspace"]["dependencies"]["vstd"]["version"]
+        .as_str()
+        .expect("vstd has a version");
+    let verus = pinned(VERUS_PIN);
+    let date: Vec<&str> = verus.split('.').skip(1).take(3).collect();
+    assert!(
+        vstd.starts_with(&format!("=0.0.0-{}-", date.join("-"))),
+        "vstd {vstd} of Cargo.toml is not of the release {verus} of scripts/rust-checks.sh. \
+         Change the two together."
+    );
+}
+
+/// The programs of an installed Verus, in alphabetical order.
+const VERUS_PROGRAMS: [&str; 4] = ["cargo-verus", "rust_verify", "verus", "z3"];
+
+/// The home directory of the check script in the fixture `dir`. The script
+/// installs Verus below the home directory, and a test must not change the real
+/// one.
+fn home_of(dir: &Path) -> PathBuf {
+    dir.join("home")
+}
+
+/// The directory, below [`home_of`], that holds each installed version of Verus.
+fn verus_root(dir: &Path) -> PathBuf {
+    home_of(dir).join(".verus")
+}
+
+/// Put the pinned version of a fake Verus into the home directory of the fixture
+/// `dir`. The fake `cargo` starts none of its programs.
+fn install_fake_verus(dir: &Path) {
+    let installed = verus_root(dir).join(pinned(VERUS_PIN));
+    fs::create_dir_all(&installed).expect("create the directory of the fake Verus");
+    for program in VERUS_PROGRAMS {
+        write_executable(installed.join(program), "#!/bin/sh\nexit 1\n")
+            .expect("write a program of the fake Verus");
+    }
+}
+
+/// The names in `dir`, in alphabetical order, or none when it does not exist.
+fn names_in(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .map(|entries| {
+            entries
+                .map(|entry| entry.expect("read an entry").file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    names.sort();
+    names
+}
+
+/// Make a fixture with no Verus, for a machine whose `uname -sm` prints
+/// `machine`. Its fake `curl` writes a file, and its fake `unzip` makes each
+/// member that the script asks for. `shasum` is the real one, thus it refuses
+/// that file. Give back the fixture and the recordings of `cargo` and `curl`.
+fn fixture_without_verus(machine: &str) -> (PathBuf, FakeRecording, FakeRecording) {
+    let dir = unique_fixture_dir();
+    write_toolchain_and_check_script(&dir);
+    let cargo = install_fake_cargo_and_tools(&dir, None);
+    let print_machine = format!("echo {}\n", shellquote::shell_quote(machine));
+    install_fake_program_running(&dir, "uname", &print_machine);
+    let curl = install_fake_program_running(
+        &dir,
+        "curl",
+        "while [ $# -gt 1 ]; do [ \"$1\" = --output ] && echo archive > \"$2\"; shift; done\n",
+    );
+    install_fake_program_running(
+        &dir,
+        "unzip",
+        "for to; do :; done\n\
+         for member; do\n\
+         case \"$member\" in \"$to\" | *.zip) ;; */*) echo > \"$to/${member##*/}\" ;; esac\n\
+         done\n",
+    );
+    (dir, cargo, curl)
+}
+
+/// A push must fail when Verus refuses a kernel. Each other cargo command passes,
+/// so only Verus can refuse the push.
+#[test]
+fn a_kernel_that_verus_refuses_stops_the_push() {
+    let dir = push_fixture();
+    let cargo = install_fake_cargo_and_tools(&dir, Some("verus"));
+
+    let PushRun { accepted, output } = push(&dir, |command| {
+        plant_fake_and_git_variables(command, &cargo);
+    });
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert!(!accepted, "a refused kernel must stop the push: {output}");
+    assert_eq!(
+        calls.arguments.last().map(String::as_str),
+        Some(VERUS_CARGO_CALL),
+        "Verus must be the call that refuses the push: {output}"
+    );
+}
+
+/// When the machine does not have the pinned Verus, the check script must
+/// install it, with the archives of the platform. It must compare each archive
+/// with a digest. The next run must install nothing. An older version stays, and
+/// it does not count as the pinned one.
+#[test]
+fn the_check_script_installs_the_pinned_verus_one_time() {
+    let version = pinned(VERUS_PIN);
+    for (machine, verus_platform, z3_platform) in [
+        ("Linux x86_64", "x86-linux", "x64-glibc"),
+        ("Darwin arm64", "arm64-macos", "arm64-osx"),
+        ("Darwin x86_64", "x86-macos", "x64-osx"),
+    ] {
+        let (dir, cargo, curl) = fixture_without_verus(machine);
+        let shasum = install_fake_program(&dir, "shasum", None);
+        fs::create_dir_all(verus_root(&dir).join("0.1")).expect("create an older version");
+
+        let (passed, output) = run_check_script(&dir, &cargo, &["--only-verus"]);
+        let (passed_again, output_again) = run_check_script(&dir, &cargo, &["--only-verus"]);
+        let downloads = read_recording(&curl).arguments;
+        let digests = read_recording(&shasum).stdin_lines;
+        let calls = read_recording(&cargo).arguments;
+        let environment = fs::read_to_string(&cargo.log).unwrap_or_default();
+        let versions = names_in(&verus_root(&dir));
+        let installed = verus_root(&dir).join(&version);
+        let programs = names_in(&installed);
+        let each_can_run = VERUS_PROGRAMS
+            .iter()
+            .all(|program| is_executable(&installed.join(program)));
+        cleanup(&dir);
+
+        assert!(passed, "{machine}: {output}");
+        assert!(passed_again, "{machine}: {output_again}");
+        assert_eq!(downloads.len(), 2, "{machine}: {downloads:?}");
+        // With only `--retry`, the curl 8.14.1 of macOS does not try again after a
+        // connection reset. It keeps a part of the archive and exits 0.
+        assert!(
+            downloads
+                .iter()
+                .all(|call| call.contains("--retry 3 --retry-all-errors ")),
+            "{machine}: curl must try again after each error: {downloads:?}"
+        );
+        for part in [version.as_str(), verus_platform] {
+            assert!(downloads[0].contains(part), "{machine}: {downloads:?}");
+        }
+        assert!(downloads[1].contains(z3_platform), "{downloads:?}");
+        assert_eq!(digests.len(), 2, "{machine}: {digests:?}");
+        assert_ne!(digests[0], digests[1], "{machine}");
+        assert_eq!(
+            versions,
+            ["0.1", version.as_str()],
+            "{machine}: the install must leave no other file"
+        );
+        assert_eq!(programs, VERUS_PROGRAMS, "{machine}");
+        assert!(each_can_run, "{machine}: each program must be executable");
+        assert_eq!(
+            calls,
+            [
+                VERUS_CLEAN_CALL,
+                VERUS_CARGO_CALL,
+                VERUS_CLEAN_CALL,
+                VERUS_CARGO_CALL
+            ],
+            "{machine}"
+        );
+        let path = format!("PATH={}:", installed.display());
+        assert!(
+            environment.lines().any(|line| line.starts_with(&path)),
+            "{machine}: cargo must find the pinned Verus first: {environment}"
+        );
+    }
+}
+
+/// An archive whose digest is not the pinned one must stop the run before a
+/// program of it starts, and the script must install nothing. The next run then
+/// tries again.
+#[test]
+fn an_archive_with_a_different_digest_is_not_installed() {
+    let (dir, cargo, curl) = fixture_without_verus("Linux x86_64");
+
+    let (passed, output) = run_check_script(&dir, &cargo, &["--only-verus"]);
+    let downloads = read_recording(&curl).arguments;
+    let calls = read_recording(&cargo).arguments;
+    let versions = names_in(&verus_root(&dir));
+    cleanup(&dir);
+
+    assert!(!passed, "a different digest must stop the run: {output}");
+    assert_eq!(downloads.len(), 1, "{downloads:?}: {output}");
+    assert!(output.contains("SHA-256"), "{output}");
+    assert_eq!(calls, [] as [&str; 0], "no proof can start: {output}");
+    assert_eq!(versions, [] as [&str; 0], "nothing stays: {output}");
+}
+
+/// On a platform with no release of Verus, and on a machine with no `curl`, the
+/// check script must stop and name the cause. A run that skips the proofs gives
+/// the same result as a run whose proofs passed.
+#[test]
+fn a_machine_that_cannot_install_verus_stops_the_run() {
+    for (machine, without, cause) in [
+        ("Linux riscv64", None, "Linux riscv64"),
+        ("Linux x86_64", Some("curl"), "curl is not on PATH"),
+    ] {
+        let (dir, cargo, _) = fixture_without_verus(machine);
+        if let Some(program) = without {
+            fs::remove_file(cargo.bin_dir.join(program)).expect("remove the fake program");
+        }
+
+        let (passed, output) = run_check_script(&dir, &cargo, &["--only-verus"]);
+        let calls = read_recording(&cargo).arguments;
+        cleanup(&dir);
+
+        assert!(!passed, "{cause}: {output}");
+        assert!(output.contains(cause), "{cause}: {output}");
+        assert_eq!(calls, [] as [&str; 0], "{cause}: {output}");
+    }
+}
+
+/// The shell scripts of this repository that a hook, CI, or a person starts.
+fn shell_scripts() -> Vec<PathBuf> {
+    let root = repository_root();
+    let in_scripts = names_in(&root.join("scripts"))
+        .into_iter()
+        .filter(|name| name.ends_with(".sh"))
+        .map(|name| root.join("scripts").join(name));
+    [".husky/pre-commit", ".husky/pre-push", "test.sh"]
+        .into_iter()
+        .map(|name| root.join(name))
+        .chain(in_scripts)
+        .collect()
+}
+
+/// True when `line` holds a variable with no braces directly before a character
+/// that is not ASCII, for example `$ROOT…`.
+fn joins_a_variable_to_a_multibyte_character(line: &str) -> bool {
+    line.split('$').skip(1).any(|after| {
+        after.starts_with(|first: char| first.is_ascii_alphabetic() || first == '_')
+            && after
+                .chars()
+                .find(|next| !next.is_ascii_alphanumeric() && *next != '_')
+                .is_some_and(|next| !next.is_ascii())
+    })
+}
+
+/// In a UTF-8 locale, bash 3.2 of macOS reads the bytes of `…` in `$ROOT…` as a
+/// part of the name. `set -u` then stops the script with an unbound variable.
+/// The bash of Linux reads the name correctly, thus only a Mac shows the defect.
+/// This test shows it on each platform.
+#[test]
+fn no_shell_script_joins_a_variable_to_a_multibyte_character() {
+    for (line, joined) in [
+        ("echo \"$A $ROOT…\"", true),
+        ("echo \"$_a1日\"", true),
+        ("echo \"${ROOT}…\"", false),
+        ("echo \"($ROOT)…\"", false),
+        ("echo \"$ROOT …\"", false),
+        ("echo \"$ROOT\"", false),
+    ] {
+        assert_eq!(
+            joins_a_variable_to_a_multibyte_character(line),
+            joined,
+            "{line}"
+        );
+    }
+
+    let scripts = shell_scripts();
+    assert!(
+        scripts.contains(&repository_root().join(RUST_CHECKS_SCRIPT)),
+        "the test must read the check script: {scripts:?}"
+    );
+    let mut joined = Vec::new();
+    for script in scripts {
+        let text = fs::read_to_string(&script)
+            .unwrap_or_else(|e| panic!("read {}: {e}", script.display()));
+        for (index, line) in text.lines().enumerate() {
+            if joins_a_variable_to_a_multibyte_character(line) {
+                joined.push(format!("{}:{}: {line}", script.display(), index + 1));
+            }
+        }
+    }
+    assert!(
+        joined.is_empty(),
+        "bash 3.2 of macOS reads the multi-byte character as a part of the name of the \
+         variable. Put braces around the name, for example `${{ROOT}}…`:\n{}",
+        joined.join("\n")
     );
 }
 

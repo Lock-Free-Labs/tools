@@ -95,15 +95,21 @@ fn a_program_gets_the_note_about_the_chapters_of_a_gif_as_a_message() {
     );
 }
 
-/// A video shows each highlight, thus the report names none of them as missing.
+/// A video shows each highlight and each zoom, thus the report names none of them
+/// as missing.
 #[test]
-fn the_report_of_a_recording_with_a_highlight_is_the_report_of_a_recording_with_none() {
+fn the_report_of_a_recording_with_a_highlight_and_a_zoom_is_the_report_of_a_plain_one() {
     let mut recording = recording();
     let plain = export(&recording, "out.mp4", &SMALL_FRAMES);
     recording["annotations"] = json!([{
         "start": 1.0, "duration": 2.0,
         "highlight": {"kind": "rows", "first_row": 0, "last_row": 0},
         "transition": {"kind": "instant"},
+    }]);
+    recording["zooms"] = json!([{
+        "start": 1.0, "duration": 2.0, "level": 2.0,
+        "region": {"first_row": 0, "last_row": 0, "first_column": 0, "last_column": 1},
+        "transition_duration": 0.5,
     }]);
     let run = export(&recording, "out.mp4", &SMALL_FRAMES);
     // The line with the path names a different temp directory in each run.
@@ -113,21 +119,4 @@ fn the_report_of_a_recording_with_a_highlight_is_the_report_of_a_recording_with_
         lines
     };
     assert_eq!(report(&run), report(&plain));
-}
-
-#[test]
-fn the_report_says_that_a_video_does_not_show_the_zooms() {
-    let mut recording = recording();
-    let zoom = json!({
-        "start": 1.0, "duration": 2.0, "level": 2.0,
-        "region": {"first_row": 0, "last_row": 0, "first_column": 0, "last_column": 1},
-        "transition_duration": 0.5,
-    });
-    recording["zooms"] = json!([zoom, zoom]);
-    let run = export(&recording, "out.mp4", &SMALL_FRAMES);
-    assert_eq!(
-        run.stdout_lines()[0],
-        "A video does not show the zooms: the 2 zoom(s) are not in the video. \
-         `beta export web` shows them."
-    );
 }

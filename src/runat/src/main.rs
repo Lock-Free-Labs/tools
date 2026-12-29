@@ -174,15 +174,21 @@ fn ui(f: &mut Frame, app: &App) {
     let seconds = remaining.num_seconds() % 60;
 
     // Current time
-    let current_time = Paragraph::new(format!("Current time: {}", format_time(now)))
-        .block(Block::default().borders(Borders::NONE))
-        .style(Style::default());
+    let current_time = Paragraph::new(format!(
+        "Current time: {}",
+        clocktext::date_clock_seconds(&now, &Local)
+    ))
+    .block(Block::default().borders(Borders::NONE))
+    .style(Style::default());
     f.render_widget(current_time, chunks[0]);
 
     // Target time
-    let target_time = Paragraph::new(format!("Target time:  {}", format_time(app.target_time)))
-        .block(Block::default().borders(Borders::NONE))
-        .style(Style::default());
+    let target_time = Paragraph::new(format!(
+        "Target time:  {}",
+        clocktext::date_clock_seconds(&app.target_time, &Local)
+    ))
+    .block(Block::default().borders(Borders::NONE))
+    .style(Style::default());
     f.render_widget(target_time, chunks[1]);
 
     // Time remaining
@@ -210,10 +216,6 @@ fn ui(f: &mut Frame, app: &App) {
         .style(Style::default())
         .alignment(Alignment::Center);
     f.render_widget(instructions, chunks[4]);
-}
-
-fn format_time(time: DateTime<Local>) -> String {
-    time.format("%Y-%m-%dT%H:%M:%S%z").to_string()
 }
 
 fn parse_time_string(time_str: &str) -> Result<DateTime<Local>, Box<dyn Error>> {
@@ -286,4 +288,48 @@ fn parse_time_string(time_str: &str) -> Result<DateTime<Local>, Box<dyn Error>> 
     }
 
     Err(format!("Could not parse time: {}", time_str).into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ratatui::backend::TestBackend;
+
+    /// Width of the test screen, wide enough for each line of the view.
+    const SCREEN_WIDTH: u16 = 60;
+
+    /// Height of the test screen, tall enough for each block of the view.
+    const SCREEN_HEIGHT: u16 = 16;
+
+    /// Draws the view of `app` and gives each row of the screen as text.
+    fn screen_rows(app: &App) -> Vec<String> {
+        let mut terminal = Terminal::new(TestBackend::new(SCREEN_WIDTH, SCREEN_HEIGHT))
+            .expect("a test terminal opens");
+        terminal.draw(|f| ui(f, app)).expect("the view draws");
+        let buffer = terminal.backend().buffer();
+        (0..SCREEN_HEIGHT)
+            .map(|y| {
+                (0..SCREEN_WIDTH)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_target_time_shows_in_the_12_hour_format() {
+        let target = Local
+            .with_ymd_and_hms(2026, 12, 3, 15, 45, 12)
+            .single()
+            .expect("a local time that exists in each zone");
+        let rows = screen_rows(&App::new(target, vec!["true".to_string()]));
+        assert!(
+            rows.iter()
+                .any(|row| row.trim() == "Target time:  2026-12-03 3:45:12 PM"),
+            "the view must show the target time, got:\n{}",
+            rows.join("\n")
+        );
+    }
 }

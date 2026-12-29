@@ -1028,6 +1028,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "crossterm",
  "flate2",
  "gitscratch",
@@ -1592,6 +1593,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "crossterm",
  "notify",
  "proctree",
@@ -1767,6 +1769,7 @@ dependencies = [
  "chrono",
  "clap",
  "claude-transcript",
+ "clocktext",
  "crossterm",
  "dirs",
  "gitscratch",
@@ -1919,6 +1922,13 @@ dependencies = [
  "anyhow",
  "log",
  "sysclip",
+]
+
+[[package]]
+name = "clocktext"
+version = "0.1.0"
+dependencies = [
+ "chrono",
 ]
 
 [[package]]
@@ -2476,6 +2486,7 @@ dependencies = [
  "chrono",
  "clap",
  "claude-transcript",
+ "clocktext",
  "colored",
  "comfy-table",
  "dirs",
@@ -3998,6 +4009,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "comfy-table",
  "crossterm",
  "gitscratch",
@@ -4656,6 +4668,7 @@ dependencies = [
  "chrono",
  "chrono-english",
  "clap",
+ "clocktext",
  "crossterm",
  "git2",
  "parking_lot 0.12.5",
@@ -5700,6 +5713,7 @@ dependencies = [
  "objc2-app-kit",
  "objc2-core-foundation",
  "objc2-foundation",
+ "proven",
  "serde_json",
  "shellquote",
  "tempfile",
@@ -5844,6 +5858,7 @@ dependencies = [
  "buildinfo",
  "childenv",
  "chrono",
+ "clocktext",
  "comfy-table",
  "gitscratch",
  "serde",
@@ -5924,6 +5939,7 @@ dependencies = [
  "libc",
  "notify",
  "proctree",
+ "proven",
  "runlimit",
  "serde",
  "serde_json",
@@ -6018,6 +6034,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "crossterm",
  "dirs",
  "ghrest",
@@ -7322,6 +7339,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "gitscratch",
  "libc",
  "serde",
@@ -8180,6 +8198,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "dioxus",
  "dioxus-ssr",
  "dirs",
@@ -8909,6 +8928,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "gitscratch",
  "libc",
  "serde",
@@ -9608,6 +9628,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "dirs",
  "gitscratch",
  "libc",
@@ -9994,6 +10015,13 @@ checksum = "4488a4a36b9a4ba6b9334a32a39971f77c1436ec82c38707bce707699cc3bbcb"
 dependencies = [
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "proven"
+version = "0.1.0"
+dependencies = [
+ "vstd",
 ]
 
 [[package]]
@@ -10927,6 +10955,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "crossterm",
  "ratatui",
 ]
@@ -11284,6 +11313,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "colored",
  "crossterm",
  "dirs",
@@ -11294,6 +11324,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "termsize",
+ "testcolor",
  "testwait",
  "thiserror 2.0.21",
  "toml 0.8.23",
@@ -11685,6 +11716,7 @@ name = "shellquote"
 version = "0.1.0"
 dependencies = [
  "childenv",
+ "proven",
 ]
 
 [[package]]
@@ -12055,6 +12087,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "comfy-table",
  "gitscratch",
  "human_bytes",
@@ -12285,6 +12318,7 @@ dependencies = [
  "gitscratch",
  "libc",
  "regex",
+ "rustix 1.1.6",
  "serde_json",
  "shellquote",
  "signal-hook 0.3.18",
@@ -12871,6 +12905,7 @@ dependencies = [
  "image",
  "libc",
  "png 0.18.1",
+ "proven",
  "termsize",
  "testwait",
  "thiserror 2.0.21",
@@ -13898,6 +13933,7 @@ dependencies = [
  "childenv",
  "chrono",
  "clap",
+ "clocktext",
  "dialoguer",
  "dirs",
  "dotenvy",
@@ -14191,6 +14227,60 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "verus_builtin"
+version = "0.0.0-2026-09-06-0133"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "856c9979b5ed3b75a2371d8667602da1839ab0cbb3720a2c1c8a182bcdb27cf7"
+
+[[package]]
+name = "verus_builtin_macros"
+version = "0.0.0-2026-09-06-0133"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "466bb5ed102507ccbcd002410e73716c9eb27b602980d81bbd176860ace8a89b"
+dependencies = [
+ "convert_case 0.4.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "synstructure 0.13.2",
+ "verus_prettyplease",
+ "verus_syn",
+]
+
+[[package]]
+name = "verus_prettyplease"
+version = "0.0.0-2026-09-06-0133"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "71956c0dcf55f57fd5a5335fff16981f7e0912d2e887914518c5a64fe36c063c"
+dependencies = [
+ "proc-macro2",
+ "verus_syn",
+]
+
+[[package]]
+name = "verus_state_machines_macros"
+version = "0.0.0-2026-09-06-0133"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f78ea16629331605a440e9e0a259dd3492a78212186ba82253ad0988127407f"
+dependencies = [
+ "indexmap 2.15.0",
+ "proc-macro2",
+ "quote",
+ "verus_syn",
+]
+
+[[package]]
+name = "verus_syn"
+version = "0.0.0-2026-09-06-0133"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7d8b53574934e1f608dfccd809ce17f3733d6eb99c14ce8220326121929e1637"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "unicode-ident",
+]
+
+[[package]]
 name = "vpn-tunnel"
 version = "0.1.0"
 dependencies = [
@@ -14215,6 +14305,17 @@ name = "vsimd"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5c3082ca00d5a5ef149bb8b555a72ae84c9c59f7250f013ac822ac2e49b19c64"
+
+[[package]]
+name = "vstd"
+version = "0.0.0-2026-09-06-0133"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9e5391d6f656ab9a485169f7e9fe87d3db1f0a6aa116fcb630dd0bef224170e7"
+dependencies = [
+ "verus_builtin",
+ "verus_builtin_macros",
+ "verus_state_machines_macros",
+]
 
 [[package]]
 name = "vswhom"

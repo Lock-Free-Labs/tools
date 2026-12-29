@@ -104,7 +104,9 @@ fn run(cli: Cli) -> op_cache::Result<()> {
             } else {
                 eprintln!("Cached credentials ({}):", entries.len());
                 for (path, fetched_at) in entries {
-                    println!("  {path}  (fetched: {fetched_at})");
+                    let fetched =
+                        clocktext::rfc3339_date_clock_seconds(&fetched_at, &chrono::Local);
+                    println!("  {path}  (fetched: {fetched})");
                 }
             }
             eprintln!("\nCache file: {}", cache.cache_path().display());

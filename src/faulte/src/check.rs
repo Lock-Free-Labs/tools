@@ -95,6 +95,9 @@ const REPORT_PREFIX: &str = "faulte check: ";
 /// The width of the verdict column of a watch: the longest name.
 const NAME_WIDTH: usize = OTHER_NAME.len();
 
+/// The columns of the clock at the start of a watch line.
+const CLOCK_WIDTH: usize = clocktext::CLOCK_SECONDS_WIDTH;
+
 /// What a person reads after [`Verdict::Healthy`].
 const HEALTHY_ADVICE: &str = "The system time is below its limit.";
 
@@ -364,12 +367,14 @@ pub fn report(check: &Check) -> Vec<String> {
     ]
 }
 
-/// Gives the one line of a run with `--watch`. `clock` is the time of the line.
+/// Gives the one line of a run with `--watch`. `clock` is the time of the line,
+/// for example `3:45:12 PM`. The line pads it to the width of the longest
+/// clock, so the columns after it stay aligned.
 #[must_use]
 pub fn watch_line(check: &Check, clock: &str) -> String {
     let reading = &check.reading;
     format!(
-        "{clock}  {:<NAME_WIDTH$}  system {:>3.0}%  user {:>3.0}%  idle {:>3.0}%  compress {}/s  decompress {}/s  new {}/s",
+        "{clock:<CLOCK_WIDTH$}  {:<NAME_WIDTH$}  system {:>3.0}%  user {:>3.0}%  idle {:>3.0}%  compress {}/s  decompress {}/s  new {}/s",
         check.verdict.name(),
         reading.system_percent,
         reading.user_percent,
@@ -813,10 +818,10 @@ mod tests {
             elapsed: FIVE_SECONDS,
         };
 
-        let line = watch_line(&check, "16:02:31");
+        let line = watch_line(&check, "4:02:31 PM");
 
         for expected in [
-            "16:02:31",
+            "4:02:31 PM",
             "MEMORY CHURN",
             "system  58%",
             "212,384/s",
@@ -825,5 +830,21 @@ mod tests {
             assert!(line.contains(expected), "{expected:?} is not in: {line}");
         }
         assert!(!line.contains('\n'), "the line is one line: {line:?}");
+    }
+
+    #[test]
+    fn a_watch_line_keeps_the_verdict_at_the_same_column_for_each_clock() {
+        let check = Check {
+            reading: reading(58.0, 212_384.0),
+            verdict: Verdict::MemoryChurn,
+            elapsed: FIVE_SECONDS,
+        };
+
+        let short = watch_line(&check, "1:05:09 PM");
+        let long = watch_line(&check, "12:45:12 PM");
+
+        assert!(short.starts_with("1:05:09 PM   MEMORY CHURN"), "{short}");
+        assert!(long.starts_with("12:45:12 PM  MEMORY CHURN"), "{long}");
+        assert_eq!(short.find("MEMORY CHURN"), long.find("MEMORY CHURN"));
     }
 }

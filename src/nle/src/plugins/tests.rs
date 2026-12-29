@@ -16,7 +16,9 @@ use super::fixtures::{
 use super::*;
 use crate::error::NleError;
 #[cfg(unix)]
-use crate::export::video::tests::{frames_with, pixel, FRAME_HEIGHT, FRAME_WIDTH};
+use crate::export::video::tests::{
+    frames_with, pixel, recording, video_with, FRAME_HEIGHT, FRAME_WIDTH,
+};
 use crate::filters::time_dilation;
 use crate::pipeline::{FilterRegistry, TerminalSize};
 #[cfg(unix)]
@@ -26,6 +28,8 @@ use crate::types::{
     AppliedFilter, AppliedRenderer, ChapterId, ChapterMarker, EditProject, FilterKind,
     FilterOptions, FilterRegion, Recording, Seconds,
 };
+#[cfg(unix)]
+use crate::zoom::{Zoom, ZoomContent, ZoomRegion};
 
 /// The kind of the plugin under test in a registry.
 const PLUGIN_KIND: &str = "plugin:under-test";
@@ -411,14 +415,22 @@ fn renderers_in(folder: &Path, limits: Limits) -> (RendererRegistry, LoadedPlugi
     (registry, plugin)
 }
 
+/// The plugin of `registry` with `options`, ready for an export.
+#[cfg(unix)]
+fn prepared(
+    registry: &RendererRegistry,
+    options: FilterOptions,
+) -> Result<PreparedRenderers, NleError> {
+    registry.prepare(&[AppliedRenderer {
+        kind: FilterKind::new(PLUGIN_KIND),
+        options,
+    }])
+}
+
 /// The frames of an export that the plugin drew on with `options`.
 #[cfg(unix)]
 fn drawn(registry: &RendererRegistry, options: FilterOptions) -> Result<Vec<Vec<u8>>, NleError> {
-    let renderers = registry.prepare(&[AppliedRenderer {
-        kind: FilterKind::new(PLUGIN_KIND),
-        options,
-    }])?;
-    frames_with(renderers)
+    frames_with(prepared(registry, options)?)
 }
 
 /// The frames of an export with a probe of the conformance plugin as a renderer,
@@ -444,7 +456,7 @@ fn plain_frames() -> Vec<Vec<u8>> {
     frames_with(PreparedRenderers::default()).expect("the export completes")
 }
 
-/// The bar has the height of 1.5 cells of 53 px, thus it starts at row 293 of the
+/// The bar has the height of 1/20 of the frame, thus it starts at row 354 of the
 /// 373 rows. With the opacity 1 and no caption, each pixel of it is black.
 #[cfg(unix)]
 #[test]
@@ -459,15 +471,87 @@ fn the_example_renderer_draws_its_bar_on_each_frame() {
     let row_bytes = FRAME_WIDTH * 3;
     assert_eq!(frames.len(), plain.len());
     for (frame, plain) in frames.iter().zip(&plain) {
-        let (above, bar) = frame.split_at(293 * row_bytes);
+        let (above, bar) = frame.split_at(354 * row_bytes);
         assert!(above == &plain[..above.len()], "the bar starts too high");
         assert!(bar.iter().all(|byte| *byte == 0), "the bar has a gap");
     }
 
     let caption = drawn(&registry, FilterOptions::new().with("text", "é M"));
     let caption = caption.expect("the export completes");
-    let has_white = |frame: &Vec<u8>| frame[293 * row_bytes..].contains(&255);
-    assert!(caption.iter().all(has_white), "the caption is not there");
+    // The text is small, thus each of its pixels can have a mix of two colors.
+    let is_light = |byte: &u8| *byte > 128;
+    let has_text = |frame: &Vec<u8>| frame[354 * row_bytes..].iter().any(is_light);
+    assert!(caption.iter().all(has_text), "the caption is not there");
+}
+
+/// Decision D-1017-1: the grid moves with the zoom, and the bar with its caption
+/// keeps its place and its size.
+#[cfg(unix)]
+#[test]
+fn the_bar_of_the_example_renderer_is_the_same_in_a_zoom() {
+    // A frame has 23 px for each column, 53 px for each row, and a margin of 320 px.
+    let (width, height): (u16, u16) = (8, 4);
+    let row_bytes = (usize::from(width) * 23 + 320) * 3;
+    let frame_bytes = row_bytes * (usize::from(height) * 53 + 320);
+    let plain = Recording {
+        width,
+        height,
+        ..recording()
+    };
+    // The frame at 0 s shows the full screen, and each other frame is zoomed.
+    let zoomed = Recording {
+        zooms: vec![Zoom {
+            start: 0.0,
+            duration: 1.0,
+            content: ZoomContent {
+                level: 2.0,
+                region: ZoomRegion {
+                    first_row: 2,
+                    last_row: 2,
+                    first_column: 5,
+                    last_column: 5,
+                },
+                transition_duration: Seconds::new(0.5).expect("a time"),
+            },
+        }],
+        ..plain.clone()
+    };
+    let folder = install(RENDERER);
+    let (registry, _) = renderers_in(folder.path(), Limits::default());
+    // The rows of each frame that the plugin drew on, from the first one to the end.
+    let bars = |recording: &Recording| {
+        let options = FilterOptions::new()
+            .with("text", "é M")
+            .with("opacity", 1.0);
+        let renderers = prepared(&registry, options).expect("the options are valid");
+        let with_bar = video_with(recording.clone(), renderers).expect("the export completes");
+        let without = video_with(recording.clone(), PreparedRenderers::default())
+            .expect("the export completes");
+        let rows = |video: &[u8]| -> Vec<Vec<Vec<u8>>> {
+            let frames = video.chunks(frame_bytes);
+            let rows = |frame: &[u8]| frame.chunks(row_bytes).map(<[u8]>::to_vec).collect();
+            frames.map(rows).collect()
+        };
+        let frames = rows(&with_bar).into_iter().zip(rows(&without));
+        let bars: Vec<_> = frames
+            .map(|(with_bar, without)| {
+                let mut pairs = with_bar.iter().zip(&without);
+                let first = pairs.position(|(with_bar, without)| with_bar != without);
+                with_bar[first.expect("the bar shows")..].to_vec()
+            })
+            .collect();
+        (without, bars)
+    };
+
+    let (plain_video, plain_bars) = bars(&plain);
+    let (zoomed_video, zoomed_bars) = bars(&zoomed);
+
+    assert!(plain_video != zoomed_video, "the zoom changes no frame");
+    assert_eq!(zoomed_bars.len(), 4);
+    for (index, (zoomed, plain)) in zoomed_bars.iter().zip(&plain_bars).enumerate() {
+        assert_eq!(zoomed.len(), plain.len(), "frame {index}: the height");
+        assert!(zoomed == plain, "frame {index}: the bar changed");
+    }
 }
 
 /// The frame is the only target of a renderer. A draw at each side of it, and far

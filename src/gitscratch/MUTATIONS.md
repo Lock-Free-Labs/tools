@@ -73,7 +73,7 @@ now `tests/integration/pty.rs`, and the command for one module is
 | `fixtures_and_replays_stay_inside_their_own_temporary_directories` (`tests/integration/isolation.rs`) | The environment sweep at `TestRepo::git_with_stdin`, the spawn that pipes a record in on stdin | `src/testing.rs`, `TestRepo::git_with_stdin` — replace `childenv::fixture_command("git")` with a raw `std::process::Command::new("git")` | remove |
 | `fixtures_and_replays_stay_inside_their_own_temporary_directories` (`tests/integration/isolation.rs`) | The environment sweep at `DetachedGitDirRepo::run`, which the `--git-dir` and `--work-tree` arguments on that command line do not stand in for | `src/testing.rs`, `DetachedGitDirRepo::run` — replace `childenv::fixture_command("git")` with a raw `std::process::Command::new("git")` | remove |
 | `a_child_half_that_ran_another_test_is_not_taken_for_the_one_that_was_named` (`src/testing.rs`) | The `CHILD_RAN` sentinel, which is a child half's proof that its own body ran | `src/testing.rs`, `run_child_half` — accept a child whose stdout holds `1 passed` instead of requiring the sentinel | narrow |
-| `uncommitted_files_refuses_a_repository_with_no_working_tree` (`tests/integration/repo.rs`) | The failure `Repo::uncommitted_files` answers with where git has no working tree to read | `src/repo.rs`, `Repo::uncommitted_files` — take the status with `unwrap_or_default()` in place of `?` | narrow |
+| `uncommitted_files_refuses_a_repository_with_no_working_tree` (`src/repo.rs`) | The failure `Repo::uncommitted_files` answers with where git has no working tree to read | `src/repo.rs`, `Repo::uncommitted_files` — take the status with `unwrap_or_default()` in place of `?` | narrow |
 | `every_identity_variable_is_settled_on_the_command_the_runner_builds` | The two `env_remove` calls that take `GIT_AUTHOR_DATE` and `GIT_COMMITTER_DATE` off every command, which is the half of the restated identity a commit cannot show | `src/git.rs`, `Git::command` — drop both calls | remove |
 | `refuses_an_empty_hooks_path_rather_than_resolving_a_hook_outside_the_repository` | The refusal of an empty `hooks_path`, which git resolves at the root of the file system rather than at nothing | `src/git.rs`, `Git::new` — drop the `assert!` | remove |
 | `sheds_every_inherited_git_variable_and_nothing_else` (`src/childenv/tests/integration/inherited_environment.rs`) | The `GIT_` prefix, which is the whole of what the scrub covers beyond a list of names | `src/childenv/src/lib.rs`, `rule_sheds` — narrow the prefix test back to a fifteen-name list | narrow |
@@ -1511,7 +1511,7 @@ consumer's hands, a clean verdict for a replay that never happened, a miscounted
 rename that reads as an ordinary number. What a `Display` on a counter costs is
 `4 across 2` printed on a developer's screen, which is the same visibility that
 keeps the two render-boundary tests in `src/report.rs` out of this map. The
-README carries the record for it, beside the account of the other three.
+README carries the record for it, beside the account of the others.
 
 ### The ` ```compile_fail ` doc-test on the unworded report, and why it is not in the map
 
@@ -1593,7 +1593,55 @@ damage nobody sees. What an unworded report costs is
 and a missing phrase, in the one line the tool exists to print — which is the
 visibility that keeps the two render-boundary tests in `src/report.rs` out of
 this map as well. The README carries the record for it, beside the account of
-the other three.
+the others.
+
+### The ` ```compile_fail ` doc-tests on `Measurement`, and why they are not in the map
+
+`src/measurement.rs` carries two blocks of the same shape. One asks a `Repo` for
+`branch_or_default(None)`, and the other asks it for `uncommitted_files()`. Each
+passes only while that method is crate-private.
+
+Mutation: both methods were `pub`, which is the state of the crate before issue
+#498. The run was `cargo test --no-fail-fast -p gitscratch -p grind -p grist`.
+Only the doc-tests of `gitscratch` failed, with these two tests:
+
+```text
+test src/gitscratch/src/measurement.rs - measurement::Measurement (line 115) - compile ... ok
+test src/gitscratch/src/measurement.rs - measurement::Measurement (line 127) - compile fail ... FAILED
+test src/gitscratch/src/measurement.rs - measurement::Measurement (line 133) - compile fail ... FAILED
+
+---- src/gitscratch/src/measurement.rs - measurement::Measurement (line 127) stdout ----
+Test compiled successfully, but it's marked `compile_fail`.
+---- src/gitscratch/src/measurement.rs - measurement::Measurement (line 133) stdout ----
+Test compiled successfully, but it's marked `compile_fail`.
+
+test result: FAILED. 10 passed; 2 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+To read the refusals, the two blocks ran one time as plain blocks, with both
+methods crate-private:
+
+```text
+error[E0624]: method `uncommitted_files` is private
+error[E0624]: method `branch_or_default` is private
+```
+
+They are not in the map, because a copy of the sequence gives no wrong answer on
+the day that somebody writes it. It gives a second place for the order to go
+wrong. The order itself is held by the tests in
+`tests/integration/measurement.rs`. Each of these mutations was made one time,
+and the named test failed each time:
+
+| Mutation in `src/measurement.rs` or `src/scratch.rs` | Test that failed |
+| --- | --- |
+| `prepare` does not resolve HEAD | `prepare_refuses_an_empty_repository_in_the_words_of_the_operation` |
+| `prepare` takes `main` when the caller names no branch | `prepare_chooses_the_default_branch_when_the_caller_named_none` |
+| `prepare` does not resolve the branch | `prepare_refuses_a_named_branch_that_does_not_exist_by_its_name` |
+| `prepare` takes the count with `?` | `prepare_accepts_a_repository_with_no_working_tree` |
+| `replay_in` does not resolve the new base | `a_new_base_that_does_not_exist_is_refused_before_a_scratch_worktree_exists` |
+| `Scratch::replay` drops the new base | `a_rebase_onto_a_new_base_replays_only_the_commits_after_the_branch` |
+| `Scratch::replay` runs a rebase for a merge | `a_replay_with_a_conflict_gives_the_cost_of_its_own_operation` |
+| The drop of `Scratch` does not remove the worktree | `no_scratch_worktree_stays_registered_after_a_replay` |
 
 ### The two spawn sites `tests/integration/isolation.rs` did not reach
 

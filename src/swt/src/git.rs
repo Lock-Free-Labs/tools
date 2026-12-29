@@ -21,8 +21,10 @@
 
 use std::ffi::OsStr;
 use std::fmt;
+use std::io::{self, Read};
 use std::path::Path;
-use std::process;
+use std::process::{self, Child, Command, Stdio};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::green_check::Outcome;
 
@@ -108,11 +110,7 @@ where
     I: IntoIterator<Item = S>,
     S: AsRef<OsStr>,
 {
-    let mut command = childenv::command(GIT);
-    command.args(args);
-    if let Some(dir) = cwd {
-        command.current_dir(dir);
-    }
+    let mut command = git_command(args, cwd);
 
     // The shield. `process_group(0)` is `setpgid(0, 0)` performed in the child
     // between fork and exec, so git becomes the leader of a new process group
@@ -148,11 +146,124 @@ where
                 String::from_utf8_lossy(&output.stderr)
             ),
         ),
-        // A git that could not be spawned is reported the same way as a git that
-        // said no, because every caller already handles that. The reason goes in
-        // `out` so `git_must` prints something rather than exiting in silence.
-        Err(err) => Outcome::failed(format!("could not run {GIT}: {err}\n")),
+        Err(err) => could_not_run(&err),
     }
+}
+
+/// The git command for `args`, to run in `cwd`. `None` means the current
+/// working directory.
+fn git_command<I, S>(args: I, cwd: Option<&Path>) -> Command
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    let mut command = childenv::command(GIT);
+    command.args(args);
+    if let Some(dir) = cwd {
+        command.current_dir(dir);
+    }
+    command
+}
+
+/// The outcome of a git that did not run.
+///
+/// It is a failure, as for a git that said no, because every caller already
+/// handles that. The reason goes in `out` so [`git_must`] prints something
+/// rather than exiting in silence.
+fn could_not_run(err: &io::Error) -> Outcome {
+    Outcome::failed(format!("could not run {GIT}: {err}\n"))
+}
+
+/// The git child that a signal can stop, while it runs. See [`stoppable_git`].
+static STOPPABLE_GIT: Mutex<Option<Child>> = Mutex::new(None);
+
+/// Borrows the registry of the stoppable git, ignoring poisoning. Each change of
+/// the registry is one store, so a panic leaves no half of a change.
+fn stoppable_child() -> MutexGuard<'static, Option<Child>> {
+    STOPPABLE_GIT.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs a git command as [`git`] does, and registers the child, so that
+/// [`with_git_stopped`] can stop it. `swt` runs one such command at a time.
+///
+/// The output holds stdout and stderr in the order of the writes.
+pub(crate) fn stoppable_git<I, S>(args: I, cwd: Option<&Path>) -> Outcome
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<OsStr>,
+{
+    stoppable_output(git_command(args, cwd)).unwrap_or_else(|err| could_not_run(&err))
+}
+
+/// Runs `command` as the registered child, and captures its output.
+///
+/// It starts no thread, because `swt` also runs where each start of a thread
+/// fails. Thus stdout and stderr share one pipe. The registry is not borrowed
+/// during the read, so that a stop can reach the child.
+///
+/// The borrow starts before the spawn and ends after the registration. A stop
+/// thus finds each child that runs, and no child starts during a stop.
+fn stoppable_output(mut command: Command) -> io::Result<Outcome> {
+    let (mut reader, writer) = io::pipe()?;
+    command
+        .stdin(Stdio::null())
+        .stdout(writer.try_clone()?)
+        .stderr(writer);
+    let mut running = stoppable_child();
+    let child = command.spawn()?;
+    // The command holds the write ends of the pipe. The read does not end while
+    // they are open.
+    drop(command);
+    *running = Some(child);
+    drop(running);
+
+    let mut output = Vec::new();
+    let read = reader.read_to_end(&mut output);
+
+    // The child is reaped under the borrow, also when the read failed.
+    let mut running = stoppable_child();
+    let status = running.as_mut().map(Child::wait);
+    *running = None;
+    drop(running);
+
+    read?;
+    let status = status.ok_or_else(|| io::Error::other("the registry lost the git child"))??;
+    Ok(Outcome::new(
+        status.success(),
+        String::from_utf8_lossy(&output).into_owned(),
+    ))
+}
+
+/// Stops the registered git child, if there is one, and then runs `f`.
+///
+/// The child gets a SIGTERM, and this function waits until it ended. There is no
+/// time limit and no SIGKILL. A SIGKILL at the wrong moment leaves a worktree
+/// entry with an empty `commondir`, and each later git command that reads the
+/// entries then fails.
+///
+/// The signal goes to the child only, and not to a process group. A process
+/// group of its own puts the add in the background of the terminal. A checkout
+/// filter that asks for a password on `/dev/tty` then gets SIGTTIN and hangs.
+///
+/// The borrow of the registry stays until `f` returned, for two reasons:
+///
+/// - The caller of [`stoppable_git`] gets its answer only through this borrow.
+///   It thus cannot report the stopped git and exit before `f` ends the process.
+/// - The child is reaped only under this borrow, so its PID still belongs to it
+///   when the signal goes out.
+#[cfg(unix)]
+pub(crate) fn with_git_stopped<T>(f: impl FnOnce() -> T) -> T {
+    use rustix::process::{kill_process, Pid, Signal};
+
+    let mut running = stoppable_child();
+    if let Some(child) = running.as_mut() {
+        // Best effort: a child that already ended needs no signal.
+        let _ = kill_process(Pid::from_child(child), Signal::TERM);
+        let _ = child.wait();
+    }
+    let result = f();
+    drop(running);
+    result
 }
 
 /// Runs a git command, capturing its combined output.
@@ -472,6 +583,26 @@ mod tests {
         head_branch_from, validate_worktree_name, BranchName, GitFailure, HeadBranch, WorktreeName,
     };
     use crate::green_check::Outcome;
+    #[cfg(unix)]
+    use {
+        super::{stoppable_child, stoppable_output, with_git_stopped},
+        crate::teardown::serialize_at_risk,
+        std::sync::atomic::{AtomicBool, Ordering},
+        std::sync::mpsc,
+        std::thread,
+        std::time::{Duration, Instant},
+        tempfile::TempDir,
+    };
+
+    /// How long a stop stays quiet. A thread that the stop does not hold back
+    /// does its work in this time. A slow machine can only hide such a thread,
+    /// and it cannot fail a correct one.
+    #[cfg(unix)]
+    const QUIET_DURING_A_STOP: Duration = Duration::from_millis(500);
+
+    /// How long a test waits between two looks at the registry.
+    #[cfg(unix)]
+    const REGISTRY_POLL: Duration = Duration::from_millis(10);
 
     /// The answer that the tests expect for a checked-out branch `raw`.
     fn branch(raw: &str) -> HeadBranch {
@@ -649,5 +780,76 @@ mod tests {
             );
             assert_eq!(validated.to_string(), *name, "Display must match as_str");
         }
+    }
+
+    // A signal can arrive after `swt` takes the worktree lock and before the add
+    // starts. The stop then finds no child. An add that starts at that point has
+    // no lock any more, because the stop releases it.
+    #[cfg(unix)]
+    #[test]
+    fn no_stoppable_git_starts_during_a_stop() {
+        let _serial = serialize_at_risk();
+        let dir = TempDir::new().expect("temp dir");
+        let marker = dir.path().join("started");
+        let mut command = childenv::fixture_command("sh");
+        command.args(["-c", ": > \"$1\"", "sh"]).arg(&marker);
+        let (about_to_start, starting) = mpsc::channel();
+
+        let started_during_the_stop = thread::scope(|scope| {
+            with_git_stopped(|| {
+                scope.spawn(move || {
+                    about_to_start.send(()).expect("the test waits");
+                    stoppable_output(command).expect("sh runs");
+                });
+                starting
+                    .recv_timeout(testwait::EVENT_BOUND)
+                    .expect("the thread starts");
+                thread::sleep(QUIET_DURING_A_STOP);
+                marker.exists()
+            })
+        });
+
+        assert!(!started_during_the_stop, "a git started during a stop");
+        assert!(marker.exists(), "the git must start after the stop");
+    }
+
+    // The thread that waits for a stopped git must not report it before the
+    // stop is over. Else it prints the error of that git and exits 1, before the
+    // signal thread exits with 128 + the signal.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_git_gives_no_answer_until_the_stop_is_over() {
+        let _serial = serialize_at_risk();
+        let mut command = childenv::fixture_command("sh");
+        command.args([
+            "-c",
+            &format!("exec sleep {}", testwait::PARTNER_LIFE.as_secs()),
+        ]);
+        let answered = AtomicBool::new(false);
+
+        let (answered_during_the_stop, outcome) = thread::scope(|scope| {
+            let answered = &answered;
+            let git = scope.spawn(move || {
+                let outcome = stoppable_output(command).expect("sh runs");
+                answered.store(true, Ordering::SeqCst);
+                outcome
+            });
+            let deadline = Instant::now() + testwait::EVENT_BOUND;
+            while stoppable_child().is_none() {
+                assert!(Instant::now() < deadline, "no child was registered");
+                thread::sleep(REGISTRY_POLL);
+            }
+            let during = with_git_stopped(|| {
+                thread::sleep(QUIET_DURING_A_STOP);
+                answered.load(Ordering::SeqCst)
+            });
+            (during, git.join().expect("the thread of the git ends"))
+        });
+
+        assert!(
+            !answered_during_the_stop,
+            "the stopped git gave its answer during the stop"
+        );
+        assert!(!outcome.ok, "a stopped git is a failure");
     }
 }
