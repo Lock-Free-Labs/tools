@@ -406,6 +406,10 @@ impl Scan<'_> {
         if self.options.count_lines {
             starts.extend(self.branch_tips(repo, path, BranchType::Remote)?);
         }
+        // The scan threads give the heads in no fixed order, and the walk keeps the
+        // order of its starts for commits of the same second.
+        starts.sort_unstable();
+        starts.dedup();
         for start in starts {
             walk.push(start)?;
         }
