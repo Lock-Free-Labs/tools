@@ -875,16 +875,18 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.playPauseBtn.textContent = '▶️ Play';
             }
             
+            // Write RIS into the stream. xterm.js parses each write later, and
+            // its `reset()` does not wait for the writes before it.
+            resetTerminal() {
+                this.terminal.write('\x1bc');
+            }
+            
             restart() {
                 const wasPlaying = this.isPlaying;
                 this.pause();
                 this.currentEventIndex = 0;
                 this.pausedAt = 0;
-                this.terminal.reset();
-                this.terminal.clear();
-                {%- if cursor_settings %}
-                this.cursorSettings.reset();
-                {%- endif %}
+                this.resetTerminal();
                 this.updateDisplay();
                 if (wasPlaying) {
                     this.play();
@@ -906,11 +908,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.pause();
                 
                 this.currentEventIndex = 0;
-                this.terminal.reset();
-                this.terminal.clear();
-                {%- if cursor_settings %}
-                this.cursorSettings.reset();
-                {%- endif %}
+                this.resetTerminal();
                 
                 // Replay all events up to the target time
                 for (let i = 0; i < this.events.length; i++) {
@@ -1352,8 +1350,6 @@ class Terminal {
         }
         this.unread = this.unread.slice(end);
     }
-    reset() {}
-    clear() {}
 }
 // As the real addon does, `fit` gives the terminal the columns and the rows that
 // fill the room of the page.
