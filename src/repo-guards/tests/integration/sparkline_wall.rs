@@ -143,6 +143,14 @@ fn refuses_an_array_that_spells_the_glyphs_as_escapes() {
 }
 
 #[test]
+fn counts_the_full_block_as_a_glyph() {
+    assert_reports(
+        "const TOP: [char; 3] = ['▆', '▇', '█'];\nfn row() -> &'static str {\n    \"▆▇█\"\n}",
+        &[(1, Form::Array), (3, Form::Text)],
+    );
+}
+
+#[test]
 fn refuses_an_array_that_holds_the_glyphs_in_its_elements() {
     assert_reports(
         "const BARS: [(f64, char); 3] = [(0.0, '▁'), (0.5, '▄'), (1.0, '▇')];",
@@ -324,12 +332,13 @@ fn passes_a_string_in_a_tests_file() {
 
 #[test]
 fn passes_a_string_in_a_file_that_a_test_module_declares() {
+    // No directory has the name `tests`, thus only the `mod` lines excuse the file.
     let string = "fn draws() {\n    let _ = \"▁▂▃\";\n}";
     assert_eq!(
         reported(&[
-            (LIBRARY, "#[cfg(test)]\nmod tests;"),
-            ("src/one/src/tests.rs", "mod frames;"),
-            ("src/one/src/tests/frames.rs", string),
+            (LIBRARY, "#[cfg(test)]\nmod checks;"),
+            ("src/one/src/checks.rs", "mod frames;"),
+            ("src/one/src/checks/frames.rs", string),
         ]),
         []
     );
