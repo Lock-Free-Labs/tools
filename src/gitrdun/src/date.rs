@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Result};
 use chrono::{
-    DateTime, Datelike, Days, Duration, Local, Month, Months, NaiveDate, Offset, TimeZone, Weekday,
+    DateTime, Datelike, Days, Duration, Local, Months, NaiveDate, Offset, TimeZone, Weekday,
 };
 use interim::{parse_date_string, parse_duration, Dialect, Interval};
 
@@ -106,16 +106,42 @@ const WORDS: [&str; 11] = [
     "z",
 ];
 
+/// The names of the weekdays and of the months.
+const NAMES: [&str; 19] = [
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
+/// The smallest count of letters that names a weekday or a month.
+const MIN_NAME_LETTERS: usize = 3;
+
 /// `word` as `interim` must get it, or `None` if it is not a word of a date.
 ///
-/// The first three letters of a weekday or of a month name it. `word` is in lower
-/// case.
+/// Three letters or more from the start of a weekday or of a month name it, and so
+/// does `weds`. `word` is in lower case.
 fn known_word(word: &str) -> Option<&str> {
-    if WORDS.contains(&word) || Unit::from_name(word).is_some() {
-        return Some(word);
+    if word == "weds" {
+        return Some("wed");
     }
-    word.get(..3)
-        .filter(|name| name.parse::<Weekday>().is_ok() || name.parse::<Month>().is_ok())
+    let is_name = word.len() >= MIN_NAME_LETTERS && NAMES.iter().any(|name| name.starts_with(word));
+    (is_name || WORDS.contains(&word) || Unit::from_name(word).is_some()).then_some(word)
 }
 
 /// `text` in a form that `interim` reads correctly, or `None` if it is not a date.
@@ -132,6 +158,7 @@ fn known_word(word: &str) -> Option<&str> {
 /// - A space can come between a point and its fraction of a second.
 /// - Two letters are sufficient for a unit, thus `weds` is a week.
 /// - A unit with no count is the current time.
+/// - `ago` after a date has no effect.
 /// - A count with no `ago` and no `-` goes forward, thus `last 2 weeks` is 2 weeks
 ///   after now.
 fn readable(text: &str) -> Option<String> {
@@ -159,6 +186,9 @@ fn readable(text: &str) -> Option<String> {
             let sign = before.trim_end_matches(is_digit);
             count_goes_forward = sign.len() < before.len() && !sign.trim_end().ends_with('-');
         } else if word == "ago" {
+            if !count_goes_forward {
+                return None;
+            }
             count_goes_forward = false;
         }
         if ["am", "pm"].contains(&word) {
