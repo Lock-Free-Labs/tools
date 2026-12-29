@@ -904,7 +904,7 @@ fn check_connection(
         ),
         (FailedAnswer::Unreadable(status), _) => (
             format!(
-                "{name} answered (HTTP {status}), but ufa could not read the document of the \
+                "{name} answered (HTTP {status}), but ufa could not use the document of the \
                  answer."
             ),
             format!("{address} {whole_error}"),
