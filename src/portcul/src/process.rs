@@ -1,5 +1,5 @@
 use anyhow::Context;
-use listeners::SocketState;
+use listeners::{Listener, Protocol, SocketState};
 use std::fmt;
 
 /// A process ID, wrapping the raw `u32` from the `listeners` crate.
@@ -65,24 +65,67 @@ impl TryFrom<u32> for Pid {
 
 impl fmt::Display for Pid {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.0)
+        self.0.fmt(f)
     }
 }
 
-/// A process listening on a port.
+/// A port: its number and its protocol.
+///
+/// TCP and UDP number their ports apart, thus TCP port 53 and UDP port 53 are two
+/// different ports, and one process can have both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Port {
+    /// The number of the port.
+    pub number: u16,
+    /// The protocol of the port.
+    pub protocol: Protocol,
+}
+
+impl fmt::Display for Port {
+    /// Writes, for example, `TCP port 8080`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} port {}", self.protocol, self.number)
+    }
+}
+
+#[cfg(test)]
+impl Port {
+    /// The TCP port `number`.
+    pub fn tcp(number: u16) -> Self {
+        Self {
+            number,
+            protocol: Protocol::TCP,
+        }
+    }
+
+    /// The UDP port `number`.
+    pub fn udp(number: u16) -> Self {
+        Self {
+            number,
+            protocol: Protocol::UDP,
+        }
+    }
+}
+
+/// The message for a list with no row: the empty table of the TUI, and
+/// `portcul list`.
+pub const NO_PORTS_MESSAGE: &str = "No process listens on a TCP port or has a UDP port";
+
+/// A process that listens on a TCP port, or that has a UDP port.
 ///
 /// A single `ListeningProcess` represents all sockets that a given process
 /// has open on a single port. A process can listen on multiple addresses
 /// for the same port (e.g., `0.0.0.0` and `::` for dual-stack); those are
-/// collected into `addresses` in sorted order.
+/// collected into `addresses` in sorted order. The TCP port and the UDP port of
+/// one number are two ports, thus two values.
 #[derive(Debug, Clone)]
 pub struct ListeningProcess {
     /// Process ID.
     pub pid: Pid,
     /// Process name, with each control character escaped by [`escape_controls`].
     pub name: String,
-    /// Port number.
-    pub port: u16,
+    /// The port.
+    pub port: Port,
     /// Bind addresses for this (pid, port), sorted. Non-empty.
     pub addresses: Vec<String>,
 }
@@ -98,7 +141,7 @@ pub fn group_by_process(flat: Vec<ListeningProcess>) -> Vec<ListeningProcess> {
 
     // Key by (port, pid, name). Track insertion order via a parallel Vec so
     // the output is deterministic given a deterministic input order.
-    let mut index: HashMap<(u16, Pid, String), usize> = HashMap::new();
+    let mut index: HashMap<(Port, Pid, String), usize> = HashMap::new();
     let mut groups: Vec<ListeningProcess> = Vec::new();
 
     for entry in flat {
@@ -139,42 +182,68 @@ pub fn escape_controls(name: &str) -> String {
     escaped
 }
 
-/// Collects all processes currently listening on ports.
+/// Collects each process that listens on a TCP port or has a UDP port.
 ///
 /// Uses the `listeners` crate, which reads the kernel directly to find the
-/// listening sockets: libproc through FFI on macOS, and `/proc` on Linux. It
-/// starts no external program.
+/// sockets: libproc through FFI on macOS, and `/proc` on Linux. It starts no
+/// external program.
 ///
-/// The crate returns each TCP socket and each UDP socket. The list keeps only
-/// the sockets in the state `Listen`, which only a TCP socket has. A client that
-/// is connected from a port does not listen on it, and `portcul kill` must not
-/// stop that client.
+/// The crate returns each TCP socket and each UDP socket, and [`has_row`] tells
+/// which of them the list keeps. The list also holds the UDP ports of clients,
+/// thus `portcul kill` takes its targets from [`kill_candidates`].
 ///
 /// # Errors
 ///
 /// Returns an error if the underlying system call to enumerate listeners fails.
 pub fn collect_listeners() -> anyhow::Result<Vec<ListeningProcess>> {
-    let raw_listeners =
+    let sockets =
         listeners::get_all().map_err(|e| anyhow::anyhow!("failed to enumerate listeners: {e}"))?;
+    rows_of_sockets(&sockets).map_err(|e| anyhow::anyhow!("{e}"))
+}
 
-    let flat: Vec<ListeningProcess> = raw_listeners
-        .iter()
-        .filter(|listener| listener.state == SocketState::Listen)
-        .map(|listener| {
+/// Tells whether a row of the list shows `socket`.
+///
+/// TCP has a state for a socket that listens, and only such a socket has a row. A
+/// client that is connected from a port does not listen on it.
+///
+/// UDP has no such state, so a server and a client look the same, and each of the
+/// two has a row. Port 0 is not a port: the socket is bound to none.
+fn has_row(socket: &Listener) -> bool {
+    match socket.protocol {
+        Protocol::TCP => socket.state == SocketState::Listen,
+        Protocol::UDP => socket.socket.port() != 0,
+    }
+}
+
+/// Gives one row for each process and port of `sockets`, sorted by the number of
+/// the port and then by the PID. If a process has the TCP port and the UDP port of
+/// one number, the TCP port comes first.
+///
+/// # Errors
+///
+/// Returns an error when the PID of a socket is out of the range of [`Pid`].
+fn rows_of_sockets<'a>(
+    sockets: impl IntoIterator<Item = &'a Listener>,
+) -> Result<Vec<ListeningProcess>, PidRangeError> {
+    let flat = sockets
+        .into_iter()
+        .filter(|socket| has_row(socket))
+        .map(|socket| {
             Ok(ListeningProcess {
-                pid: Pid::try_from(listener.process.pid)?,
-                name: escape_controls(&listener.process.name),
-                port: listener.socket.port(),
-                addresses: vec![listener.socket.ip().to_string()],
+                pid: Pid::try_from(socket.process.pid)?,
+                name: escape_controls(&socket.process.name),
+                port: Port {
+                    number: socket.socket.port(),
+                    protocol: socket.protocol,
+                },
+                addresses: vec![socket.socket.ip().to_string()],
             })
         })
-        .collect::<Result<Vec<_>, PidRangeError>>()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let mut result = group_by_process(flat);
-    // Sort by port number, then by PID for stable ordering
-    result.sort_by(|a, b| a.port.cmp(&b.port).then(a.pid.cmp(&b.pid)));
-    Ok(result)
+    let mut rows = group_by_process(flat);
+    rows.sort_by_key(|row| (row.port.number, row.pid, row.port.protocol == Protocol::UDP));
+    Ok(rows)
 }
 
 /// A signal that `portcul` sends to stop a process.
@@ -237,26 +306,30 @@ pub fn kill_process(pid: Pid, signal: KillSignal) -> anyhow::Result<()> {
     }
 }
 
-/// Tells whether a process still listens on a port, by the list that was read
-/// last.
+/// Tells whether a process still has a port, by the list that was read last.
 ///
 /// The OS can give the PID of a process that exited to a different process, so
 /// a row with the same PID but a different name or port is a different
 /// process, and a kill must not go to it.
 #[must_use]
-pub fn still_listening(fresh: &[ListeningProcess], pid: Pid, name: &str, port: u16) -> bool {
+pub fn still_listening(fresh: &[ListeningProcess], pid: Pid, name: &str, port: Port) -> bool {
     fresh
         .iter()
         .any(|l| l.pid == pid && l.port == port && l.name == name)
 }
 
-/// Formats the message for a process that no longer listens on its port.
+/// Formats the message for a process that no longer listens on its TCP port, or
+/// that no longer has its UDP port.
 ///
-/// For example, `server (PID 100) no longer listens on port 8080. Nothing was
-/// sent.`
+/// For example, `server (PID 100) no longer listens on TCP port 8080. Nothing was
+/// sent.` and `server (PID 100) no longer has UDP port 53. Nothing was sent.`
 #[must_use]
-pub fn format_not_listening(name: &str, pid: Pid, port: u16) -> String {
-    format!("{name} (PID {pid}) no longer listens on port {port}. Nothing was sent.")
+pub fn format_not_listening(name: &str, pid: Pid, port: Port) -> String {
+    let lost = match port.protocol {
+        Protocol::TCP => "listens on",
+        Protocol::UDP => "has",
+    };
+    format!("{name} (PID {pid}) no longer {lost} {port}. Nothing was sent.")
 }
 
 /// Sends SIGTERM to each target through `kill`, and prints one line for each
@@ -351,22 +424,22 @@ fn kill_error(error: &std::io::Error) -> anyhow::Error {
 
 /// Formats the header shown before listing processes to kill.
 ///
-/// `targets` are the processes that listen on `port`. The header counts the
-/// processes, because each one gets one SIGTERM. The CLI prints one line for
-/// each address, so the header also counts the addresses when that count is
-/// different.
+/// `targets` are the processes that listen on the TCP port `port`. The header
+/// counts the processes, because each one gets one SIGTERM. The CLI prints one
+/// line for each address, so the header also counts the addresses when that count
+/// is different.
 ///
-/// Examples: "Found 2 processes on port 8080:" and
-/// "Found 1 process (2 addresses) on port 8080:"
+/// Examples: "Found 2 processes on TCP port 8080:" and
+/// "Found 1 process (2 addresses) on TCP port 8080:"
 pub fn format_kill_header(targets: &[&ListeningProcess], port: u16) -> String {
     let processes = targets.len();
     let addresses: usize = targets.iter().map(|l| l.addresses.len()).sum();
     let found = counted(processes, "process", "processes");
     if addresses == processes {
-        format!("Found {found} on port {port}:")
+        format!("Found {found} on TCP port {port}:")
     } else {
         let addresses = counted(addresses, "address", "addresses");
-        format!("Found {found} ({addresses}) on port {port}:")
+        format!("Found {found} ({addresses}) on TCP port {port}:")
     }
 }
 
@@ -398,26 +471,58 @@ pub fn format_kill_result(listener: &ListeningProcess) -> String {
 
 /// Formats a single (process, address) pair as a line for CLI output.
 ///
-/// Output format: `  PID <pid>  <name>   <address>:<port>`
+/// Output format: `  PID <pid>  <name>   <protocol> <address>:<port>`
 ///
 /// The name is padded to [`NAME_COLUMN_WIDTH`] display columns, so a wide
 /// name (CJK, emoji) does not move the address column.
 pub fn format_process_line(listener: &ListeningProcess, address: &str) -> String {
     format!(
-        "  PID {:<7} {} {}:{}",
+        "  PID {:<7} {} {} {}:{}",
         listener.pid,
         textfit::pad_right(&listener.name, NAME_COLUMN_WIDTH),
+        listener.port.protocol,
         address,
-        listener.port
+        listener.port.number
     )
 }
 
 /// The display width of the name column of [`format_process_line`].
 const NAME_COLUMN_WIDTH: usize = 20;
 
-/// Filters listeners to only those on the given port.
+/// Filters listeners to only those on the given port, TCP and UDP.
 pub fn filter_by_port(listeners: &[ListeningProcess], port: u16) -> Vec<&ListeningProcess> {
+    listeners.iter().filter(|l| l.port.number == port).collect()
+}
+
+/// Gives the processes that `portcul kill <port>` stops: each one that listens
+/// on the TCP port.
+///
+/// A process that has only the UDP port of the same number is not in the result.
+/// The list also holds the UDP ports of clients, and a kill by number must not
+/// stop a client.
+pub fn kill_candidates(listeners: &[ListeningProcess], port: u16) -> Vec<&ListeningProcess> {
+    let port = Port {
+        number: port,
+        protocol: Protocol::TCP,
+    };
     listeners.iter().filter(|l| l.port == port).collect()
+}
+
+/// Formats the message for `portcul kill <port>` when [`kill_candidates`] gives no
+/// process.
+///
+/// `listeners` is the list that `portcul list` shows. If it holds the UDP port of
+/// that number, the message says why `kill` stops nothing, and what to do.
+pub fn format_no_candidate(listeners: &[ListeningProcess], port: u16) -> String {
+    if filter_by_port(listeners, port).is_empty() {
+        format!("No processes found on port {port}")
+    } else {
+        format!(
+            "No process listens on TCP port {port}. A process has UDP port {port}, but \
+             `portcul kill` stops only a process that listens on a TCP port. To stop the process \
+             with the UDP port, run `portcul`, select its row, and press `d`."
+        )
+    }
 }
 
 /// Tells whether the name or the port of `listener` contains `text`.
@@ -428,7 +533,7 @@ pub fn filter_by_port(listeners: &[ListeningProcess], port: u16) -> Vec<&Listeni
 #[must_use]
 pub fn matches_filter(listener: &ListeningProcess, text: &str) -> bool {
     let text = text.to_lowercase();
-    listener.name.to_lowercase().contains(&text) || listener.port.to_string().contains(&text)
+    listener.name.to_lowercase().contains(&text) || listener.port.number.to_string().contains(&text)
 }
 
 #[cfg(test)]
@@ -460,22 +565,108 @@ mod tests {
         if let Ok(listeners) = collect_listeners() {
             for window in listeners.windows(2) {
                 assert!(
-                    (window[0].port, window[0].pid) <= (window[1].port, window[1].pid),
+                    (window[0].port.number, window[0].pid)
+                        <= (window[1].port.number, window[1].pid),
                     "listeners should be sorted by (port, pid)"
                 );
             }
         }
     }
 
-    /// `portcul kill <port>` stops each process of the list. A client that is
-    /// connected from a port, the accepted side of a connection, and a UDP
-    /// socket do not listen, so none of them can be in the list.
+    /// The raw socket of the process `pid` on `address`, for example
+    /// `127.0.0.1:80`.
+    fn socket(pid: u32, address: &str, protocol: Protocol, state: SocketState) -> Listener {
+        Listener {
+            process: listeners::Process {
+                pid,
+                name: "server".to_string(),
+                path: String::new(),
+            },
+            socket: address.parse().expect("a socket address"),
+            protocol,
+            state,
+        }
+    }
+
+    /// The PID and the port of each row that `sockets` gives.
+    fn rows(sockets: &[Listener]) -> Vec<(u32, Port)> {
+        rows_of_sockets(sockets)
+            .expect("each PID is in range")
+            .iter()
+            .map(|row| (row.pid.as_u32(), row.port))
+            .collect()
+    }
+
+    /// A TCP client has a port too, but it does not listen on it.
     #[test]
-    fn collect_listeners_holds_only_sockets_that_listen() {
+    fn test_a_tcp_socket_has_a_row_only_while_it_listens() {
+        for state in [
+            SocketState::Established,
+            SocketState::SynSent,
+            SocketState::SynReceived,
+            SocketState::FinWait1,
+            SocketState::FinWait2,
+            SocketState::TimeWait,
+            SocketState::Closed,
+            SocketState::CloseWait,
+            SocketState::LastAck,
+            SocketState::Closing,
+            SocketState::Unknown,
+        ] {
+            let client = socket(1, "127.0.0.1:80", Protocol::TCP, state);
+            assert_eq!(rows(&[client]), [], "{state}");
+        }
+        let server = socket(1, "127.0.0.1:80", Protocol::TCP, SocketState::Listen);
+        assert_eq!(rows(&[server]), [(1, Port::tcp(80))]);
+    }
+
+    /// UDP has no state that tells a server from a client, thus each UDP socket
+    /// has a row. Port 0 is the port of a socket that is bound to no port.
+    #[test]
+    fn test_a_udp_socket_has_a_row_for_each_port_but_0() {
+        let udp = |address| socket(1, address, Protocol::UDP, SocketState::Unknown);
+        for (address, port) in [
+            ("0.0.0.0:1", 1),
+            ("127.0.0.53:53", 53),
+            ("[::]:5353", 5353),
+            ("192.0.2.7:65535", 65535),
+        ] {
+            assert_eq!(rows(&[udp(address)]), [(1, Port::udp(port))], "{address}");
+        }
+        assert_eq!(rows(&[udp("0.0.0.0:0"), udp("[::]:0")]), []);
+    }
+
+    /// The sockets arrive in a random order, and a row that moves at each refresh
+    /// is hard to select.
+    #[test]
+    fn test_the_two_protocols_of_one_port_are_two_rows_in_a_fixed_order() {
+        let mut sockets = [
+            socket(7, "0.0.0.0:53", Protocol::TCP, SocketState::Listen),
+            socket(7, "0.0.0.0:53", Protocol::UDP, SocketState::Unknown),
+            socket(8, "0.0.0.0:53", Protocol::UDP, SocketState::Unknown),
+        ];
+        let expected = [(7, Port::tcp(53)), (7, Port::udp(53)), (8, Port::udp(53))];
+        assert_eq!(rows(&sockets), expected);
+        sockets.reverse();
+        assert_eq!(rows(&sockets), expected);
+    }
+
+    /// The sockets of a real process, as the system reports them. A TCP client and
+    /// the accepted side of a TCP connection do not listen. A UDP client has a row,
+    /// as a UDP server has.
+    #[test]
+    fn collect_listeners_holds_the_tcp_listeners_and_the_udp_sockets() {
         use std::net::{TcpListener, TcpStream, UdpSocket};
 
+        /// Sorts `ports` as the list does. A UDP port can have the number of a
+        /// TCP port.
+        fn sorted<const N: usize>(mut ports: [Port; N]) -> [Port; N] {
+            ports.sort_by_key(|port| (port.number, port.protocol == Protocol::UDP));
+            ports
+        }
+
         let _lock = lock_sockets_and_children();
-        let own_ports = || -> Vec<u16> {
+        let own_ports = || -> Vec<Port> {
             collect_listeners()
                 .expect("the list of the listeners can be read")
                 .iter()
@@ -488,15 +679,22 @@ mod tests {
         let address = listener.local_addr().expect("the listener has an address");
         let client = TcpStream::connect(address).expect("connect to the listener");
         let (server, _) = listener.accept().expect("accept the connection");
-        let datagram = UdpSocket::bind("127.0.0.1:0").expect("bind a UDP port");
 
-        assert_eq!(own_ports(), [address.port()], "only the listener listens");
+        let udp_server = UdpSocket::bind("127.0.0.1:0").expect("bind a UDP port");
+        let udp_address = udp_server.local_addr().expect("the server has an address");
+        let udp_client = UdpSocket::bind("127.0.0.1:0").expect("bind a second UDP port");
+        udp_client.connect(udp_address).expect("connect a UDP port");
+        let client_address = udp_client.local_addr().expect("the client has an address");
 
-        // No other test of this crate opens a socket, so this process listens
-        // on no port after the listener is closed.
+        let tcp = Port::tcp(address.port());
+        let udp = [udp_address, client_address].map(|address| Port::udp(address.port()));
+        assert_eq!(own_ports(), sorted([tcp, udp[0], udp[1]]));
+
+        // No other test of this crate opens a socket, so this process has only
+        // the two UDP ports after the listener is closed.
         drop(listener);
-        assert_eq!(own_ports(), [0_u16; 0], "no open socket listens");
-        drop((client, server, datagram));
+        assert_eq!(own_ports(), sorted(udp), "no open TCP socket listens");
+        drop((client, server, udp_server, udp_client));
     }
 
     /// A PID that no process can have, so a real kill(2) of it gives ESRCH.
@@ -575,7 +773,7 @@ mod tests {
         ListeningProcess {
             pid: Pid::try_from(pid).unwrap(),
             name: "server".to_string(),
-            port: 8080,
+            port: Port::tcp(8080),
             addresses: vec!["0.0.0.0".to_string()],
         }
     }
@@ -647,7 +845,7 @@ mod tests {
     fn test_kill_targets_sends_nothing_when_the_pid_listens_on_a_different_port() {
         let a = kill_target(100);
         let moved = ListeningProcess {
-            port: 9090,
+            port: Port::tcp(9090),
             ..kill_target(100)
         };
         let calls = std::cell::RefCell::new(Vec::new());
@@ -658,6 +856,48 @@ mod tests {
         assert!(calls.borrow().is_empty(), "no signal may go out");
         let error = result.expect_err("a target on a different port must give an error");
         assert!(error.to_string().contains("1 of 1"), "{error}");
+    }
+
+    /// A process that closed its TCP port and kept the UDP port of the same
+    /// number does not listen on the port of the target.
+    #[test]
+    fn test_kill_targets_sends_nothing_when_only_the_udp_port_stays() {
+        let a = kill_target(100);
+        let only_udp = ListeningProcess {
+            port: Port::udp(8080),
+            ..kill_target(100)
+        };
+        let calls = std::cell::RefCell::new(Vec::new());
+        let result = kill_targets(&[&a], &[only_udp], |pid| {
+            calls.borrow_mut().push(pid);
+            Ok(())
+        });
+        assert!(calls.borrow().is_empty(), "no signal may go out");
+        let error = result.expect_err("a target that left must give an error");
+        assert!(error.to_string().contains("1 of 1"), "{error}");
+    }
+
+    #[test]
+    fn test_kill_candidates_holds_no_process_of_a_udp_port() {
+        let on = |pid, port| ListeningProcess {
+            port,
+            ..kill_target(pid)
+        };
+        let listeners = [
+            on(1, Port::udp(53)),
+            on(2, Port::tcp(53)),
+            on(2, Port::udp(53)),
+            on(3, Port::tcp(80)),
+            on(4, Port::udp(123)),
+        ];
+        let candidates = |port| -> Vec<(u32, Port)> {
+            kill_candidates(&listeners, port)
+                .iter()
+                .map(|l| (l.pid.as_u32(), l.port))
+                .collect()
+        };
+        assert_eq!(candidates(53), [(2, Port::tcp(53))]);
+        assert_eq!(candidates(123), []);
     }
 
     #[test]
@@ -807,9 +1047,8 @@ mod tests {
         assert_eq!(pid.as_u32(), 1234);
     }
 
-    /// Builds a listener on `port` for the tests of the kill header and the
-    /// kill prompt.
-    fn port_listener(pid: u32, name: &str, port: u16, addresses: &[&str]) -> ListeningProcess {
+    /// Builds a listener on `port` for the tests of the texts of the CLI.
+    fn port_listener(pid: u32, name: &str, port: Port, addresses: &[&str]) -> ListeningProcess {
         ListeningProcess {
             pid: Pid::try_from(pid).unwrap(),
             name: name.to_string(),
@@ -820,47 +1059,47 @@ mod tests {
 
     #[test]
     fn test_format_kill_header_single() {
-        let nginx = port_listener(1234, "nginx", 8080, &["0.0.0.0"]);
+        let nginx = port_listener(1234, "nginx", Port::tcp(8080), &["0.0.0.0"]);
         let header = format_kill_header(&[&nginx], 8080);
-        assert_eq!(header, "Found 1 process on port 8080:");
+        assert_eq!(header, "Found 1 process on TCP port 8080:");
     }
 
     #[test]
     fn test_format_kill_header_multiple() {
-        let a = port_listener(100, "nginx", 443, &["0.0.0.0"]);
-        let b = port_listener(200, "nginx", 443, &["127.0.0.1"]);
-        let c = port_listener(300, "caddy", 443, &["::"]);
+        let a = port_listener(100, "nginx", Port::tcp(443), &["0.0.0.0"]);
+        let b = port_listener(200, "nginx", Port::tcp(443), &["127.0.0.1"]);
+        let c = port_listener(300, "caddy", Port::tcp(443), &["::"]);
         let header = format_kill_header(&[&a, &b, &c], 443);
-        assert_eq!(header, "Found 3 processes on port 443:");
+        assert_eq!(header, "Found 3 processes on TCP port 443:");
     }
 
     #[test]
     fn test_format_kill_header_one_dual_stack_process_counts_one_process() {
         // One process that listens on 0.0.0.0 and on :: prints two address
         // lines, but it is one process, and it gets one SIGTERM.
-        let node = port_listener(4321, "node", 8080, &["0.0.0.0", "::"]);
+        let node = port_listener(4321, "node", Port::tcp(8080), &["0.0.0.0", "::"]);
         let header = format_kill_header(&[&node], 8080);
-        assert_eq!(header, "Found 1 process (2 addresses) on port 8080:");
+        assert_eq!(header, "Found 1 process (2 addresses) on TCP port 8080:");
     }
 
     #[test]
     fn test_format_kill_header_counts_addresses_when_they_differ_from_processes() {
-        let a = port_listener(100, "nginx", 80, &["0.0.0.0", "::"]);
-        let b = port_listener(200, "nginx", 80, &["127.0.0.1"]);
+        let a = port_listener(100, "nginx", Port::tcp(80), &["0.0.0.0", "::"]);
+        let b = port_listener(200, "nginx", Port::tcp(80), &["127.0.0.1"]);
         let header = format_kill_header(&[&a, &b], 80);
-        assert_eq!(header, "Found 2 processes (3 addresses) on port 80:");
+        assert_eq!(header, "Found 2 processes (3 addresses) on TCP port 80:");
     }
 
     #[test]
     fn test_format_kill_prompt_one_dual_stack_process_asks_about_this_process() {
-        let node = port_listener(4321, "node", 8080, &["0.0.0.0", "::"]);
+        let node = port_listener(4321, "node", Port::tcp(8080), &["0.0.0.0", "::"]);
         assert_eq!(format_kill_prompt(&[&node]), "Kill this process? [y/n] ");
     }
 
     #[test]
     fn test_format_kill_prompt_two_processes_asks_about_these_processes() {
-        let a = port_listener(100, "nginx", 80, &["0.0.0.0"]);
-        let b = port_listener(200, "nginx", 80, &["127.0.0.1"]);
+        let a = port_listener(100, "nginx", Port::tcp(80), &["0.0.0.0"]);
+        let b = port_listener(200, "nginx", Port::tcp(80), &["127.0.0.1"]);
         assert_eq!(
             format_kill_prompt(&[&a, &b]),
             "Kill these processes? [y/n] "
@@ -872,7 +1111,7 @@ mod tests {
         let listener = ListeningProcess {
             pid: Pid::try_from(1234_u32).unwrap(),
             name: "nginx".to_string(),
-            port: 8080,
+            port: Port::tcp(8080),
             addresses: vec!["0.0.0.0".to_string()],
         };
         let msg = format_kill_result(&listener);
@@ -885,19 +1124,19 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(100_u32).unwrap(),
                 name: "nginx".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(200_u32).unwrap(),
                 name: "node".to_string(),
-                port: 3000,
+                port: Port::tcp(3000),
                 addresses: vec!["127.0.0.1".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(300_u32).unwrap(),
                 name: "nginx".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];
@@ -908,17 +1147,49 @@ mod tests {
     }
 
     #[test]
-    fn test_format_process_line_basic() {
-        let listener = ListeningProcess {
-            pid: Pid::try_from(1234_u32).unwrap(),
-            name: "nginx".to_string(),
-            port: 8080,
-            addresses: vec!["0.0.0.0".to_string()],
-        };
-        let line = format_process_line(&listener, "0.0.0.0");
-        assert!(line.contains("1234"), "should contain PID");
-        assert!(line.contains("nginx"), "should contain process name");
-        assert!(line.contains("0.0.0.0:8080"), "should contain address:port");
+    fn test_format_process_line_shows_the_protocol_before_the_address() {
+        let server = |port| port_listener(1234, "nginx", port, &["0.0.0.0"]);
+        assert_eq!(
+            format_process_line(&server(Port::tcp(8080)), "0.0.0.0"),
+            "  PID 1234    nginx                TCP 0.0.0.0:8080"
+        );
+        assert_eq!(
+            format_process_line(&server(Port::udp(53)), "0.0.0.0"),
+            "  PID 1234    nginx                UDP 0.0.0.0:53"
+        );
+    }
+
+    #[test]
+    fn test_format_not_listening_names_the_protocol() {
+        let pid = Pid::try_from(100_u32).unwrap();
+        assert_eq!(
+            format_not_listening("server", pid, Port::tcp(8080)),
+            "server (PID 100) no longer listens on TCP port 8080. Nothing was sent."
+        );
+        assert_eq!(
+            format_not_listening("server", pid, Port::udp(53)),
+            "server (PID 100) no longer has UDP port 53. Nothing was sent."
+        );
+    }
+
+    /// `portcul list` shows the UDP port, so `portcul kill` must say why it does
+    /// not stop its process.
+    #[test]
+    fn test_format_no_candidate_tells_how_to_stop_a_process_with_a_udp_port() {
+        let listeners = [
+            port_listener(1, "dns", Port::udp(53), &["0.0.0.0"]),
+            port_listener(2, "nginx", Port::tcp(80), &["0.0.0.0"]),
+        ];
+        assert_eq!(
+            format_no_candidate(&listeners, 443),
+            "No processes found on port 443"
+        );
+        assert_eq!(
+            format_no_candidate(&listeners, 53),
+            "No process listens on TCP port 53. A process has UDP port 53, but `portcul kill` \
+             stops only a process that listens on a TCP port. To stop the process with the UDP \
+             port, run `portcul`, select its row, and press `d`."
+        );
     }
 
     #[test]
@@ -926,20 +1197,22 @@ mod tests {
         let a = ListeningProcess {
             pid: Pid::try_from(1_u32).unwrap(),
             name: "a".to_string(),
-            port: 80,
+            port: Port::tcp(80),
             addresses: vec!["0.0.0.0".to_string()],
         };
         let b = ListeningProcess {
             pid: Pid::try_from(99999_u32).unwrap(),
             name: "long-process-name".to_string(),
-            port: 443,
+            port: Port::tcp(443),
             addresses: vec!["127.0.0.1".to_string()],
         };
-        // Both lines should be well-formed (no panic, contains expected data)
-        let line_a = format_process_line(&a, "0.0.0.0");
-        let line_b = format_process_line(&b, "127.0.0.1");
-        assert!(line_a.contains("PID"));
-        assert!(line_b.contains("PID"));
+        // The protocol and the address start at one column for each length of the
+        // PID and of the name.
+        let column = |listener, address: &str| {
+            let line = format_process_line(listener, address);
+            line.find(address).expect("the line holds the address")
+        };
+        assert_eq!(column(&a, "0.0.0.0"), column(&b, "127.0.0.1"));
     }
 
     #[test]
@@ -967,7 +1240,7 @@ mod tests {
             let listener = ListeningProcess {
                 pid: Pid::try_from(1_u32).unwrap(),
                 name: name.to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             };
             let line = format_process_line(&listener, "0.0.0.0");
@@ -985,7 +1258,7 @@ mod tests {
         let listeners = vec![ListeningProcess {
             pid: Pid::try_from(100_u32).unwrap(),
             name: "nginx".to_string(),
-            port: 80,
+            port: Port::tcp(80),
             addresses: vec!["0.0.0.0".to_string()],
         }];
         let filtered = filter_by_port(&listeners, 9999);
@@ -998,20 +1271,20 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(1221_u32).unwrap(),
                 name: "ControlCenter".to_string(),
-                port: 5000,
+                port: Port::tcp(5000),
                 addresses: vec!["::".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(1221_u32).unwrap(),
                 name: "ControlCenter".to_string(),
-                port: 5000,
+                port: Port::tcp(5000),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];
         let grouped = group_by_process(flat);
         assert_eq!(grouped.len(), 1);
         assert_eq!(grouped[0].pid, Pid::try_from(1221_u32).unwrap());
-        assert_eq!(grouped[0].port, 5000);
+        assert_eq!(grouped[0].port, Port::tcp(5000));
         // Addresses should be sorted for stable ordering
         assert_eq!(grouped[0].addresses, vec!["0.0.0.0", "::"]);
     }
@@ -1022,13 +1295,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(100_u32).unwrap(),
                 name: "a".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(200_u32).unwrap(),
                 name: "b".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];
@@ -1043,13 +1316,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(100_u32).unwrap(),
                 name: "a".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(100_u32).unwrap(),
                 name: "a".to_string(),
-                port: 443,
+                port: Port::tcp(443),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];
@@ -1064,13 +1337,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(1_u32).unwrap(),
                 name: "x".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(1_u32).unwrap(),
                 name: "x".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];

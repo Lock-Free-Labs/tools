@@ -8,7 +8,8 @@ use ratatui::{
 use unicode_width::UnicodeWidthChar;
 
 use crate::process::{
-    format_not_listening, matches_filter, still_listening, KillSignal, ListeningProcess, Pid,
+    format_not_listening, matches_filter, still_listening, KillSignal, ListeningProcess, Pid, Port,
+    NO_PORTS_MESSAGE,
 };
 
 /// Whether a kill confirmation dialog is active.
@@ -20,7 +21,7 @@ pub enum KillConfirm {
     Pending {
         pid: Pid,
         name: String,
-        port: u16,
+        port: Port,
         signal: KillSignal,
     },
     /// Kill was attempted, showing result.
@@ -29,8 +30,8 @@ pub enum KillConfirm {
 
 /// Application state for rendering.
 pub struct AppState {
-    /// Currently discovered listening processes. The table shows only the ones
-    /// that [`AppState::visible_listeners`] gives.
+    /// Each process that the last read of the sockets found. The table shows
+    /// only the ones that [`AppState::visible_listeners`] gives.
     listeners: Vec<ListeningProcess>,
     /// The text that the name or the port of each row contains. An empty text
     /// shows each process.
@@ -251,14 +252,14 @@ impl AppState {
 
     /// Returns the PID and the port of the selected row.
     ///
-    /// The two together name a row, because one process can listen on more than
-    /// one port.
-    fn selected_row(&self) -> Option<(Pid, u16)> {
+    /// The two together name a row, because one process can have more than one
+    /// port.
+    fn selected_row(&self) -> Option<(Pid, Port)> {
         self.selected_listener().map(|l| (l.pid, l.port))
     }
 
     /// Returns the PID and the port of each visible row, from top to bottom.
-    fn visible_rows(&self) -> Vec<(Pid, u16)> {
+    fn visible_rows(&self) -> Vec<(Pid, Port)> {
         self.visible_listeners().map(|l| (l.pid, l.port)).collect()
     }
 
@@ -267,7 +268,7 @@ impl AppState {
     /// When no visible row has them, the function selects the row at `fallback`,
     /// or the last row when the table is shorter. A table with no row gets no
     /// selection.
-    fn select_row(&mut self, row: Option<(Pid, u16)>, fallback: usize) {
+    fn select_row(&mut self, row: Option<(Pid, Port)>, fallback: usize) {
         let index = self.visible_listeners().count().checked_sub(1).map(|last| {
             row.and_then(|(pid, port)| {
                 self.visible_listeners()
@@ -279,9 +280,9 @@ impl AppState {
     }
 }
 
-/// Width of the address column: the tree prefix `└─ ` (3 columns) and the
+/// Largest width of the address column: the tree prefix `└ ` (2 columns) and the
 /// longest IPv6 address (39 columns).
-const ADDRESS_COLUMN_WIDTH: u16 = 42;
+const ADDRESS_COLUMN_WIDTH: u16 = 41;
 
 /// Height of the help footer.
 const HELP_FOOTER_HEIGHT: u16 = 1;
@@ -312,7 +313,7 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
 /// leaves one column for it. A filter that is too long loses its start, because
 /// the user types at its end.
 fn table_title(state: &AppState, columns: u16) -> Line<'static> {
-    let mut title = Line::from(" Listening Ports");
+    let mut title = Line::from(" Ports");
     if state.typing_filter || state.has_filter() {
         title.push_span(" - filter: ");
         let budget = usize::from(columns).saturating_sub(title.width() + 1);
@@ -345,7 +346,7 @@ fn port_style(port: u16) -> Style {
 /// Tells why the table has no row, or gives `None` when it has one.
 fn empty_table_message(state: &AppState) -> Option<&'static [&'static str]> {
     if state.listeners.is_empty() {
-        Some(&["No processes listening on any ports"])
+        Some(&[NO_PORTS_MESSAGE])
     } else if state.visible_listeners().next().is_none() {
         Some(&[
             "No process name or port matches the filter",
@@ -390,7 +391,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         return;
     }
 
-    let header = Row::new(vec!["Port", "PID", "Process", "Address"])
+    let header = Row::new(vec!["Port", "Proto", "PID", "Process", "Address"])
         .style(
             Style::default()
                 .fg(Color::White)
@@ -402,7 +403,9 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .visible_listeners()
         .map(|listener| {
             Row::new(vec![
-                Cell::from(listener.port.to_string()).style(port_style(listener.port)),
+                Cell::from(listener.port.number.to_string())
+                    .style(port_style(listener.port.number)),
+                Cell::from(listener.port.protocol.to_string()),
                 Cell::from(listener.pid.as_u32().to_string()),
                 Cell::from(truncate_to_width(&listener.name, 30)),
                 Cell::from(format_address_cell(&listener.addresses)),
@@ -411,11 +414,14 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         })
         .collect();
 
+    // On a narrow screen, the process name keeps 15 columns, and the address gets
+    // the columns that stay. Thus no port or PID loses a digit.
     let widths = [
-        Constraint::Length(7), // Port
-        Constraint::Length(8), // PID
+        Constraint::Length(5), // Port: 65535
+        Constraint::Length(5), // Proto
+        Constraint::Length(7), // PID: 4194304, the largest one of Linux
         Constraint::Min(15),   // Process
-        Constraint::Length(ADDRESS_COLUMN_WIDTH),
+        Constraint::Max(ADDRESS_COLUMN_WIDTH),
     ];
 
     let highlight_style = Style::default()
@@ -428,7 +434,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .header(header)
         .block(block)
         .row_highlight_style(highlight_style)
-        .highlight_symbol("> ");
+        .highlight_symbol(">");
 
     frame.render_stateful_widget(table, area, &mut state.table_state);
 }
@@ -461,7 +467,7 @@ fn render_status_bar(frame: &mut Frame, area: Rect, state: &AppState) {
             Line::from(vec![
                 Span::styled(question, Style::default().fg(color)),
                 Span::styled(
-                    format!("{name} (PID {pid}, port {port})"),
+                    format!("{name} (PID {pid}, {port})"),
                     Style::default()
                         .fg(Color::White)
                         .add_modifier(Modifier::BOLD),
@@ -548,7 +554,7 @@ fn help_line(hints: &[KeyHint]) -> Line<'static> {
 /// For a single address, returns the address directly.
 /// For multiple addresses, returns a multi-line tree with "Multiple" on the
 /// first line and each address on its own line prefixed by tree characters
-/// (`├─` for middle entries, `└─` for the last).
+/// (`├` for middle entries, `└` for the last).
 fn format_address_cell(addresses: &[String]) -> String {
     if addresses.len() <= 1 {
         return addresses.first().cloned().unwrap_or_default();
@@ -557,7 +563,7 @@ fn format_address_cell(addresses: &[String]) -> String {
     let mut out = String::from("Multiple");
     let last_idx = addresses.len() - 1;
     for (i, addr) in addresses.iter().enumerate() {
-        let prefix = if i == last_idx { "└─" } else { "├─" };
+        let prefix = if i == last_idx { "└" } else { "├" };
         out.push('\n');
         out.push_str(prefix);
         out.push(' ');
@@ -639,9 +645,9 @@ mod tests {
         let lines: Vec<&str> = cell.split('\n').collect();
         assert_eq!(lines.len(), 4, "expected 1 header line + 3 address lines");
         assert_eq!(lines[0], "Multiple");
-        assert_eq!(lines[1], "├─ 0.0.0.0");
-        assert_eq!(lines[2], "├─ 127.0.0.1");
-        assert_eq!(lines[3], "└─ ::");
+        assert_eq!(lines[1], "├ 0.0.0.0");
+        assert_eq!(lines[2], "├ 127.0.0.1");
+        assert_eq!(lines[3], "└ ::");
     }
 
     #[test]
@@ -650,24 +656,8 @@ mod tests {
         let lines: Vec<&str> = cell.split('\n').collect();
         assert_eq!(lines.len(), 3);
         assert_eq!(lines[0], "Multiple");
-        assert_eq!(lines[1], "├─ 0.0.0.0");
-        assert_eq!(lines[2], "└─ ::");
-    }
-
-    #[test]
-    fn test_address_column_fits_the_longest_ipv6_row() {
-        // The longest text of an IPv6 address: 8 groups of 4 hex digits.
-        let longest_ipv6 = std::net::Ipv6Addr::from(u128::MAX).to_string();
-        let cell = format_address_cell(&["0.0.0.0".to_string(), longest_ipv6]);
-        let widest = cell
-            .lines()
-            .map(unicode_width::UnicodeWidthStr::width)
-            .max()
-            .unwrap();
-        assert!(
-            usize::from(ADDRESS_COLUMN_WIDTH) >= widest,
-            "the address column is {ADDRESS_COLUMN_WIDTH} columns, but a row needs {widest}"
-        );
+        assert_eq!(lines[1], "├ 0.0.0.0");
+        assert_eq!(lines[2], "└ ::");
     }
 
     #[test]
@@ -750,7 +740,7 @@ mod tests {
         let listeners = vec![ListeningProcess {
             pid: Pid::try_from(1234_u32).unwrap(),
             name: "test".to_string(),
-            port: 8080,
+            port: Port::tcp(8080),
             addresses: vec!["0.0.0.0".to_string()],
         }];
         let state = AppState::new(listeners);
@@ -763,13 +753,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(1_u32).unwrap(),
                 name: "a".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(2_u32).unwrap(),
                 name: "b".to_string(),
-                port: 443,
+                port: Port::tcp(443),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];
@@ -787,13 +777,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(1_u32).unwrap(),
                 name: "a".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(2_u32).unwrap(),
                 name: "b".to_string(),
-                port: 443,
+                port: Port::tcp(443),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];
@@ -816,7 +806,7 @@ mod tests {
         ListeningProcess {
             pid: Pid::try_from(pid).unwrap(),
             name: format!("proc-{pid}"),
-            port,
+            port: Port::tcp(port),
             addresses: vec!["0.0.0.0".to_string()],
         }
     }
@@ -926,6 +916,7 @@ mod tests {
                 words_of_the_row(port, false),
                 [
                     (port.to_string(), color, Color::Reset, modifier),
+                    plain("TCP"),
                     plain("4321"),
                     plain("proc-4321"),
                     plain("0.0.0.0"),
@@ -949,16 +940,124 @@ mod tests {
         }
     }
 
+    /// The words of each line of the table on a screen of `columns` columns, with
+    /// no border, no selection marker, and no empty line.
+    fn table_words(columns: u16, listeners: Vec<ListeningProcess>) -> Vec<Vec<String>> {
+        let backend = ratatui::backend::TestBackend::new(columns, ROWS);
+        let mut terminal = ratatui::Terminal::new(backend).unwrap();
+        let mut state = AppState::new(listeners);
+        terminal.draw(|frame| render(frame, &mut state)).unwrap();
+        let buffer = terminal.backend().buffer();
+        // The border of the table takes the first line and the line above the
+        // status bar.
+        (1..STATUS_BAR - 1)
+            .map(|y| {
+                let line: String = (1..columns - 1).map(|x| buffer[(x, y)].symbol()).collect();
+                line.trim_start_matches('>')
+                    .split_whitespace()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|words| !words.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn test_the_table_shows_the_protocol_of_each_port() {
+        let mut udp = row(100, 53);
+        udp.port = Port::udp(53);
+        assert_eq!(
+            table_words(COLUMNS, vec![row(100, 53), udp]),
+            [
+                ["Port", "Proto", "PID", "Process", "Address"],
+                ["53", "TCP", "100", "proc-100", "0.0.0.0"],
+                ["53", "UDP", "100", "proc-100", "0.0.0.0"],
+            ]
+        );
+    }
+
+    /// A listener with the longest port, the longest PID of Linux, the longest
+    /// process name of Linux (15 characters), and the `addresses`.
+    fn longest_listener(addresses: &[&str]) -> ListeningProcess {
+        ListeningProcess {
+            pid: Pid::try_from(4_194_304_u32).unwrap(),
+            name: "systemd-resolve".to_string(),
+            port: Port::udp(65_535),
+            addresses: addresses.iter().map(ToString::to_string).collect(),
+        }
+    }
+
+    /// The words of the row of [`longest_listener`] with a full IPv6 address, on a
+    /// screen of `columns` columns.
+    fn longest_row(columns: u16) -> Vec<String> {
+        table_words(columns, vec![longest_listener(&[LONG_ADDRESS])]).swap_remove(1)
+    }
+
+    /// An IPv6 address of 39 characters, which a UDP client often has.
+    const LONG_ADDRESS: &str = "2001:1db8:1111:2222:3333:4444:5555:6666";
+
+    #[test]
+    fn test_no_column_loses_text_in_80_columns() {
+        assert_eq!(
+            longest_row(COLUMNS),
+            ["65535", "UDP", "4194304", "systemd-resolve", LONG_ADDRESS]
+        );
+    }
+
+    /// A cut IPv6 address reads as a different, valid address. A tree line also
+    /// holds its prefix, thus it needs more columns than a row with one address.
+    #[test]
+    fn test_a_full_ipv6_address_of_a_tree_fits_in_80_columns() {
+        let listener = longest_listener(&["0.0.0.0", LONG_ADDRESS]);
+        let lines = table_words(COLUMNS, vec![listener]);
+        // The header and the row line come before the line of each address.
+        let addresses: Vec<&str> = lines[2..]
+            .iter()
+            .filter_map(|words| words.last().map(String::as_str))
+            .collect();
+        assert_eq!(addresses, ["0.0.0.0", LONG_ADDRESS]);
+    }
+
+    /// A port with a lost digit is a different port. Thus only the address and the
+    /// end of a name of more than 15 columns lose text.
+    #[test]
+    fn test_a_narrow_screen_keeps_the_port_the_pid_and_15_columns_of_the_name() {
+        let mut listener = longest_listener(&[LONG_ADDRESS]);
+        listener.name = "systemd-resolve-long".to_string();
+        let row = |columns| table_words(columns, vec![listener.clone()]).swap_remove(1);
+        for columns in 45..=COLUMNS {
+            let row = row(columns);
+            assert_eq!(
+                row[..4],
+                ["65535", "UDP", "4194304", "systemd-resolve"],
+                "{columns} columns"
+            );
+            assert!(LONG_ADDRESS.starts_with(&row[4]), "{columns}: {}", row[4]);
+        }
+        // The name has 20 columns, thus it is whole on a screen with 5 more.
+        assert_eq!(row(COLUMNS + 5)[3..], [&listener.name, LONG_ADDRESS]);
+    }
+
     #[test]
     fn test_the_dialog_of_a_force_kill_says_that_it_is_one() {
         let [term, _] = bottom_lines(&mut pending(KillSignal::Term));
-        assert_eq!(term, " Kill proc-100 (PID 100, port 8080)? [y/n]");
+        assert_eq!(term, " Kill proc-100 (PID 100, TCP port 8080)? [y/n]");
 
         let [kill, _] = bottom_lines(&mut pending(KillSignal::Kill));
         assert_eq!(
             kill,
-            " Force kill (SIGKILL) proc-100 (PID 100, port 8080)? [y/n]"
+            " Force kill (SIGKILL) proc-100 (PID 100, TCP port 8080)? [y/n]"
         );
+    }
+
+    #[test]
+    fn test_the_dialog_names_the_udp_port_of_the_selected_row() {
+        let mut udp = row(100, 53);
+        udp.port = Port::udp(53);
+        let mut state = AppState::new(vec![udp]);
+        state.ask_to_kill(KillSignal::Term);
+        let [question, _] = bottom_lines(&mut state);
+        assert_eq!(question, " Kill proc-100 (PID 100, UDP port 53)? [y/n]");
     }
 
     #[test]
@@ -1041,6 +1140,22 @@ mod tests {
         assert!(!called.get());
     }
 
+    /// One process can have the TCP port and the UDP port of one number. The
+    /// dialog is about one of the two rows, and only that row counts.
+    #[test]
+    fn test_confirm_kill_sends_nothing_when_only_the_other_protocol_stays() {
+        let mut state = pending(KillSignal::Term);
+        let mut only_udp = row(100, 8080);
+        only_udp.port = Port::udp(8080);
+        let called = std::cell::Cell::new(false);
+        let sent = state.confirm_kill(vec![only_udp], |_, _| {
+            called.set(true);
+            Ok(())
+        });
+        assert!(!sent);
+        assert!(!called.get());
+    }
+
     #[test]
     fn test_confirm_kill_sends_the_signal_when_the_row_is_still_there() {
         let mut state = pending(KillSignal::Term);
@@ -1073,11 +1188,24 @@ mod tests {
         let rows = vec![row(100, 80), row(100, 443)];
         let mut state = AppState::new(rows.clone());
         state.select_next();
-        assert_eq!(state.selected_listener().unwrap().port, 443);
+        assert_eq!(state.selected_listener().unwrap().port, Port::tcp(443));
 
         state.refresh(rows);
         assert_eq!(state.table_state.selected(), Some(1));
-        assert_eq!(state.selected_listener().unwrap().port, 443);
+        assert_eq!(state.selected_listener().unwrap().port, Port::tcp(443));
+    }
+
+    #[test]
+    fn test_refresh_keeps_the_udp_port_of_a_process_with_both_protocols() {
+        // A DNS server has TCP port 53 and UDP port 53, thus two rows.
+        let mut udp = row(100, 53);
+        udp.port = Port::udp(53);
+        let rows = vec![row(100, 53), udp];
+        let mut state = AppState::new(rows.clone());
+        state.select_next();
+
+        state.refresh(rows);
+        assert_eq!(state.selected_listener().unwrap().port, Port::udp(53));
     }
 
     #[test]
@@ -1104,13 +1232,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(100_u32).unwrap(),
                 name: "nginx".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(200_u32).unwrap(),
                 name: "node".to_string(),
-                port: 3000,
+                port: Port::tcp(3000),
                 addresses: vec!["127.0.0.1".to_string()],
             },
         ];
@@ -1126,13 +1254,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(50_u32).unwrap(),
                 name: "redis".to_string(),
-                port: 6379,
+                port: Port::tcp(6379),
                 addresses: vec!["127.0.0.1".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(200_u32).unwrap(),
                 name: "node".to_string(),
-                port: 3000,
+                port: Port::tcp(3000),
                 addresses: vec!["127.0.0.1".to_string()],
             },
         ];

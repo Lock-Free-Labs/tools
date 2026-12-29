@@ -1,6 +1,8 @@
-//! portcul - A pretty TUI for viewing and killing processes listening on ports.
+//! portcul - A pretty TUI for viewing and killing processes that listen on TCP
+//! ports or have UDP ports.
 //!
-//! Displays an interactive table of all processes with open listening sockets.
+//! Displays an interactive table of all processes that listen on a TCP port or
+//! have a UDP port, with the protocol of each port.
 //! Navigate with arrow keys, kill with 'd' or Enter, force kill (SIGKILL) with
 //! 'D', refresh with 'r'. Filter the rows by process name or port with '/'.
 
@@ -18,21 +20,19 @@ mod process;
 mod ui;
 
 use process::{
-    collect_listeners, filter_by_port, format_kill_header, format_kill_prompt, format_process_line,
-    kill_after_confirmation, kill_process, kill_targets, KillSignal, ListeningProcess, Pid,
+    collect_listeners, filter_by_port, format_kill_header, format_kill_prompt, format_no_candidate,
+    format_process_line, kill_after_confirmation, kill_candidates, kill_process, kill_targets,
+    KillSignal, ListeningProcess, Pid, NO_PORTS_MESSAGE,
 };
 use ui::{AppState, KillConfirm};
 
-/// A pretty TUI for viewing and killing processes listening on ports.
+/// A pretty TUI for viewing and killing processes that listen on TCP ports or
+/// have UDP ports.
 ///
 /// Run with no subcommand to launch the interactive TUI.
 /// Use subcommands for non-interactive CLI operations.
 #[derive(Parser)]
-#[command(
-    name = "portcul",
-    version = version_string!(),
-    about = "A pretty TUI for viewing and killing processes listening on ports"
-)]
+#[command(name = "portcul", version = version_string!())]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -70,17 +70,17 @@ fn parse_refresh(text: &str) -> Result<Duration, String> {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Kill all processes listening on a port
+    /// Kill all processes listening on a TCP port
     Kill {
-        /// Port number to kill processes on
+        /// TCP port number to kill processes on
         port: u16,
         /// Skip confirmation prompt
         #[arg(short, long)]
         yes: bool,
     },
-    /// List processes listening on ports
+    /// List processes listening on TCP ports, and processes with UDP ports
     List {
-        /// Only show processes on this port
+        /// Only show processes on this port, TCP and UDP
         port: Option<u16>,
     },
 }
@@ -112,17 +112,17 @@ fn cmd_tui(refresh: Duration) -> Result<()> {
     run_app(session.terminal(), refresh, listeners)
 }
 
-/// Kills all processes on a given port (CLI mode).
+/// Kills all processes that listen on a given TCP port (CLI mode).
 ///
 /// After the confirmation, it reads the list again and sends SIGTERM only to
 /// each process that still listens on the port. With `--yes` there is no
 /// prompt, so it uses the list that it read at the start.
 fn cmd_kill(port: u16, yes: bool) -> Result<()> {
     let listeners = collect_listeners()?;
-    let targets = filter_by_port(&listeners, port);
+    let targets = kill_candidates(&listeners, port);
 
     if targets.is_empty() {
-        eprintln!("No processes found on port {port}");
+        eprintln!("{}", format_no_candidate(&listeners, port));
         std::process::exit(1);
     }
 
@@ -161,7 +161,7 @@ fn send_sigterm(pid: Pid) -> Result<()> {
     kill_process(pid, KillSignal::Term)
 }
 
-/// Lists processes listening on ports (CLI mode).
+/// Lists the processes that listen on a TCP port or have a UDP port (CLI mode).
 fn cmd_list(port: Option<u16>) -> Result<()> {
     let listeners = collect_listeners()?;
 
@@ -173,7 +173,7 @@ fn cmd_list(port: Option<u16>) -> Result<()> {
     if to_display.is_empty() {
         match port {
             Some(p) => eprintln!("No processes found on port {p}"),
-            None => eprintln!("No processes listening on any ports"),
+            None => eprintln!("{NO_PORTS_MESSAGE}"),
         }
         std::process::exit(1);
     }
@@ -345,12 +345,12 @@ mod tests {
     use std::ops::ControlFlow;
     use std::time::Duration;
 
-    use clap::Parser;
+    use clap::{CommandFactory, Parser};
     use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
     use ratatui::{backend::TestBackend, Terminal};
 
     use super::{handle_key, pressed_key, Cli};
-    use crate::process::{KillSignal, ListeningProcess, Pid};
+    use crate::process::{KillSignal, ListeningProcess, Pid, Port};
     use crate::ui::{self, AppState, KillConfirm};
 
     /// A process that listens on `port` of one address.
@@ -358,7 +358,7 @@ mod tests {
         ListeningProcess {
             pid: Pid::try_from(pid).unwrap(),
             name: name.to_string(),
-            port,
+            port: Port::tcp(port),
             addresses: vec!["0.0.0.0".to_string()],
         }
     }
@@ -459,7 +459,9 @@ mod tests {
 
         /// The port of the selected row.
         fn selected_port(&self) -> Option<u16> {
-            self.state.selected_listener().map(|listener| listener.port)
+            self.state
+                .selected_listener()
+                .map(|listener| listener.port.number)
         }
 
         /// The port of each row that the table shows, from top to bottom.
@@ -490,7 +492,7 @@ mod tests {
     const ROWS: u16 = 12;
 
     /// The marker before the selected row.
-    const SELECTED: &str = "> ";
+    const SELECTED: &str = ">";
 
     /// Four processes, in the order of their ports.
     fn four_processes() -> Vec<ListeningProcess> {
@@ -780,15 +782,15 @@ mod tests {
     #[test]
     fn test_the_title_shows_the_filter() {
         let mut keyboard = Keyboard::with_list(four_processes());
-        assert_eq!(keyboard.title(), "Listening Ports");
+        assert_eq!(keyboard.title(), "Ports");
         keyboard.type_text("/");
-        assert_eq!(keyboard.title(), "Listening Ports - filter:");
+        assert_eq!(keyboard.title(), "Ports - filter:");
         keyboard.type_text("NoDe");
-        assert_eq!(keyboard.title(), "Listening Ports - filter: NoDe");
+        assert_eq!(keyboard.title(), "Ports - filter: NoDe");
         let _ = keyboard.press(KeyCode::Enter);
-        assert_eq!(keyboard.title(), "Listening Ports - filter: NoDe");
+        assert_eq!(keyboard.title(), "Ports - filter: NoDe");
         let _ = keyboard.press(KeyCode::Esc);
-        assert_eq!(keyboard.title(), "Listening Ports");
+        assert_eq!(keyboard.title(), "Ports");
     }
 
     #[test]
@@ -854,20 +856,20 @@ mod tests {
     }
 
     #[test]
-    fn test_a_filter_with_no_match_does_not_say_that_nothing_listens() {
-        const NOTHING_LISTENS: &str = "No processes listening on any ports";
+    fn test_a_filter_with_no_match_does_not_say_that_no_process_has_a_port() {
+        const NO_PORTS: &str = "No process listens on a TCP port or has a UDP port";
         const NO_MATCH: &str = "No process name or port matches the filter";
         let mut keyboard = Keyboard::with_list(four_processes());
         keyboard.type_text("/no such name");
         let screen = keyboard.screen().join("\n");
         assert!(screen.contains(NO_MATCH), "{screen}");
         assert!(screen.contains("Press Esc to clear the filter"), "{screen}");
-        assert!(!screen.contains(NOTHING_LISTENS), "{screen}");
+        assert!(!screen.contains(NO_PORTS), "{screen}");
 
         let mut keyboard = Keyboard::with_list(vec![]);
         keyboard.type_text("/node");
         let screen = keyboard.screen().join("\n");
-        assert!(screen.contains(NOTHING_LISTENS), "{screen}");
+        assert!(screen.contains(NO_PORTS), "{screen}");
         assert!(!screen.contains(NO_MATCH), "{screen}");
     }
 
@@ -1028,6 +1030,18 @@ mod tests {
         assert!(Cli::try_parse_from(["portcul"]).is_ok());
         let cli = Cli::try_parse_from(["portcul"]).unwrap();
         assert_eq!(cli.refresh, Duration::from_secs(2));
+    }
+
+    #[test]
+    fn test_the_help_and_the_package_describe_both_protocols() {
+        const ABOUT: &str = "A pretty TUI for viewing and killing processes that listen on TCP \
+            ports or have UDP ports";
+        let mut command = Cli::command();
+        let about = command.get_about().map(ToString::to_string);
+        assert_eq!(about.as_deref(), Some(ABOUT));
+        let help = command.render_long_help().to_string();
+        assert!(help.contains("UDP ports"), "{help}");
+        assert_eq!(env!("CARGO_PKG_DESCRIPTION"), ABOUT);
     }
 
     #[test]
