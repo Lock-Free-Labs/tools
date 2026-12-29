@@ -82,7 +82,7 @@ impl CheckReport {
                         check: entry.check.clone(),
                         result: serde_json::to_string(&entry.result)
                             .expect("a report result is serializable")
-                            .trim_matches('\"')
+                            .trim_matches('"')
                             .to_owned(),
                         source: entry.source.clone(),
                         detail: entry.detail.clone(),
@@ -470,7 +470,9 @@ mod tests {
         let path = temp.config_file();
         write_config(
             &path,
-            "url = \"https://controller.example\"\napi_key = \"marked-controller-secret\"\n",
+            "url = "https://controller.example"
+api_key = "marked-controller-secret"
+",
         );
         let keys = TestVault::new("check-ok", &[], None);
         let config = config(Some(controller.origin().to_owned()));
@@ -500,15 +502,91 @@ mod tests {
         assert!(!report.document().unwrap().contains("marked-cloud-secret"));
         assert_eq!(
             std::fs::read(path).unwrap(),
-            b"url = \"https://controller.example\"\napi_key = \"marked-controller-secret\"\n"
+            b"url = "https://controller.example"
+api_key = "marked-controller-secret"
+"
         );
+    }
+
+    #[tokio::test]
+    async fn controller_only_configuration_checks_controller_and_skips_site_manager() {
+        let controller =
+            TestServer::replying(&json_response(r#"{"applicationVersion":"9.3.45"}"#)).await;
+        let temp = TempConfigDir::new("check-controller-only");
+        let path = temp.config_file();
+        write_config(&path, "
+");
+        let keys = TestVault::new("check-controller-only", &[], None);
+        let config = Config {
+            url: Some(controller.origin().to_owned()),
+            api_key: Some("controller-only-secret".into()),
+            ..Config::default()
+        };
+
+        let (report, failed) = check(
+            &path,
+            Some(&config),
+            &keys,
+            None,
+            None,
+            None,
+            None,
+            None,
+            OutputFormat::Json,
+        )
+        .await
+        .unwrap();
+        let document = report.document().unwrap();
+        assert!(!failed, "{document}");
+        assert!(document.contains("Controller info request succeeded."));
+        assert!(document.contains("Site Manager is not configured."));
+        assert!(!document.contains("controller-only-secret"));
+    }
+
+    #[tokio::test]
+    async fn site_manager_only_configuration_checks_site_manager_and_skips_controller() {
+        let cloud = TestServer::replying(&json_response(
+            r#"{"data":[],"httpStatusCode":200,"traceId":"local"}"#,
+        ))
+        .await;
+        let temp = TempConfigDir::new("check-site-manager-only");
+        let path = temp.config_file();
+        write_config(&path, "
+");
+        let keys = TestVault::new("check-site-manager-only", &[], None);
+        let config = Config {
+            site_manager_api_key: Some("site-manager-only-secret".into()),
+            ..Config::default()
+        };
+
+        let (report, failed) = check(
+            &path,
+            Some(&config),
+            &keys,
+            None,
+            None,
+            None,
+            None,
+            Some(cloud.origin()),
+            OutputFormat::Json,
+        )
+        .await
+        .unwrap();
+        let document = report.document().unwrap();
+        assert!(!failed, "{document}");
+        assert!(document.contains("Site Manager hosts request succeeded."));
+        assert!(document.contains("Controller is not configured."));
+        assert!(!document.contains("site-manager-only-secret"));
     }
 
     #[tokio::test]
     async fn reports_multiple_problems_without_secret_values() {
         let temp = TempConfigDir::new("check-errors");
         let path = temp.config_file();
-        let text = "url = \"http://127.0.0.1:9\"\nop_pth = \"marked-op-secret\"\nsite_manager_api_key = \"marked-cloud-secret\"\n";
+        let text = "url = "http://127.0.0.1:9"
+op_pth = "marked-op-secret"
+site_manager_api_key = "marked-cloud-secret"
+";
         write_config(&path, text);
         let keys = TestVault::new("check-errors", &[], None);
         let config = Config::load_from(&path).unwrap().unwrap();
@@ -546,7 +624,8 @@ mod tests {
             .await;
             let temp = TempConfigDir::new("check-refusal");
             let path = temp.config_file();
-            write_config(&path, "url = \"http://127.0.0.1:9\"\n");
+            write_config(&path, "url = "http://127.0.0.1:9"
+");
             let keys = TestVault::new("check-refusal", &[], None);
             let mut config = config(Some(controller.origin().to_owned()));
             config.site_manager_api_key = None;
@@ -575,7 +654,8 @@ mod tests {
         let temp = TempConfigDir::new("check-empty");
         let path = temp.config_file();
         let keys = TestVault::new("check-empty", &[], None);
-        write_config(&path, "\n");
+        write_config(&path, "
+");
         let (report, failed) = check(
             &path,
             None,
@@ -596,7 +676,8 @@ mod tests {
             .contains("No settings are configured"));
         let controller =
             TestServer::replying(&json_response(r#"{"applicationVersion":"9.3.45"}"#)).await;
-        write_config(&path, "op_pth = \"wrong\"\n");
+        write_config(&path, "op_pth = "wrong"
+");
         let (_, failed) = check(
             &path,
             Some(&Config {
