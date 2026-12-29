@@ -27,22 +27,39 @@ use durations::Fault;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Span(Duration);
 
-/// The rules that a [`Span`] adds to the grammar of `durations`, as a refusal
-/// tells them to the person.
-const RULES: &str = "faulte takes whole seconds only, and a bare number is a number of seconds";
+/// What a person writes for a [`Span`], as a refusal tells it.
+const FORMS: &str = "write a whole number above 0, alone for seconds or with `s`, `m`, `h`, \
+                     or `d`, as in `5`, `10m`, or `7d`";
 
 /// The reason why a text is not a [`Span`].
+///
+/// The message gives the text of the person, the fault, and the forms that a
+/// [`Span`] takes.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ParseSpanError {
     /// The text is not a duration.
-    #[error("{0}. {RULES}")]
-    NotADuration(#[from] durations::ParseError),
+    #[error("{} {fault}: {FORMS}", named(.text))]
+    NotADuration {
+        /// The text without the spaces around it.
+        text: String,
+        /// What is wrong with the text.
+        fault: Fault,
+    },
     /// The duration holds a part of a second.
-    #[error("`{text}` holds a part of a second. {RULES}")]
+    #[error("`{text}` holds a part of a second: {FORMS}")]
     PartOfASecond {
-        /// The text as the person gave it.
+        /// The text without the spaces around it.
         text: String,
     },
+}
+
+/// The words of a message that stand for `text`.
+fn named(text: &str) -> String {
+    if text.is_empty() {
+        "the duration".to_owned()
+    } else {
+        format!("`{text}`")
+    }
 }
 
 impl FromStr for Span {
@@ -50,12 +67,15 @@ impl FromStr for Span {
 
     /// Parses the form of [`durations::parse`], or a bare number of seconds.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let text = text.trim();
         let duration = match durations::parse(text) {
-            Err(error) if error.fault() == Fault::NoUnit => {
-                durations::parse(&format!("{}s", text.trim()))
-            }
+            Err(error) if error.fault() == Fault::NoUnit => durations::parse(&format!("{text}s")),
             read => read,
-        }?;
+        }
+        .map_err(|error| ParseSpanError::NotADuration {
+            text: text.to_owned(),
+            fault: error.fault(),
+        })?;
         if duration.subsec_nanos() != 0 {
             return Err(ParseSpanError::PartOfASecond {
                 text: text.to_owned(),
@@ -109,7 +129,7 @@ mod tests {
     /// The fault of `text`, which is not a duration.
     fn fault(text: &str) -> Fault {
         match seconds(text) {
-            Err(ParseSpanError::NotADuration(error)) => error.fault(),
+            Err(ParseSpanError::NotADuration { fault, .. }) => fault,
             other => panic!("{text:?} is not a duration, but it gives {other:?}"),
         }
     }
