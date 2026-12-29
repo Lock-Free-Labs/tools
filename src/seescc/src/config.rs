@@ -1,10 +1,9 @@
 //! TOML configuration and CLI-override plumbing for `seescc`.
 //!
-//! This module owns the small, human-friendly value parsers that both the
-//! config file and the command-line layer share. The first of these is
-//! [`parse_duration`], which turns strings like `500ms`, `1s`, `15m`, and `1h`
-//! into [`std::time::Duration`] values. Parse failures surface as
-//! [`ConfigError`] so the CLI can report exactly which input was rejected.
+//! The config file and the command line share the readers of their values. The
+//! crate `durations` reads each duration, for example `500ms`, `15m`, or `2d`.
+//! A failure surfaces as a [`ConfigError`], so the CLI can report exactly which
+//! input was rejected.
 
 use std::time::Duration;
 
@@ -17,17 +16,9 @@ use serde::Deserialize;
 /// to name the offending input in a user-facing message.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ConfigError {
-    /// A duration string was empty, missing its magnitude, used an unknown unit
-    /// suffix, had a zero, non-integer, or overflowing magnitude.
-    #[error(
-        "invalid duration {input:?}: expected a positive (non-zero) integer magnitude \
-         followed by one of the unit suffixes `ms`, `s`, `m`, or `h` \
-         (e.g. `500ms`, `1s`, `15m`, `1h`)"
-    )]
-    InvalidDuration {
-        /// The rejected input, echoed back so the user can spot the typo.
-        input: String,
-    },
+    /// A duration of the config file or of the command line is not valid.
+    #[error("invalid duration: {0}")]
+    InvalidDuration(#[from] durations::ParseError),
 
     /// A config string did not name any known metric in the catalog.
     ///
@@ -238,49 +229,6 @@ impl MetricKey {
     }
 }
 
-/// Parse a human-friendly duration string into a [`Duration`].
-///
-/// Accepts a positive (non-zero) integer magnitude immediately followed by one
-/// of the unit suffixes `ms`, `s`, `m`, or `h` (for example `500ms`, `1s`,
-/// `15m`, `1h`). Surrounding whitespace is trimmed. The `ms` suffix is checked
-/// before `s` because both end in `s`. A zero magnitude is rejected: a zero
-/// `poll_interval` would make the watch loop spin without delay.
-///
-/// # Errors
-/// Returns [`ConfigError::InvalidDuration`] when `s` is empty, omits the
-/// magnitude (`"s"`), omits or uses an unknown unit suffix (`"10"`, `"10x"`),
-/// has a non-integer magnitude (`"1.5s"`), has a zero magnitude (`"0s"`), or
-/// whose magnitude overflows the internal `u64` second/millisecond arithmetic.
-pub(crate) fn parse_duration(s: &str) -> Result<Duration, ConfigError> {
-    let trimmed = s.trim();
-    let invalid = || ConfigError::InvalidDuration {
-        input: trimmed.to_string(),
-    };
-
-    // Match the longest suffix first so `ms` is not mistaken for `s`.
-    let (digits, build): (&str, fn(u64) -> Option<Duration>) =
-        if let Some(d) = trimmed.strip_suffix("ms") {
-            (d, |n| Some(Duration::from_millis(n)))
-        } else if let Some(d) = trimmed.strip_suffix('s') {
-            (d, |n| Some(Duration::from_secs(n)))
-        } else if let Some(d) = trimmed.strip_suffix('m') {
-            (d, |n| n.checked_mul(60).map(Duration::from_secs))
-        } else if let Some(d) = trimmed.strip_suffix('h') {
-            (d, |n| n.checked_mul(3600).map(Duration::from_secs))
-        } else {
-            return Err(invalid());
-        };
-
-    let magnitude: u64 = digits.parse().map_err(|_| invalid())?;
-    // Reject a zero magnitude: a zero `poll_interval` makes the watch loop's
-    // `recv_timeout(ZERO)` time out immediately, busy-looping the CPU and
-    // spawning an `sccache --show-stats` subprocess as fast as the OS allows.
-    if magnitude == 0 {
-        return Err(invalid());
-    }
-    build(magnitude).ok_or_else(invalid)
-}
-
 /// The default poll interval literal, parsed by [`Config::from_toml`] when the
 /// `poll_interval` field is absent. Kept as a named const so the fallback and
 /// the annotated [`DEFAULT_CONFIG_TOML`] never drift.
@@ -309,7 +257,7 @@ const CONFIG_FILE_NAME: &str = "config.toml";
 /// It must stay byte-for-byte parseable by [`Config::from_toml`]; a test asserts
 /// `Config::from_toml(DEFAULT_CONFIG_TOML) == Config::default()`.
 pub(crate) const DEFAULT_CONFIG_TOML: &str = r#"# seescc configuration
-# poll_interval / window accept a positive integer + unit suffix: ms, s, m, h
+# poll_interval / window accept a positive integer + unit suffix: ms, s, m, h, d
 poll_interval = "1s"      # how often to query sccache
 window        = "15m"     # sparkline history retention
 
@@ -418,12 +366,12 @@ impl Config {
         let raw: RawConfig = toml::from_str(s)?;
 
         let poll_interval = match raw.poll_interval {
-            Some(value) => parse_duration(&value)?,
-            None => parse_duration(DEFAULT_POLL_INTERVAL)?,
+            Some(value) => durations::parse(&value)?,
+            None => durations::parse(DEFAULT_POLL_INTERVAL)?,
         };
         let window = match raw.window {
-            Some(value) => parse_duration(&value)?,
-            None => parse_duration(DEFAULT_WINDOW)?,
+            Some(value) => durations::parse(&value)?,
+            None => durations::parse(DEFAULT_WINDOW)?,
         };
         let languages = raw
             .languages
@@ -450,7 +398,7 @@ impl Config {
     /// Apply `--poll-interval` / `--window` CLI overrides (each an optional
     /// duration string) on top of a loaded config, replacing the corresponding
     /// field. An override of `None` leaves that field unchanged; a present
-    /// override is parsed via [`parse_duration`] and replaces the field.
+    /// override is parsed via [`durations::parse`] and replaces the field.
     ///
     /// # Errors
     /// Returns [`ConfigError::InvalidDuration`] when a present override string is
@@ -462,10 +410,10 @@ impl Config {
         window: Option<&str>,
     ) -> Result<Config, ConfigError> {
         if let Some(value) = poll_interval {
-            self.poll_interval = parse_duration(value)?;
+            self.poll_interval = durations::parse(value)?;
         }
         if let Some(value) = window {
-            self.window = parse_duration(value)?;
+            self.window = durations::parse(value)?;
         }
         Ok(self)
     }
@@ -1013,90 +961,6 @@ metrics = [ { key = "cache_writes" }, { key = "cache_hits", label = "Hits!", spa
     }
 
     #[test]
-    fn parses_each_unit_suffix() {
-        assert_eq!(
-            parse_duration("500ms").expect("500ms should parse"),
-            Duration::from_millis(500)
-        );
-        assert_eq!(
-            parse_duration("1s").expect("1s should parse"),
-            Duration::from_secs(1)
-        );
-        assert_eq!(
-            parse_duration("15m").expect("15m should parse"),
-            Duration::from_secs(900)
-        );
-        assert_eq!(
-            parse_duration("1h").expect("1h should parse"),
-            Duration::from_secs(3600)
-        );
-    }
-
-    #[test]
-    fn trims_surrounding_whitespace() {
-        assert_eq!(
-            parse_duration("  250ms  ").expect("padded input should parse"),
-            Duration::from_millis(250)
-        );
-    }
-
-    #[test]
-    fn rejects_empty_string() {
-        assert!(parse_duration("").is_err());
-    }
-
-    #[test]
-    fn rejects_missing_magnitude() {
-        assert!(parse_duration("s").is_err());
-    }
-
-    #[test]
-    fn rejects_missing_suffix() {
-        assert!(parse_duration("10").is_err());
-    }
-
-    #[test]
-    fn rejects_unknown_suffix() {
-        assert!(parse_duration("10x").is_err());
-    }
-
-    #[test]
-    fn rejects_non_integer_magnitude() {
-        assert!(parse_duration("1.5s").is_err());
-    }
-
-    #[test]
-    fn rejects_garbage() {
-        assert!(parse_duration("garbage").is_err());
-    }
-
-    #[test]
-    fn rejects_overflowing_magnitude() {
-        // u64::MAX hours overflows the n * 3600 multiplication.
-        assert!(parse_duration("18446744073709551615h").is_err());
-    }
-
-    #[test]
-    fn rejects_zero_magnitude_for_every_unit() {
-        // A zero duration would make the watch loop's `recv_timeout(ZERO)` time
-        // out immediately, busy-looping and spawning an `sccache --show-stats`
-        // subprocess as fast as the OS allows. Every unit must reject zero.
-        for input in ["0ms", "0s", "0m", "0h"] {
-            assert!(
-                parse_duration(input).is_err(),
-                "a zero magnitude must be rejected; `{input}` parsed"
-            );
-        }
-    }
-
-    #[test]
-    fn zero_duration_error_names_the_input() {
-        let err = parse_duration("0s").expect_err("`0s` must be rejected");
-        let message = err.to_string();
-        assert!(message.contains("\"0s\""), "message was: {message}");
-    }
-
-    #[test]
     fn zero_poll_interval_in_toml_errors() {
         let err = Config::from_toml(r#"poll_interval = "0s""#)
             .expect_err("a zero poll_interval must error");
@@ -1118,12 +982,12 @@ metrics = [ { key = "cache_writes" }, { key = "cache_hits", label = "Hits!", spa
     }
 
     #[test]
-    fn error_message_names_input_and_units() {
-        let err = parse_duration("10x").expect_err("`10x` must be rejected");
-        let message = err.to_string();
-        assert!(message.contains("\"10x\""), "message was: {message}");
-        assert!(message.contains("ms"), "message was: {message}");
-        assert!(message.contains('h'), "message was: {message}");
+    fn the_message_of_an_invalid_duration_names_the_text_and_the_units() {
+        let message = Config::from_toml(r#"window = "10x""#)
+            .expect_err("`10x` must be rejected")
+            .to_string();
+        assert!(message.starts_with("invalid duration: `10x` "), "{message}");
+        assert!(message.contains("`ms`, `s`, `m`, `h`, or `d`"), "{message}");
     }
 
     #[test]
