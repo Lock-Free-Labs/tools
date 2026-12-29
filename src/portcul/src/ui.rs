@@ -327,14 +327,16 @@ fn table_title(state: &AppState, columns: u16) -> Line<'static> {
 }
 
 /// Gives the style that shows the range of `port`: yellow for a privileged port,
-/// the default for a registered port, and gray for an ephemeral port.
+/// the default for a registered port, and the default, dimmed, for an ephemeral
+/// port. Some palettes, for example Solarized Dark, give `Color::DarkGray` and
+/// the background the same value.
 ///
 /// These are the three ranges of RFC 6335, and each port is in one of them.
 fn port_style(port: u16) -> Style {
     match port {
         0..=1023 => Style::default().fg(Color::Yellow),
         1024..=49_151 => Style::default(),
-        49_152..=u16::MAX => Style::default().fg(Color::DarkGray),
+        49_152..=u16::MAX => Style::default().add_modifier(Modifier::DIM),
     }
 }
 
@@ -417,7 +419,8 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
     let highlight_style = Style::default()
         .bg(Color::DarkGray)
         .fg(Color::White)
-        .add_modifier(Modifier::BOLD);
+        .add_modifier(Modifier::BOLD)
+        .remove_modifier(Modifier::DIM);
 
     let table = Table::new(rows, widths)
         .header(header)
