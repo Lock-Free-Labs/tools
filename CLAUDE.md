@@ -2262,6 +2262,11 @@ shellcheck scripts/update-deps.sh
 5. **Handle arguments properly**: Use `while` loops with `shift` for multi-argument parsing
 6. **Provide help text**: Include `-h`/`--help` options
 7. **Avoid emojis**: Use text indicators like `[PASS]`/`[FAIL]` instead of `✓`/`✗`
+8. **Put braces around a variable before a multi-byte character**: `"${ROOT}…"`
+   not `"$ROOT…"`. In a UTF-8 locale, bash 3.2 of macOS reads the bytes of `…` as
+   a part of the name, and `set -u` then stops the script. The test
+   `no_shell_script_joins_a_variable_to_a_multibyte_character` of `repo-guards`
+   finds this defect on each platform
 
 ## Kani Proofs
 

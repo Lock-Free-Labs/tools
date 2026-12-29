@@ -276,7 +276,7 @@ install_verus() {
         fi
     done
 
-    echo "$LOG_PREFIX Verus $VERUS_VERSION not found; installing it once into $VERUS_ROOT…"
+    echo "$LOG_PREFIX Verus $VERUS_VERSION not found; installing it once into ${VERUS_ROOT}…"
     mkdir -p "$VERUS_ROOT"
     # The trap runs after this function returns, thus the variable is global.
     verus_staging="$(mktemp -d "$VERUS_ROOT/.staging.XXXXXX")"
