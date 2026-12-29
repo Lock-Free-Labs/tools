@@ -186,7 +186,9 @@ fn results(entries: &[Entry]) -> Vec<(Check, Outcome)> {
 }
 
 /// Assert that the entry of `check` has `result`, and that its source, its
-/// fact and its next step hold the given texts.
+/// fact and its next step hold the given texts. With no text for the fact, the
+/// entry must have no fact, because a fact that no test states can give the
+/// wrong cause.
 #[track_caller]
 fn assert_entry(
     entries: &[Entry],
@@ -198,6 +200,12 @@ fn assert_entry(
 ) {
     let entry = entry(entries, check);
     assert_eq!(entry.result, result, "got {entry:#?}");
+    if fact.is_empty() {
+        assert!(
+            entry.fact.is_none(),
+            "the entry has a fact, so the test must state words of it, got {entry:#?}"
+        );
+    }
     for (part, text, wanted) in [
         ("source", &entry.source, source),
         ("fact", &entry.fact, fact),
