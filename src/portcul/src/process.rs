@@ -1172,6 +1172,69 @@ mod tests {
         );
     }
 
+    /// The example of issue #180, with the protocol of each port.
+    #[test]
+    fn test_format_table_gives_a_header_and_one_row_for_each_process() {
+        let nginx = port_listener(1234, "nginx", Port::tcp(80), &["0.0.0.0"]);
+        let node = port_listener(5678, "node", Port::tcp(3000), &["127.0.0.1"]);
+        let dns = port_listener(912, "dns", Port::udp(5353), &["::"]);
+        assert_eq!(
+            format_table(&[&nginx, &node, &dns]),
+            "Port  Proto  PID   Process  Address\n\
+             80    TCP    1234  nginx    0.0.0.0\n\
+             3000  TCP    5678  node     127.0.0.1\n\
+             5353  UDP    912   dns      ::\n"
+        );
+    }
+
+    /// Each row is complete, thus `grep` on an address also finds the port.
+    #[test]
+    fn test_format_table_gives_one_complete_row_for_each_address() {
+        let node = port_listener(4_194_304, "node", Port::tcp(49152), &["127.0.0.1", "::1"]);
+        assert_eq!(
+            format_table(&[&node]),
+            "Port   Proto  PID      Process  Address\n\
+             49152  TCP    4194304  node     127.0.0.1\n\
+             49152  TCP    4194304  node     ::1\n"
+        );
+    }
+
+    /// A pipe has no width, thus the table cuts no name. A wide name moves the
+    /// address of each row, and the padding counts display columns.
+    #[test]
+    fn test_format_table_aligns_the_address_for_each_name() {
+        let names = [
+            "a",
+            "a process name of more than thirty columns",
+            "日本語テスト",
+            "🎉",
+            "cafe\u{301}",
+        ];
+        let listeners = names.map(|name| port_listener(1, name, Port::tcp(80), &["0.0.0.0"]));
+        let table = format_table(&listeners.each_ref());
+
+        let (header, rows) = table.split_once('\n').expect("the table has a header");
+        let address_column = header
+            .find("Address")
+            .expect("the header names the address");
+        let rows: Vec<&str> = rows.lines().collect();
+        assert_eq!(rows.len(), names.len(), "{table}");
+        for (row, name) in rows.iter().zip(names) {
+            assert!(
+                row.contains(name),
+                "the name {name:?} is not whole:\n{table}"
+            );
+            let before = row
+                .strip_suffix("0.0.0.0")
+                .expect("the address ends the row");
+            assert_eq!(
+                unicode_width::UnicodeWidthStr::width(before),
+                address_column,
+                "the address of {name:?} is not below its header:\n{table}"
+            );
+        }
+    }
+
     #[test]
     fn test_format_not_listening_names_the_protocol() {
         let pid = Pid::try_from(100_u32).unwrap();
