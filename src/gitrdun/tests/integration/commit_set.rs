@@ -1,7 +1,7 @@
 //! Holds which commits a search finds: each commit of each repository comes one
 //! time, under the path of the main worktree.
 
-use crate::support::{january, options, search, Workspace};
+use crate::support::{january, options, search, search_until, Workspace};
 use git2::FileMode;
 use gitrdun::git::{ScanOptions, SearchResult};
 use std::path::PathBuf;
@@ -115,6 +115,42 @@ fn two_search_paths_that_hold_one_repository_give_it_one_time() {
         options(),
         &[("main/a", 3)],
     );
+}
+
+/// A person can commit the work of a different person, thus the author decides,
+/// not the committer.
+#[test]
+fn a_commit_of_a_different_author_does_not_count() {
+    let workspace = Workspace::new();
+    let a = workspace.three_commits("a");
+    a.commit(january(5, 12))
+        .author("other@example.com")
+        .create();
+
+    assert_commits_in_both_modes(&workspace, &["."], options(), &[("a", 3)]);
+
+    let each_author = ScanOptions {
+        filter_by_user: false,
+        ..options()
+    };
+    assert_commits_in_both_modes(&workspace, &["."], each_author, &[("a", 4)]);
+}
+
+/// The end is in the range, thus the commit at the end counts.
+#[test]
+fn a_commit_after_the_end_does_not_count() {
+    let workspace = Workspace::new();
+    workspace.three_commits("a");
+
+    for options in [options(), with_lines(options())] {
+        let result = search_until(&[workspace.path()], Some(january(5, 10)), &options);
+
+        assert_eq!(
+            commit_counts(&result),
+            [(workspace.path().join("a"), 2)],
+            "with {options:?}"
+        );
+    }
 }
 
 /// The `HEAD` of each worktree is a start point, also without `--all`. No

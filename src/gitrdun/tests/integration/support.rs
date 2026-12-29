@@ -74,12 +74,22 @@ impl Workspace {
     }
 }
 
-/// Searches `paths` from Monday, January 5, at 12:00 AM.
+/// Searches `paths` from Monday, January 5, at 12:00 AM, with no end.
 pub fn search(paths: &[PathBuf], options: &ScanOptions) -> SearchResult {
+    search_until(paths, None, options)
+}
+
+/// Searches `paths` from Monday, January 5, at 12:00 AM, to `end`, which is in
+/// the range. `None` gives no end.
+pub fn search_until(
+    paths: &[PathBuf],
+    end: Option<DateTime<Local>>,
+    options: &ScanOptions,
+) -> SearchResult {
     git::search(
         paths,
         january(5, 0),
-        None,
+        end,
         USER,
         options,
         &|_, _, _| {},
@@ -167,6 +177,11 @@ impl NewCommit<'_> {
 
     pub fn authored(mut self, at: DateTime<Local>) -> Self {
         self.authored = at;
+        self
+    }
+
+    pub fn author(mut self, email: &str) -> Self {
+        self.author = email.to_string();
         self
     }
 
