@@ -53,6 +53,8 @@ Press up arrow to go forward 10 seconds, down arrow to go back 10 seconds.
 Press `a` to go back 1 second, `d` to go forward 1 second.
 Press `w` to go back 1 minute, `s` to go forward 1 minute.
 
+`ic` writes each frame of a video, with its progress bar, as one [synchronized update](#synchronized-output-of-a-video), so a multiplexer such as Zellij does not show a half-drawn frame.
+
 ### Display an image with specific dimensions:
 
 ```bash
@@ -276,6 +278,18 @@ the height of one character cell. Some terminals also report their own size in
 pixels, and `ic` keeps a margin inside that size. The image then gets the
 smaller of the two, because the margin knows nothing about the header rows and
 the row count knows nothing about the edge of the screen.
+
+### Synchronized Output of a Video
+
+A terminal can render its screen at each moment, also in the middle of a frame. Zellij does this for each of its panes, and a video then flickers. `ic` thus puts each frame of a video between the two marks of [synchronized output](https://gist.github.com/christianparpart/d8a62cc1ab659194571ec70e28dd4bdf):
+
+1. `CSI ? 2026 h`, which tells the terminal to hold its render.
+2. The clear or the move of the cursor, the picture, and the progress bar.
+3. `CSI ? 2026 l`, which tells the terminal to show the frame.
+
+A terminal that does not know the mode ignores the marks, so `ic` always writes them for a video. A still picture gets no marks.
+
+`ic` makes the whole frame in memory before it writes the first mark. A terminal limits the time of an update, and Zellij 0.46 ends one after 150 ms. The resize and the encode of a large picture can take longer than that.
 
 ### muxiavelli Panels
 

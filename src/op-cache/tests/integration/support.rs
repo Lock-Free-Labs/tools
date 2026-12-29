@@ -12,6 +12,9 @@ use tempfile::TempDir;
 /// The reference that most tests read.
 pub const REFERENCE: &str = "op://Private/Item/field";
 
+/// The name of the cache file at the root of a repository.
+pub const CACHE_FILENAME: &str = ".op-cache.json";
+
 /// The body of a fake `op` for a test in which `op` must not run.
 pub const OP_MUST_NOT_RUN: &str = "echo 'op must not run' >&2\nexit 1";
 

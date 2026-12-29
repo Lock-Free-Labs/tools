@@ -138,7 +138,7 @@ pub(crate) fn sparkline_budget(width: usize, rows: &[Row]) -> usize {
 }
 
 /// Build the one-shot human frame for `rows`, with `languages_label` in the
-/// header (e.g. "Rust" or "all") and `clock` (e.g. "12:34:56") right-justified
+/// header (e.g. "Rust" or "all") and `clock` (e.g. "12:34:56 PM") right-justified
 /// against `width`. Labels are left-aligned in a shared column; values are
 /// right-aligned in a shared column. Display widths come from `unicode-width`,
 /// so multi-byte labels stay aligned.
@@ -428,22 +428,22 @@ mod tests {
 
     #[test]
     fn header_has_label_left_and_clock_right_at_width() {
-        let out = build_human("Rust", "12:34:56", 40, &rows());
+        let out = build_human("Rust", "12:34:56 PM", 40, &rows());
         let header = out.lines().next().unwrap();
         assert!(header.starts_with("sccache · Rust"));
-        assert!(header.ends_with("12:34:56"));
+        assert!(header.ends_with("12:34:56 PM"));
         assert_eq!(UnicodeWidthStr::width(header), 40);
     }
 
     #[test]
     fn blank_line_after_header() {
-        let out = build_human("Rust", "12:34:56", 40, &rows());
+        let out = build_human("Rust", "12:34:56 PM", 40, &rows());
         assert_eq!(out.lines().nth(1), Some(""));
     }
 
     #[test]
     fn rows_in_order_with_right_aligned_values() {
-        let out = build_human("Rust", "12:34:56", 40, &rows());
+        let out = build_human("Rust", "12:34:56 PM", 40, &rows());
         let data: Vec<&str> = out.lines().skip(2).collect();
         assert_eq!(data.len(), 5);
         let expected_labels = [
@@ -686,8 +686,8 @@ mod tests {
         // when there is no banner and no footer — the one-shot frame is the
         // banner-less, footer-less special case.
         let rows = rows();
-        let human = build_human("Rust", "12:34:56", 40, &rows);
-        let watch = build_watch("Rust", "12:34:56", 40, &rows, None, None);
+        let human = build_human("Rust", "12:34:56 PM", 40, &rows);
+        let watch = build_watch("Rust", "12:34:56 PM", 40, &rows, None, None);
         assert_eq!(watch, human);
     }
 
@@ -695,14 +695,14 @@ mod tests {
     fn build_watch_appends_footer_after_blank_line() {
         let rows = rows();
         let footer = build_footer(809_212_237, 10_737_418_240, Duration::from_secs(900));
-        let out = build_watch("Rust", "12:34:56", 40, &rows, None, Some(&footer));
+        let out = build_watch("Rust", "12:34:56 PM", 40, &rows, None, Some(&footer));
         // Frame ends with a blank separator line then " <footer>".
         assert!(
             out.ends_with(&format!("\n\n {footer}")),
             "watch frame should end with blank line + leading-space footer; got:\n{out}"
         );
         // The body before the footer is exactly the no-extras frame.
-        let body = build_watch("Rust", "12:34:56", 40, &rows, None, None);
+        let body = build_watch("Rust", "12:34:56 PM", 40, &rows, None, None);
         assert_eq!(out, format!("{body}\n\n {footer}"));
     }
 
@@ -710,7 +710,7 @@ mod tests {
     fn build_watch_banner_is_line_index_one_then_blank_then_rows() {
         let rows = rows();
         let banner = "poll failed: connection refused";
-        let out = build_watch("Rust", "12:34:56", 40, &rows, Some(banner), None);
+        let out = build_watch("Rust", "12:34:56 PM", 40, &rows, Some(banner), None);
         let lines: Vec<&str> = out.lines().collect();
         // Line 0 is the header (unchanged).
         assert!(lines[0].starts_with("sccache · Rust"));
@@ -790,7 +790,7 @@ mod tests {
         // must be unbroken.
         let rows = rows();
         let banner = "first line\nsecond line\r\nthird";
-        let out = build_watch("Rust", "12:34:56", 80, &rows, Some(banner), None);
+        let out = build_watch("Rust", "12:34:56 PM", 80, &rows, Some(banner), None);
         let lines: Vec<&str> = out.lines().collect();
         assert!(lines[0].starts_with("sccache · Rust"));
         // All three fragments on the single banner line, separated by spaces.
@@ -816,7 +816,7 @@ mod tests {
         let rows = rows();
         let width = 30;
         let banner = "this is a very long error message that absolutely will not fit";
-        let out = build_watch("Rust", "12:34:56", width, &rows, Some(banner), None);
+        let out = build_watch("Rust", "12:34:56 PM", width, &rows, Some(banner), None);
         // Measure the visible line: `colored` emits ANSI when the test process's
         // stdout is a TTY, and those zero-width-on-screen codes must not count
         // toward the frame width or mask the ellipsis suffix.
@@ -872,7 +872,7 @@ mod tests {
         // common case and must not regress.
         let rows = rows();
         let banner = "poll failed: connection refused";
-        let out = build_watch("Rust", "12:34:56", 80, &rows, Some(banner), None);
+        let out = build_watch("Rust", "12:34:56 PM", 80, &rows, Some(banner), None);
         let banner_line = out.lines().nth(1).expect("banner line present");
         assert!(
             banner_line.contains(banner),
@@ -892,7 +892,7 @@ mod tests {
         let rows = rows();
         let banner = "first line\nsecond line that is quite long indeed";
         for width in [0_usize, 1_usize] {
-            let _ = build_watch("Rust", "12:34:56", width, &rows, Some(banner), None);
+            let _ = build_watch("Rust", "12:34:56 PM", width, &rows, Some(banner), None);
         }
     }
 
@@ -909,7 +909,7 @@ mod tests {
             value: "1,718".into(),
             spark: Some(spark.into()),
         }];
-        let out = build_watch("Rust", "12:34:56", 60, &rows, None, None);
+        let out = build_watch("Rust", "12:34:56 PM", 60, &rows, None, None);
         let data = out.lines().nth(2).expect("a data row exists");
         assert!(
             data.ends_with(&format!("  {spark}")),
@@ -922,7 +922,7 @@ mod tests {
             value: "1,718".into(),
             spark: None,
         }];
-        let bare_line = build_watch("Rust", "12:34:56", 60, &bare, None, None)
+        let bare_line = build_watch("Rust", "12:34:56 PM", 60, &bare, None, None)
             .lines()
             .nth(2)
             .expect("a bare data row exists")
@@ -945,7 +945,7 @@ mod tests {
             value: "64.1%".into(),
             spark: None,
         }];
-        let out = build_watch("Rust", "12:34:56", 60, &rows, None, None);
+        let out = build_watch("Rust", "12:34:56 PM", 60, &rows, None, None);
         let data = out.lines().nth(2).expect("a data row exists");
         assert!(
             data.ends_with("64.1%"),

@@ -47,9 +47,6 @@ const END_RETURNS: &str = "End returns to the live view";
 /// What the banner of the live view says before the reason of a failed read.
 const LAST_READ_FAILED: &str = " · the last read failed: ";
 
-/// The format of a clock time.
-const CLOCK_FORMAT: &str = "%H:%M:%S";
-
 /// The lines of the timeline: the faults, the swap, and the marker.
 const TIMELINE_HEIGHT: u16 = 3;
 
@@ -112,15 +109,12 @@ const KEYS_LINE: &str =
     "←/→ frame  [ ] minute  Home oldest  End live  w span  ↑/↓ row  Enter detail  q quit";
 
 /// Gives the clock time of `at` in the time zone `tz`, for example
-/// `14:23:05`.
+/// `2:23:05 PM`.
 fn clock<Tz: TimeZone>(at: SystemTime, tz: &Tz) -> String
 where
     Tz::Offset: Display,
 {
-    DateTime::<Utc>::from(at)
-        .with_timezone(tz)
-        .format(CLOCK_FORMAT)
-        .to_string()
+    clocktext::clock_seconds(&DateTime::<Utc>::from(at), tz)
 }
 
 /// Gives the time from `at` to `now`, for example `20m 0s`. A time after
@@ -774,7 +768,7 @@ mod tests {
 
         assert_eq!(
             lines[0],
-            "LIVE · frame of 22:13:22 (9s ago) · history holds 2s (2 frames, 0 gaps)"
+            "LIVE · frame of 10:13:22 PM (9s ago) · history holds 2s (2 frames, 0 gaps)"
         );
     }
 
@@ -787,7 +781,7 @@ mod tests {
 
         assert_eq!(
             lines[0],
-            "LIVE · frame of 22:13:20 (11s ago) · history holds 2s (1 frame, 1 gap) · the last read failed: top stopped"
+            "LIVE · frame of 10:13:20 PM (11s ago) · history holds 2s (1 frame, 1 gap) · the last read failed: top stopped"
         );
     }
 
@@ -807,7 +801,7 @@ mod tests {
 
         assert_eq!(
             lines[0],
-            "PAST · NOT LIVE · frame of 22:13:20 (20m 0s ago) · history holds 2s (2 frames, 0 gaps) · End returns to the live view"
+            "PAST · NOT LIVE · frame of 10:13:20 PM (20m 0s ago) · history holds 2s (2 frames, 0 gaps) · End returns to the live view"
         );
     }
 
@@ -964,7 +958,7 @@ mod tests {
 
         assert_eq!(
             lines[0],
-            "PAST · GAP · 22:13:24 (1m 36s ago) · faulte measured nothing for 2.0 s: top stopped"
+            "PAST · GAP · 10:13:24 PM (1m 36s ago) · faulte measured nothing for 2.0 s: top stopped"
         );
         assert_eq!(
             lines
@@ -1154,7 +1148,7 @@ mod tests {
         let facts = line_starting(&lines, "PID 10");
         assert_eq!(
             lines[facts],
-            "PID 10 · OWNER 501 · FIRST 22:13:20 · LAST 22:13:22 · PEAK 25/s · 2 frames with faults"
+            "PID 10 · OWNER 501 · FIRST 10:13:20 PM · LAST 10:13:22 PM · PEAK 25/s · 2 frames with faults"
         );
         assert!(lines[facts + 1].starts_with("FAULTS "), "{lines:#?}");
         assert!(lines[facts + 2].contains('▲'), "{lines:#?}");

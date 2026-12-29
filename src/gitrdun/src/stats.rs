@@ -119,6 +119,23 @@ impl Default for Timer {
     }
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::*;
+
+    /// No two durations make the statistics panic: the average of no
+    /// operation, of one, and of two.
+    #[kani::proof]
+    fn record_and_average_do_not_panic() {
+        let mut stats = GitOpStats::new();
+        let _ = stats.average();
+        stats.record(kani::any());
+        let _ = stats.average();
+        stats.record(kani::any());
+        let _ = stats.average();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

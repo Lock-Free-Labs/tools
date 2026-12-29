@@ -116,8 +116,18 @@ pub struct VoucherRow {
     created_at: String,
 }
 
-impl From<&Voucher> for VoucherRow {
-    fn from(voucher: &Voucher) -> Self {
+impl VoucherRow {
+    /// Build the row of one voucher.
+    ///
+    /// # Arguments
+    ///
+    /// * `voucher` - The voucher the controller reported.
+    /// * `zone` - The time zone of the reader, for the Created At cell.
+    fn new<Tz>(voucher: &Voucher, zone: &Tz) -> Self
+    where
+        Tz: chrono::TimeZone,
+        Tz::Offset: std::fmt::Display,
+    {
         Self {
             id: voucher.id.to_string(),
             name: voucher.name.clone(),
@@ -129,8 +139,19 @@ impl From<&Voucher> for VoucherRow {
                 .unwrap_or("unlimited".to_string()),
             guest_count: voucher.authorized_guest_count.to_string(),
             expired: voucher.expired.to_string(),
-            created_at: voucher.created_at.clone(),
+            created_at: clocktext::rfc3339_date_clock_seconds(&voucher.created_at, zone),
         }
+    }
+}
+
+impl From<&Voucher> for VoucherRow {
+    /// Describe one voucher as a row of the listing.
+    ///
+    /// # Arguments
+    ///
+    /// * `voucher` - The voucher the controller reported.
+    fn from(voucher: &Voucher) -> Self {
+        Self::new(voucher, &chrono::Local)
     }
 }
 
@@ -1985,5 +2006,36 @@ mod empty_listing_tests {
 
         assert_eq!(listing.document(), None, "an empty table has no document");
         assert_eq!(listing.notes(), ["No vouchers found."]);
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::*;
+
+    /// The Created At cell shows the date and the clock of the reader, not the
+    /// text of the API.
+    #[test]
+    fn a_voucher_row_shows_the_creation_time_in_the_zone_of_the_reader() {
+        let voucher = Voucher {
+            id: Uuid::from_u128(0x77),
+            created_at: "2026-07-21T00:00:00Z".to_string(),
+            name: "lobby".to_string(),
+            code: "1234567890".to_string(),
+            authorized_guest_limit: None,
+            authorized_guest_count: 0,
+            activated_at: None,
+            expires_at: None,
+            expired: false,
+            time_limit_minutes: 60,
+            data_usage_limit_mbytes: None,
+            rx_rate_limit_kbps: None,
+            tx_rate_limit_kbps: None,
+        };
+        let four_hours_west = chrono::FixedOffset::west_opt(4 * 3600).expect("a valid offset");
+
+        let row = VoucherRow::new(&voucher, &four_hours_west);
+
+        assert_eq!(row.created_at, "2026-07-20 8:00:00 PM");
     }
 }

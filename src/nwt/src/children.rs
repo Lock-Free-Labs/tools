@@ -146,12 +146,19 @@ const CHECK_IGNORE: GitSubcommand = &["check-ignore"];
 /// repository.
 const WORKTREE_LIST: GitSubcommand = &["worktree", "list"];
 
-/// The options that make `git worktree list` write one field for each line of
-/// its porcelain format, with a NUL byte after each field.
-const WORKTREE_LIST_OPTIONS: [&str; 2] = ["--porcelain", "-z"];
+/// The option that makes `git worktree list` write its porcelain format: one
+/// field on each line, and an empty line after each record.
+const WORKTREE_LIST_PORCELAIN: &str = "--porcelain";
+
+/// The option that makes `git worktree list --porcelain` end each field with a
+/// NUL byte in place of a line feed. Git before 2.36.0 does not have it.
+const WORKTREE_LIST_NUL: &str = "-z";
+
+/// The byte that ends a field of `git worktree list --porcelain` with no `-z`.
+const LINE_END: u8 = b'\n';
 
 /// The start of the field that names a worktree in the output of
-/// `git worktree list --porcelain -z`. The path of the worktree follows it.
+/// `git worktree list --porcelain`. The path of the worktree follows it.
 const WORKTREE_FIELD_PREFIX: &[u8] = b"worktree ";
 
 /// The words of the subcommand of git that names each entry of the index.
@@ -288,7 +295,7 @@ enum IgnoreAnswer {
 ///
 /// The text is the reason of a warning: `git <subcommand> failed: <error>`, or
 /// `git <subcommand> did not start: <error>`.
-struct GitFailure {
+pub(crate) struct GitFailure {
     /// The subcommand that gave no answer.
     subcommand: GitSubcommand,
     /// What went wrong.
@@ -476,39 +483,55 @@ impl NotChildren {
 ///
 /// `git worktree list` can name a worktree whose directory is gone. Such a path
 /// cannot be made canonical, and no candidate reaches it.
-fn canonical_or_raw(path: &Path) -> PathBuf {
+pub(crate) fn canonical_or_raw(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 /// The path of each worktree of the repository at `main_worktree`, as
-/// `git worktree list --porcelain -z` names it.
+/// `git worktree list --porcelain` names it.
+///
+/// The function asks with `-z` first. When that git starts and exits with a
+/// status that is not 0, the function asks again with no `-z`, because git
+/// before 2.36.0 does not have that option. In that line form, a path that
+/// holds a line break is cut at the line break, thus such a worktree is not
+/// found.
 ///
 /// # Errors
 ///
 /// Returns a [`GitFailure`] when git does not start, or when it exits with a
-/// status that is not 0. The command goes through [`production_git_command`],
+/// status that is not 0 for the two questions. The failure is then the one of
+/// the second question. Each command goes through [`production_git_command`],
 /// as the question about an ignored path does, and each stream is captured.
-fn worktree_paths(main_worktree: &Path) -> Result<Vec<PathBuf>, GitFailure> {
-    let mut command = production_git_command(main_worktree);
-    command.args(WORKTREE_LIST).args(WORKTREE_LIST_OPTIONS);
-    let output = captured_output(command, WORKTREE_LIST)?;
+pub(crate) fn worktree_paths(main_worktree: &Path) -> Result<Vec<PathBuf>, GitFailure> {
+    let ask = |options: &[&str]| {
+        let mut command = production_git_command(main_worktree);
+        command.args(WORKTREE_LIST).args(options);
+        captured_output(command, WORKTREE_LIST)
+    };
 
+    let output = ask(&[WORKTREE_LIST_PORCELAIN, WORKTREE_LIST_NUL])?;
+    if output.status.success() {
+        return Ok(worktree_paths_of(&output.stdout, FIELD_END));
+    }
+
+    let output = ask(&[WORKTREE_LIST_PORCELAIN])?;
     if !output.status.success() {
         return Err(GitFailure::failed(WORKTREE_LIST, &output));
     }
-    Ok(worktree_paths_of(&output.stdout))
+    Ok(worktree_paths_of(&output.stdout, LINE_END))
 }
 
 /// The path of each worktree that `stdout` names, in order.
 ///
-/// `stdout` is the output of `git worktree list --porcelain -z`. Each field of
-/// a record ends with a NUL byte, and an empty field ends the record. The first
-/// field of each record is `worktree <path>`, and no other field starts with
-/// that label. A NUL byte cannot occur in a path, so a space or a line break in
-/// a path stays in the path.
-fn worktree_paths_of(stdout: &[u8]) -> Vec<PathBuf> {
+/// `stdout` is the output of `git worktree list --porcelain`, and `field_end`
+/// is the byte that ends each field of it: a NUL byte with `-z`, and a line
+/// feed with no `-z`. An empty field ends a record. The first field of each
+/// record is `worktree <path>`, and no other field starts with that label. A
+/// NUL byte cannot occur in a path, so with `-z` a space or a line break in a
+/// path stays in the path. With no `-z`, a line break cuts the path.
+fn worktree_paths_of(stdout: &[u8], field_end: u8) -> Vec<PathBuf> {
     stdout
-        .split(|byte| *byte == FIELD_END)
+        .split(|byte| *byte == field_end)
         .filter_map(|field| field.strip_prefix(WORKTREE_FIELD_PREFIX))
         .map(path_of_bytes)
         .collect()
@@ -1076,7 +1099,7 @@ mod tests {
             detached\0locked worktree /srv/elsewhere\0\0";
 
         assert_eq!(
-            worktree_paths_of(stdout),
+            worktree_paths_of(stdout, FIELD_END),
             vec![
                 PathBuf::from("/srv/keyboards.git"),
                 PathBuf::from("/srv/keyboards/first"),
@@ -1090,15 +1113,35 @@ mod tests {
     #[test]
     fn a_worktree_path_with_a_space_stays_whole() {
         assert_eq!(
-            worktree_paths_of(b"worktree /srv/my keyboards/new\nline\0HEAD 1\0detached\0\0"),
+            worktree_paths_of(
+                b"worktree /srv/my keyboards/new\nline\0HEAD 1\0detached\0\0",
+                FIELD_END
+            ),
             vec![PathBuf::from("/srv/my keyboards/new\nline")]
+        );
+    }
+
+    /// With no `-z`, a line feed ends each field, and an empty line ends each
+    /// record.
+    #[test]
+    fn each_record_of_the_line_form_names_one_worktree() {
+        let stdout = b"worktree /srv/keyboards.git\nbare\n\n\
+            worktree /srv/my keyboards/first\nHEAD 1111111111111111111111111111111111111111\n\
+            branch refs/heads/first\nlocked worktree /srv/elsewhere\n\n";
+
+        assert_eq!(
+            worktree_paths_of(stdout, LINE_END),
+            vec![
+                PathBuf::from("/srv/keyboards.git"),
+                PathBuf::from("/srv/my keyboards/first"),
+            ]
         );
     }
 
     /// No output names no worktree.
     #[test]
     fn no_output_names_no_worktree() {
-        assert_eq!(worktree_paths_of(b""), Vec::<PathBuf>::new());
+        assert_eq!(worktree_paths_of(b"", FIELD_END), Vec::<PathBuf>::new());
     }
 
     /// A path that is not UTF-8 reaches the set as the bytes that git wrote.
@@ -1108,7 +1151,7 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
 
         assert_eq!(
-            worktree_paths_of(b"worktree /srv/caf\xe9\0detached\0\0"),
+            worktree_paths_of(b"worktree /srv/caf\xe9\0detached\0\0", FIELD_END),
             vec![PathBuf::from(OsStr::from_bytes(b"/srv/caf\xe9"))]
         );
     }

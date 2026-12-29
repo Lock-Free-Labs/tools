@@ -1,8 +1,9 @@
-//! The annotations of a video: text in a box over or beside the terminal for a
-//! time.
+//! The annotations of a video: the highlights of the terminal, and text in a box
+//! over or beside the terminal for a time.
 
 use image::{Rgb, RgbImage, Rgba, RgbaImage};
 
+use super::highlight_layer::HighlightLayer;
 use super::layout::{
     max_opened_height, pixel_coord, to_pixels, Bands, FrameLayout, Place, CELL_HEIGHT, CELL_WIDTH,
     TEXT_SIZE,
@@ -36,13 +37,15 @@ const MAX_FRAME_HEIGHT: u32 = 65_535;
 /// the image of an annotation only from its first draw to its end, thus the
 /// memory does not grow with the number of annotations.
 pub struct AnnotationLayer {
+    highlights: HighlightLayer,
+    /// The texts.
     items: Vec<Item>,
 }
 
 impl AnnotationLayer {
     /// The layer of `annotations` for a terminal of `columns` and `rows`.
     ///
-    /// [`in_draw_order`] gives the annotations that show, and their order.
+    /// [`in_draw_order`] gives the texts that show, and their order.
     pub fn new(annotations: &[Annotation], columns: u16, rows: u16) -> Self {
         let items = in_draw_order(annotations)
             .into_iter()
@@ -52,11 +55,14 @@ impl AnnotationLayer {
                 image: None,
             })
             .collect();
-        Self { items }
+        Self {
+            highlights: HighlightLayer::new(annotations, columns, rows),
+            items,
+        }
     }
 
-    /// The heights of the bands that the annotations need. They count each
-    /// annotation at each time, thus the frame size stays the same.
+    /// The heights of the bands that the texts need. They count each text at each
+    /// time, thus the frame size stays the same.
     pub fn bands(&self) -> Bands {
         let tallest = |place: Place| {
             self.items
@@ -106,8 +112,9 @@ impl AnnotationLayer {
         )
     }
 
-    /// Draws onto `frame` each annotation that shows at `time`. `text_color`
-    /// is the color of a text whose own color is not `#rrggbb`.
+    /// Draws onto `frame` each annotation that shows at `time`. Each highlight is
+    /// under each text. `text_color` is the color of a text whose own color is not
+    /// `#rrggbb`.
     pub fn draw(
         &mut self,
         frame: &mut RgbImage,
@@ -116,13 +123,14 @@ impl AnnotationLayer {
         fonts: &mut FontManager,
         text_color: (u8, u8, u8),
     ) {
+        self.highlights.draw(frame, time, layout);
         for Item {
             annotation,
             text,
             image,
         } in &mut self.items
         {
-            let opacity = opacity(annotation, time);
+            let opacity = opacity(&*annotation, time);
             if opacity <= 0.0 {
                 *image = None;
                 continue;
@@ -143,7 +151,7 @@ impl AnnotationLayer {
     }
 }
 
-/// One annotation of a video.
+/// One text of a video.
 struct Item {
     annotation: TextAnnotation,
     text: TextBox,
@@ -260,7 +268,11 @@ impl TextBox {
 /// The part of the pixel at `(x, y)` that a box with round corners covers,
 /// from 0 to 1. The box has `width` and `height` pixels, and it starts at
 /// `(0, 0)`. The `radius` of its corners is at most half its shorter side.
-fn rounded_box_coverage((x, y): (u32, u32), (width, height): (u32, u32), radius: f64) -> f64 {
+pub(super) fn rounded_box_coverage(
+    (x, y): (u32, u32),
+    (width, height): (u32, u32),
+    radius: f64,
+) -> f64 {
     let radius = radius.min(f64::from(width.min(height)) / 2.0);
     // How far the middle of the pixel is in the corner part of one axis.
     let into_corner = |position: u32, length: u32| {

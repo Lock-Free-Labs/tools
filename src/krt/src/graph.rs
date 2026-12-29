@@ -26,6 +26,7 @@
 
 use crate::stats::Sample;
 use image::{Rgba, RgbaImage};
+use std::num::{NonZeroU32, NonZeroUsize};
 
 /// The color of a bar.
 ///
@@ -139,12 +140,15 @@ pub(crate) fn plot(history: &[Sample], width: u32, height: u32) -> RgbaImage {
     // Every channel of a new image is zero, and an alpha of zero is a pixel
     // that paints nothing at all.
     let mut image = RgbaImage::new(width, height);
-    let count = history.len();
     // A hop that answered no probe of a run holds no sample, and a frame whose
     // terminal reports a cell of no pixel draws an image of no pixel. Each of
     // the three counts below divides or indexes further down, so each of them
     // stops here.
-    if count == 0 || width == 0 || height == 0 {
+    let (Some(count), Some(columns)) = (NonZeroUsize::new(history.len()), NonZeroU32::new(width))
+    else {
+        return image;
+    };
+    if height == 0 {
         return image;
     }
     // The scale reads only the answers that compare. A lost probe measured no
@@ -163,7 +167,7 @@ pub(crate) fn plot(history: &[Sample], width: u32, height: u32) -> RgbaImage {
     let clear = clear_rows(height);
     let bars = height - clear;
     for column in 0..width {
-        match history[sample_index(column, width, count)] {
+        match history[sample_index(column, columns, count)] {
             Sample::Lost => {
                 for row in (clear..height).step_by(DOT_STEP) {
                     image.put_pixel(column, row, LOST);
@@ -204,16 +208,19 @@ pub(crate) fn plot(history: &[Sample], width: u32, height: u32) -> RgbaImage {
 /// samples each fit in 32 bits and their product does not.
 ///
 /// # Arguments
-/// * `x` - The column of pixels, which stands below `width`.
-/// * `width` - The width of the image in pixels, which is 1 or more.
-/// * `count` - The number of samples of the history, which is 1 or more.
+/// * `x` - The column of pixels. A column at `width` or past it draws the last
+///   sample.
+/// * `width` - The width of the image in pixels.
+/// * `count` - The number of samples of the history.
 ///
 /// # Returns
-/// The place in the history, which stands below `count`.
-fn sample_index(x: u32, width: u32, count: usize) -> usize {
-    let count = u64::try_from(count).unwrap_or(u64::MAX);
-    let index = u64::from(x).saturating_mul(count) / u64::from(width);
-    usize::try_from(index).unwrap_or(usize::MAX)
+/// The place in the history, which stands below `count`. The Kani harness
+/// `proofs::sample_index_is_below_the_count` holds this for each argument.
+fn sample_index(x: u32, width: NonZeroU32, count: NonZeroUsize) -> usize {
+    let samples = u64::try_from(count.get()).unwrap_or(u64::MAX);
+    let index = u64::from(x).saturating_mul(samples) / u64::from(width.get());
+    let last = count.get() - 1;
+    usize::try_from(index).map_or(last, |index| index.min(last))
 }
 
 /// The height of one bar in pixels, at its part of the span of the history.
@@ -259,11 +266,26 @@ fn finite_time(sample: &Sample) -> Option<f64> {
     }
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::sample_index;
+    use std::num::NonZeroUsize;
+
+    /// The place is always an index of the history: each column, each width,
+    /// and each count of samples.
+    #[kani::proof]
+    fn sample_index_is_below_the_count() {
+        let count: NonZeroUsize = kani::any();
+        assert!(sample_index(kani::any(), kani::any(), count) < count.get());
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::plot;
+    use super::{plot, sample_index};
     use crate::stats::Sample;
     use image::{Rgba, RgbaImage};
+    use std::num::{NonZeroU32, NonZeroUsize};
 
     /// The pixel that stands where nothing is painted.
     ///
@@ -341,6 +363,17 @@ mod tests {
     /// The test spells the four numbers, and the module spells them again, for
     /// the reason that [`CLEAR`] states.
     const TEAL: Rgba<u8> = Rgba([64, 176, 192, 255]);
+
+    #[test]
+    fn a_column_past_the_width_draws_the_last_sample() {
+        // The place that the function gives is an index, and an index past the
+        // end of the history stops the run and takes the recording with it.
+        let width = NonZeroU32::new(2).expect("2 is not zero");
+        let count = NonZeroUsize::new(3).expect("3 is not zero");
+        assert_eq!(sample_index(1, width, count), 1);
+        assert_eq!(sample_index(2, width, count), 2);
+        assert_eq!(sample_index(u32::MAX, width, count), 2);
+    }
 
     #[test]
     fn a_bar_is_teal() {
