@@ -10,6 +10,8 @@
 
 #![cfg(unix)]
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::cli::{run_with_stdin, stderr, stdout, FakeGh, REPO};
 
 /// The flag these tests are about.
@@ -165,5 +167,113 @@ S2: #999 is not in timmattison/tools.
         Some(1),
         "a number the repository does not have is a failed run, stderr: {}",
         stderr(&output)
+    );
+}
+
+/// A plan whose labels and titles hold characters that are two columns wide.
+const WIDE_STREAMS: &str = "\
+| Stream | Order |
+| --- | --- |
+| S1 日本語の端末 | #1 |
+| S2 ic | #2 |
+| S3 絵文字 🎉 | #3 |
+";
+
+/// What GitHub says about each number of [`WIDE_STREAMS`].
+fn wide_streams() -> String {
+    answer_of(&[
+        issue(1, "端末の幅を数えるときに文字数を使わない", true),
+        issue(2, "Plain", true),
+        issue(3, "🎉 the title of the third stream, which is long", true),
+    ])
+}
+
+/// The column of the terminal where `text` starts in `line`.
+fn column_of(line: &str, text: &str) -> usize {
+    let (before, _) = line
+        .split_once(text)
+        .unwrap_or_else(|| panic!("{text:?} is not in {line:?}"));
+    UnicodeWidthStr::width(before)
+}
+
+#[test]
+fn each_column_lines_up_when_a_cell_holds_wide_characters() {
+    // A count of characters puts the cells of the first row too far to the
+    // left, because each Japanese character fills two columns.
+    let gh = FakeGh::new(&wide_streams());
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "60", WIDE_STREAMS);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let table = stdout(&output);
+    let lines: Vec<&str> = table.lines().collect();
+    assert_eq!(lines.len(), 4, "a header and three rows, in {table}");
+    for (line, texts) in lines.iter().zip([
+        ["Next", "Title", "Start"],
+        ["#1", "端末の幅", "si 1"],
+        ["#2", "Plain", "si 2"],
+        ["#3", "🎉 the", "si 3"],
+    ]) {
+        for (text, header) in texts.iter().zip(["Next", "Title", "Start"]) {
+            assert_eq!(
+                column_of(line, text),
+                column_of(lines[0], header),
+                "{text:?} stands under {header:?}, in {table}"
+            );
+        }
+        assert!(
+            UnicodeWidthStr::width(*line) <= 59,
+            "the last column of the window stays empty, in {table}"
+        );
+    }
+    assert!(lines[1].contains('…'), "the wide title is cut, in {table}");
+}
+
+#[test]
+fn a_window_too_narrow_for_a_title_drops_the_title_column() {
+    // The window has 23 columns, because its last one stays empty. The other
+    // three columns and the gap after each of them take all 23.
+    let gh = FakeGh::new(&wide_streams());
+    let plan = "| Stream | Order |\n| --- | --- |\n| S2 iterm | #2 |\n";
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "24", plan);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream    Next  Start
+S2 iterm  #2    si 2
+"
+    );
+}
+
+#[test]
+fn a_label_with_no_bound_is_cut_to_the_window() {
+    let gh = FakeGh::new(&wide_streams());
+    let plan = "| Stream | Order |\n| --- | --- |\n\
+| S1 every terminal that draws a picture in the shell | #1 |\n| S2 ic | #2 |\n";
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "40", plan);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream                      Next  Start
+S1 every terminal that dr…  #1    si 1
+S2 ic                       #2    si 2
+"
+    );
+}
+
+#[test]
+fn a_label_keeps_eight_columns_in_the_narrowest_window() {
+    // A row that names no stream answers nothing, so such a row runs past the
+    // edge. The summary of the blocks obeys the same rule.
+    let gh = FakeGh::new(&wide_streams());
+    let plan = "| Stream | Order |\n| --- | --- |\n| S1 every terminal | #1 |\n";
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "10", plan);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream    Next  Start
+S1 ever…  #1    si 1
+"
     );
 }
