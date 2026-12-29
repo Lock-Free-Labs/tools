@@ -960,8 +960,9 @@ numbers of the cropped screen.
 
 The preview pane does not show the zooms, and the bar of a zoom on the timeline
 has no drag. A web page, an MP4, and a GIF show the zooms, from `nle` and from
-`beta`. `beta play` leaves them out. The
-[README of beta](../beta/README.md#zooms) gives the rules of the view. The design is
+`beta`. `beta play` makes the cells outside the region dim, and it does not scale the
+terminal. The README of beta gives the rules of [the view](../beta/README.md#zooms)
+and of [the dim in `beta play`](../beta/README.md#zooms-in-beta-play). The design is
 in `specs/2026-12-24-nle-zoom-design.md`.
 
 When `nle` opens a recording, each zoom of the recording becomes a zoom of the

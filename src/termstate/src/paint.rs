@@ -4,7 +4,7 @@
 //! The [`Writer`] writes only the cells that differ from its model. Each color
 //! goes out in the form of its [`ColorSource`], thus a default color stays the
 //! default color of the output terminal. `nle` writes the events of a recording
-//! with it, and `beta play` draws a recording that has annotations with it.
+//! with it, and `beta play` draws a recording that has annotations or zooms with it.
 
 use crate::{Cell, ColorSource, CursorShape, TerminalState, WIDE_CONTINUATION};
 use unicode_width::UnicodeWidthChar;

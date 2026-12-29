@@ -25,7 +25,7 @@ pub struct Zoom {
     /// the full screen. It holds the two transitions.
     pub duration: f64,
     /// The largest scale of the terminal, from 1 to 8. A region that does not fit
-    /// into the view at this scale gets a smaller one.
+    /// into the view at this scale gets a smaller one. `beta play` ignores it.
     pub level: f64,
     /// The cells that stay clear.
     pub region: ZoomRegion,
@@ -132,6 +132,15 @@ impl ZoomTrack {
         self.items
             .iter()
             .any(|item| !is_full_screen(item.target.scale, item.target.left, item.target.top))
+    }
+
+    /// The time when the last zoom ends, in seconds from the start of the recording,
+    /// or `None` when no zoom shows.
+    pub fn end(&self) -> Option<f64> {
+        self.items
+            .iter()
+            .map(|item| item.time.0 + item.time.1)
+            .reduce(f64::max)
     }
 
     /// The view at `time`, in seconds from the start of the recording.

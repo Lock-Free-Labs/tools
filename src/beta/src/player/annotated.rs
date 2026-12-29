@@ -1,10 +1,15 @@
-//! The screen of a recording that shows a text annotation. In this module, an
-//! annotation is a text annotation, because the player does not draw a highlight.
+//! The screen of a recording that shows a text annotation or a zoom. In this
+//! module, an annotation is a text annotation, because the player does not draw a
+//! highlight.
 //!
 //! The player does not write the recorded bytes of such a recording. It feeds
-//! them to the emulator of `termstate`, puts the annotations over the cells of
-//! the emulator, and writes the cells that changed. Thus it knows the cells
-//! under an annotation, and it puts them back when the annotation ends.
+//! them to the emulator of `termstate`, dims the cells outside the region of a
+//! zoom, puts the annotations over the cells, and writes the cells that changed.
+//! Thus it knows the usual colors of a dim cell and the cells under an annotation,
+//! and it puts them back when the zoom or the annotation ends.
+//!
+//! A terminal cannot draw its cells larger, thus a zoom has no scale here.
+//! `specs/2026-12-24-nle-zoom-design.md` holds the rules of a zoom.
 
 use anyhow::Result;
 use termstate::paint::{glyph_of, Glyph, Look, Writer};
@@ -13,6 +18,7 @@ use termvideo::annotation::{
     columns_of, in_draw_order, opacity, parse_color, to_channel, wrapped_lines, AnnotationPosition,
     TextAnnotation,
 };
+use termvideo::zoom::{View, ZoomTrack};
 use unicode_width::UnicodeWidthChar;
 
 use crate::Recording;
@@ -24,11 +30,12 @@ const EMPTY_SCREEN: &str = "\x1b[0m\x1b[2J\x1b[?25l";
 /// A 24-bit color: red, green, and blue.
 type Color = (u8, u8, u8);
 
-/// The color that a fade starts from when the recording sets no background.
+/// The color that the dim of a zoom goes to. A fade starts from it when the
+/// recording sets no background.
 const BLACK: Color = (0, 0, 0);
 
-/// The most cells of a recording that has annotations. A damaged size in the
-/// file then does not take all the memory. The keystroke HUD of `nle` has the
+/// The most cells of a recording that has annotations or zooms. A damaged size in
+/// the file then does not take all the memory. The keystroke HUD of `nle` has the
 /// same limit.
 const MAX_CELLS: usize = 1_000_000;
 
@@ -48,8 +55,8 @@ impl From<(u16, u16)> for Size {
     }
 }
 
-/// The screen of a recording that has annotations, on the terminal of the
-/// viewer.
+/// The screen of a recording that has annotations or zooms, on the terminal of
+/// the viewer.
 pub struct AnnotatedScreen {
     /// The terminal of the recording, at the time of the last output that it
     /// got.
@@ -58,6 +65,10 @@ pub struct AnnotatedScreen {
     viewer: Size,
     /// The annotations that show, in the order of their draw.
     notes: Vec<TextAnnotation>,
+    /// The zooms, for the size of the recording.
+    zooms: ZoomTrack,
+    /// The time when the last annotation or the last zoom ends.
+    end: f64,
     layout: Layout,
     /// The model of the terminal of the viewer, or `None` before the first
     /// paint and after a resize.
@@ -68,22 +79,25 @@ pub struct AnnotatedScreen {
 
 impl AnnotatedScreen {
     /// The screen of `recording` on a terminal of `viewer` columns and rows, or
-    /// `None` when the recording has no annotation that shows.
+    /// `None` when the recording has no annotation and no zoom that shows.
     ///
     /// # Errors
     ///
     /// Returns an error when the recording has more than [`MAX_CELLS`] cells.
     pub fn new(recording: &Recording, viewer: (u16, u16)) -> Result<Option<Self>> {
         let notes = in_draw_order(&recording.annotations);
-        if notes.is_empty() {
-            return Ok(None);
-        }
         let (width, height) = (recording.width, recording.height);
+        let zooms = ZoomTrack::new(&recording.zooms, width, height);
+        let ends = notes.iter().map(|note| note.start + note.duration);
+        let Some(end) = ends.chain(zooms.end()).reduce(f64::max) else {
+            return Ok(None);
+        };
         anyhow::ensure!(
             usize::from(width) * usize::from(height) <= MAX_CELLS,
             "The recording is {width}x{height} cells, and beta play draws a recording that has \
-             annotations only up to {MAX_CELLS} cells. Correct `width` and `height` in the file, \
-             or remove `annotations` from the file to play it without them."
+             text annotations or zooms only up to {MAX_CELLS} cells. Correct `width` and `height` \
+             in the file, or remove `annotations` and `zooms` from the file to play it without \
+             them."
         );
         let size = Size::from((width, height));
         let viewer = Size::from(viewer);
@@ -93,6 +107,8 @@ impl AnnotatedScreen {
             viewer,
             layout: Layout::new(&notes, size, viewer),
             notes,
+            zooms,
+            end,
             writer: None,
             painted: None,
         }))
@@ -103,12 +119,9 @@ impl AnnotatedScreen {
         self.viewer.columns < self.recording.columns || self.viewer.rows < self.recording.rows
     }
 
-    /// The time when the last annotation ends.
-    pub fn annotations_end(&self) -> f64 {
-        self.notes
-            .iter()
-            .map(|note| note.start + note.duration)
-            .fold(0.0, f64::max)
+    /// The time when the last annotation or the last zoom ends.
+    pub fn end(&self) -> f64 {
+        self.end
     }
 
     /// Goes back to the empty screen before the first output.
@@ -155,10 +168,11 @@ impl AnnotatedScreen {
     fn target(&self, time: f64) -> (Vec<Glyph>, Option<(usize, usize)>) {
         let Size { columns, rows } = self.viewer;
         let mut target = vec![Glyph::BLANK; columns * rows];
+        let view = self.zooms.view_at(time);
         let lines = target.chunks_mut(columns.max(1)).skip(self.layout.top);
-        for (line, cells) in lines.zip(self.emulator.get_grid()) {
-            for (glyph, cell) in line.iter_mut().zip(cells) {
-                *glyph = self.glyph(cell);
+        for ((line, cells), row) in lines.zip(self.emulator.get_grid()).zip(0..=u16::MAX) {
+            for ((glyph, cell), column) in line.iter_mut().zip(cells).zip(0..=u16::MAX) {
+                *glyph = self.glyph(cell, dim_at(&view, cells, (column, row)));
             }
         }
 
@@ -173,13 +187,16 @@ impl AnnotatedScreen {
             if opacity <= 0.0 {
                 continue;
             }
-            let color = |text| Some(rgb(mix(screen_color, parse_color(text)?, opacity)));
-            let look = NoteLook {
-                foreground: color(&note.style.foreground).unwrap_or(default_text),
-                background: color(&note.style.background),
-            };
+            let foreground = parse_color(&note.style.foreground);
+            let background = parse_color(&note.style.background);
             for (at, ch) in place.cells(self.viewer) {
                 if let Some(glyph) = target.get_mut(at.1 * columns + at.0) {
+                    let from = mix(screen_color, BLACK, self.dim_under(&view, at));
+                    let faded = |to| rgb(mix(from, to, opacity));
+                    let look = NoteLook {
+                        foreground: foreground.map_or(default_text, faded),
+                        background: background.map(faded),
+                    };
                     if look.put(ch, glyph) && cursor == Some(at) {
                         cursor = None;
                     }
@@ -189,17 +206,45 @@ impl AnnotatedScreen {
         (target, cursor)
     }
 
-    /// The glyph of `cell` for the terminal of the viewer.
+    /// The opacity of the black that `view` puts over the cell of the recording at
+    /// `(column, row)` of the terminal of the viewer. A cell outside the recording
+    /// has no dim.
+    fn dim_under(&self, view: &View, (column, row): (usize, usize)) -> f64 {
+        let dim = || {
+            let row = row.checked_sub(self.layout.top)?;
+            let cells = self.emulator.get_grid().get(row)?;
+            cells.get(column)?;
+            let at = (u16::try_from(column).ok()?, u16::try_from(row).ok()?);
+            Some(dim_at(view, cells, at))
+        };
+        dim().unwrap_or(0.0)
+    }
+
+    /// The glyph of `cell` for the terminal of the viewer, under black at the
+    /// opacity `dim`.
     ///
     /// The recording can set its default colors (OSC 10 and OSC 11) and the
     /// colors of its palette (OSC 4). The player does not send these sequences,
     /// because their colors would stay in the terminal of the viewer after the
     /// playback. Thus each cell that uses such a color gets it as a 24-bit
     /// color.
-    fn glyph(&self, cell: &Cell) -> Glyph {
+    ///
+    /// A cell has no opacity, thus the dim mixes its two colors with black. The
+    /// player does not know the colors of the terminal of the viewer. Thus a dim
+    /// cell takes each color that the recording did not set from the theme of the
+    /// emulator (decision D-1018-1). Its color then jumps at the start and at the
+    /// end of the dim on a terminal with other colors.
+    fn glyph(&self, cell: &Cell, dim: f64) -> Glyph {
         let mut glyph = glyph_of(cell);
-        glyph.look.fg = self.color(cell.fg_source, self.emulator.foreground_override());
-        glyph.look.bg = self.color(cell.bg_source, self.emulator.background_override());
+        let look = &mut glyph.look;
+        look.fg = self.color(cell.fg_source, self.emulator.foreground_override());
+        look.bg = self.color(cell.bg_source, self.emulator.background_override());
+        if dim > 0.0 {
+            let theme = self.emulator.get_theme();
+            let dimmed = |source, default| rgb(mix(rgb_of(source, default, theme), BLACK, dim));
+            look.fg = dimmed(look.fg, theme.foreground);
+            look.bg = dimmed(look.bg, theme.background);
+        }
         glyph
     }
 
@@ -227,11 +272,47 @@ fn rgb((red, green, blue): Color) -> ColorSource {
     ColorSource::Rgb(red, green, blue)
 }
 
+/// The opacity of the black that `view` puts over the cell at `(column, row)`, which
+/// is in the row `cells`.
+///
+/// A terminal gives the two cells of a wide character the look of the first one.
+/// Thus each of the two cells gets the lower opacity of the two, and a zoom never
+/// dims a cell of its region.
+fn dim_at(view: &View, cells: &[Cell], (column, row): (u16, u16)) -> f64 {
+    let dim = view.dim(column, row);
+    let is_second = |at: u16| {
+        cells
+            .get(usize::from(at))
+            .is_some_and(Cell::is_wide_continuation)
+    };
+    let other = if is_second(column) {
+        column.checked_sub(1)
+    } else {
+        Some(column.saturating_add(1)).filter(|next| is_second(*next))
+    };
+    other.map_or(dim, |other| dim.min(view.dim(other, row)))
+}
+
+/// The value of the color `source` in `theme`. `default` is the default color of
+/// the theme for the text or for the background.
+///
+/// A terminal shows the first 16 entries of its palette as its base colors, thus
+/// the two forms of a base color have one value.
+fn rgb_of(source: ColorSource, default: Color, theme: &TerminalTheme) -> Color {
+    match source {
+        ColorSource::Default => default,
+        ColorSource::Base(index) | ColorSource::Indexed(index @ ..=15) => theme.get_color(index),
+        ColorSource::Indexed(index) => TerminalTheme::get_256_color(index),
+        ColorSource::Rgb(red, green, blue) => (red, green, blue),
+    }
+}
+
 /// The color that is `part` of the way from `from` to `to`.
 ///
 /// A cell has no opacity, thus a fade moves the colors of an annotation from
 /// the default background of the screen. The keystroke HUD of `nle` does the
-/// same.
+/// same. On a cell that a zoom dims, that background first gets the dim of the
+/// cell.
 fn mix(from: Color, to: Color, part: f64) -> Color {
     let channel =
         |from: u8, to: u8| to_channel(f64::from(from) + (f64::from(to) - f64::from(from)) * part);

@@ -17,11 +17,12 @@ Tim made these decisions on issue #846 on 2026-12-22:
 | D-846-3: dim or blur | Dim only, with one fixed strength. |
 | D-846-4: the editor | A panel in the properties sidebar and a bar on the timeline. The preview shows no zoom. |
 
-Tim made this decision on issue #1017:
+Tim made these decisions on the follow-up issues #1017 and #1018:
 
 | Decision | Answer |
 |---|---|
 | D-1017-1: the grid of a renderer plugin in a zoom | The grid moves with the zoom: `left`, `top`, the cell size, and `text-size` are those of the zoomed view. The caption bar of `src/nle-example-renderer` stays correct in a zoom. |
+| D-1018-1: the start of the dim in `beta play`, for a color of the viewer's terminal that the recording did not set | The theme `auto`, only for the cells that a zoom dims. The jump on a terminal with other colors is accepted. |
 
 ## The path of a zoom
 
@@ -91,7 +92,8 @@ The rules are the rules of an annotation (rule 8 of `FilterRegistry::render`):
 
 Each player uses these rules. The web page has them in its JavaScript
 (`zoomProgress`, `zoomTarget`, and `ZoomLayer` in `src/beta/src/export/web.rs`). A
-video has them in Rust (`ZoomTrack` in `src/termvideo/src/zoom.rs`).
+video and `beta play` have them in Rust (`ZoomTrack` in `src/termvideo/src/zoom.rs`).
+`beta play` uses only the dim of the view.
 
 **Progress.** For a zoom at time `t`, with `end = start + duration`:
 
@@ -196,14 +198,29 @@ draws them.
   the area that shows. A renderer that needs a fixed place takes it from the size of
   the frame, as the caption bar does.
 
-## The follow-up issue
+## `beta play`
 
-**`beta play` (issue #1018).** The player has no scale (D-846-2). It draws the cells through
-the emulator, as for a text annotation. Each cell outside the region gets its two
-colors mixed with black at `0.6 * weight`. The weight comes from
-`termvideo::zoom` too.
+Issue #1018 added the zooms to `beta play`. The player has no scale (D-846-2).
+`src/beta/src/player/annotated.rs` draws the cells through the emulator, as for a text
+annotation.
 
-Until then, `beta play` leaves the zooms out.
+- **Dim.** Each cell outside the region gets its two colors mixed with black at
+  `0.6 * weight`. `View::dim` gives that opacity, thus two zooms at the same time share
+  the dim by their weights. A cell outside the recording is not in the view, and it is
+  never dim.
+- **Start colors.** The player does not know the RGB values of the default colors and
+  of the 16 base colors of the viewer's terminal. A dim cell that uses such a color
+  starts from the theme `auto` of `termstate` (D-1018-1). The palette entries 0 to 15
+  are the 16 base colors. A color that the recording set with OSC 4, OSC 10, or OSC 11
+  starts from that color.
+- **Wide characters.** A terminal draws the two cells of a wide character with the look
+  of the first one. Thus the character gets the lower opacity of its two cells, and a
+  zoom never dims a cell of its region.
+- **Order.** The dim is over the cells and under the text annotations. The region moves
+  with the recording when a text above the recording moves it down. On a dim cell, the
+  fade of a text starts from the default background with the dim of that cell.
+- **End.** The playback continues after the last event until the last zoom ends, but not
+  after the duration. A recording whose zooms do not show plays its raw bytes.
 
 ## The editor
 
