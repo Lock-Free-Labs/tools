@@ -107,6 +107,10 @@ impl Port {
     }
 }
 
+/// The message for a list with no row: the empty table of the TUI, and
+/// `portcul list`.
+pub const NO_PORTS_MESSAGE: &str = "No process listens on a TCP port or has a UDP port";
+
 /// A process that listens on a TCP port, or that has a UDP port.
 ///
 /// A single `ListeningProcess` represents all sockets that a given process
@@ -314,13 +318,18 @@ pub fn still_listening(fresh: &[ListeningProcess], pid: Pid, name: &str, port: P
         .any(|l| l.pid == pid && l.port == port && l.name == name)
 }
 
-/// Formats the message for a process that no longer listens on its port.
+/// Formats the message for a process that no longer listens on its TCP port, or
+/// that no longer has its UDP port.
 ///
 /// For example, `server (PID 100) no longer listens on TCP port 8080. Nothing was
-/// sent.`
+/// sent.` and `server (PID 100) no longer has UDP port 53. Nothing was sent.`
 #[must_use]
 pub fn format_not_listening(name: &str, pid: Pid, port: Port) -> String {
-    format!("{name} (PID {pid}) no longer listens on {port}. Nothing was sent.")
+    let lost = match port.protocol {
+        Protocol::TCP => "listens on",
+        Protocol::UDP => "has",
+    };
+    format!("{name} (PID {pid}) no longer {lost} {port}. Nothing was sent.")
 }
 
 /// Sends SIGTERM to each target through `kill`, and prints one line for each

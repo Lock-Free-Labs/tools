@@ -9,6 +9,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::process::{
     format_not_listening, matches_filter, still_listening, KillSignal, ListeningProcess, Pid, Port,
+    NO_PORTS_MESSAGE,
 };
 
 /// Whether a kill confirmation dialog is active.
@@ -29,8 +30,8 @@ pub enum KillConfirm {
 
 /// Application state for rendering.
 pub struct AppState {
-    /// Currently discovered listening processes. The table shows only the ones
-    /// that [`AppState::visible_listeners`] gives.
+    /// Each process that the last read of the sockets found. The table shows
+    /// only the ones that [`AppState::visible_listeners`] gives.
     listeners: Vec<ListeningProcess>,
     /// The text that the name or the port of each row contains. An empty text
     /// shows each process.
@@ -312,7 +313,7 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
 /// leaves one column for it. A filter that is too long loses its start, because
 /// the user types at its end.
 fn table_title(state: &AppState, columns: u16) -> Line<'static> {
-    let mut title = Line::from(" Listening Ports");
+    let mut title = Line::from(" Ports");
     if state.typing_filter || state.has_filter() {
         title.push_span(" - filter: ");
         let budget = usize::from(columns).saturating_sub(title.width() + 1);
@@ -345,7 +346,7 @@ fn port_style(port: u16) -> Style {
 /// Tells why the table has no row, or gives `None` when it has one.
 fn empty_table_message(state: &AppState) -> Option<&'static [&'static str]> {
     if state.listeners.is_empty() {
-        Some(&["No processes listening on any ports"])
+        Some(&[NO_PORTS_MESSAGE])
     } else if state.visible_listeners().next().is_none() {
         Some(&[
             "No process name or port matches the filter",

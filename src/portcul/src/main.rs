@@ -1,4 +1,5 @@
-//! portcul - A pretty TUI for viewing and killing processes listening on ports.
+//! portcul - A pretty TUI for viewing and killing processes that listen on TCP
+//! ports or have UDP ports.
 //!
 //! Displays an interactive table of all processes that listen on a TCP port or
 //! have a UDP port, with the protocol of each port.
@@ -21,20 +22,17 @@ mod ui;
 use process::{
     collect_listeners, filter_by_port, format_kill_header, format_kill_prompt, format_no_candidate,
     format_process_line, kill_after_confirmation, kill_candidates, kill_process, kill_targets,
-    KillSignal, ListeningProcess, Pid,
+    KillSignal, ListeningProcess, Pid, NO_PORTS_MESSAGE,
 };
 use ui::{AppState, KillConfirm};
 
-/// A pretty TUI for viewing and killing processes listening on ports.
+/// A pretty TUI for viewing and killing processes that listen on TCP ports or
+/// have UDP ports.
 ///
 /// Run with no subcommand to launch the interactive TUI.
 /// Use subcommands for non-interactive CLI operations.
 #[derive(Parser)]
-#[command(
-    name = "portcul",
-    version = version_string!(),
-    about = "A pretty TUI for viewing and killing processes listening on ports"
-)]
+#[command(name = "portcul", version = version_string!())]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -175,7 +173,7 @@ fn cmd_list(port: Option<u16>) -> Result<()> {
     if to_display.is_empty() {
         match port {
             Some(p) => eprintln!("No processes found on port {p}"),
-            None => eprintln!("No processes listening on any ports"),
+            None => eprintln!("{NO_PORTS_MESSAGE}"),
         }
         std::process::exit(1);
     }
