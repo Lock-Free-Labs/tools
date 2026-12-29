@@ -12000,6 +12000,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sparkline"
+version = "0.1.0"
+
+[[package]]
 name = "specta"
 version = "2.0.0-rc.22"
 source = "registry+https://github.com/rust-lang/crates.io-index"

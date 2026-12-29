@@ -347,6 +347,7 @@ repowalker = { path = "src/repowalker" }
 runlimit = { path = "src/runlimit" }
 shellquote = { path = "src/shellquote" }
 shellsetup = { path = "src/shellsetup" }
+sparkline = { path = "src/sparkline" }
 stopsignals = { path = "src/stopsignals" }
 termbar = { path = "src/termbar" }
 termgfx = { path = "src/termgfx" }
