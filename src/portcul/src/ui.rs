@@ -2,7 +2,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph, Row, Table, TableState},
+    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState},
     Frame,
 };
 use unicode_width::UnicodeWidthChar;
@@ -326,6 +326,18 @@ fn table_title(state: &AppState, columns: u16) -> Line<'static> {
     title
 }
 
+/// Gives the style that shows the range of `port`: yellow for a privileged port,
+/// the default for a registered port, and gray for an ephemeral port.
+///
+/// These are the three ranges of RFC 6335, and each port is in one of them.
+fn port_style(port: u16) -> Style {
+    match port {
+        0..=1023 => Style::default().fg(Color::Yellow),
+        1024..=49_151 => Style::default(),
+        49_152..=u16::MAX => Style::default().fg(Color::DarkGray),
+    }
+}
+
 /// Tells why the table has no row, or gives `None` when it has one.
 fn empty_table_message(state: &AppState) -> Option<&'static [&'static str]> {
     if state.listeners.is_empty() {
@@ -386,10 +398,10 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .visible_listeners()
         .map(|listener| {
             Row::new(vec![
-                listener.port.to_string(),
-                listener.pid.as_u32().to_string(),
-                truncate_to_width(&listener.name, 30),
-                format_address_cell(&listener.addresses),
+                Cell::from(listener.port.to_string()).style(port_style(listener.port)),
+                Cell::from(listener.pid.as_u32().to_string()),
+                Cell::from(truncate_to_width(&listener.name, 30)),
+                Cell::from(format_address_cell(&listener.addresses)),
             ])
             .height(address_cell_height(listener.addresses.len()))
         })
