@@ -19,14 +19,9 @@ Total             1     2      0      2        0
 /// The range from Monday, January 5, 2026, to the end of that day.
 const MONDAY: [&str; 4] = ["--start", "2026-01-05", "--end", "2026-01-05 23:59:59"];
 
-/// A workspace with the repository `code/a`, an empty directory `cwd`, and a home
-/// directory.
-fn workspace_with_one_commit() -> Workspace {
+/// A workspace with an empty directory `cwd` and a home directory.
+fn workspace_with_home() -> Workspace {
     let workspace = Workspace::new();
-    let a = workspace.repository("code/a");
-    a.commit(january(5, 9))
-        .write("src/lib.rs", "pub fn one() {}\npub fn two() {}\n")
-        .create();
     for directory in ["cwd", "home"] {
         std::fs::create_dir(workspace.path().join(directory)).expect("a directory must be made");
     }
@@ -35,6 +30,17 @@ fn workspace_with_one_commit() -> Workspace {
         format!("[user]\n\temail = {USER}\n"),
     )
     .expect("the git configuration must write");
+    workspace
+}
+
+/// A workspace of `workspace_with_home` with one commit in the repository
+/// `code/a`.
+fn workspace_with_one_commit() -> Workspace {
+    let workspace = workspace_with_home();
+    let a = workspace.repository("code/a");
+    a.commit(january(5, 9))
+        .write("src/lib.rs", "pub fn one() {}\npub fn two() {}\n")
+        .create();
     workspace
 }
 
@@ -121,6 +127,44 @@ Day        Commits  Code  Tests  Added  Deleted
 Mon Jan 5        1     2      0      2        0
 "
         )),
+        "{output}"
+    );
+}
+
+/// A rebase keeps the author time and changes the commit time. With no `--end`,
+/// the range goes to the current day. The label of a day also holds the year in a
+/// different year, thus the test reads only the start of the row.
+#[test]
+fn the_day_table_uses_the_author_day_and_needs_no_end() {
+    let workspace = workspace_with_home();
+    let a = workspace.repository("code/a");
+    a.commit(january(6, 9))
+        .authored(january(5, 9))
+        .write("src/lib.rs", "pub fn one() {}\n")
+        .create();
+
+    let output = stdout(&gitrdun(&workspace, &["--lines", "--start", "2026-01-05"]));
+    assert!(output.contains("\nMon Jan 5 "), "{output}");
+    assert!(!output.contains("Tue Jan 6"), "{output}");
+}
+
+/// The footer tells why the report has no table.
+#[test]
+fn the_footer_comes_also_when_no_commit_counts() {
+    let workspace = workspace_with_home();
+    let a = workspace.repository("code/a");
+    a.commit(january(5, 9))
+        .committer("noreply@github.com")
+        .message("squash of gone\n\nBranch: gone\n")
+        .write("src/lib.rs", "pub fn one() {}\n")
+        .create();
+
+    let mut arguments = MONDAY.to_vec();
+    arguments.extend(["--lines", "--claude"]);
+    let output = stdout(&gitrdun(&workspace, &arguments));
+    assert!(output.contains("No commits found"), "{output}");
+    assert!(
+        output.contains("Not counted:\n    1 squash commit with no Claude trailer"),
         "{output}"
     );
 }
