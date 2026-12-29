@@ -464,14 +464,17 @@ fn run(
 ///
 /// A plan of streams arrives as one of two of them. A plan whose `Waits for`
 /// cells join one stream to another draws the graph a picture of the same plan
-/// draws, so it arrives as a picture. A plan whose cells join no stream to
+/// draws, so it arrives with that graph. A plan whose cells join no stream to
 /// another is a plan of streams that stand apart, and it arrives as a plan.
 enum Reading {
     /// A plan written as JSON.
     Document(json::Document),
     /// A plan of streams that stand apart.
     Plan(plan::Plan),
-    /// A plan drawn as a picture, and a plan of streams that join.
+    /// A plan of streams that join, and the graph they draw. The blocks answer
+    /// the graph, and the table writes a row for each stream of the plan.
+    Joined(plan::Plan, graph::Graph),
+    /// A plan drawn as a picture.
     Picture(graph::Graph),
     /// One chain of numbers.
     Chain(Vec<chain::IssueNumber>),
@@ -574,7 +577,7 @@ fn reading_of(text: &str) -> Result<Reading, ReadError> {
     if plan::looks_like_a_plan(text) {
         let plan = plan::parse(text)?;
         return Ok(match graph::of_plan(&plan).transpose()? {
-            Some(graph) => Reading::Picture(graph),
+            Some(graph) => Reading::Joined(plan, graph),
             None => Reading::Plan(plan),
         });
     }
@@ -675,7 +678,7 @@ fn repo_of(named: Option<&Repo>) -> Result<Repo> {
 fn named_repository(reading: &Reading) -> Option<&Repo> {
     match reading {
         Reading::Document(document) => document.repo(),
-        Reading::Plan(_) | Reading::Picture(_) | Reading::Chain(_) => None,
+        Reading::Plan(_) | Reading::Joined(..) | Reading::Picture(_) | Reading::Chain(_) => None,
     }
 }
 
@@ -752,7 +755,7 @@ fn answer(
     // answers on its own, and nothing for a text that reader does not answer.
     let (graph, numbers, each_stream): (_, _, Vec<&[plan::Step]>) = match reading {
         Reading::Document(document) => (document.graph(), document.graph().numbers(), Vec::new()),
-        Reading::Picture(graph) => (graph, graph.numbers(), Vec::new()),
+        Reading::Joined(_, graph) | Reading::Picture(graph) => (graph, graph.numbers(), Vec::new()),
         Reading::Plan(plan) => {
             streams = graph::of_streams(plan);
             let each_stream = plan
@@ -771,40 +774,24 @@ fn answer(
     };
 
     let states = States::of(fetch(&numbers)?);
-    Ok(
-        match declared::settle(graph, &each_stream, states, fetch)? {
-            Settled::Agrees(states) => match reading {
-                Reading::Plan(plan) if shape == Shape::Table => {
-                    let lines: Vec<table::Line> = plan
-                        .streams()
-                        .iter()
-                        .map(|stream| {
-                            table::Line::apart(
-                                stream.label(),
-                                Report::of_steps(stream.steps(), &states),
-                            )
-                        })
-                        .collect();
-                    answer_table(&lines, repo, width, start)
-                }
-                // A chain is one stream with no name.
-                Reading::Chain(_) if shape == Shape::Table => {
-                    let report = Report::of_steps(graph.steps(), &states);
-                    answer_table(&[table::Line::apart("", report)], repo, width, start)
-                }
-                Reading::Plan(plan) => answer_plan(plan, &states, repo, width, start),
-                Reading::Chain(chain) => answer_chain(chain, &states, repo, width, start),
-                Reading::Document(_) | Reading::Picture(_) => {
-                    answer_graph(graph, &states, Vec::new(), repo, width, start)
-                }
-            },
-            Settled::Adds {
-                graph,
-                states,
-                left_out,
-            } => answer_graph(&graph, &states, left_out, repo, width, start),
+    let settled = declared::settle(graph, &each_stream, states, fetch)?;
+    if shape == Shape::Table {
+        return Ok(answer_table(reading, graph, &settled, repo, width, start));
+    }
+    Ok(match settled {
+        Settled::Agrees(states) => match reading {
+            Reading::Plan(plan) => answer_plan(plan, &states, repo, width, start),
+            Reading::Chain(chain) => answer_chain(chain, &states, repo, width, start),
+            Reading::Document(_) | Reading::Joined(..) | Reading::Picture(_) => {
+                answer_graph(graph, &states, Vec::new(), repo, width, start)
+            }
         },
-    )
+        Settled::Adds {
+            graph,
+            states,
+            left_out,
+        } => answer_graph(&graph, &states, left_out, repo, width, start),
+    })
 }
 
 /// Print one block for each stream of `plan`, and give the status the run
@@ -836,14 +823,65 @@ fn answer_plan(
     )
 }
 
-/// Print one table with a row for each of `lines`, and give the status the run
-/// exits with.
+/// Print one table with a row for each stream of `reading`, and give the
+/// status the run exits with.
+///
+/// `graph` is the order `reading` writes, and `settled` is that order once the
+/// issues said what comes first.
+///
+/// The table asks the question of the blocks and reads the same report, so the
+/// two shapes name the same steps. A plan whose streams stand apart, and a
+/// chain, are answered one stream at a time. Every other answer is one graph,
+/// and each stream of it then waits for the work of the others.
 fn answer_table(
-    lines: &[table::Line],
+    reading: &Reading,
+    graph: &graph::Graph,
+    settled: &Settled,
     repo: &Repo,
     width: usize,
     start: &StartCommand,
 ) -> ExitCode {
+    let streams: Vec<table::Stream> = match reading {
+        Reading::Plan(plan) | Reading::Joined(plan, _) => plan
+            .streams()
+            .iter()
+            .map(|stream| table::Stream {
+                label: stream.label(),
+                steps: stream.steps(),
+            })
+            .collect(),
+        // A chain is one stream with no name.
+        Reading::Chain(_) => vec![table::Stream {
+            label: "",
+            steps: graph.steps(),
+        }],
+        Reading::Document(_) | Reading::Picture(_) => Vec::new(),
+    };
+
+    let (graph, report) = match settled {
+        Settled::Agrees(states) => {
+            if matches!(reading, Reading::Plan(_) | Reading::Chain(_)) {
+                let lines = table::Line::apart(&streams, states);
+                return print_table(&lines, repo, width, start);
+            }
+            (graph, Report::of_graph(graph, states))
+        }
+        Settled::Adds {
+            graph,
+            states,
+            left_out,
+        } => (
+            graph,
+            Report::of_graph(graph, states).with_left_out(left_out.clone()),
+        ),
+    };
+    let lines = table::Line::joined(&streams, graph, &report);
+    print_table(&lines, repo, width, start)
+}
+
+/// Print one table with a row for each of `lines`, and give the status the run
+/// exits with.
+fn print_table(lines: &[table::Line], repo: &Repo, width: usize, start: &StartCommand) -> ExitCode {
     println!(
         "{}",
         table::render_table(lines, &repo.to_string(), width, start)

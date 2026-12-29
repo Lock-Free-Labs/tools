@@ -384,6 +384,44 @@ impl Report {
         }
     }
 
+    /// The part of this report that holds the entries at `positions`, in that
+    /// order.
+    ///
+    /// Each entry keeps the answer it has in the whole report: whether somebody
+    /// can take it now, the work it waits for, and whether it closed out of
+    /// order. So a stream of a graph can wait for a step that stands outside
+    /// the part. A position outside the report is dropped, because it names no
+    /// entry.
+    #[must_use]
+    pub fn part(&self, positions: &[usize]) -> Self {
+        let held: Vec<(usize, &Entry)> = positions
+            .iter()
+            .filter_map(|&position| Some((position, self.entries.get(position)?)))
+            .collect();
+        let places_of = |among: &[usize]| -> Vec<usize> {
+            held.iter()
+                .enumerate()
+                .filter(|(_, (position, _))| among.contains(position))
+                .map(|(place, _)| place)
+                .collect()
+        };
+        Self {
+            ready: places_of(&self.ready),
+            out_of_order: places_of(&self.out_of_order),
+            waits: held
+                .iter()
+                .map(|&(position, _)| self.waits_for(position).to_vec())
+                .collect(),
+            left_out: self
+                .left_out
+                .iter()
+                .filter(|left_out| held.iter().any(|(_, entry)| entry.number == left_out.step))
+                .cloned()
+                .collect(),
+            entries: held.into_iter().map(|(_, entry)| entry.clone()).collect(),
+        }
+    }
+
     /// This report, with the blockers the plan left out and the issues named.
     #[must_use]
     pub fn with_left_out(self, left_out: Vec<LeftOut>) -> Self {

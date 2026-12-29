@@ -11,6 +11,11 @@
 //! because the mark of a block parts the step to take from the steps around
 //! it, and a table has no steps around it.
 //!
+//! A plan that says what a stream waits for is one graph, and the first open
+//! step of a stream can then wait for work of another stream. Its row names
+//! that work and no command, because a command sends somebody to work that
+//! cannot start.
+//!
 //! # The width
 //!
 //! The titles give way first. Each other column is as wide as its widest cell,
@@ -32,13 +37,22 @@
 //!
 //! A note keeps the text that a block gives it, and the name of its stream
 //! stands in front of it.
+//!
+//! A stream can wait for work that no stream of the plan holds. That work gets
+//! no row, because a row is a stream. The notes about it stand under the name
+//! of each stream that waits for it, so a number the repository does not have
+//! never turns the run red with no word about the cause.
+
+use std::collections::BTreeSet;
 
 use colored::{ColoredString, Colorize};
 use textfit::truncate_to_budget;
 use unicode_width::UnicodeWidthStr;
 
-use crate::render::{notes, Action, InFlight, COLUMN_GAP, MIN_LABEL_WIDTH};
-use crate::report::Report;
+use crate::graph::Graph;
+use crate::plan::Step;
+use crate::render::{notes, numbers_text, Action, InFlight, COLUMN_GAP, MIN_LABEL_WIDTH};
+use crate::report::{Report, States};
 use crate::StartCommand;
 
 /// The header over the labels of the streams.
@@ -50,6 +64,9 @@ const NEXT_HEADER: &str = "Next";
 /// The header over the title of each step.
 const TITLE_HEADER: &str = "Title";
 
+/// The header over the work that holds a step back.
+const WAITS_HEADER: &str = "Waits for";
+
 /// The header over the command that starts each step.
 const START_HEADER: &str = "Start";
 
@@ -60,29 +77,89 @@ const EVERY_ISSUE_CLOSED: &str = "every issue closed";
 /// finished.
 const NO_ISSUE_OPEN: &str = "no issue open";
 
-/// One stream of a plan, as the table answers it.
-pub struct Line {
+/// One stream of a plan, as the plan writes it.
+#[derive(Debug, Clone, Copy)]
+pub struct Stream<'a> {
     /// The label the plan gave the stream. Empty for a chain, which is one
     /// stream with no name.
+    pub label: &'a str,
+    /// The steps of the stream, in the order the plan writes them.
+    pub steps: &'a [Step],
+}
+
+/// One stream of a plan, as the table answers it.
+pub struct Line {
+    /// The label of the [`Stream`].
     label: String,
-    /// What GitHub says about every step of the stream.
+    /// What the answer says about each step of the stream.
     report: Report,
+    /// The same, with the work that the stream waits for and that no stream
+    /// holds. The notes of the stream come out of it.
+    noted: Report,
 }
 
 impl Line {
-    /// The stream `label`, which stands apart from every other stream.
+    /// The lines of `streams` that stand apart, so nothing outside a stream
+    /// holds a step of it back.
     #[must_use]
-    pub fn apart(label: &str, report: Report) -> Self {
-        Self {
-            label: label.to_string(),
-            report,
-        }
+    pub fn apart(streams: &[Stream], states: &States) -> Vec<Self> {
+        streams
+            .iter()
+            .map(|stream| {
+                let report = Report::of_steps(stream.steps, states);
+                Self {
+                    label: stream.label.to_string(),
+                    noted: report.clone(),
+                    report,
+                }
+            })
+            .collect()
     }
 
-    /// Does the repository have every number of the stream?
+    /// The lines of `streams` that are one `graph`, whose answer is `report`.
+    #[must_use]
+    pub fn joined(streams: &[Stream], graph: &Graph, report: &Report) -> Vec<Self> {
+        let position_of = |step: &Step| {
+            graph
+                .steps()
+                .iter()
+                .position(|held| held.number() == step.number())
+        };
+        let of_a_stream: BTreeSet<usize> = streams
+            .iter()
+            .flat_map(|stream| stream.steps)
+            .filter_map(position_of)
+            .collect();
+        streams
+            .iter()
+            .map(|stream| {
+                let own: Vec<usize> = stream.steps.iter().filter_map(position_of).collect();
+                // The walk goes back from the steps of the stream, and it stops
+                // at a step of a stream, because that stream has its own line.
+                let mut reached = own.clone();
+                let mut walked = 0;
+                while let Some(&position) = reached.get(walked) {
+                    walked += 1;
+                    for earlier in graph.before(position) {
+                        if !of_a_stream.contains(earlier) && !reached.contains(earlier) {
+                            reached.push(*earlier);
+                        }
+                    }
+                }
+                Self {
+                    label: stream.label.to_string(),
+                    report: report.part(&own),
+                    noted: report.part(&reached),
+                }
+            })
+            .collect()
+    }
+
+    /// Does the repository have every number of the stream, and every number
+    /// it waits for that no stream holds?
     #[must_use]
     pub fn every_number_is_known(&self) -> bool {
-        self.report.missing().is_empty()
+        self.noted.missing().is_empty()
     }
 }
 
@@ -94,11 +171,13 @@ impl Line {
 struct Row {
     /// The label of the stream.
     stream: String,
-    /// The step to take.
+    /// The first open step of the stream.
     next: String,
     /// The title of that step.
     title: String,
-    /// What to do with that step.
+    /// The work that step waits for. Empty for a step somebody can take now.
+    waits: String,
+    /// What to do with that step. Empty for a step that waits.
     start: String,
 }
 
@@ -107,7 +186,13 @@ impl Row {
     /// holds.
     fn of(line: &Line, in_flight: &InFlight, start: &StartCommand) -> Self {
         let stream = line.label.clone();
-        let Some(entry) = line.report.next_entry() else {
+        let first_open = line
+            .report
+            .entries()
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.status.is_open());
+        let Some((position, entry)) = first_open else {
             return Self {
                 stream,
                 title: why_nothing_is_open(&line.report).to_string(),
@@ -119,7 +204,12 @@ impl Row {
             stream,
             next: action.name(),
             title: entry.title.clone(),
-            start: action.instruction(start),
+            waits: numbers_text(line.report.waits_for(position)),
+            start: if line.report.is_ready(position) {
+                action.instruction(start)
+            } else {
+                String::new()
+            },
         }
     }
 
@@ -179,9 +269,10 @@ impl Column {
         Self { paint, ..self }
     }
 
-    /// Does no row write anything in this column?
-    fn is_empty(&self) -> bool {
-        self.cells.iter().all(String::is_empty)
+    /// This column, or `None` when no row writes anything in it.
+    fn if_written(self) -> Option<Self> {
+        let written = self.cells.iter().any(|cell| !cell.is_empty());
+        written.then_some(self)
     }
 
     /// The columns of the terminal that the widest cell occupies, the header
@@ -211,37 +302,38 @@ impl Column {
 
 /// The columns of the terminal that `width` leaves for one more column beside
 /// `columns`, with a gap between each of them.
-fn room_beside(columns: &[&Column], width: usize) -> usize {
+fn room_beside<'a>(columns: impl IntoIterator<Item = &'a Column>, width: usize) -> usize {
     let taken: usize = columns
-        .iter()
+        .into_iter()
         .map(|column| column.width() + COLUMN_GAP)
         .sum();
     width.saturating_sub(taken)
 }
 
 /// The table of `rows`, one line of text for the header and one for each row.
+///
+/// Two columns stand only when a row writes something in them. A chain has no
+/// label, and most plans hold no stream that waits.
 fn paint(rows: &[Row], width: usize) -> Vec<String> {
-    let stream = Column::new(STREAM_HEADER, rows, |row| &row.stream);
+    let stream = Column::new(STREAM_HEADER, rows, |row| &row.stream).if_written();
     let next = Column::new(NEXT_HEADER, rows, |row| &row.next).painted(|text| text.bold());
+    let title = Column::new(TITLE_HEADER, rows, |row| &row.title);
+    let waits = Column::new(WAITS_HEADER, rows, |row| &row.waits).if_written();
     let start =
         Column::new(START_HEADER, rows, |row| &row.start).painted(|text| text.cyan().bold());
-    let title = Column::new(TITLE_HEADER, rows, |row| &row.title);
 
-    let label_room = room_beside(&[&next, &start], width);
-    let stream = stream.cut(label_room.max(MIN_LABEL_WIDTH));
-
-    // A chain has no label, so its row starts at the step.
-    let mut columns = if stream.is_empty() {
-        vec![next]
-    } else {
-        vec![stream, next]
-    };
-    let beside: Vec<&Column> = columns.iter().chain([&start]).collect();
-    let title_room = room_beside(&beside, width);
+    let after_the_title: Vec<Column> = waits.into_iter().chain([start]).collect();
+    let label_room = room_beside([&next].into_iter().chain(&after_the_title), width);
+    let mut columns: Vec<Column> = stream
+        .map(|stream| stream.cut(label_room.max(MIN_LABEL_WIDTH)))
+        .into_iter()
+        .chain([next])
+        .collect();
+    let title_room = room_beside(columns.iter().chain(&after_the_title), width);
     if title_room > 0 {
         columns.push(title.cut(title_room));
     }
-    columns.push(start);
+    columns.extend(after_the_title);
 
     let mut lines = vec![line_of(&columns, Shade::Dimmed, |column| &column.header)];
     lines.extend(rows.iter().enumerate().map(|(place, row)| {
@@ -294,7 +386,7 @@ fn line_of<'a>(
 /// [`crate::render::render`].
 #[must_use]
 pub fn render_table(lines: &[Line], repo: &str, width: usize, start: &StartCommand) -> String {
-    let in_flight = InFlight::of(lines.iter().flat_map(|line| line.report.entries()));
+    let in_flight = InFlight::of(lines.iter().flat_map(|line| line.noted.entries()));
     let rows: Vec<Row> = lines
         .iter()
         .map(|line| Row::of(line, &in_flight, start))
@@ -306,7 +398,7 @@ pub fn render_table(lines: &[Line], repo: &str, width: usize, start: &StartComma
         .iter()
         .flat_map(|line| {
             let name = name_in_a_note(&line.label, &labels);
-            notes(&line.report, repo).into_iter().map(move |note| {
+            notes(&line.noted, repo).into_iter().map(move |note| {
                 if name.is_empty() {
                     note
                 } else {
@@ -374,21 +466,32 @@ mod tests {
         }
     }
 
+    /// The step a plan writes as `#number`.
+    fn step(number: u64) -> Step {
+        let number = IssueNumber::new(number).expect("the test number is an issue number");
+        Step::new(number, None)
+    }
+
     /// One stream with an issue to start, and one with nothing to start.
     fn two_streams() -> Vec<Line> {
-        vec![
-            Line::apart(
-                "S1 ic",
-                Report::build(vec![
-                    entry(350, Status::Open, "The terminal"),
-                    entry(187, Status::Done, "The size"),
-                ]),
-            ),
-            Line::apart(
-                "S2 crap",
-                Report::build(vec![entry(314, Status::Done, "The case")]),
-            ),
-        ]
+        let states = States::of(vec![
+            entry(350, Status::Open, "The terminal"),
+            entry(187, Status::Done, "The size"),
+            entry(314, Status::Done, "The case"),
+        ]);
+        Line::apart(
+            &[
+                Stream {
+                    label: "S1 ic",
+                    steps: &[step(350), step(187)],
+                },
+                Stream {
+                    label: "S2 crap",
+                    steps: &[step(314)],
+                },
+            ],
+            &states,
+        )
     }
 
     /// The table of [`two_streams`], with its color.

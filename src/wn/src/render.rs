@@ -621,8 +621,16 @@ fn waits_text(numbers: &[IssueNumber]) -> String {
     if numbers.is_empty() {
         return String::new();
     }
+    format!("{WAITS_FOR}{}", numbers_text(numbers))
+}
+
+/// The numbers of a column that names the work a step waits for: `#247, #248`.
+///
+/// The column of a row and the column of a table hold the same list, so both
+/// of them write it here.
+pub(crate) fn numbers_text(numbers: &[IssueNumber]) -> String {
     let written: Vec<String> = numbers.iter().map(ToString::to_string).collect();
-    format!("{WAITS_FOR}{}", written.join(NUMBER_SEPARATOR))
+    written.join(NUMBER_SEPARATOR)
 }
 
 /// The answer of a picture: one line for each step somebody can take now. See
