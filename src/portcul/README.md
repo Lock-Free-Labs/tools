@@ -6,7 +6,7 @@
 - The color of a port shows its range. A privileged port (1 to 1023), which often needs root, is yellow. A
   registered port (1024 to 49151) has the default color of the terminal. An ephemeral port (49152 to 65535) has
   the default color too, but dimmed. The selected row is white on gray for each range. If `NO_COLOR` is set,
-  the table has no colors, but an ephemeral port stays dimmed.
+  the table has no colors.
 - Press `D` (Shift+D) to send SIGKILL, for a process that ignores SIGTERM. The confirmation is red, and it
   starts with `Force kill (SIGKILL)`. A process cannot ignore SIGKILL, and it cannot save its data first, thus
   try `d` before `D`. No other key sends SIGKILL.
