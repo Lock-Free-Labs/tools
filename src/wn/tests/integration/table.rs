@@ -475,6 +475,46 @@ S4 prcp                        #265                 si 265
 }
 
 #[test]
+fn a_list_of_blockers_gives_way_no_further_than_the_table_needs() {
+    // The whole list has 10 columns, and the header `Waits for` has 9. A list
+    // cut to fewer than 9 columns loses a number and gains no column.
+    let plan = "| Stream | Order | Waits for |\n| --- | --- | --- |\n\
+| S1 a label | #4 | |\n| S2 | #5 | #1, #2, #3 |\n";
+    for (columns, title, cell, reason) in [
+        (
+            "43",
+            "One",
+            "#1, #2, #3",
+            "narrow titles need no 18 columns",
+        ),
+        (
+            "48",
+            "A title of more than thirty columns",
+            "#1, #2 +1",
+            "the header sets the least width of the list beside the titles",
+        ),
+        (
+            "33",
+            "A title of more than thirty columns",
+            "#1, #2 +1",
+            "the header sets the least width of the list with no titles",
+        ),
+    ] {
+        let gh = FakeGh::new(&answer_of(
+            &[1, 2, 3, 4, 5].map(|number| issue(number, title, true)),
+        ));
+        let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], columns, plan);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        let table = stdout(&output);
+        let waiting = table.lines().last().expect("the table holds a row");
+        assert!(
+            waiting.ends_with(&format!("  {cell}")),
+            "{reason}, in {table}"
+        );
+    }
+}
+
+#[test]
 fn a_plan_written_as_json_gives_a_row_for_each_stream_of_the_document() {
     // The document splits the `Stream` cell of a table into an `id` and a
     // `name`. The label joins them again, so one plan has one label in each of
