@@ -855,4 +855,3 @@ curl -k -X GET 'https://192.168.0.1/proxy/network/integration/v1/sites' \
  -H 'X-API-KEY: YOUR_API_KEY' \
  -H 'Accept: application/json'
 ```
-
