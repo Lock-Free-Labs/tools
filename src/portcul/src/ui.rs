@@ -1100,6 +1100,19 @@ mod tests {
     }
 
     #[test]
+    fn test_refresh_keeps_the_udp_port_of_a_process_with_both_protocols() {
+        // A DNS server has TCP port 53 and UDP port 53, thus two rows.
+        let mut udp = row(100, 53);
+        udp.port = Port::udp(53);
+        let rows = vec![row(100, 53), udp];
+        let mut state = AppState::new(rows.clone());
+        state.select_next();
+
+        state.refresh(rows);
+        assert_eq!(state.selected_listener().unwrap().port, Port::udp(53));
+    }
+
+    #[test]
     fn test_refresh_moves_to_the_nearest_row_when_the_selected_row_is_gone() {
         let mut state = AppState::new(vec![row(1, 80), row(2, 443), row(3, 8080)]);
         state.select_next(); // row(2, 443)
