@@ -221,6 +221,13 @@ fn assert_entry(
     }
 }
 
+/// Assert that ufa did not do `check`, and that `cause` is the one cause.
+#[track_caller]
+fn assert_skipped_because_of(entries: &[Entry], check: Check, cause: Check) {
+    let fact = format!("a problem: {}.", cause.name());
+    assert_entry(entries, check, Outcome::Skipped, &[], &[&fact], &[]);
+}
+
 // --- The config file ---------------------------------------------------------
 
 /// The file of issue #1065: the report names the key with the typing error and
@@ -502,7 +509,7 @@ async fn a_reference_in_a_wrong_form_is_a_problem_that_does_not_show_it() {
                 &[&field, "not a 1Password reference"],
                 &[REFERENCE_FORM, case.reference, case.setup],
             );
-            assert_entry(&entries, case.connection, Outcome::Skipped, &[], &[], &[]);
+            assert_skipped_because_of(&entries, case.connection, case.check);
             assert_eq!(vault.vault_reads(), 0, "a bad reference is never read");
             assert!(
                 !format!("{entries:?}").contains(FAKE_CLOUD_KEY),
@@ -538,7 +545,7 @@ async fn a_reference_that_1password_cannot_read_is_a_problem_with_its_cause() {
             ],
             &["Unlock 1Password", case.setup],
         );
-        assert_entry(&entries, case.connection, Outcome::Skipped, &[], &[], &[]);
+        assert_skipped_because_of(&entries, case.connection, case.check);
     }
 }
 
@@ -564,7 +571,7 @@ async fn a_reference_that_holds_a_blank_key_is_a_problem() {
             &["blank", case.reference],
             &["Put the key", case.setup],
         );
-        assert_entry(&entries, case.connection, Outcome::Skipped, &[], &[], &[]);
+        assert_skipped_because_of(&entries, case.connection, case.check);
     }
 }
 
@@ -638,6 +645,11 @@ async fn each_of_two_problems_is_in_the_report() {
         &[],
         &["controller URL", "controller key"],
         &[],
+    );
+    assert_skipped_because_of(
+        &entries,
+        Check::SiteManagerConnection,
+        Check::SiteManagerKey,
     );
 }
 
@@ -917,7 +929,7 @@ async fn an_answer_that_is_not_from_the_api_is_a_problem() {
             Check::ControllerConnection,
             Outcome::Problem,
             &[],
-            &[],
+            &[status],
             &["--url"],
         );
     }
@@ -944,7 +956,7 @@ async fn a_server_that_does_not_answer_is_a_problem() {
         Check::ControllerConnection,
         Outcome::Problem,
         &[],
-        &[],
+        &["no answer"],
         &["--url"],
     );
 }
