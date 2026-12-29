@@ -28,7 +28,7 @@ pub struct Args {
     #[arg(long)]
     pub end: Option<String>,
 
-    /// Suppress output about directories that couldn't be accessed
+    /// Leave out the list of the directories, repositories, and branches that cannot be read
     #[arg(long = "ignore-failures")]
     pub ignore_failures: bool,
 

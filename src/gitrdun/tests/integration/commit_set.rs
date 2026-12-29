@@ -392,3 +392,21 @@ fn a_linked_worktree_whose_main_worktree_moved_is_reported() {
 
     assert_failures(&result, &[path_of(&workspace, "linked")]);
 }
+
+#[cfg(unix)]
+#[test]
+fn a_git_entry_that_is_a_broken_link_is_reported() {
+    let workspace = Workspace::new();
+    let broken = workspace.path().join("broken");
+    std::fs::create_dir(&broken).expect("the directory must be made");
+    std::os::unix::fs::symlink(workspace.path().join("gone"), broken.join(".git"))
+        .expect("the link must be made");
+
+    // `libgit2` gives this error, and the walk of the directory gives a second one.
+    let failures = workspace.search(&options()).inaccessible_dirs;
+    let failure = format!("{} (git error: ", path_of(&workspace, "broken"));
+    assert!(
+        failures.iter().any(|one| one.starts_with(&failure)),
+        "{failures:?}"
+    );
+}
