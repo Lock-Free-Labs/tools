@@ -279,7 +279,7 @@ impl AppState {
     }
 }
 
-/// Width of the address column: the tree prefix `└─ ` (3 columns) and the
+/// Largest width of the address column: the tree prefix `└─ ` (3 columns) and the
 /// longest IPv6 address (39 columns).
 const ADDRESS_COLUMN_WIDTH: u16 = 42;
 
@@ -413,12 +413,14 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         })
         .collect();
 
+    // The address is the one column with no lower limit. Thus it alone gets
+    // narrower on a narrow screen, and no port or PID loses a digit.
     let widths = [
-        Constraint::Length(7), // Port
+        Constraint::Length(5), // Port: 65535
         Constraint::Length(5), // Proto
-        Constraint::Length(8), // PID
+        Constraint::Length(7), // PID: 4194304, the largest one of Linux
         Constraint::Min(15),   // Process
-        Constraint::Length(ADDRESS_COLUMN_WIDTH),
+        Constraint::Max(ADDRESS_COLUMN_WIDTH),
     ];
 
     let highlight_style = Style::default()
