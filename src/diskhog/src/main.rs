@@ -260,23 +260,30 @@ fn convert_iops_to_stats(
 mod tests {
     use super::*;
 
-    /// The value of `--refresh` that `diskhog` takes from `text`, or the message
-    /// of the refusal.
-    fn refresh_of(text: &str) -> Result<Duration, String> {
+    /// Reads a command line that gives `text` to `--refresh`.
+    fn args_with_refresh(text: &str) -> Result<Args, clap::Error> {
         Args::try_parse_from(["diskhog", &format!("--refresh={text}")])
-            .map(|args| args.refresh)
-            .map_err(|error| error.to_string())
+    }
+
+    /// Asserts that `--refresh` takes `text` as `expected`.
+    fn assert_takes(text: &str, expected: Duration) {
+        let args = args_with_refresh(text).unwrap_or_else(|error| panic!("{error}"));
+        assert_eq!(args.refresh, expected, "{text}");
+    }
+
+    /// The message of the refusal of `text`.
+    fn refusal_of(text: &str) -> String {
+        match args_with_refresh(text) {
+            Ok(args) => panic!("{text:?} must be refused, but it gives {:?}", args.refresh),
+            Err(error) => error.to_string(),
+        }
     }
 
     #[test]
     fn test_refresh_takes_a_decimal_number_of_seconds() {
-        for (text, millis) in [("1.0", 1_000), ("0.5", 500), ("30.5", 30_500)] {
-            assert_eq!(
-                refresh_of(text),
-                Ok(Duration::from_millis(millis)),
-                "{text}"
-            );
-        }
+        assert_takes("1.0", Duration::from_secs(1));
+        assert_takes("0.5", Duration::from_millis(500));
+        assert_takes("30.5", Duration::from_millis(30_500));
     }
 
     #[test]
@@ -287,14 +294,14 @@ mod tests {
 
     #[test]
     fn test_refresh_takes_the_minimum_and_the_maximum() {
-        assert_eq!(refresh_of("0.1"), Ok(MIN_REFRESH));
-        assert_eq!(refresh_of("60"), Ok(MAX_REFRESH));
+        assert_takes("0.1", Duration::from_millis(100));
+        assert_takes("60", Duration::from_secs(60));
     }
 
     #[test]
     fn test_refresh_refuses_a_value_below_the_minimum() {
         for text in ["0.09", "0.05", "0", "-1"] {
-            let message = refresh_of(text).expect_err(text);
+            let message = refusal_of(text);
             assert!(
                 message.contains("below the minimum of 0.1 seconds"),
                 "{message}"
@@ -305,7 +312,7 @@ mod tests {
     #[test]
     fn test_refresh_refuses_a_value_above_the_maximum() {
         for text in ["60.1", "100"] {
-            let message = refresh_of(text).expect_err(text);
+            let message = refusal_of(text);
             assert!(message.contains("at most 60 seconds"), "{message}");
         }
     }
@@ -313,7 +320,8 @@ mod tests {
     #[test]
     fn test_refresh_refuses_a_value_that_is_not_a_finite_number() {
         for text in ["", "abc", "NaN", "inf"] {
-            assert!(refresh_of(text).is_err(), "{text:?} must be refused");
+            let message = refusal_of(text);
+            assert!(message.contains("write a number of seconds"), "{message}");
         }
     }
 

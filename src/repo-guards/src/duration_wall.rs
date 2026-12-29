@@ -47,6 +47,10 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use proc_macro2::{TokenStream, TokenTree};
+use syn::parse::{ParseStream, Parser as _};
+use syn::visit::{self, Visit};
+use syn::{FnArg, GenericArgument, Macro, PathArguments, PathSegment, ReturnType, Signature, Type};
 use thiserror::Error;
 
 use crate::git_env_sweep::{self, GitEnvSweepError};
@@ -157,7 +161,35 @@ impl Report {
 
 impl fmt::Display for Report {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "Read {} Rust source files.", self.files.len())
+        write!(f, "Read {} Rust source files; ", self.files.len())?;
+        if self.offenders.is_empty() {
+            return write!(f, "none reads a duration from text by itself.");
+        }
+        writeln!(
+            f,
+            "functions that read a duration from text by themselves: {}.",
+            self.offenders.len()
+        )?;
+        writeln!(
+            f,
+            "A second parser accepts different units and gives different messages."
+        )?;
+        writeln!(
+            f,
+            "Call `durations::parse` for a whole number and a unit, or \
+             `durations::parse_seconds` for a decimal number of seconds. If the function reads a \
+             different grammar, add an entry with its reason to \
+             `repo_guards::duration_wall::EXEMPTIONS`."
+        )?;
+        for Offender {
+            path,
+            line,
+            function,
+        } in &self.offenders
+        {
+            write!(f, "\n{}:{line}: {function}", path.display())?;
+        }
+        Ok(())
     }
 }
 
@@ -171,9 +203,145 @@ impl fmt::Display for Report {
 pub fn audit(repo_root: &Path) -> Result<Report, DurationWallError> {
     let mut files = git_env_sweep::source_files(repo_root)?;
     files.retain(|file| !file.starts_with(OWNER));
+
+    let mut offenders = Vec::new();
+    let mut applied = Vec::new();
+    for file in &files {
+        let key = file.to_string_lossy().replace('\\', "/");
+        let mut walk = Walk::default();
+        walk.visit_file(&git_env_sweep::tree_of(&repo_root.join(file))?);
+        for (line, function) in walk.found {
+            match EXEMPTIONS.iter().find(|exemption| {
+                exemption.file == key
+                    && exemption.function == function
+                    && !applied.contains(exemption)
+            }) {
+                Some(exemption) => applied.push(exemption),
+                None => offenders.push(Offender {
+                    path: file.clone(),
+                    line,
+                    function,
+                }),
+            }
+        }
+    }
     Ok(Report {
         files,
-        offenders: Vec::new(),
-        applied: Vec::new(),
+        offenders,
+        applied,
     })
+}
+
+/// The walk of one file, in the order of the source.
+#[derive(Default)]
+struct Walk {
+    /// The line and the name of each parser.
+    found: Vec<(usize, String)>,
+}
+
+impl Walk {
+    /// Looks for functions in the tokens of a macro call, which `syn` leaves
+    /// unparsed.
+    ///
+    /// A text after a `fn` that is not a signature is a function pointer or a part
+    /// of the syntax of the macro, thus the walk goes past it.
+    fn tokens(&mut self, tokens: TokenStream) {
+        let trees: Vec<TokenTree> = tokens.into_iter().collect();
+        for (index, tree) in trees.iter().enumerate() {
+            match tree {
+                TokenTree::Ident(keyword) if keyword == "fn" => {
+                    let rest = trees.iter().skip(index).cloned().collect();
+                    if let Ok(signature) = signature_at_the_start.parse2(rest) {
+                        self.visit_signature(&signature);
+                    }
+                }
+                TokenTree::Group(group) => self.tokens(group.stream()),
+                _ => {}
+            }
+        }
+    }
+}
+
+impl<'ast> Visit<'ast> for Walk {
+    fn visit_signature(&mut self, node: &'ast Signature) {
+        if reads_a_duration(node) {
+            let name = &node.ident;
+            self.found
+                .push((name.span().start().line, name.to_string()));
+        }
+        visit::visit_signature(self, node);
+    }
+
+    fn visit_macro(&mut self, node: &'ast Macro) {
+        self.tokens(node.tokens.clone());
+    }
+}
+
+/// Parses the signature at the start of `input`, and drops the tokens after it.
+fn signature_at_the_start(input: ParseStream<'_>) -> syn::Result<Signature> {
+    let signature = input.parse()?;
+    input.parse::<TokenStream>()?;
+    Ok(signature)
+}
+
+/// Tells if a function with `signature` has one parameter of the type `&str` and
+/// returns `Result<Duration, _>` or `Option<Duration>`. A `self` does not count.
+fn reads_a_duration(signature: &Signature) -> bool {
+    let mut parameters = signature.inputs.iter().filter_map(|input| match input {
+        FnArg::Typed(parameter) => Some(&*parameter.ty),
+        FnArg::Receiver(_) => None,
+    });
+    let (Some(text), None) = (parameters.next(), parameters.next()) else {
+        return false;
+    };
+    let ReturnType::Type(_, output) = &signature.output else {
+        return false;
+    };
+    is_text(text) && is_fallible_duration(output)
+}
+
+/// Tells if `kind` is `&str`.
+fn is_text(kind: &Type) -> bool {
+    match bare(kind) {
+        Type::Reference(reference) if reference.mutability.is_none() => {
+            last_segment(&reference.elem).is_some_and(|segment| segment.ident == "str")
+        }
+        _ => false,
+    }
+}
+
+/// Tells if `kind` is a `Result` or an `Option` whose first type is a `Duration`.
+fn is_fallible_duration(kind: &Type) -> bool {
+    let Some(segment) = last_segment(kind) else {
+        return false;
+    };
+    let PathArguments::AngleBracketed(arguments) = &segment.arguments else {
+        return false;
+    };
+    let first = arguments.args.iter().find_map(|argument| match argument {
+        GenericArgument::Type(kind) => Some(kind),
+        _ => None,
+    });
+    (segment.ident == "Result" || segment.ident == "Option")
+        && first
+            .and_then(last_segment)
+            .is_some_and(|segment| segment.ident == "Duration")
+}
+
+/// The last part of the path that names `kind`, or `None` for a type that is not a
+/// path.
+fn last_segment(kind: &Type) -> Option<&PathSegment> {
+    match bare(kind) {
+        Type::Path(named) => named.path.segments.last(),
+        _ => None,
+    }
+}
+
+/// The type inside the parentheses of `kind`.
+fn bare(kind: &Type) -> &Type {
+    match kind {
+        Type::Paren(inner) => bare(&inner.elem),
+        Type::Group(inner) => bare(&inner.elem),
+        _ => kind,
+    }
 }

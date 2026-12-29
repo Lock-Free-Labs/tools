@@ -323,7 +323,7 @@ fn the_report_names_each_parser_and_the_next_step() {
     let report = duration_wall::audit(workspace.path()).expect("the audit reaches a verdict");
     assert_eq!(
         report.to_string(),
-        "Read 1 Rust source files; 1 of their functions reads a duration from text by itself.\n\
+        "Read 1 Rust source files; functions that read a duration from text by themselves: 1.\n\
          A second parser accepts different units and gives different messages.\n\
          Call `durations::parse` for a whole number and a unit, or `durations::parse_seconds` for \
          a decimal number of seconds. If the function reads a different grammar, add an entry \
