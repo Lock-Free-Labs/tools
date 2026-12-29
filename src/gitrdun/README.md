@@ -98,7 +98,7 @@ gitrdun path1 path2 path3
 - `--no-file`: Do not write the automatic file
 - `--summary-only`: Show only repository names and commit counts
 - `--stats`: Show Git operation performance statistics
-- `--ignore-failures`: Suppress inaccessible directory warnings
+- `--ignore-failures`: Leave out the list of the directories, repositories, and branches that cannot be read
 - `--filter-user`: Only show commits from current Git user (default: true)
 - `--keep-thinking`: Keep `<think>` tags in LLM output
 

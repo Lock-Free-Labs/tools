@@ -336,11 +336,17 @@ impl Scan<'_> {
             let timer = Timer::new();
             let repo = Repository::open(entry.path());
             self.stats.record_git_dir(timer.elapsed());
-            if let Ok(repo) = repo {
-                self.add_repository(entry.path(), &repo);
-                if !self.options.find_nested {
-                    walker.skip_current_dir();
+            match repo {
+                Ok(repo) => {
+                    self.add_repository(entry.path(), &repo);
+                    if !self.options.find_nested {
+                        walker.skip_current_dir();
+                    }
                 }
+                // Most directories are not repositories, and their error says
+                // nothing.
+                Err(e) if has_git_entry(entry.path()) => self.report_git_error(entry.path(), &e),
+                Err(_) => {}
             }
         }
     }
@@ -484,6 +490,12 @@ impl Scan<'_> {
 /// `path` with each symbolic link resolved, or `path` itself if that fails.
 fn canonical(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Whether the directory at `path` holds an entry with the name `.git`, also a
+/// symbolic link whose target is gone.
+fn has_git_entry(path: &Path) -> bool {
+    path.join(".git").symlink_metadata().is_ok()
 }
 
 /// The main worktree of the repository at `common_dir`, or `common_dir` itself
