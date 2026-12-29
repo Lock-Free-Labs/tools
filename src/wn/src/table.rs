@@ -55,7 +55,8 @@ const NO_ISSUE_OPEN: &str = "no issue open";
 
 /// One stream of a plan, as the table answers it.
 pub struct Line {
-    /// The label the plan gave the stream.
+    /// The label the plan gave the stream. Empty for a chain, which is one
+    /// stream with no name.
     label: String,
     /// What GitHub says about every step of the stream.
     report: Report,
@@ -144,6 +145,11 @@ impl Column {
         }
     }
 
+    /// Does no row write anything in this column?
+    fn is_empty(&self) -> bool {
+        self.cells.iter().all(String::is_empty)
+    }
+
     /// The columns of the terminal that the widest cell occupies, the header
     /// included.
     fn width(&self) -> usize {
@@ -187,9 +193,15 @@ fn paint(rows: &[Row], width: usize) -> Vec<String> {
 
     let label_room = room_beside(&[&next, &start], width);
     let stream = stream.cut(label_room.max(MIN_LABEL_WIDTH));
-    let title_room = room_beside(&[&stream, &next, &start], width);
 
-    let mut columns = vec![stream, next];
+    // A chain has no label, so its row starts at the step.
+    let mut columns = if stream.is_empty() {
+        vec![next]
+    } else {
+        vec![stream, next]
+    };
+    let beside: Vec<&Column> = columns.iter().chain([&start]).collect();
+    let title_room = room_beside(&beside, width);
     if title_room > 0 {
         columns.push(title.cut(title_room));
     }
@@ -249,9 +261,13 @@ pub fn render_table(lines: &[Line], repo: &str, width: usize, start: &StartComma
         .iter()
         .flat_map(|line| {
             let name = name_in_a_note(&line.label, &labels);
-            notes(&line.report, repo)
-                .into_iter()
-                .map(move |note| format!("{name}: {note}"))
+            notes(&line.report, repo).into_iter().map(move |note| {
+                if name.is_empty() {
+                    note
+                } else {
+                    format!("{name}: {note}")
+                }
+            })
         })
         .collect();
     if !said.is_empty() {

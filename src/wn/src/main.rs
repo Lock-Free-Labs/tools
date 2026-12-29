@@ -787,6 +787,11 @@ fn answer(
                         .collect();
                     answer_table(&lines, repo, width, start)
                 }
+                // A chain is one stream with no name.
+                Reading::Chain(_) if shape == Shape::Table => {
+                    let report = Report::of_steps(graph.steps(), &states);
+                    answer_table(&[table::Line::apart("", report)], repo, width, start)
+                }
                 Reading::Plan(plan) => answer_plan(plan, &states, repo, width, start),
                 Reading::Chain(chain) => answer_chain(chain, &states, repo, width, start),
                 Reading::Document(_) | Reading::Picture(_) => {
