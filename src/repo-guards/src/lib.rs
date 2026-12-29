@@ -33,10 +33,13 @@ pub mod kani_harnesses;
 pub mod library_users;
 pub mod manifest_dir_read;
 pub mod op_wall;
+pub mod sparkline_wall;
 pub mod target_lints;
+mod test_code;
 pub mod test_targets;
 pub mod tool_index;
 pub mod trippy_wall;
+pub mod verus_crates;
 pub mod wait_bounds;
 pub mod workspace_lints;
 

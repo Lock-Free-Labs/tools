@@ -50,6 +50,8 @@ use crate::support::fixture;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 #[cfg(target_os = "macos")]
 use rustix::process::{kill_process, Pid, Signal};
+#[cfg(target_os = "macos")]
+use sparkline::GLYPHS;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -1701,14 +1703,6 @@ fn first_hop_row_start() -> String {
     format!("{FIRST_TTL_CELL}{LOOPBACK}")
 }
 
-/// The seven block elements of the Recent column, lowest first.
-///
-/// The test spells them, and `src/krt/src/ui.rs` spells them again. That is on
-/// purpose: these glyphs are the picture of a hop that a reader of the text
-/// table sees, and a frame that draws an image draws none of them.
-#[cfg(target_os = "macos")]
-const BLOCK_ELEMENTS: &str = "▁▂▃▄▅▆▇";
-
 /// The mark that the Recent column draws for a probe that no hop answered.
 ///
 /// The mark is no bar of a time, so a frame of block elements keeps it and a
@@ -1863,7 +1857,7 @@ fn a_live_run_of_graphics_draws_no_block_element_under_the_heading_of_its_recent
     let body = under_the_recent_heading(&shown);
 
     for line in &body {
-        for glyph in BLOCK_ELEMENTS.chars().chain(std::iter::once(NO_ANSWER)) {
+        for glyph in GLYPHS.into_iter().chain([NO_ANSWER]) {
             assert!(
                 !line.contains(glyph),
                 "no line under the heading draws a block element or a mark of a loss: {line:?}"
@@ -1897,8 +1891,7 @@ fn a_live_run_draws_the_block_elements(name: &str, report: Report, flags: &[&str
     let body = under_the_recent_heading(&shown);
 
     assert!(
-        body.iter()
-            .any(|line| line.chars().any(|glyph| BLOCK_ELEMENTS.contains(glyph))),
+        body.iter().any(|line| line.contains(GLYPHS)),
         "the row of the hop draws its history in block elements: {body:?}"
     );
     for command in [KITTY_DELETE_ALL, KITTY_IMAGE, ITERM2_IMAGE] {

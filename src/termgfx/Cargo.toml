@@ -10,6 +10,7 @@ base64.workspace = true
 icy_sixel.workspace = true
 image.workspace = true
 libc.workspace = true
+proven.workspace = true
 termsize.workspace = true
 thiserror.workspace = true
 

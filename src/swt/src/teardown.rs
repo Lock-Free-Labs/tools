@@ -25,19 +25,20 @@
 //!
 //! Left alone, a terminating signal's default disposition kills the process
 //! outright, which is precisely how a worktree that never passed its check — or
-//! a merge lock — outlives its owner. So while `swt` owns something orphanable,
+//! a lock file — outlives its owner. So while `swt` owns something orphanable,
 //! [`stopsignals::STOP_SIGNALS`] mean teardown first and then an exit with the
 //! conventional 128 + signal status. The signals are SIGHUP (129), SIGINT (130)
 //! and SIGTERM (143). A closed terminal window, a dropped SSH session and a
-//! killed tmux pane send SIGHUP. Four properties of that are load-bearing:
+//! killed tmux pane send SIGHUP. Six properties of that are load-bearing:
 //!
 //! - **It is scoped.** [`arm_signal_teardown`] is called only in the act of
-//!   taking a responsibility — never at startup, and never for its own sake — and
-//!   a signal arriving with nothing at risk gets the default action once any
-//!   teardown in flight is done, so `swt` never makes a signal mean something
-//!   new in a window where there is nothing to protect. Within that act the
-//!   arming comes *first* and the state that records the responsibility second,
-//!   so the two can never disagree in the direction that matters.
+//!   taking a responsibility, or of trying to take a lock file — never at
+//!   startup, and never for its own sake — and a signal arriving with nothing at
+//!   risk gets the default action once any teardown in flight is done, so `swt`
+//!   never makes a signal mean something new in a window where there is nothing
+//!   to protect. Within that act the arming comes *first* and the state that
+//!   records the responsibility second, so the two can never disagree in the
+//!   direction that matters.
 //! - **An inherited "ignore" stays.** A parent can start `swt` with a signal set
 //!   to ignore, and `nohup` does this for SIGHUP. A registration replaces
 //!   SIG_IGN with a handler. A child that `exec` starts keeps SIG_IGN but loses a
@@ -53,6 +54,14 @@
 //!   [`remove_worktree`]), so the repeat a held-down Ctrl-C sends cannot kill
 //!   them either, and [`TEARDOWN_SEQUENCE`] keeps any other party from exiting
 //!   the process out from under a teardown in flight.
+//! - **A running `git worktree add` ends first.** The add runs under the worktree
+//!   lock. The signal thread stops that git and waits until it ended, and only
+//!   then releases the lock (see [`with_git_stopped`]). A lock that comes free
+//!   while its add still runs lets a different run add beside it.
+//! - **The removal at the end of `swt merge` ends first.** Its two git commands
+//!   run under [`TEARDOWN_SEQUENCE`], and they get no SIGTERM. A signal to `swt`
+//!   alone waits until both ended, and only then releases the lock files (see
+//!   [`with_teardown_sequence`]).
 //!
 //! SIGKILL is the exception no program is allowed to handle, and `swt` does not
 //! pretend otherwise.
@@ -76,6 +85,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 #[cfg(unix)]
 use {
+    crate::git::with_git_stopped,
     crate::lock::{holds_any_lock, release_all_held_locks},
     signal_hook::low_level::emulate_default_handler,
     std::os::raw::c_int,
@@ -85,6 +95,7 @@ use {
 
 use crate::git::remove_worktree;
 use crate::green_check::Outcome;
+use crate::lock::with_worktree_lock_if_free_in_time;
 
 /// What a termination signal means to `swt` at the moment it arrives.
 #[cfg(unix)]
@@ -199,7 +210,11 @@ pub(crate) fn take_arming_witness() -> Option<bool> {
 ///
 /// The teardown sequence is taken before the question of what is at risk. A
 /// signal that arrives during a teardown in flight thus waits for both git
-/// commands of that teardown, then takes its own ending.
+/// commands of that teardown, then takes its own ending. It waits in the same way
+/// for the two git commands of the removal at the end of `swt merge`.
+///
+/// Before the teardown, a running `git worktree add` gets a SIGTERM, and the
+/// teardown waits until that git ended.
 #[cfg(unix)]
 fn handle_signal(signal: c_int) {
     // Taken before the question and held across both endings. A teardown in
@@ -213,22 +228,22 @@ fn handle_signal(signal: c_int) {
         // running, which is the same thing it would have done with a handler
         // that had nothing to do.
         Disposition::Default => drop(emulate_default_handler(signal)),
-        Disposition::Terminate(status) => {
+        Disposition::Terminate(status) => with_git_stopped(|| {
             drop(remove_held_worktree());
             release_all_held_locks();
             process::exit(status);
-        }
+        }),
     }
 }
 
 /// Installs `swt`'s signal teardown, once per process.
 ///
-/// Called only where a responsibility is taken — an unverified worktree, a lock
-/// file — and never at startup, so an interruption arriving while `swt` owns
-/// nothing keeps its default disposition rather than being routed through
-/// machinery with nothing to do. It stays installed afterwards, which costs
-/// nothing: a signal arriving once everything has been given up is handed back to
-/// the default handler by [`handle_signal`].
+/// Called only where a responsibility is taken — an unverified worktree — or can
+/// be taken — an attempt on a lock file — and never at startup. A run that waits
+/// for a lock is thus armed before it owns something. That costs nothing: a
+/// signal arriving while `swt` owns nothing is handed back to the default handler
+/// by [`handle_signal`], and so is one that arrives once everything has been
+/// given up. The handler stays installed afterwards.
 ///
 /// Every caller arms *before* it records what it took, which is free in exactly
 /// the same way — a signal landing in the gap sees nothing at risk — and closes
@@ -303,7 +318,9 @@ fn unverified_worktree() -> MutexGuard<'static, Option<UnverifiedWorktree>> {
 }
 
 /// Held for the length of one teardown, so two of them cannot interleave and —
-/// more importantly — so nobody can end the process in the middle of one.
+/// more importantly — so nobody can end the process in the middle of one. The
+/// removal at the end of `swt merge` holds it too, through
+/// [`with_teardown_sequence`].
 ///
 /// The latch below already keeps the *work* to a single run. This is the other
 /// half: the signal thread holds this across both of its endings, the
@@ -322,6 +339,19 @@ fn teardown_sequence() -> MutexGuard<'static, ()> {
     TEARDOWN_SEQUENCE
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Runs `f` while this thread holds the teardown sequence.
+///
+/// It is for work that a signal must not cut, and that the signal must wait for.
+/// The signal thread takes the sequence before it releases a lock file or ends
+/// the process.
+///
+/// `f` must not take the sequence again, because the mutex is not reentrant.
+/// Returns the result of `f`.
+pub(crate) fn with_teardown_sequence<T>(f: impl FnOnce() -> T) -> T {
+    let _sequence = teardown_sequence();
+    f()
 }
 
 /// One caller's claim on an unverified worktree, given up by exactly one of
@@ -423,8 +453,7 @@ pub fn hold_unverified_worktree(root: &Path, path: &Path, branch: &str) -> Workt
 ///   path — never from inside a raw `signal(2)` handler.
 #[must_use]
 pub fn remove_unverified_worktree() -> Option<Outcome> {
-    let _sequence = teardown_sequence();
-    remove_held_worktree()
+    with_teardown_sequence(remove_held_worktree)
 }
 
 /// Tears the held worktree down, for a caller that already holds the teardown
@@ -435,6 +464,10 @@ pub fn remove_unverified_worktree() -> Option<Outcome> {
 /// and exits, all as one uninterruptible step, and would deadlock on itself if
 /// it went through the public entrance.
 ///
+/// The removal waits for a `git worktree add` of a different `swt` run, for a
+/// limited time. Both git commands of the removal stop when they read the
+/// incomplete entry of such an add.
+///
 /// Returns the teardown outcome, or `None` when there was nothing left to
 /// remove.
 fn remove_held_worktree() -> Option<Outcome> {
@@ -443,7 +476,9 @@ fn remove_held_worktree() -> Option<Outcome> {
     // first carries the teardown through to the end while everybody after them
     // finds nothing to do rather than repeating it.
     let held = unverified_worktree().take()?;
-    Some(remove_worktree(&held.root, &held.path, &held.branch))
+    Some(with_worktree_lock_if_free_in_time(&held.root, || {
+        remove_worktree(&held.root, &held.path, &held.branch)
+    }))
 }
 
 #[cfg(test)]

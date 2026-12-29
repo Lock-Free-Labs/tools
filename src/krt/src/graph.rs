@@ -26,6 +26,7 @@
 
 use crate::stats::Sample;
 use image::{Rgba, RgbaImage};
+use sparkline::Scale;
 use std::num::{NonZeroU32, NonZeroUsize};
 
 /// The color of a bar.
@@ -93,10 +94,10 @@ fn clear_rows(height: u32) -> u32 {
 /// table show nine of those sixty samples, and this spread is the whole reason
 /// the image exists.
 ///
-/// The scale is the scale of the block elements, read over the whole history:
-/// the smallest sample of the history stands at the floor of the cell and the
-/// largest one reaches the top of the bars. A lost probe names no limit of that
-/// scale, and neither does a sample that is not a finite number.
+/// The scale is the scale of the block elements, [`Scale::window`], read over
+/// the whole history: the smallest sample of the history stands at the floor of
+/// the cell and the largest one reaches the top of the bars. A lost probe names
+/// no limit of that scale, and neither does a sample that is not a finite number.
 /// `ui::sparkline` states both reasons, and this module does not restate them.
 ///
 /// The bars stop below the top of the cell. [`clear_rows`] names the rows of
@@ -151,16 +152,8 @@ pub(crate) fn plot(history: &[Sample], width: u32, height: u32) -> RgbaImage {
     if height == 0 {
         return image;
     }
-    // The scale reads only the answers that compare. A lost probe measured no
-    // time, and a time that is not a finite number does not compare, so neither
-    // of them names a limit of the scale.
-    let mut lowest = f64::INFINITY;
-    let mut highest = f64::NEG_INFINITY;
-    for time in history.iter().filter_map(finite_time) {
-        lowest = lowest.min(time);
-        highest = highest.max(time);
-    }
-    let span = highest - lowest;
+    let values: Vec<f64> = history.iter().map(|sample| sample.scale_value()).collect();
+    let scale = Scale::window(&values);
     // The rows at the top of the cell stay clear, so a picture of one hop never
     // touches the line above it. Every column below draws inside the rows that
     // are left.
@@ -174,19 +167,7 @@ pub(crate) fn plot(history: &[Sample], width: u32, height: u32) -> RgbaImage {
                 }
             }
             Sample::Time(time) => {
-                // A history of one sample, and a history whose samples are all
-                // equal, each give a span of zero. A history that holds no
-                // sample which compares gives a span below zero, because the
-                // two limits stayed at the infinities that the fold started
-                // them at. Neither history divides, and both of them draw at
-                // the floor. A time that is not a finite number draws there as
-                // well, because such a time compares with nothing.
-                let part = if span > 0.0 && time.is_finite() {
-                    (time - lowest) / span
-                } else {
-                    0.0
-                };
-                let pixels = bar_pixels(part, bars);
+                let pixels = bar_pixels(scale.part(time), bars);
                 for row in (height - pixels)..height {
                     image.put_pixel(column, row, BAR);
                 }
@@ -252,20 +233,6 @@ fn bar_pixels(part: f64, bars: u32) -> u32 {
     raised.saturating_add(1)
 }
 
-/// The round-trip time of one sample, when that sample holds a time which
-/// compares.
-///
-/// This is `ui::finite_time`, and the two stand apart on purpose: `ui` names
-/// the marks of a text column and this module names the pixels of an image, so
-/// neither one reaches into the other. Both of them state the same rule,
-/// because both of them draw the same history at the same scale.
-fn finite_time(sample: &Sample) -> Option<f64> {
-    match *sample {
-        Sample::Time(time) if time.is_finite() => Some(time),
-        Sample::Time(_) | Sample::Lost => None,
-    }
-}
-
 #[cfg(kani)]
 mod proofs {
     use super::sample_index;
@@ -290,10 +257,9 @@ mod tests {
     /// The pixel that stands where nothing is painted.
     ///
     /// The test spells the four numbers, and the module spells them again. That
-    /// is on purpose, as it is for the bars of the sparkline: a test that read
-    /// the constant of the module would agree with every background the module
-    /// ever holds, and the background of this image is what lets the terminal
-    /// show through the cell.
+    /// is on purpose: a test that read the constant of the module would agree
+    /// with every background the module ever holds, and the background of this
+    /// image is what lets the terminal show through the cell.
     const CLEAR: Rgba<u8> = Rgba([0, 0, 0, 0]);
 
     /// The width in pixels of every image of one sample below.

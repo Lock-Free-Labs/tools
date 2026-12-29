@@ -4,12 +4,13 @@
 //! [`export_video`] is the one entrance. It takes a [`Source`], which is what
 //! the video shows, and the [`Settings`], which say how it looks. The crate
 //! holds the fonts, the layout and the draw of a frame, the annotations, the
-//! chapters of an MP4, and the pipe to FFmpeg.
+//! zooms, the chapters of an MP4, and the pipe to FFmpeg.
 //!
 //! The module [`annotation`] holds the types of an annotation. It also holds
 //! the rules that the video shares with `beta play`, which draws the text
 //! annotations into the cells of a terminal. The module [`zoom`] holds the type
-//! of a zoom, which only the web export of `beta` shows.
+//! of a zoom, and the rules that give the view of the terminal at a time. `beta
+//! play` does not show the zooms.
 //!
 //! The crate does not read a recording file, and it writes nothing to stdout. It
 //! gives each step of the export to a callback as a [`Progress`], and the caller
@@ -28,6 +29,7 @@ mod text;
 mod tmux;
 mod video;
 pub mod zoom;
+mod zoom_layer;
 
 pub use canvas::{Area, Canvas, Color, TextStyle, MAX_TEXT_CHARS, MAX_TEXT_SIZE};
 pub use source::{Chapter, Event, EventType, Source};

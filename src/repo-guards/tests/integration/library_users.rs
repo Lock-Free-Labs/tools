@@ -706,6 +706,7 @@ const LISTS: [(Document, &[&str]); 2] = [
         &[
             "altscreen",
             "ghrest",
+            "proven",
             "shellquote",
             "shellsetup",
             "stopsignals",
@@ -727,6 +728,7 @@ const LISTS: [(Document, &[&str]); 2] = [
             "nle-plugin-guest",
             "nle-plugins",
             "portplz-core",
+            "proven",
             "repowalker",
             "runlimit",
             "termvideo",

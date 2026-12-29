@@ -234,6 +234,14 @@ tree-sitter-zig = "1.1"
 # workspace is MIT.
 brush-parser = "0.4"
 
+# Verus
+#
+# The library of the prover, for the crate `proven`. The version belongs to the
+# release of Verus that `scripts/rust-checks.sh` pins, thus the two change
+# together. Verus publishes no stable version, thus the pin is exact. The feature
+# holds the spec of `NonZeroUsize`.
+vstd = { version = "=0.0.0-2026-09-06-0133", features = ["nonzero_internals"] }
+
 # Dev dependencies
 tempfile = "3"
 mockito = "1.7"
@@ -344,10 +352,12 @@ modtree = { path = "src/modtree" }
 occ = { path = "src/occ" }
 portplz-core = { path = "src/portplz-core" }
 proctree = { path = "src/proctree" }
+proven = { path = "src/proven" }
 repowalker = { path = "src/repowalker" }
 runlimit = { path = "src/runlimit" }
 shellquote = { path = "src/shellquote" }
 shellsetup = { path = "src/shellsetup" }
+sparkline = { path = "src/sparkline" }
 stopsignals = { path = "src/stopsignals" }
 termbar = { path = "src/termbar" }
 termgfx = { path = "src/termgfx" }

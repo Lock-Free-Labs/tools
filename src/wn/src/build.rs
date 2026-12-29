@@ -16,9 +16,9 @@
 //!
 //! `--output-format stream-json --verbose` carries both. It makes the run write
 //! one JSON object for each event as the event happens, which [`crate::stream`]
-//! reads on a thread and [`crate::progress`] puts on the line. The last of
-//! those objects is the envelope that carries the plan and the price beside it,
-//! which [`crate::envelope`] takes apart. A run that failed and printed an
+//! reads on a thread and [`crate::progress`] puts on the line. One object at the
+//! end is the envelope that carries the plan and the price beside it, which
+//! [`crate::envelope`] takes apart. A run that failed and printed an
 //! envelope says what it cost as well, because such a run spent the money
 //! before it failed.
 //!
@@ -332,8 +332,8 @@ const ALLOWED_TOOLS: &str = "Bash Read Glob Grep Agent Task TodoWrite Skill";
 /// to a line, written as the event happens. [`crate::stream`] reads them, and
 /// the line on standard error names the tool the run just reached for.
 ///
-/// The last of those objects is the envelope that says what the run cost, and
-/// the plan is its `result` field, which [`Envelope`] takes back out. The
+/// One object at the end is the envelope that says what the run cost, and the
+/// plan is its `result` field, which [`Envelope`] takes back out. The
 /// plain `json` mode carries that envelope and nothing else, so it can say
 /// what a run cost and it can never say what a run is doing.
 ///
@@ -576,7 +576,15 @@ pub fn plan(
     let path = find(paths, answers)?;
 
     let progress = Progress::start(waited);
-    let answered = ask(&path, waited, GRACE, &effort, &model, &progress);
+    let answered = ask(
+        &path,
+        waited,
+        GRACE,
+        &effort,
+        &model,
+        &progress,
+        &Instant::now,
+    );
     progress.stop();
 
     let answer = answered?;
@@ -592,7 +600,7 @@ pub fn plan(
     // It also stands before the answer is taken. A run that failed after
     // several turns spent the money before it failed, so the reader of such a
     // run learns the price as well.
-    eprintln!("{}", answer.envelope.report(effort.as_str()));
+    eprintln!("{}", answer.report(&effort));
     Ok(answer.envelope.answer()?.to_string())
 }
 
@@ -617,6 +625,16 @@ struct Answer {
     /// The seconds the deadline gave, for a run that outlived it and printed a
     /// whole envelope before it was killed.
     overran: Option<u64>,
+    /// How long the run took, from its start to its end.
+    took: Duration,
+}
+
+impl Answer {
+    /// The one line that says what the run cost, for a run that asked for the
+    /// level `effort`.
+    fn report(&self, effort: &Effort) -> String {
+        self.envelope.report(effort.as_str(), self.took)
+    }
 }
 
 /// Hand `path` the prompt and read the envelope out of the stream it writes.
@@ -626,6 +644,11 @@ struct Answer {
 ///
 /// `grace` is the longest wait for the pipe that carries the plan of a killed
 /// run. A run of the tool gives [`GRACE`].
+///
+/// `clock` gives the time of now, and a run of the tool gives [`Instant::now`].
+/// It is read two times: before the run starts, and after the run ends or is
+/// killed. The two readings are how long the run took. The deadline does not
+/// read it, because [`wait_for`] waits for a real process.
 ///
 /// The pipe that carries the plan is read to its end on every path out of this
 /// function, and the pipe that carries the complaint on every path that reads
@@ -657,7 +680,9 @@ fn ask(
     effort: &Effort,
     model: &ModelName,
     progress: &Progress,
+    clock: &dyn Fn() -> Instant,
 ) -> Result<Answer, BuildError> {
+    let started = clock();
     let mut child = childenv::command(path)
         .args(arguments(effort, model))
         .stdin(Stdio::piped())
@@ -704,6 +729,9 @@ fn ask(
     }
 
     let waiting = wait_for(&mut child, waited);
+    // The run is over here. The read of its pipes below can take the grace, and
+    // that time is not a time the run worked.
+    let took = clock().saturating_duration_since(started);
     // The pipe that carries the plan is read to its end before the wait is
     // judged. A `?` on the wait would drop the reader of standard output
     // without taking what it read, and what it read is the plan: `claude`
@@ -719,7 +747,9 @@ fn ask(
 
     let status = match waiting {
         Ok(status) => status,
-        Err(Unfinished::Overran(seconds)) => return answer_past_the_deadline(seconds, &printed),
+        Err(Unfinished::Overran(seconds)) => {
+            return answer_past_the_deadline(seconds, took, &printed)
+        }
         Err(Unfinished::Unreadable(said)) => return Err(BuildError::Failed { said }),
     };
 
@@ -742,6 +772,7 @@ fn ask(
         Envelope::read(printed.envelope()).map(|envelope| Answer {
             envelope,
             overran: None,
+            took,
         })
     } else {
         // The envelope stands in front of the pipes for a run that failed. A
@@ -758,6 +789,7 @@ fn ask(
             Ok(envelope) if envelope.answer().is_err() => Ok(Answer {
                 envelope,
                 overran: None,
+                took,
             }),
             _ => Err(refusal_of(&reason_of(
                 &complained,
@@ -769,6 +801,8 @@ fn ask(
 }
 
 /// The answer a run that outlived its deadline earns, out of what it printed.
+///
+/// `seconds` is what the deadline gave, and `took` is how long the run took.
 ///
 /// `claude` writes the whole plan in one `result` line and then exits, and a
 /// run killed between those two moments holds a finished plan in the pipe. So
@@ -785,11 +819,16 @@ fn ask(
 /// for one whose envelope carries a reason rather than a plan. The refusal
 /// carries the end of what the run printed, cut, so the reader learns how far
 /// it got.
-fn answer_past_the_deadline(seconds: u64, printed: &Transcript) -> Result<Answer, BuildError> {
+fn answer_past_the_deadline(
+    seconds: u64,
+    took: Duration,
+    printed: &Transcript,
+) -> Result<Answer, BuildError> {
     match Envelope::read(printed.envelope()) {
         Ok(envelope) if envelope.answer().is_ok() => Ok(Answer {
             envelope,
             overran: Some(seconds),
+            took,
         }),
         _ => Err(BuildError::TimedOut {
             seconds,
@@ -1110,8 +1149,8 @@ pub enum BuildError {
     /// The run printed something that is no envelope.
     ///
     /// The run is asked for `--output-format stream-json`, so what it prints
-    /// is one JSON object for each event of the run. The last of those
-    /// objects is the envelope, and the plan is one field of it.
+    /// is one JSON object for each event of the run. One object at the end is
+    /// the envelope, and the plan is one field of it.
     /// [`Transcript::envelope`] picks that `result` line out of the stream,
     /// and for a run that wrote none it gives the end of what the run printed
     /// instead. This refusal stands when what it gives is no envelope.
@@ -1269,10 +1308,10 @@ mod tests {
         // bypass flag answers every prompt of every tool, and that decision is
         // the reader\'s to make and not this tool\'s.
         assert!(ARGUMENTS.contains(&"--print"), "{ARGUMENTS:?}");
-        // The stream is what says what the run does while it works, and its
-        // last line is the envelope that says what the run cost. A run without
-        // these three prints a plan nobody priced, behind a line that says the
-        // same words for ten minutes.
+        // The stream is what says what the run does while it works, and one
+        // line at its end is the envelope that says what the run cost. A run
+        // without these three prints a plan nobody priced, behind a line that
+        // says the same words for ten minutes.
         assert!(ARGUMENTS.contains(&"--output-format"), "{ARGUMENTS:?}");
         assert!(ARGUMENTS.contains(&"stream-json"), "{ARGUMENTS:?}");
         // `claude` refuses the stream without this flag.
@@ -1520,14 +1559,19 @@ owner/b."
         .to_string()
     }
 
+    /// How long a run with a deadline of 600 seconds took before it was killed.
+    const KILLED_AFTER: Duration = Duration::from_millis(600_100);
+
     #[test]
     fn a_killed_run_that_had_finished_the_envelope_answers_with_the_plan() {
         // `claude` writes the whole envelope and only then exits, and those two
         // moments are not the same moment. A run killed between them holds a
         // finished plan, and the reader already paid for it.
         let printed = transcript(&format!("{}\n", envelope_line("the plan")));
-        let answer = answer_past_the_deadline(600, &printed).expect("the envelope is whole");
+        let answer =
+            answer_past_the_deadline(600, KILLED_AFTER, &printed).expect("the envelope is whole");
         assert_eq!(answer.overran, Some(600));
+        assert_eq!(answer.took, KILLED_AFTER);
         assert_eq!(answer.envelope.answer().expect("a plan"), "the plan");
     }
 
@@ -1539,7 +1583,8 @@ owner/b."
         let whole = envelope_line("the plan");
         let half: String = whole.chars().take(whole.chars().count() / 2).collect();
         let printed = transcript(&half);
-        let refused = answer_past_the_deadline(600, &printed).expect_err("the envelope is broken");
+        let refused = answer_past_the_deadline(600, KILLED_AFTER, &printed)
+            .expect_err("the envelope is broken");
         assert!(
             matches!(refused, BuildError::TimedOut { seconds: 600, .. }),
             "{refused:?}"
@@ -1558,7 +1603,8 @@ owner/b."
             "the first line\nthe second line\nthe third line\n",
             "the fourth line\nthe fifth line\nthe last line\n"
         ));
-        let refused = answer_past_the_deadline(600, &printed).expect_err("there is no envelope");
+        let refused = answer_past_the_deadline(600, KILLED_AFTER, &printed)
+            .expect_err("there is no envelope");
         let message = refused.to_string();
         assert!(message.contains("the last line"), "{message}");
         assert!(!message.contains("the first line"), "{message}");
@@ -1796,6 +1842,7 @@ owner/b."
                     &effort,
                     &model,
                     &progress,
+                    &Instant::now,
                 );
                 progress.stop();
                 let _ = to.send(answered);
@@ -1814,6 +1861,58 @@ owner/b."
             return;
         }
         panic!("the fake claude started no process that holds the pipe of the complaint");
+    }
+
+    /// The time of the report comes from the clock, and not from the envelope.
+    ///
+    /// The numbers are the numbers of issue #460. The envelope counts its last
+    /// turn, which is 6.2 seconds, and the clock says that the run took 628
+    /// seconds. The clock is not the clock of the machine, thus the speed of
+    /// the machine does not change the result.
+    #[test]
+    fn the_time_of_a_run_is_the_time_between_two_readings_of_the_clock() {
+        const RUN: Duration = Duration::from_secs(628);
+
+        let home = tempfile::tempdir().expect("a directory for the fake claude");
+        let claude = home.path().join("claude");
+        let envelope = serde_json::json!({
+            "type": "result",
+            "result": "the plan",
+            "duration_ms": 6_200,
+        });
+        gitscratch::testing::executable::write_executable(
+            &claude,
+            format!(
+                "#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' {}\n",
+                shellquote::shell_quote(&envelope.to_string())
+            ),
+        )
+        .expect("the fake claude");
+
+        let before = Instant::now();
+        let readings = std::cell::Cell::new(0_u32);
+        let clock = || {
+            let earlier = readings.replace(readings.get().saturating_add(1));
+            before + RUN.saturating_mul(earlier)
+        };
+        let effort = Effort::new(None).expect("the default stands");
+        let model = ModelName::new(None).expect("the default stands");
+        let waited = testwait::EVENT_BOUND;
+        let progress = Progress::start(waited);
+        let answered = ask(
+            &claude.to_string_lossy(),
+            waited,
+            GRACE,
+            &effort,
+            &model,
+            &progress,
+            &clock,
+        );
+        progress.stop();
+
+        let answer = answered.expect("the fake claude answers");
+        assert_eq!(answer.took, RUN);
+        assert_eq!(answer.report(&effort), "plan: effort low · 10m 28s");
     }
 
     #[test]

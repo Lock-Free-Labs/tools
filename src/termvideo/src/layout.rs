@@ -116,6 +116,9 @@ pub struct FrameLayout {
     bands: Bands,
     width: u32,
     height: u32,
+    /// The width and the height of the frame of the video. They are `width` and
+    /// `height`, but for a layout of [`with_full_terminal`](Self::with_full_terminal).
+    frame: (u32, u32),
     /// The size of each part, as a multiple of its natural size.
     scale: f64,
 }
@@ -149,6 +152,7 @@ impl FrameLayout {
             bands,
             width,
             height,
+            frame: (width, height),
             scale,
         }
     }
@@ -158,9 +162,48 @@ impl FrameLayout {
         (self.width, self.height)
     }
 
+    /// The width and the height of the frame of the video, in pixels. The picture of
+    /// [`with_full_terminal`](Self::with_full_terminal) can be larger, and the
+    /// export cuts the frame out of its top-left corner.
+    pub fn frame_size(&self) -> (u32, u32) {
+        self.frame
+    }
+
     /// The height of a frame with no band, at the natural size.
     pub fn height_without_bands(&self) -> u32 {
         terminal_frame_height(self.rows)
+    }
+
+    /// The number of columns and of rows of the terminal.
+    pub fn screen(&self) -> (u16, u16) {
+        (self.columns, self.rows)
+    }
+
+    /// The number of columns and of rows of the terminal that the frame shows,
+    /// from the top-left cell. A cell that the frame cuts counts with the part
+    /// that is in the frame.
+    pub fn shown_cells(&self) -> (f64, f64) {
+        let grid = self.grid();
+        let shown = |size: u32, start: f64, cell: f64, count: u16| {
+            ((f64::from(size) - start) / cell).clamp(0.0, f64::from(count))
+        };
+        (
+            shown(self.width, grid.left, grid.cell_width, self.columns),
+            shown(self.height, grid.top, grid.cell_height, self.rows),
+        )
+    }
+
+    /// This layout for a picture that holds the full terminal. A `resolution` can
+    /// make a frame that cuts the terminal, and a zoom shows cells that such a
+    /// frame cuts. The place of each part and [`frame_size`](Self::frame_size) stay
+    /// the same.
+    pub fn with_full_terminal(&self) -> Self {
+        let terminal = self.terminal();
+        Self {
+            width: self.width.max(terminal.right),
+            height: self.height.max(terminal.bottom),
+            ..*self
+        }
     }
 
     /// Refuses a frame that has a larger area than FFmpeg can open. The process
@@ -168,7 +211,7 @@ impl FrameLayout {
     /// fails stops the process.
     pub fn check_frame_area(&self) -> anyhow::Result<()> {
         let (width, height) = self.size();
-        if height <= max_opened_height(width) {
+        if self.has_opened_area() {
             return Ok(());
         }
         anyhow::bail!(
@@ -176,6 +219,27 @@ impl FrameLayout {
              {} million pixels. Set a smaller resolution, for example 1920x1080.",
             MAX_PADDED_AREA / 1_000_000
         )
+    }
+
+    /// Refuses a layout of [`with_full_terminal`](Self::with_full_terminal) that has
+    /// a larger area than FFmpeg can open. FFmpeg does not get a picture of that
+    /// size, but the process must get the memory for it.
+    pub fn check_zoomed_area(&self) -> anyhow::Result<()> {
+        let (width, height) = self.size();
+        if self.has_opened_area() {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "A zoom needs a picture of the full terminal, which is {width} x {height} px, and a \
+             picture can have at most about {} million pixels. Remove the zooms of the \
+             recording, or export a web page.",
+            MAX_PADDED_AREA / 1_000_000
+        )
+    }
+
+    /// Tells if FFmpeg can open a frame of this size.
+    fn has_opened_area(&self) -> bool {
+        self.height <= max_opened_height(self.width)
     }
 
     /// The size of each part, as a multiple of its natural size.
@@ -220,6 +284,14 @@ impl FrameLayout {
             right: last.right,
             bottom: last.bottom,
         }
+    }
+
+    /// The box of each cell of the terminal. It can be outside the frame.
+    pub fn terminal(&self) -> PixelBox {
+        self.region(
+            cells(0, u16::MAX, self.columns),
+            cells(0, u16::MAX, self.rows),
+        )
     }
 
     /// The box of the underline of the cell at `column` and `row`. It is at
@@ -306,6 +378,15 @@ impl FrameLayout {
     }
 }
 
+/// The rows or the columns from `first` to `last` of a screen that has `count` of
+/// them. One outside the screen becomes the last one, and a region that ends
+/// before its start gets its first one.
+pub fn cells(first: u16, last: u16, count: u16) -> RangeInclusive<u16> {
+    let end = count.saturating_sub(1);
+    let first = first.min(end);
+    first..=last.min(end).max(first)
+}
+
 /// The largest height of a frame of `width` pixels that FFmpeg opens. It is 0
 /// when FFmpeg opens no frame of that width.
 pub fn max_opened_height(width: u32) -> u32 {
@@ -375,5 +456,27 @@ mod tests {
             layout.check_frame_area().is_ok()
         };
         assert_eq!([passes(818_272), passes(818_273)], [true, false]);
+    }
+
+    #[test]
+    fn a_frame_shows_the_part_of_the_terminal_that_is_in_it() {
+        let no_band = Bands {
+            above: 0.0,
+            below: 0.0,
+        };
+        let shown = |bands, resolution| FrameLayout::new(80, 24, bands, resolution).shown_cells();
+        assert_eq!(shown(no_band, None), (80.0, 24.0));
+
+        // The terminal starts at 80 px, and a row is 53 px high.
+        let (columns, rows) = shown(no_band, Some((1920, 1080)));
+        assert!((columns - 80.0).abs() < 1e-9, "{columns} columns");
+        assert!((rows - 1000.0 / 53.0).abs() < 1e-9, "{rows} rows");
+
+        // A frame with a band scales down, and it does not cut the terminal.
+        let band = Bands {
+            above: 100.0,
+            below: 0.0,
+        };
+        assert_eq!(shown(band, Some((640, 360))), (80.0, 24.0));
     }
 }

@@ -33,6 +33,7 @@
 //! A line that sanitizes away is therefore dropped — while a line that was
 //! blank before it got here, from an `echo ""`, keeps its row.
 
+use proven::line_bytes::LineBytes;
 use unicode_width::UnicodeWidthChar;
 
 /// Columns between tab stops. Eight is what terminals do, and matching it is
@@ -45,22 +46,20 @@ const TAB_WIDTH: usize = 8;
 /// splitter across both would join half a line from one with half a line from
 /// the other.
 pub(crate) struct LineSplitter {
-    /// Bytes of the line being built, still waiting for a terminator. Bytes
-    /// rather than a `String` because a character can span a chunk boundary.
-    partial: Vec<u8>,
-    /// Whether the last byte seen was a carriage return whose meaning is not
-    /// settled yet. `\r\n` is one terminator and a bare `\r` is a redraw, and
-    /// which one it is depends on the *next* byte — which can be in the next
-    /// chunk, or never arrive at all.
-    pending_cr: bool,
+    /// The bytes that still wait for a terminator, and whether a carriage
+    /// return waits for the byte that settles its meaning. Bytes rather than a
+    /// `String` because a character can span a chunk boundary.
+    ///
+    /// Verus proves the byte rules of this state for each chunk and each chunk
+    /// boundary, in [`proven::line_bytes`].
+    bytes: LineBytes,
 }
 
 impl LineSplitter {
     /// A splitter with nothing buffered.
     pub(crate) fn new() -> Self {
         Self {
-            partial: Vec::new(),
-            pending_cr: false,
+            bytes: LineBytes::default(),
         }
     }
 
@@ -69,36 +68,14 @@ impl LineSplitter {
     /// Returns an empty vector for a chunk that carried no terminator: those
     /// bytes are held until one arrives, which is what makes a line split
     /// across two reads come back whole. A terminator whose line sanitizes
-    /// away completes no line either, by the rule [`LineSplitter::take_line`]
-    /// carries, so what comes back is not one line per terminator.
+    /// away completes no line either, by the rule [`take_line`] carries, so
+    /// what comes back is not one line per terminator.
     pub(crate) fn feed(&mut self, chunk: &[u8]) -> Vec<String> {
-        let mut lines = Vec::new();
-        for &byte in chunk {
-            if self.pending_cr {
-                self.pending_cr = false;
-                if byte == b'\n' {
-                    // `\r\n`: one terminator wearing two bytes. Ending the line
-                    // here is also what keeps the `\r` out of it, which matters
-                    // because a stray one would send the cursor to column zero
-                    // in the middle of a painted frame.
-                    lines.extend(self.take_line());
-                    continue;
-                }
-                // A bare `\r`: the writer went back to column zero and is
-                // about to print over what it drew, so what it drew never
-                // becomes a line. The byte that told us falls through to the
-                // match below and starts the replacement.
-                self.partial.clear();
-            }
-            match byte {
-                // Undecided until the next byte arrives, which can be in the
-                // next chunk or never.
-                b'\r' => self.pending_cr = true,
-                b'\n' => lines.extend(self.take_line()),
-                _ => self.partial.push(byte),
-            }
-        }
-        lines
+        self.bytes
+            .feed(chunk)
+            .iter()
+            .filter_map(|raw| take_line(raw))
+            .collect()
     }
 
     /// The unterminated remainder, once the stream has ended.
@@ -107,42 +84,41 @@ impl LineSplitter {
     /// dropping it would lose the last line of every hook that ends that way.
     /// `None` when the stream ended on a terminator, so a caller never paints a
     /// blank row for output that was already complete — and `None` again when
-    /// the remainder sanitizes away, which is [`LineSplitter::take_line`]'s
-    /// rule and applies to every line rather than only to this one.
+    /// the remainder sanitizes away, which is [`take_line`]'s rule and applies
+    /// to every line rather than only to this one.
     pub(crate) fn finish(&mut self) -> Option<String> {
+        // A pending `\r` does not matter here. A bare `\r` moves the cursor
+        // without erasing, so a stream that stops right after one leaves its
+        // text on the screen — nothing came along to draw over it.
+        let rest = self.bytes.take_partial();
         // The one thing this rules out that `take_line` does not: an empty
         // buffer is a stream that ended on a terminator, not a blank line
         // somebody printed, and it owes the caller no row.
-        if self.partial.is_empty() {
+        if rest.is_empty() {
             return None;
         }
-        // `pending_cr` is deliberately not consulted. A bare `\r` moves the
-        // cursor without erasing, so a stream that stops right after one
-        // leaves its text on the screen — nothing came along to draw over it.
-        self.take_line()
+        take_line(&rest)
     }
+}
 
-    /// Decode and sanitize the buffered bytes, and empty the buffer.
-    ///
-    /// The one place a line becomes text, which is what lets the byte rules
-    /// above and the column rules below be stated separately and still meet
-    /// exactly once.
-    ///
-    /// `None` for buffered bytes that sanitize away — a lone color reset, a
-    /// bell, an erase of the row the hook is about to reuse. Those bytes were
-    /// never a line, and reporting the empty string they leave behind would
-    /// cost the caller a row of a window six rows tall. An *empty* buffer is a
-    /// different thing and comes back as `Some("")`: a hook that ran
-    /// `echo ""` said something, and it said it blank.
-    fn take_line(&mut self) -> Option<String> {
-        let raw = String::from_utf8_lossy(&self.partial).into_owned();
-        self.partial.clear();
-        let line = sanitize(&raw);
-        if line.is_empty() && !raw.is_empty() {
-            None
-        } else {
-            Some(line)
-        }
+/// Decode and sanitize the bytes of one line.
+///
+/// The one place a line becomes text, which is what lets the byte rules of
+/// [`LineBytes`] and the column rules below be stated separately and still meet
+/// exactly once.
+///
+/// `None` for bytes that sanitize away — a lone color reset, a bell, an erase of
+/// the row the hook is about to reuse. Those bytes were never a line, and
+/// reporting the empty string they leave behind would cost the caller a row of a
+/// window six rows tall. An *empty* line is a different thing and comes back as
+/// `Some("")`: a hook that ran `echo ""` said something, and it said it blank.
+fn take_line(raw: &[u8]) -> Option<String> {
+    let raw = String::from_utf8_lossy(raw);
+    let line = sanitize(&raw);
+    if line.is_empty() && !raw.is_empty() {
+        None
+    } else {
+        Some(line)
     }
 }
 

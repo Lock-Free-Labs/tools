@@ -178,6 +178,102 @@ Benefits of the channel-based shutdown:
 - `zth` - the progress bar of the scan (custom template with dynamic width)
 - `wu` - the width that wraps its table (`TerminalWidth`)
 
+## Sparklines
+
+Every tool in this repository that draws a series of numbers as a row of the
+block glyphs `▁` to `▇` **must** take the glyphs and the scale from the
+`sparkline` library crate at `src/sparkline/`. A second glyph table fails the
+guard.
+
+### Why
+
+`seescc`, `krt` and `faulte` each held a glyph table and a scale, and the scales
+did not agree. `seescc` rounded to the nearest of 7 glyphs, `krt` used 7 equal
+shares, and `faulte` used 8 equal shares. Thus the same series gave a different
+picture in each tool. The eighth glyph of `faulte` was `█`, which fills its whole
+cell and touches the row above it. Issue #924 moved the three into one crate.
+
+### The Two Scales
+
+| Function | The scale goes | Use it for |
+| --- | --- | --- |
+| `Scale::window(values)` | from the smallest to the largest value | the shape of a trend |
+| `Scale::from_zero(values)` | from 0 to the largest value | a rate or a level, where half the peak must look like half the peak |
+
+Both scales have 7 equal shares, one for each glyph:
+
+- The largest value draws `▇`.
+- A scale with no range draws `▁` for each value, thus a quiet series does not
+  look loud. For `from_zero`, one value above 0 is a range, and it draws `▇`.
+- A value that is not finite draws `▁`, and it does not change the scale. Give
+  `f64::NAN` for a missing value, and then put the mark of the tool at that place.
+
+### Usage
+
+Take the crate with `sparkline.workspace = true`:
+
+```rust
+use sparkline::{bars, Scale};
+
+let row: String = bars(&values, &Scale::window(&values)).into_iter().collect();
+```
+
+- `scale.glyph(value)` gives one glyph.
+- `scale.part(value)` gives the position from 0 to 1, for a picture that has no
+  glyphs. `krt` draws the image of `--graphics` with it.
+- `sparkline::GLYPHS` is the table. A test reads it, and it does not write the
+  table again. But a test writes its expected row as a string, in a function or
+  in a `let`.
+
+The colors, the marks for a missing value, and the step that puts a series into
+columns stay in the tool.
+
+### The Guard
+
+`repo_guards::sparkline_wall` parses each file that cargo compiles, except the
+files of `src/sparkline/`. A glyph is U+2581 (`▁`) to U+2588 (`█`). The guard
+refuses three forms:
+
+1. **An array with 3 or more `char` literals that are glyphs**, also in test
+   code.
+2. **A `const` or a `static` that holds a string literal with 3 or more different
+   glyphs**, also in test code.
+3. **Each other string literal with 3 or more different glyphs, in product
+   code.**
+
+Test code is an item with `#[cfg(test)]`, a file that such an item declares, and a
+file in a `tests` directory. Thus a test can compare a row with a string, but it
+must hold the string in a function or a `let`, and not in a constant. The
+progress characters of `termbar` pass, because `█` is their only glyph of the
+range.
+
+A file that does not parse is a refusal and not a clean report. The guard has no
+list of exemptions.
+
+### What the Guard Does Not Prove
+
+- A table with a different shape: the arms of a `match`, an array of strings that
+  each hold one glyph, or a table of a dependency, such as
+  `ratatui::symbols::bar`.
+- Glyphs that code calculates, for example `char::from_u32(0x2581 + level)`.
+- A scale with no glyph table.
+- A constant in the body of a macro call in test code, when that body is not a
+  list of items.
+
+### Guards Enforcing This
+
+- `repo_guards::sparkline_wall` (`src/repo-guards/src/sparkline_wall.rs`) — no
+  file that cargo compiles holds a glyph table outside the crate `sparkline`.
+  `src/repo-guards/tests/integration/sparkline_wall.rs` holds one fixture for each
+  form, and one test that audits this workspace.
+
+### Tools Currently Using sparkline
+
+- `faulte` - the timeline of `faulte tui`, from zero
+- `krt` - the `Recent` column of the table and of the live view, and the image of
+  `--graphics`, on the scale of the window
+- `seescc` - the sparkline of each metric, on the scale of the window
+
 ## Colored Output in Tests
 
 Every test that asserts on text a tool painted with the `colored` crate **must**
@@ -341,7 +437,8 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `op-cache` - the token file in the `chmod` and `cat` commands that a refusal
   prints
 - `popstop` - the state directory in the stop command that a refusal prints
-- `repo-guards` - the version line that the tests put into the fake `cargo-kani`
+- `repo-guards` - the version line that the tests put into the fake `cargo-kani`,
+  and the name of the machine in the fake `uname`
 - `sidecar` - the fixture root that the tests put into the fake `gh` and the
   fake `ssh`, and the path of that `ssh` in `GIT_SSH_COMMAND`
 - `swt` - the path of a `.swt-check` override, and the command lines it prints
@@ -1055,7 +1152,8 @@ Take the crate with `termvideo.workspace = true`, and `termstate.workspace = tru
 for the theme and the terminal of a frame. `export_video` is the one entrance:
 
 ```rust
-let source = termvideo::Source { columns, rows, duration, events, chapters, annotations };
+let source =
+    termvideo::Source { columns, rows, duration, events, chapters, annotations, zooms };
 let settings = termvideo::Settings {
     output,
     fps: 30,
@@ -1071,7 +1169,8 @@ let frames = termvideo::export_video(&source, &settings, &mut report, Some(&mut 
 - `report` gets each step as a `Progress`. The crate writes nothing to stdout,
   and it denies `clippy::print_stdout`. The caller writes the text of its report.
 - `hook` gets each `Frame` after its draw and before FFmpeg gets it: the
-  `Canvas`, the place of the terminal on it, the terminal, and the time. The hook
+  `Canvas`, the place of the terminal on it, the terminal, and the time. The frame
+  has its zoom, and the place of the terminal moves with that zoom. The hook
   owns the canvas, and it gives the canvas back. It can change each pixel, but not
   the size of the frame. With `None`, the export calls no hook.
 - `Canvas` reads and writes pixels, fills an area, and draws text with the fonts
@@ -1079,7 +1178,8 @@ let frames = termvideo::export_video(&source, &settings, &mut report, Some(&mut 
 - An error of the hook stops the export, and the caller gets that error, thus it
   can `downcast` it. After an error or a panic, no FFmpeg process stays.
 - `termvideo::annotation` holds the rules of an annotation that a video and
-  `beta play` share.
+  `beta play` share. `termvideo::zoom::ZoomTrack` holds the rules of the view of a
+  zoom at a time.
 
 A test gives a fake `ffmpeg` in `Settings::ffmpeg`, thus it does not change the
 `PATH` of the test process. `src/termvideo/tests/export.rs` holds such tests.
@@ -1891,6 +1991,8 @@ stamps the commit of a release build only, as
 The proofs of [Kani](#kani-proofs) compile each dependency with a second
 compiler, and `mbx` does not keep the result. That cost has
 [its own record](docs/build-cache.md#kani-a-second-compiler-with-a-second-set-of-flags).
+The proofs of [Verus](#verus-proofs) do the same for the dependencies of `proven`,
+with [a record](docs/build-cache.md#verus-a-second-compiler-for-one-crate) too.
 
 One more exception permits an integration test to read `CARGO_BIN_EXE_<name>` and
 `CARGO_TARGET_TMPDIR` with `env!`:
@@ -2350,6 +2452,11 @@ shellcheck scripts/update-deps.sh
 5. **Handle arguments properly**: Use `while` loops with `shift` for multi-argument parsing
 6. **Provide help text**: Include `-h`/`--help` options
 7. **Avoid emojis**: Use text indicators like `[PASS]`/`[FAIL]` instead of `✓`/`✗`
+8. **Put braces around a variable before a multi-byte character**: `"${ROOT}…"`
+   not `"$ROOT…"`. In a UTF-8 locale, bash 3.2 of macOS reads the bytes of `…` as
+   a part of the name, and `set -u` then stops the script. The test
+   `no_shell_script_joins_a_variable_to_a_multibyte_character` of `repo-guards`
+   finds this defect on each platform
 
 ## Kani Proofs
 
@@ -2468,6 +2575,144 @@ the features of `image`, and `avif` is not one of them.
 - The other tests of that file hold the stage: `--full` runs the proofs after the
   other checks, and the pre-commit hook runs none.
 
+## Verus Proofs
+
+[Verus](https://github.com/verus-lang/verus) proves that a function obeys its
+spec for each value of its arguments. A kernel with such a proof **must** be in
+the library crate `proven` at `src/proven/`, and the crate that owns the job
+**must** call it there.
+
+### Why
+
+A [Kani harness](#kani-proofs) proves that a function does not panic, for inputs
+up to the size that the harness gives. A spec also says which result is correct,
+and Verus proves it for inputs of each size. An SMT solver does the work.
+
+One crate holds all of the kernels for two reasons:
+
+- **Production runs the code that Verus proved.** A proof of a copy says nothing
+  about the code that a tool runs, after the first change of only one of the two.
+- **Only one crate builds under a second compiler.** Plain cargo builds `proven`
+  as each other crate, and the macro `verus!` then removes the specs and the
+  proofs.
+
+### What `proven` Holds
+
+| Module | What Verus proves for each input |
+| --- | --- |
+| `shell_word` | A POSIX shell reads the result of `quote` as one word, and that word is the value. Each character outside the single quotes is part of a `\'` escape. |
+| `line_bytes` | A chunk boundary changes no line and no state of `LineBytes::feed`. No raw line holds a `\r` or a `\n`. A bare `\r` drops the partial line. |
+| `kitty` | `kitty_payload_budget` gives the largest payload that fits together with the framing of its chunks. No arithmetic overflows, also at `usize::MAX`. |
+| `ring` | A `Ring` holds the last `min(n, capacity)` items of `n` pushes, oldest first. The two bounds of its storage are a type invariant. |
+
+### Run It
+
+```bash
+./scripts/rust-checks.sh --only-verus
+```
+
+`.husky/pre-push` and CI run the same proofs through `--full`. The pre-commit
+hook does not run them. A step of issue-fleet runs them when it changes
+`src/proven` ([Checks in an issue-fleet Step](#checks-in-an-issue-fleet-step)).
+
+During the work on one module, prove only that module:
+
+```bash
+PATH="$HOME/.verus/<VERUS_VERSION>:$PATH" \
+  cargo verus focus --target-dir target/verus -p proven -- --verify-module ring
+```
+
+### Install It
+
+`scripts/rust-checks.sh` installs the release that `VERUS_VERSION` names, one
+time, into `~/.verus/<version>`. Each other installed version stays. Verus has a
+release for x86_64 Linux and for the Mac. On a different machine, the script
+stops.
+
+The archive of the pinned release holds no `z3`, thus the script gets Z3 from the
+release of Z3. It compares each archive with a pinned SHA-256.
+
+To move to a new release, obey the 7-day cooldown, and change these together:
+
+- `VERUS_VERSION`, `VERUS_Z3_VERSION` and the digests in
+  `scripts/rust-checks.sh`. `source/tools/get-z3.sh` of the release names its
+  version of Z3.
+- `vstd` in the root `Cargo.toml`. Dependabot ignores `vstd` for this reason.
+- `channel` in `rust-toolchain.toml`, if the release runs a different toolchain.
+
+### Add a Kernel
+
+A good candidate is a small function with a rule that you can write as one
+sentence about all inputs, where a wrong result is silent.
+
+1. **Move the kernel into a module of its own in `proven`**, under its existing
+   tests and with no change of its behavior. Commit. A kernel takes and gives
+   plain types, such as `&[char]` and `usize`. The crate that calls it converts
+   at its edge.
+2. **Write the spec as `ensures`, and leave the proof open.** Make sure that Verus
+   refuses it, and commit. If Verus proves the spec with no hint, no such commit
+   is possible, and step 4 takes its place.
+3. **Write the proof**, and commit.
+4. **Prove that the spec can fail.** For each rule of the spec, put a defect into
+   the kernel, make sure that Verus refuses it, and then remove the defect. Put
+   the output into the pull request.
+5. **Make the module `pub`, and export its items from no other place.** For plain
+   cargo, a ghost type in a private module is dead code.
+6. **Add the crate that calls the kernel** to
+   [the list](#crates-currently-using-proven).
+
+State a bound of a struct as a `#[verifier::type_invariant]`, not as a `requires`
+of each function. If a spec needs an axiom about a crate from outside this
+workspace, stop, and get a decision from Tim.
+
+### The Traps
+
+- **A manifest with no `verify = true` proves nothing.** `cargo verus` reads
+  `[package.metadata.verus]`. With no such setting, it builds the crate and
+  exits 0. A guard holds the setting.
+- **`#[verifier::external]` hides a function from Verus**, and so does a place
+  outside `verus!`. No option refuses it: a broken kernel with that attribute
+  passes. Never put it on a kernel. The count of the proved items decreases.
+- **Cargo does not see the options of Verus.** After a `cargo verus verify` by
+  hand with no `--no-cheating`, a kernel with an `assume` counts as proved. The
+  script thus runs `cargo clean -p proven` first. Take the result of the script,
+  not of a run by hand.
+- **`use` of a lemma is an unused import for plain cargo.** Give the full path at
+  the call, for example `vstd::arithmetic::div_mod::lemma_small_mod(…)`.
+- **A doc link to a spec or to a proof does not resolve**, because plain cargo
+  removes both. Write the name in backticks, with no brackets.
+- **A type with an invariant lends no `&mut` field to a call that can unwind.**
+  Move the field out, change it, and put it back, as `Ring::push` does.
+
+### What the Proofs Do Not Show
+
+- The code around a kernel. The conversion at the edge of a crate has only tests,
+  and so has `take_line` of `gsw`.
+- That a spec is a correct model. `sh_word` is a model of the shell, thus the
+  tests of `shellquote` give each result to `/bin/sh`.
+- The specs of the standard library in `vstd`, Verus, and Z3. The proofs trust
+  them.
+
+### Guards Enforcing This
+
+- `repo_guards::dependency_wall::VERUS` (`src/repo-guards/src/dependency_wall.rs`)
+  — no workspace member other than `proven` depends on `vstd`.
+- `repo_guards::verus_crates` (`src/repo-guards/src/verus_crates.rs`) — finds each
+  crate with `verify = true`. The test
+  `the_full_list_names_each_crate_that_verus_proves` in
+  `src/repo-guards/tests/integration/pre_commit_hook.rs` compares that set with
+  the crates of the call of `scripts/rust-checks.sh`.
+- The other tests of that file hold the stage, the install, the digest check, and
+  the release date that `VERUS_VERSION` and `vstd` share.
+- `repo_guards::library_users` — the list below agrees with `cargo metadata`.
+
+### Crates Currently Using proven
+
+- `glance` - the ring buffer of `History`
+- `gsw` - the byte state of `LineSplitter`
+- `shellquote` - the quoter of `shell_quote`
+- `termgfx` - the payload budget of a transmission of the Kitty protocol
+
 ## Continuous Integration
 
 Every check that CI runs **must** live in `scripts/rust-checks.sh` or in
@@ -2485,7 +2730,8 @@ script only when a staged path is one that the script reads.
 
 `.husky/pre-push` runs `scripts/rust-checks.sh --full` for each push but one that
 only deletes refs, thus the push ends a TDD run. `--full` adds the
-[Kani proofs](#kani-proofs) to the other checks. The hook does not run
+[Verus proofs](#verus-proofs) and the [Kani proofs](#kani-proofs) to the other
+checks. The hook does not run
 `scripts/plugin-checks.sh`. If a commit with `--no-verify` changed a plugin, run
 that script by hand. To run the full list by hand, run
 `./scripts/rust-checks.sh --full`, then `./scripts/plugin-checks.sh`, from the
@@ -2552,8 +2798,8 @@ Each job of the Rust checks does these steps:
 5. Install `cargo-machete` and `cargo-audit`.
 6. Restore the Cargo cache. Only a run on `main` saves a cache. A pull request
    and a merge group read that cache.
-7. Run `scripts/rust-checks.sh --full`. The script installs Kani, because the
-   script holds the version.
+7. Run `scripts/rust-checks.sh --full`. The script installs Verus and Kani,
+   because the script holds the version of each.
 
 The job of the plugin checks does these steps:
 
@@ -2647,7 +2893,8 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
 
 ### The Rule
 
-1. Do not run `scripts/rust-checks.sh` without `--only-audit`, `test.sh`,
+1. Do not run `scripts/rust-checks.sh` without `--only-audit` or `--only-verus`,
+   `test.sh`,
    `cargo test --workspace`, `cargo clippy --workspace`, or a `cargo test` or a
    `cargo clippy` with no `-p`.
 2. For each crate that the change touches, run these four checks of
@@ -2672,8 +2919,8 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      compiles, each `Cargo.toml`, `Cargo.lock`, `README.md`, `CLAUDE.md`, the
      `README.md` of each crate, `clippy.toml`, `.gitignore`, `rust-toolchain.toml`,
      `.cargo/audit.toml`, `.github/workflows/ci.yml`, `docs/build-cache.md`,
-     `.husky/pre-commit`, `.husky/pre-push`, the scripts that the hooks start,
-     `test.sh`, each file in `zellij-install/`, and each file in a `specs` or
+     `.husky/pre-commit`, `.husky/pre-push`, each `scripts/*.sh`, `test.sh`,
+     each file in `zellij-install/`, and each file in a `specs` or
      `plans` directory. Thus a change to Rust code also needs the tests of
      `repo-guards`.
    - When the change touches `Cargo.lock` or `.cargo/audit.toml`, run
@@ -2681,6 +2928,9 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
    - When the change touches a crate of `KANI_CRATES` in `scripts/rust-checks.sh`,
      run `cargo kani -p <crate>`. If Kani is not installed, or has a different
      version, [install it](#install-it) first.
+   - When the change touches `src/proven`, `vstd` in the root `Cargo.toml`, or the
+     Verus stage of `scripts/rust-checks.sh`, run
+     `./scripts/rust-checks.sh --only-verus`.
    - When the change touches a file under `src/msgs/frontend/` or
      `src/msgs/scripts/`, run the checks of the msgs frontend: `tsc --noEmit`
      on both directories, and `vitest run`. Only the msgs block of
@@ -2691,7 +2941,7 @@ For the same reason, `.husky/pre-push` runs only `cargo audit` when
      pnpm --dir src/msgs/frontend run check
      ```
 3. Commit with `--no-verify`. The pre-commit hook runs each Rust check but the
-   audit and the Kani proofs, over the whole workspace, for each commit that
+   audit and the proofs of Verus and of Kani, over the whole workspace, for each commit that
    stages a Rust file, a `Cargo.toml`, a `Cargo.lock`, `scripts/rust-checks.sh`,
    or the `rustfmt.toml` or the `rust-toolchain.toml` at the root.
 4. Do not end a TDD run with the full list. Make no closing

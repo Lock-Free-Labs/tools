@@ -2364,7 +2364,7 @@ fn diff_on_a_terminal_is_painted_with_no_color_variable_set() {
 /// A run on a terminal draws the progress bar, with its count of commits.
 ///
 /// This holds the wiring of the display in the binary: issue #682, criterion 1.
-/// A `grind` that replays with `scratch` in place of `scratch_with_progress`,
+/// A `grind` that replays with `replay` in place of `replay_with_progress`,
 /// or a crate that drops the `progress` feature, draws nothing, and no run
 /// through a pipe can show it. The shim pauses for 1 s before each `rebase`
 /// call, because the display waits for `PROGRESS_DELAY` (500 ms) before it

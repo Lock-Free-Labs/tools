@@ -178,6 +178,7 @@ use syn::punctuated::Punctuated;
 use thiserror::Error;
 use walkdir::WalkDir;
 
+use crate::test_code;
 use crate::workspace_lints::{self, WorkspaceLintsError};
 
 /// The prefix that makes a variable git's.
@@ -639,17 +640,17 @@ fn follow_modules(files: &mut Vec<PathBuf>) -> Result<(), GitEnvSweepError> {
 
 /// The module files that `file` declares, as [`modules_of`] finds them.
 fn declared_modules(file: &Path) -> Result<Vec<PathBuf>, GitEnvSweepError> {
-    let source = fs::read_to_string(file).map_err(|source| GitEnvSweepError::ReadSource {
-        path: file.to_path_buf(),
-        source,
-    })?;
-    let parse_error = |source| GitEnvSweepError::ParseSource {
-        path: file.to_path_buf(),
-        source,
-    };
-    let parsed = syn::parse_file(&source).map_err(parse_error)?;
+    modules_of(file, &tree_of(file)?.items, Declarations::All)
+}
 
-    modules_of(file, &parsed.items)
+/// The `mod` declarations whose files [`modules_of`] gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Declarations {
+    /// Each declaration.
+    All,
+    /// Only a declaration that a test build alone compiles, because it or a
+    /// module around it is test code.
+    TestOnly,
 }
 
 /// The module files that the `mod name;` declarations of `items` name, also
@@ -660,6 +661,7 @@ fn declared_modules(file: &Path) -> Result<Vec<PathBuf>, GitEnvSweepError> {
 pub(crate) fn modules_of(
     file: &Path,
     items: &[syn::Item],
+    declarations: Declarations,
 ) -> Result<Vec<PathBuf>, GitEnvSweepError> {
     // One file does not tell if it is a target root, whose modules are beside
     // it, or a module, whose modules are in the directory of its name.
@@ -668,6 +670,7 @@ pub(crate) fn modules_of(
     let mut modules = Vec::new();
     module_files(
         items,
+        declarations,
         std::slice::from_ref(&beside),
         &[beside.clone(), below],
         &mut modules,
@@ -679,7 +682,8 @@ pub(crate) fn modules_of(
     Ok(modules)
 }
 
-/// Append the files that the `mod` declarations of `items` name to `modules`.
+/// Append the files that the `mod` declarations of `items` name to `modules`,
+/// for the declarations that `declarations` lets through.
 ///
 /// `path_dirs` holds the directories that a `path` attribute starts from, and
 /// `dirs` holds the directories of a module with no such attribute.
@@ -691,6 +695,7 @@ pub(crate) fn modules_of(
 /// when it exists.
 fn module_files(
     items: &[syn::Item],
+    declarations: Declarations,
     path_dirs: &[PathBuf],
     dirs: &[PathBuf],
     modules: &mut Vec<PathBuf>,
@@ -699,6 +704,14 @@ fn module_files(
         let syn::Item::Mod(module) = item else {
             continue;
         };
+        let declarations = if test_code::is_test_only(&module.attrs) {
+            Declarations::All
+        } else {
+            declarations
+        };
+        if module.content.is_none() && declarations == Declarations::TestOnly {
+            continue;
+        }
         let plain = module
             .attrs
             .iter()
@@ -719,7 +732,7 @@ fn module_files(
         if let Some((_, content)) = &module.content {
             // The path of an inline module is the directory of its modules.
             let inner: Vec<PathBuf> = named.iter().flat_map(candidates).chain(defaults).collect();
-            module_files(content, &inner, &inner, modules)?;
+            module_files(content, declarations, &inner, &inner, modules)?;
             continue;
         }
         for path in &named {
@@ -775,6 +788,23 @@ fn conditional_paths(meta: &syn::Meta, paths: &mut Vec<String>) -> syn::Result<(
 /// True for a Rust source file.
 fn is_rust(path: &Path) -> bool {
     path.extension().is_some_and(|extension| extension == RS)
+}
+
+/// The syntax tree of the source file at `path`.
+///
+/// # Errors
+///
+/// Returns [`GitEnvSweepError`] when the file cannot be read, or is not valid
+/// Rust.
+pub(crate) fn tree_of(path: &Path) -> Result<syn::File, GitEnvSweepError> {
+    let source = fs::read_to_string(path).map_err(|source| GitEnvSweepError::ReadSource {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    syn::parse_file(&source).map_err(|source| GitEnvSweepError::ParseSource {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 /// The tokens of the source file at `path`, also those of each macro body.

@@ -83,15 +83,32 @@ the tree holds a test. It follows each `mod` item to the file that rustc reads f
 
 See [src/modtree/README.md](src/modtree/README.md) for the rules.
 
+### proven
+A shared Rust library that holds the kernels whose full specs [Verus](https://github.com/verus-lang/verus) proves for
+each input: the shell quoter, the splitter of a byte stream into lines, the payload budget of the Kitty graphics
+protocol, and a ring buffer. The crate that owns the job calls the kernel, thus a tool runs the code that Verus proved.
+Used by `glance`, `gsw`, `shellquote`, and `termgfx`.
+
 ### ttydetach
 A shared Rust library that starts a child process with no terminal. The child cannot ask for a passphrase on the
 terminal of the person, and an interactive shell cannot suspend the process group of its parent. It gives one function
 for each child, and one function for an interactive shell that runs a script. Used by `bibibi`, `gsw`, and `wdid`.
 
+### sparkline
+A shared Rust library that draws a series of numbers as one row of block glyphs. It gives:
+- One glyph table, `GLYPHS`, from `▁` to `▇`. It leaves out `█`, which touches the row above it
+- Two scales of 7 equal shares: `Scale::window` for a trend, and `Scale::from_zero` for a rate or a level
+- `bars()`, which gives one glyph for each value, and `Scale::part`, which gives the position from 0 to 1 for an image
+- No panic for each input: a value that is not finite draws the lowest glyph and does not change the scale
+
+The guard `repo_guards::sparkline_wall` refuses a second glyph table in this workspace.
+
+Used by `faulte`, `krt`, and `seescc`.
+
 ### termvideo
 A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
-- One entry point, `export_video()`, which hides the fonts, the draw of each frame, the annotations, the chapters, and
-  the pipe to FFmpeg
+- One entry point, `export_video()`, which hides the fonts, the draw of each frame, the annotations, the zooms, the
+  chapters, and the pipe to FFmpeg
 - A hook that gets each frame after its draw and before FFmpeg gets it, and that can draw on it
 - The steps of the export as values, so that each tool writes its own report
 - No FFmpeg process that stays after an export that fails

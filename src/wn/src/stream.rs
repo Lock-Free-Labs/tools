@@ -4,7 +4,7 @@
 //! event, one to a line, at the moment the event happens. Two of those kinds
 //! matter here. An `assistant` event names the tool the run just reached for,
 //! which is what the line on standard error says the run is doing. A `result`
-//! event closes the run, and it is the envelope that carries the plan and the
+//! event closes a turn, and it is the envelope that carries the plan and the
 //! price beside it.
 //!
 //! So this module stands between the pipe and the two readers of it. It reads
@@ -19,6 +19,20 @@
 //! would break on the next version of `claude`, and the two kinds it does know
 //! name themselves. So a line of an unknown kind, and a line that is no JSON at
 //! all, both cost nothing.
+//!
+//! # A run with more than one turn writes more than one envelope
+//!
+//! A run that starts a subagent in the background ends its turn, and the end of
+//! the subagent starts a new one. Each turn writes a `result` event of its own,
+//! so the envelope of the run is the last of them, with one exception. In two
+//! measured runs of `claude` 2.1.358, the last `result` event had `num_turns` 0
+//! and an empty `result`, and the answer was in an event before it. So an event
+//! that answered nothing never replaces the envelope that is already there.
+//! [`crate::envelope::answered_nothing`] holds that rule.
+//!
+//! Each of those events named the same `total_cost_usd` and the same
+//! `modelUsage`, which are the totals of the run. So the choice does not change
+//! the price that the report names.
 //!
 //! # Why the end of the pipe is kept as well
 //!
@@ -38,13 +52,15 @@ use std::io::{BufRead, BufReader, Read};
 
 use serde_json::Value;
 
+use crate::envelope::answered_nothing;
+
 /// The key that names the kind of an event.
 const TYPE: &str = "type";
 
-/// The kind of the event that closes a run.
+/// The kind of the event that closes a turn of a run.
 ///
-/// The last event of a run wears it, and it is the envelope
-/// [`crate::envelope`] reads.
+/// Such an event is an envelope, which [`crate::envelope`] reads. The module
+/// doc says which of them is the envelope of the run.
 const RESULT: &str = "result";
 
 /// The kind of the event that says what the run just did.
@@ -122,7 +138,9 @@ pub struct Transcript {
     /// characters past [`WIDEST_TRANSCRIPT`], and one [`CUT`] marks where it
     /// went.
     printed: String,
-    /// The last line whose kind is [`RESULT`], for a run that wrote one.
+    /// The last line whose kind is [`RESULT`] and that answered something, for a
+    /// run that wrote one. If each such line answered nothing, the first of
+    /// them.
     envelope: Option<String>,
 }
 
@@ -225,6 +243,9 @@ fn take(transcript: &mut Transcript, line: &str, doing: &impl Fn(&str)) {
         return;
     };
     match event.get(TYPE).and_then(Value::as_str) {
+        // An empty answer never replaces an envelope that is already there. The
+        // plan can be in that envelope, and the reader paid for it.
+        Some(RESULT) if transcript.envelope.is_some() && answered_nothing(&event) => {}
         Some(RESULT) => transcript.envelope = Some(clause.to_string()),
         Some(ASSISTANT) => {
             if let Some(reach) = reach_of(&event) {
@@ -291,6 +312,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::envelope::Envelope;
 
     /// The stream of one measured run, with the lines and the fields that name
     /// the machine it ran on taken out.
@@ -690,6 +712,48 @@ mod tests {
             "{}",
             transcript.envelope()
         );
+    }
+
+    /// The three `result` lines of one measured run, with the fields that name
+    /// the machine it ran on taken out.
+    ///
+    /// The run started one subagent in the background, so it had three turns
+    /// and it wrote one such line for each. The first line says that the
+    /// subagent runs. The second one holds the answer. The third one belongs to
+    /// a turn that asked no model, and its `result` is empty.
+    const BACKGROUND: &str = include_str!("../fixtures/claude-stream-background.jsonl");
+
+    #[test]
+    fn a_later_turn_that_answered_nothing_does_not_replace_the_answer() {
+        // The reader paid for the plan, and the empty line of the turn after it
+        // holds none of it.
+        let (transcript, _) = stream(BACKGROUND);
+        let envelope = Envelope::read(transcript.envelope()).expect("the envelope reads");
+        assert_eq!(envelope.answer().expect("the run did not fail"), "done");
+    }
+
+    #[test]
+    fn a_later_turn_that_failed_replaces_the_answer_also_with_no_reason() {
+        // The failure is what this turn says, and a reader who got the text of
+        // the turn before it would take that text for the answer of the run.
+        let text = [
+            serde_json::json!({ "type": "result", "result": "a turn" }).to_string(),
+            serde_json::json!({ "type": "result", "is_error": true, "result": "" }).to_string(),
+        ]
+        .join("\n");
+        let (transcript, _) = stream(&text);
+        let envelope = Envelope::read(transcript.envelope()).expect("the envelope reads");
+        envelope.answer().expect_err("the last turn failed");
+    }
+
+    #[test]
+    fn an_answer_of_nothing_is_the_envelope_of_a_run_that_wrote_no_other() {
+        // The envelope still says what the run cost.
+        let text = serde_json::json!({ "type": "result", "result": " \n" }).to_string();
+        let (transcript, _) = stream(&text);
+        assert_eq!(transcript.envelope(), text);
+        let (transcript, _) = stream(&format!("{{\"type\":\"system\"}}\n{text}\n"));
+        assert_eq!(transcript.envelope(), text);
     }
 
     #[test]
