@@ -135,7 +135,6 @@ impl SiteManagerClient {
     ///
     /// Panics if the key cannot go in a header, and if the origin is not a
     /// base URL.
-    #[cfg(test)]
     pub(crate) fn talking_to(origin: &str, api_key: &str) -> Self {
         let client = build_client(Api::SiteManager, api_key, false, Timeouts::PRODUCTION)
             .expect("a plain key must build a Site Manager client");
@@ -513,3 +512,4 @@ mod tests {
         }
     }
 }
+

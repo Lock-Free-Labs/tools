@@ -191,6 +191,25 @@ certificate does not verify, or the controller rejects the key — setup shows t
 `Save configuration anyway?`. A no saves nothing. A 403 also gets a hint, because a key with limited
 permissions gets that answer.
 
+### `ufa config check`
+
+Checks the configuration used by the current command without asking questions or changing
+`config.toml`. It reports the config file, controller URL and key, controller connection, Site
+Manager key, and Site Manager connection. It continues through independent checks, names skipped
+checks and their cause, and gives a next step for each problem. Unknown config keys are warnings.
+
+```bash
+$ ufa config check
+| Check | Result | Source | Detail | Next step |
+| --- | --- | --- | --- | --- |
+| controller key | problem | config file (`/home/me/.config/ufa/config.toml`) | Controller key is missing or cannot be read from its configured source. | Set `--api-key` or `UNIFI_API_KEY`, or correct `op_path` in `config.toml`. |
+```
+
+The command exits with status 0 when every result is passed, warning, skipped, or not configured.
+It exits with status 1 when the report contains a problem. Use `--output json` for the same
+entries as one JSON document. A key read through `op-cache` can pass while the cached copy still
+exists even if 1Password no longer holds that reference.
+
 ### `ufa config cloud`
 
 Sets up the Site Manager (cloud) credential on its own, for when the controller is already
@@ -836,3 +855,4 @@ curl -k -X GET 'https://192.168.0.1/proxy/network/integration/v1/sites' \
  -H 'X-API-KEY: YOUR_API_KEY' \
  -H 'Accept: application/json'
 ```
+

@@ -26,6 +26,10 @@ file, and `ufa` reads it on demand through `op-cache`. `op-cache` keeps a
 plaintext copy of the key in `.op-cache.json` beside the config file, at mode
 `0600` on Unix — see [README.md](./README.md#1password-storage-recommended).
 
+Run `ufa config check` to check the Site Manager key and the hosts request. The
+command reports an unavailable or unreadable key and returns exit status 1 for
+that problem.
+
 ### Option 2: Environment Variables
 ```bash
 export UNIFI_SITE_MANAGER_API_KEY="your-site-manager-api-key"
@@ -106,3 +110,4 @@ ufa --url "https://192.168.1.1" devices list
 ```
 
 Future versions may support automatic resolution of cloud console URLs to their local API endpoints.
+

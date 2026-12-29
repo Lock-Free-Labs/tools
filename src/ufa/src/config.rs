@@ -493,7 +493,7 @@ impl Config {
     /// Returns an error if the file cannot be read or parsed. A parse error
     /// names the position of the error and no text of the file, as
     /// [`unparsable_toml`] says.
-    fn load_from(config_path: &Path) -> Result<Option<Self>> {
+    pub(crate) fn load_from(config_path: &Path) -> Result<Option<Self>> {
         if !config_path.exists() {
             return Ok(None);
         }
@@ -712,7 +712,7 @@ impl Config {
     /// # Errors
     ///
     /// Returns an error if the configuration cannot be serialized.
-    fn field_names() -> Result<Vec<String>> {
+    pub(crate) fn field_names() -> Result<Vec<String>> {
         let every_field = Config {
             url: Some(String::new()),
             api_key: Some(Secret::from("")),
@@ -923,7 +923,7 @@ impl Config {
 /// The test is one request for the application info of the controller, with
 /// the key the user gave. Building the client opens no connection, so a client
 /// that builds proves nothing. Only the answer to the request passes the test.
-enum ConnectionTest {
+pub(crate) enum ConnectionTest {
     /// The controller gave its application info.
     Passed {
         /// The version of the network application on the controller.
@@ -954,7 +954,7 @@ enum SaveDecision {
 /// # Returns
 ///
 /// What the test found.
-async fn run_connection_test(
+pub(crate) async fn run_connection_test(
     controller_url: &str,
     api_key: &Secret,
     insecure: bool,
@@ -3617,3 +3617,4 @@ mod key_prompt_tests {
         }
     }
 }
+
