@@ -479,6 +479,31 @@ fn a_shadow_is_black_and_to_the_right_of_the_cursor_and_below_it() {
 }
 
 #[test]
+fn an_effect_also_shows_inside_an_outline() {
+    let look = |effect| frame(&format!("\x1b[2 q|fill=outline;effect={effect}"));
+    let cell = cell();
+    let middle_y = cell.top + 26;
+    // The pixels `distance` pixels inside the left line and the right line.
+    let inside = |frame: &RgbImage, distance: u32| {
+        [cell.left + 3 + distance, cell.right - 4 - distance].map(|x| *frame.get_pixel(x, middle_y))
+    };
+
+    // A line has the same glow at its two sides.
+    let glow = look("glow");
+    for distance in [1, 4, 7] {
+        let [left, right, ..] = beside(&glow, distance);
+        assert_ne!(left, BACKGROUND, "at {distance} px");
+        assert_eq!(inside(&glow, distance), [left, right], "at {distance} px");
+    }
+
+    // The shadow of each line is to the right of the line.
+    let shadow = look("shadow");
+    let [_, right_of_line, ..] = beside(&shadow, 1);
+    assert_ne!(right_of_line, BACKGROUND);
+    assert_eq!(inside(&shadow, 1), [right_of_line, BACKGROUND]);
+}
+
+#[test]
 fn an_effect_changes_no_pixel_of_the_cursor_and_no_character_of_another_cell() {
     let plain = plain('g');
     for look in [

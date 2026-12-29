@@ -113,8 +113,8 @@ impl Cursor {
     /// the effect of the cursor. It is also the ground of a filled cursor, when
     /// the character of the cell keeps its text color.
     ///
-    /// The effect is only around the cursor. A cursor that does not hide all of its
-    /// cell thus shows the cell, and not the effect.
+    /// The effect is on each pixel that the cursor does not paint, thus it also shows
+    /// inside an outline. A light cursor shows its cell, and not the effect.
     pub fn draw_below_text(&self, image: &mut RgbImage, layout: &FrameLayout) {
         let ink = self.ink(layout);
         let scale = layout.scale();
