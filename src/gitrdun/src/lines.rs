@@ -467,7 +467,7 @@ impl LineCounter {
             Some(&commit.tree()?),
             Some(DiffOptions::new().context_lines(0)),
         )?;
-        diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
+        find_renames(&mut diff)?;
 
         let mut rows = Rows::default();
         for file in 0..diff.deltas().len() {
@@ -524,6 +524,34 @@ impl LineCounter {
         }
         Ok(rows)
     }
+}
+
+/// The largest count of comparisons between an added file and a deleted file. It
+/// is the limit of git, whose `diff.renameLimit` is 1,000 files of each kind.
+const MAX_COMPARISONS: usize = 1_000 * 1_000;
+
+/// Find the renames of `diff` in the two steps of git: first each identical file,
+/// and then each similar file.
+///
+/// The second step reads the files, thus it runs only below
+/// [`MAX_COMPARISONS`]. `libgit2` has no such limit. It also looks at no more
+/// than 1,000 deleted files for each added file, and the first step raises that
+/// limit.
+fn find_renames(diff: &mut Diff<'_>) -> Result<(), git2::Error> {
+    let count = |diff: &Diff<'_>, status| {
+        let deltas = diff.deltas();
+        deltas.filter(|delta| delta.status() == status).count()
+    };
+    let deleted = count(diff, Delta::Deleted);
+    let mut identical = DiffFindOptions::new();
+    identical.renames(true).exact_match_only(true);
+    diff.find_similar(Some(identical.rename_limit(deleted)))?;
+
+    let comparisons = count(diff, Delta::Added).saturating_mul(count(diff, Delta::Deleted));
+    if comparisons <= MAX_COMPARISONS {
+        diff.find_similar(Some(DiffFindOptions::new().renames(true)))?;
+    }
+    Ok(())
 }
 
 /// Whether the rows of `file` count: a regular file of a language that is code.
