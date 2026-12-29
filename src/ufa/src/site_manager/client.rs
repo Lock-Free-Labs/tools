@@ -1,7 +1,10 @@
-use crate::http::{build_client, read_json_response, Api, Timeouts};
+use crate::client::no_answer_because_of;
+use crate::http::{
+    build_client, read_json_response, unanswered_request, unread_answer, Api, Timeouts,
+};
 use crate::site_manager::models::{Host, HostResponse, HostsResponse};
 use anyhow::{Context, Result};
-use reqwest::{Client, Url};
+use reqwest::{Client, StatusCode, Url};
 use serde::de::DeserializeOwned;
 use std::collections::HashSet;
 
@@ -178,17 +181,21 @@ impl SiteManagerClient {
         let mut url = first.clone();
 
         loop {
-            let page: HostsResponse = self.get(url).await?;
+            let (status, page): (_, HostsResponse) = self.get(url).await?;
             hosts.extend(page.data);
 
             let Some(token) = page.next_token.filter(|token| !token.is_empty()) else {
                 return Ok(hosts);
             };
             if !sent_tokens.insert(token.clone()) {
-                anyhow::bail!(
-                    "The Site Manager API gave the page token {token:?} a second time, so the \
-                     walk would read the same pages again."
-                );
+                return Err(unread_answer(
+                    status,
+                    format!(
+                        "The Site Manager API gave the page token {token:?} a second time, so the \
+                         walk would read the same pages again."
+                    ),
+                    None,
+                ));
             }
 
             url = first.clone();
@@ -213,23 +220,41 @@ impl SiteManagerClient {
     /// the answer cannot be read.
     pub async fn get_host(&self, id: &str) -> Result<Host> {
         let url = host_url(&self.base_url, id)?;
-        let response: HostResponse = self.get(url).await?;
+        let (_, response): (_, HostResponse) = self.get(url).await?;
 
         Ok(response.data)
     }
 
-    async fn get<T>(&self, url: Url) -> Result<T>
+    /// Send one `GET` request and read its document.
+    ///
+    /// # Arguments
+    ///
+    /// * `url` - The URL to request.
+    ///
+    /// # Returns
+    ///
+    /// The status of the answer and its document, so that a caller that cannot
+    /// use the document can name the status.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the request fails, or if the answer cannot be read.
+    async fn get<T>(&self, url: Url) -> Result<(StatusCode, T)>
     where
         T: DeserializeOwned,
     {
-        let response = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .context("Failed to send request to Site Manager API")?;
+        let response = self.client.get(url).send().await.map_err(|error| {
+            unanswered_request(
+                no_answer_because_of(&error),
+                "Failed to send request to Site Manager API".to_string(),
+                Some(error),
+            )
+        })?;
 
-        read_json_response(Api::SiteManager, response).await
+        let status = response.status();
+        let document = read_json_response(Api::SiteManager, response).await?;
+
+        Ok((status, document))
     }
 }
 

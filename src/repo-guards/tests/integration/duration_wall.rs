@@ -13,15 +13,25 @@ use std::fs;
 use std::path::Path;
 
 use crate::support::{repository_root, write};
-use repo_guards::duration_wall::{self, DurationWallError, EXEMPTIONS};
+use repo_guards::duration_wall::{self, DurationWallError, Exemption};
 use repo_guards::git_env_sweep::GitEnvSweepError;
 use tempfile::TempDir;
 
 /// The library root of the one member of a fixture.
 const LIBRARY: &str = "src/one/src/lib.rs";
 
-/// The file that [`EXEMPTIONS`] names.
-const EXEMPT_FILE: &str = "src/gitrdun/src/date.rs";
+/// The file that [`ONE_EXEMPTION`] names.
+const EXEMPT_FILE: &str = "src/one/src/date.rs";
+
+/// An exemption list of the tests. The list of the workspace is empty.
+const ONE_EXEMPTION: &[Exemption] = &[Exemption {
+    file: EXEMPT_FILE,
+    function: "parse_duration",
+    reason: "a fixture of the tests",
+}];
+
+/// A file of this workspace that reads a duration through the crate `durations`.
+const PRODUCT_FILE: &str = "src/portcul/src/main.rs";
 
 /// The library root of the one crate that reads a duration from text.
 const OWNER_LIBRARY: &str = "src/durations/src/lib.rs";
@@ -50,8 +60,14 @@ fn workspace(files: &[(&str, &str)]) -> TempDir {
 /// The parsers that the audit reports for a workspace with `files`, as
 /// `path:line: function`.
 fn reported(files: &[(&str, &str)]) -> Vec<String> {
+    reported_with(files, duration_wall::EXEMPTIONS)
+}
+
+/// Do [`reported`] with `exemptions` as the exemption list.
+fn reported_with(files: &[(&str, &str)], exemptions: &'static [Exemption]) -> Vec<String> {
     let workspace = workspace(files);
-    let report = duration_wall::audit(workspace.path()).expect("the audit reaches a verdict");
+    let report = duration_wall::audit_with(workspace.path(), exemptions)
+        .expect("the audit reaches a verdict");
     assert_eq!(report.is_compliant(), report.offenders().is_empty());
     report
         .offenders()
@@ -252,19 +268,21 @@ fn passes_the_crate_durations() {
 // The exemption, the refusals, the report, and this workspace.
 // ---------------------------------------------------------------------------
 
-/// The exempt function, as `gitrdun` writes it.
+/// The function that [`ONE_EXEMPTION`] excuses.
 const EXEMPT_PARSER: &str =
     "pub fn parse_duration(duration_str: &str) -> Result<Duration> { todo!() }";
 
-/// Build a workspace where `gitrdun` holds `source`. Its library root is empty.
-fn gitrdun(source: &str) -> Vec<(&str, &str)> {
-    vec![("src/gitrdun/src/lib.rs", ""), (EXEMPT_FILE, source)]
+/// Build a workspace where the exempt file holds `source`. Its library root is
+/// empty.
+fn exempt_file(source: &str) -> Vec<(&str, &str)> {
+    vec![(LIBRARY, ""), (EXEMPT_FILE, source)]
 }
 
 #[test]
 fn the_exempt_parser_is_not_reported() {
-    let workspace = workspace(&gitrdun(EXEMPT_PARSER));
-    let report = duration_wall::audit(workspace.path()).expect("the audit reaches a verdict");
+    let workspace = workspace(&exempt_file(EXEMPT_PARSER));
+    let report = duration_wall::audit_with(workspace.path(), ONE_EXEMPTION)
+        .expect("the audit reaches a verdict");
     assert!(report.is_compliant(), "{report}");
     assert!(
         report.unused_exemptions().is_empty(),
@@ -277,18 +295,18 @@ fn the_exempt_parser_is_not_reported() {
 fn the_exemption_covers_one_function_of_one_file() {
     let copy = format!("{EXEMPT_PARSER}\nmod copy {{\n    {EXEMPT_PARSER}\n}}");
     assert_eq!(
-        reported(&gitrdun(&copy)),
+        reported_with(&exempt_file(&copy), ONE_EXEMPTION),
         [format!("{EXEMPT_FILE}:3: parse_duration")],
         "a second function with the exempt name is a finding"
     );
     let other = format!("{EXEMPT_PARSER}\nfn parse(text: &str) -> Option<Duration> {{ None }}");
     assert_eq!(
-        reported(&gitrdun(&other)),
+        reported_with(&exempt_file(&other), ONE_EXEMPTION),
         [format!("{EXEMPT_FILE}:2: parse")],
         "a different function of the exempt file is a finding"
     );
     assert_eq!(
-        reported(&[(LIBRARY, EXEMPT_PARSER)]),
+        reported_with(&[(LIBRARY, EXEMPT_PARSER)], ONE_EXEMPTION),
         [format!("{LIBRARY}:1: parse_duration")],
         "the exempt name in a different file is a finding"
     );
@@ -297,8 +315,12 @@ fn the_exemption_covers_one_function_of_one_file() {
 #[test]
 fn an_exemption_that_matches_nothing_is_reported() {
     let workspace = workspace(&[(LIBRARY, "")]);
-    let report = duration_wall::audit(workspace.path()).expect("the audit reaches a verdict");
-    assert_eq!(report.unused_exemptions().len(), EXEMPTIONS.len());
+    let report = duration_wall::audit_with(workspace.path(), ONE_EXEMPTION)
+        .expect("the audit reaches a verdict");
+    assert_eq!(
+        report.unused_exemptions(),
+        ONE_EXEMPTION.iter().collect::<Vec<_>>()
+    );
 }
 
 #[test]
@@ -367,6 +389,6 @@ fn this_workspace_reads_a_duration_only_through_durations() {
         report.unused_exemptions()
     );
     let read = |file: &str| report.files().iter().any(|path| path == Path::new(file));
-    assert!(read(EXEMPT_FILE), "the guard did not read {EXEMPT_FILE}");
+    assert!(read(PRODUCT_FILE), "the guard did not read {PRODUCT_FILE}");
     assert!(!read(OWNER_LIBRARY), "the guard read the owner itself");
 }

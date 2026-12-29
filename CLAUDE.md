@@ -1187,10 +1187,7 @@ A file that does not parse is a refusal and not a clean report.
 
 `repo_guards::duration_wall::EXEMPTIONS` keys each entry on (file, function), and
 one entry excuses one function. An entry that matches nothing fails too. The list
-holds one entry:
-
-- `src/gitrdun/src/date.rs`, `parse_duration` — it also reads a number of weeks and
-  a date in words, and it gives the time since that date.
+is empty.
 
 ### What the Guard Does Not Prove
 

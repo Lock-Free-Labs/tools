@@ -173,7 +173,7 @@ The guest side of a plugin of `nle`: the crate that the author of a plugin uses.
 - [freeport](src/freeport/README.md) — Finds a free TCP port on localhost, cross-platform.
 - [gitdiggin](src/gitdiggin/README.md) — Recursively searches git repos for commits containing a string (messages and diffs).
 - [gitnuke](src/gitnuke/README.md) — Removes a git worktree and deletes its branch; `--force` is required for worktrees with submodules checked out or uncommitted changes.
-- [gitrdun](src/gitrdun/README.md) — Shows your recent git commits across multiple repositories.
+- [gitrdun](src/gitrdun/README.md) — Shows your recent git commits across multiple repositories, and reports the lines of code that you and Claude Code agents committed.
 - [glance](src/glance/README.md) — A light macOS menu bar monitor — two small charts of the last 32 samples: the CPU time and the memory in use.
 - [glo](src/glo/README.md) — Finds and displays large objects in git repositories.
 - [goup](src/goup/README.md) — Updates Go dependencies across all `go.mod` files in a repo.
@@ -204,7 +204,7 @@ The guest side of a plugin of `nle`: the crate that the author of a plugin uses.
 - [pk](src/pk/README.md) — Process Killer — kills processes (incl. ones `ps`/`pkill` can't see) with dry-run, regex, and signal options.
 - [polish](src/polish/README.md) — Updates Rust dependencies across all `Cargo.toml` files in a repo.
 - [popstop](src/popstop/README.md) — Keeps the default audio output awake with an inaudible signal, so USB speakers do not pop or cut the start of a sound.
-- [portcul](src/portcul/README.md) — Shows the processes that listen on ports in an interactive table, and sends SIGTERM or SIGKILL to the selected one after a confirmation.
+- [portcul](src/portcul/README.md) — Shows the processes with TCP listeners or UDP ports in an interactive table, and sends SIGTERM or SIGKILL to the selected one after a confirmation.
 - [portplz](src/portplz/README.md) — Generates a consistent unprivileged port number from directory name, git branch, and an optional `--name`.
 - [prcp](src/prcp/README.md) — Copies files and directory trees (`-R`) with a Unicode progress bar; wildcards, multi-file, verified move mode, and a final check for changes by others.
 - [prgz](src/prgz/README.md) — Like `prcp` but gzip-compresses the file, with the same one-line progress bar and a closing report.

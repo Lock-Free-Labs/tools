@@ -1,5 +1,6 @@
 use buildinfo::version_string;
 use clap::Parser;
+use globset::Glob;
 use std::path::PathBuf;
 
 #[derive(Parser, Debug, Clone)]
@@ -13,12 +14,13 @@ use std::path::PathBuf;
   gitrdun                                    # Find commits from the last 24 hours (saves to auto file)
   gitrdun --start 7d                         # Find commits from the last 7 days (saves to auto file)
   gitrdun --start monday --end friday        # Find commits between Monday and Friday
+  gitrdun --lines --claude --start monday    # Count the lines of code that Claude Code agents committed this week
   gitrdun --ollama --ollama-model llama2:7b  # Generate summaries with Ollama
   gitrdun --no-file                          # Display results only, don't save to file
   gitrdun --output custom.txt                # Save to custom filename instead of auto"
 )]
 pub struct Args {
-    /// How far back to start looking for commits (e.g. 24h, 7d, 2w, 'monday', 'last month', 'february', etc.)
+    /// How far back to start looking for commits (e.g. 24h, 7d, 2w, 'today', 'monday', 'last month', 'february', '2026-01-31')
     #[arg(long, default_value = "24h")]
     pub start: String,
 
@@ -26,7 +28,7 @@ pub struct Args {
     #[arg(long)]
     pub end: Option<String>,
 
-    /// Suppress output about directories that couldn't be accessed
+    /// Leave out the list of the directories, repositories, and branches that cannot be read
     #[arg(long = "ignore-failures")]
     pub ignore_failures: bool,
 
@@ -45,6 +47,18 @@ pub struct Args {
     /// Search all branches, not just the current branch
     #[arg(long)]
     pub all: bool,
+
+    /// Report the added and deleted lines of code for each repository and each day (implies --all)
+    #[arg(long, conflicts_with_all = ["ollama", "meta_ollama"])]
+    pub lines: bool,
+
+    /// Only show commits with a Co-Authored-By trailer that names Claude
+    #[arg(long)]
+    pub claude: bool,
+
+    /// Leave out each repository whose directory name matches (can come more than one time)
+    #[arg(long = "exclude-repo", value_name = "GLOB")]
+    pub exclude_repo: Vec<Glob>,
 
     /// Use Ollama to generate summaries of work done in each repository
     #[arg(long)]
@@ -66,11 +80,11 @@ pub struct Args {
     #[arg(long)]
     pub root: Option<PathBuf>,
 
-    /// Custom file to write results to (default: auto-generated filename)
+    /// Custom file to write results to (default: auto-generated filename, but no file with --lines)
     #[arg(long)]
     pub output: Option<PathBuf>,
 
-    /// Disable automatic file saving (results are saved by default)
+    /// Disable automatic file saving (results are saved by default, but not with --lines)
     #[arg(long = "no-file")]
     pub no_file: bool,
 
@@ -97,6 +111,9 @@ impl Default for Args {
             find_nested: false,
             stats: false,
             all: false,
+            lines: false,
+            claude: false,
+            exclude_repo: Vec::new(),
             ollama: false,
             meta_ollama: false,
             ollama_model: "gpt-oss".to_string(),

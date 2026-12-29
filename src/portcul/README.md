@@ -1,9 +1,16 @@
 # portcul (portcullis)
 
-- Shows each process that listens on a port in a table in the terminal. Move with the arrow keys or `j`/`k`.
-  Press `d` or Enter to send SIGTERM to the selected process after a confirmation, and press `r` to read the
-  table again. The table refreshes each 2 s, and `--refresh <seconds>` changes the interval. It takes
-  a decimal number, for example `0.5`, and the minimum is 0.1 s.
+- Shows each process that listens on a TCP port or has a UDP port in a table in the terminal. Move with the
+  arrow keys or `j`/`k`. Press `d` or Enter to send SIGTERM to the selected process after a confirmation, and
+  press `r` to read the table again. The table refreshes each 2 s, and `--refresh <seconds>` changes the
+  interval. It takes a decimal number, for example `0.5`, and the minimum is 0.1 s.
+- The `Proto` column shows the protocol of the port: `TCP` or `UDP`. A TCP socket has a row only while it
+  listens. UDP has no state that tells a server from a client, thus each UDP socket with a port other than 0
+  has a row, and a client such as a web browser has rows too. A process with TCP port 53 and UDP port 53 has two
+  rows.
+- On a screen of 45 columns or more, the port, the protocol, and the PID are always whole. A process name keeps
+  at least 15 columns, and the address gets the columns that stay. At 80 columns, each address is whole, and a
+  process name of more than 15 columns loses its end.
 - The color of a port shows its range. A privileged port (1 to 1023), which often needs root, is yellow. A
   registered port (1024 to 49151) has the default color of the terminal. An ephemeral port (49152 to 65535) has
   the default color too, but dimmed. The selected row is white on gray for each range. If `NO_COLOR` is set,
@@ -16,9 +23,12 @@
   letter is text, and the arrow keys move the selection. Enter keeps the filter and returns to the normal keys,
   so `d` or Enter then opens the kill confirmation for the selected row. Press `/` again to change the filter.
   Esc clears the filter and returns to the normal keys. With the normal keys and no filter, Esc exits.
-- `portcul list [port]` prints one line for each process and address. `portcul kill <port>` sends SIGTERM to
-  each process on the port after a confirmation, and `--yes` skips the confirmation. After the confirmation,
-  `kill` reads the list again, and it sends nothing to a process that no longer listens on the port. `list`
-  and `kill` exit with status 1 when no process listens on the port, and `kill` also exits with status 1 when a
-  kill fails or a process no longer listens.
+- `portcul list [port]` prints one line for each process, protocol, and address, for example
+  `PID 812     systemd-resolve      UDP 127.0.0.53:53`. It shows the same TCP and UDP ports as the table.
+- `portcul kill <port>` sends SIGTERM to each process that listens on the TCP port after a confirmation, and
+  `--yes` skips the confirmation. After the confirmation, `kill` reads the list again, and it sends nothing to a
+  process that no longer listens on the port. It never stops a process that has only the UDP port of that
+  number, because that process can be a client. To stop one, select its row in the table and press `d`.
+- `list` exits with status 1 when no process has the port. `kill` exits with status 1 when no process listens on
+  the TCP port, when a kill fails, or when a process no longer listens.
 - To install: `cargo install --git https://github.com/timmattison/tools portcul`

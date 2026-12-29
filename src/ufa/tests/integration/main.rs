@@ -9,5 +9,6 @@
 #![warn(clippy::unused_async)]
 #![deny(clippy::print_stdout)]
 
+mod config_check;
 mod sort;
 mod support;

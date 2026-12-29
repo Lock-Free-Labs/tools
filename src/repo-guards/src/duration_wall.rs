@@ -42,7 +42,7 @@
 //!
 //! [`EXEMPTIONS`] is keyed on the file and the function, and one entry excuses one
 //! function. An entry that matches nothing is reported by
-//! [`Report::unused_exemptions`].
+//! [`Report::unused_exemptions`]. The list is empty now.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -72,12 +72,7 @@ pub struct Exemption {
 /// Each function that reads a duration in a grammar of its own.
 ///
 /// An entry that matches nothing is reported by [`Report::unused_exemptions`].
-pub const EXEMPTIONS: [Exemption; 1] = [Exemption {
-    file: "src/gitrdun/src/date.rs",
-    function: "parse_duration",
-    reason: "it also reads a number of weeks and a date in words, for example `last monday`, and \
-             gives the time since that date",
-}];
+pub const EXEMPTIONS: &[Exemption] = &[];
 
 /// The set of files, or one file of it, could not be read.
 ///
@@ -125,6 +120,7 @@ pub struct Report {
     files: Vec<PathBuf>,
     offenders: Vec<Offender>,
     applied: Vec<&'static Exemption>,
+    exemptions: &'static [Exemption],
 }
 
 impl Report {
@@ -149,10 +145,10 @@ impl Report {
         &self.files
     }
 
-    /// The entries of [`EXEMPTIONS`] that matched no function.
+    /// The entries of the exemption list that matched no function.
     #[must_use]
     pub fn unused_exemptions(&self) -> Vec<&'static Exemption> {
-        EXEMPTIONS
+        self.exemptions
             .iter()
             .filter(|exemption| !self.applied.contains(exemption))
             .collect()
@@ -201,6 +197,21 @@ impl fmt::Display for Report {
 /// Returns [`DurationWallError`] when the set of files cannot be read, or when a
 /// file cannot be read or parsed.
 pub fn audit(repo_root: &Path) -> Result<Report, DurationWallError> {
+    audit_with(repo_root, EXEMPTIONS)
+}
+
+/// Do [`audit`] with `exemptions` in the place of [`EXEMPTIONS`].
+///
+/// The tests of the guard use it, thus they can do a test of an exemption while
+/// the list of the workspace is empty.
+///
+/// # Errors
+///
+/// Returns [`DurationWallError`] for the same causes as [`audit`].
+pub fn audit_with(
+    repo_root: &Path,
+    exemptions: &'static [Exemption],
+) -> Result<Report, DurationWallError> {
     let mut files = git_env_sweep::source_files(repo_root)?;
     files.retain(|file| !file.starts_with(OWNER));
 
@@ -211,7 +222,7 @@ pub fn audit(repo_root: &Path) -> Result<Report, DurationWallError> {
         let mut walk = Walk::default();
         walk.visit_file(&git_env_sweep::tree_of(&repo_root.join(file))?);
         for (line, function) in walk.found {
-            match EXEMPTIONS.iter().find(|exemption| {
+            match exemptions.iter().find(|exemption| {
                 exemption.file == key
                     && exemption.function == function
                     && !applied.contains(exemption)
@@ -229,6 +240,7 @@ pub fn audit(repo_root: &Path) -> Result<Report, DurationWallError> {
         files,
         offenders,
         applied,
+        exemptions,
     })
 }
 

@@ -159,7 +159,7 @@ pub fn answered_status(error: &anyhow::Error) -> Option<StatusCode> {
 }
 
 /// A UniFi API answered with a success status, and ufa could not read the
-/// body.
+/// body, or could not use its document (such as a repeated page token).
 ///
 /// The error keeps the status beside the message. A caller reads the status
 /// back through [`failed_answer`], and never from the text of the message.
@@ -185,6 +185,83 @@ impl std::error::Error for UnreadableAnswer {
     }
 }
 
+/// Why a request that ufa sent to a UniFi API got no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoAnswer {
+    /// The TLS layer refused the connection, for example because of a
+    /// self-signed certificate.
+    Tls,
+    /// The connection failed for a different reason, or it timed out.
+    Connection,
+}
+
+/// ufa sent a request to a UniFi API, and no answer arrived.
+///
+/// The error keeps the reason beside the message. A caller reads the reason
+/// back through [`reason_for_no_answer`], and never from the text of the
+/// message.
+#[derive(Debug)]
+struct UnansweredRequest {
+    /// Why no answer arrived.
+    reason: NoAnswer,
+    /// What the user reads.
+    message: String,
+    /// The error of the lower layer, when the message does not hold it.
+    source: Option<ReadCause>,
+}
+
+impl fmt::Display for UnansweredRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for UnansweredRequest {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        source_of(self.source.as_ref())
+    }
+}
+
+/// Build the error for a request that got no answer.
+///
+/// # Arguments
+///
+/// * `reason` - Why no answer arrived.
+/// * `message` - What the user reads.
+/// * `source` - The error of the lower layer, when `message` does not hold it.
+///
+/// # Returns
+///
+/// The error to raise.
+pub fn unanswered_request(
+    reason: NoAnswer,
+    message: String,
+    source: Option<reqwest::Error>,
+) -> anyhow::Error {
+    anyhow::Error::new(UnansweredRequest {
+        reason,
+        message,
+        source: source.map(|source| -> ReadCause { Box::new(source) }),
+    })
+}
+
+/// Why the request that `error` reports got no answer.
+///
+/// # Arguments
+///
+/// * `error` - An error from a request to a UniFi API.
+///
+/// # Returns
+///
+/// The reason. `None` when an answer arrived, and when ufa sent no request,
+/// for example because no header can hold the key.
+pub fn reason_for_no_answer(error: &anyhow::Error) -> Option<NoAnswer> {
+    error
+        .chain()
+        .find_map(|cause| cause.downcast_ref::<UnansweredRequest>())
+        .map(|unanswered| unanswered.reason)
+}
+
 /// How far a failed request to a UniFi API got.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FailedAnswer {
@@ -195,7 +272,8 @@ pub enum FailedAnswer {
     Refused(StatusCode),
     /// The API answered with a success status, and ufa could not read the
     /// body. The body was too large, broke before its end, or was not the
-    /// JSON that the caller expects.
+    /// JSON that the caller expects. Or ufa read the document and could not
+    /// use it, such as a repeated page token.
     Unreadable(StatusCode),
 }
 
@@ -209,8 +287,8 @@ pub enum FailedAnswer {
 ///
 /// [`FailedAnswer::Refused`] when the API answered with a status that is not
 /// a success. [`FailedAnswer::Unreadable`] when it answered with a success
-/// status and ufa could not read the body. [`FailedAnswer::Missing`] when no
-/// status arrived.
+/// status and ufa could not read the body or use its document.
+/// [`FailedAnswer::Missing`] when no status arrived.
 pub fn failed_answer(error: &anyhow::Error) -> FailedAnswer {
     if let Some(status) = answered_status(error) {
         return FailedAnswer::Refused(status);
@@ -617,13 +695,13 @@ fn body_too_large(api: Api, status: StatusCode, size: u64, limit: u64) -> anyhow
 }
 
 /// Build the error for an answer whose status arrived and whose body ufa
-/// could not read.
+/// could not read, or whose document it could not use.
 ///
 /// # Arguments
 ///
 /// * `status` - The status the API answered with.
 /// * `message` - What the user reads.
-/// * `source` - Why the body could not be read, if a lower layer says why.
+/// * `source` - Why the answer failed, if a lower layer says why.
 ///
 /// # Returns
 ///
@@ -631,7 +709,11 @@ fn body_too_large(api: Api, status: StatusCode, size: u64, limit: u64) -> anyhow
 /// [`UnreadableAnswer`]. Any other status gives a [`StatusError`], the same
 /// as a refusal with a short body, so [`answered_status`] reads a 401 back
 /// whatever the state of its body.
-fn unread_answer(status: StatusCode, message: String, source: Option<ReadCause>) -> anyhow::Error {
+pub fn unread_answer(
+    status: StatusCode,
+    message: String,
+    source: Option<ReadCause>,
+) -> anyhow::Error {
     if status.is_success() {
         anyhow::Error::new(UnreadableAnswer {
             status,
