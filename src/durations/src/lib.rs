@@ -53,8 +53,17 @@ impl ParseError {
 }
 
 impl fmt::Display for ParseError {
-    fn fmt(&self, _f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        Ok(())
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self {
+            text,
+            fault,
+            accepted,
+        } = self;
+        if text.is_empty() {
+            write!(f, "the duration {fault}: {accepted}")
+        } else {
+            write!(f, "`{text}` {fault}: {accepted}")
+        }
     }
 }
 
@@ -88,6 +97,42 @@ pub enum Fault {
     },
 }
 
+impl fmt::Display for Fault {
+    /// Writes the fault as the words after the text, for example `has no unit`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Empty => "is empty",
+            Self::Sign => "has a sign",
+            Self::NoNumber => "has no number",
+            Self::Decimal => "is a decimal number",
+            Self::NoUnit => "has no unit",
+            Self::UnknownUnit => "has an unknown unit",
+            Self::Zero => "is zero",
+            Self::TooLarge => "is too large",
+            Self::NotANumber => "is not a number",
+            Self::TooSmall { min } => {
+                return write!(f, "is below the minimum of {} seconds", min.as_secs_f64());
+            }
+        })
+    }
+}
+
+/// The milliseconds in one second.
+const MILLIS_PER_SECOND: u128 = 1_000;
+
+/// The smallest unit, and its length in milliseconds.
+const MILLISECOND: (&str, u128) = ("ms", 1);
+
+/// Each unit and its length in milliseconds, largest first. [`write`] takes the
+/// first unit that divides a duration.
+const UNITS: [(&str, u128); 5] = [
+    ("d", 86_400 * MILLIS_PER_SECOND),
+    ("h", 3_600 * MILLIS_PER_SECOND),
+    ("m", 60 * MILLIS_PER_SECOND),
+    ("s", MILLIS_PER_SECOND),
+    MILLISECOND,
+];
+
 /// What a person writes for [`parse`].
 const UNIT_FORM: &str = "write a whole number above 0 and then `ms`, `s`, `m`, `h`, or `d`, \
                          as in `500ms`, `15m`, or `2d`";
@@ -102,12 +147,63 @@ const UNIT_FORM: &str = "write a whole number above 0 and then `ms`, `s`, `m`, `
 /// Returns a [`ParseError`] for an empty text, a sign, a missing number, a decimal
 /// number, a missing or unknown unit, 0, and a value too large for a [`Duration`].
 pub fn parse(text: &str) -> Result<Duration, ParseError> {
-    Err(ParseError {
+    let text = text.trim();
+    read_unit_form(text).map_err(|fault| ParseError {
         text: text.to_owned(),
-        fault: Fault::Empty,
+        fault,
         accepted: UNIT_FORM,
     })
 }
+
+/// Reads `text`, which has no spaces around it, for [`parse`].
+fn read_unit_form(text: &str) -> Result<Duration, Fault> {
+    if text.is_empty() {
+        return Err(Fault::Empty);
+    }
+    if text.starts_with(['-', '+']) {
+        return Err(Fault::Sign);
+    }
+    let unit = text.trim_start_matches(|character: char| character.is_ascii_digit());
+    let number = text.strip_suffix(unit).unwrap_or_default();
+    let decimal_part = unit.strip_prefix('.').unwrap_or_default();
+    if decimal_part.starts_with(|character: char| character.is_ascii_digit()) {
+        return Err(Fault::Decimal);
+    }
+    if number.is_empty() {
+        return Err(Fault::NoNumber);
+    }
+    if unit.is_empty() {
+        return Err(Fault::NoUnit);
+    }
+    let (_, millis_per_unit) = UNITS
+        .into_iter()
+        .find(|(name, _)| *name == unit)
+        .ok_or(Fault::UnknownUnit)?;
+    // The number holds only digits, thus the parse fails only for a value that
+    // does not fit.
+    let count: u128 = number.parse().map_err(|_| Fault::TooLarge)?;
+    if count == 0 {
+        return Err(Fault::Zero);
+    }
+    count
+        .checked_mul(millis_per_unit)
+        .and_then(from_millis)
+        .ok_or(Fault::TooLarge)
+}
+
+/// The duration of `millis` milliseconds, or `None` when a [`Duration`] cannot
+/// hold it.
+///
+/// `Duration::from_millis` takes a `u64`, thus it cannot give each duration that
+/// [`write`] gets.
+fn from_millis(millis: u128) -> Option<Duration> {
+    let seconds = u64::try_from(millis / MILLIS_PER_SECOND).ok()?;
+    let rest = u64::try_from(millis % MILLIS_PER_SECOND).ok()?;
+    Duration::from_secs(seconds).checked_add(Duration::from_millis(rest))
+}
+
+/// What a person writes for [`parse_seconds`].
+const SECONDS_FORM: &str = "write a number of seconds, as in `2` or `2.5`";
 
 /// Reads a decimal number of seconds, at least `min`.
 ///
@@ -118,8 +214,34 @@ pub fn parse(text: &str) -> Result<Duration, ParseError> {
 ///
 /// Returns a [`ParseError`] for an empty text, a text that is not a number, a
 /// number below `min`, and a number too large for a [`Duration`].
-pub fn parse_seconds(text: &str, _min: Duration) -> Result<Duration, ParseError> {
-    parse(text)
+pub fn parse_seconds(text: &str, min: Duration) -> Result<Duration, ParseError> {
+    let text = text.trim();
+    read_seconds(text, min).map_err(|fault| ParseError {
+        text: text.to_owned(),
+        fault,
+        accepted: SECONDS_FORM,
+    })
+}
+
+/// Reads `text`, which has no spaces around it, for [`parse_seconds`].
+fn read_seconds(text: &str, min: Duration) -> Result<Duration, Fault> {
+    if text.is_empty() {
+        return Err(Fault::Empty);
+    }
+    let seconds: f64 = text.parse().map_err(|_| Fault::NotANumber)?;
+    if seconds.is_nan() {
+        return Err(Fault::NotANumber);
+    }
+    if seconds < 0.0 {
+        return Err(Fault::TooSmall { min });
+    }
+    // The number is 0 or more, thus the conversion fails only for a value that
+    // does not fit. Infinity is such a value.
+    let duration = Duration::try_from_secs_f64(seconds).map_err(|_| Fault::TooLarge)?;
+    if duration < min {
+        return Err(Fault::TooSmall { min });
+    }
+    Ok(duration)
 }
 
 /// Writes the largest unit that divides the duration exactly: `2d`, `8h`, `90m`,
@@ -128,8 +250,16 @@ pub fn parse_seconds(text: &str, _min: Duration) -> Result<Duration, ParseError>
 /// [`parse`] reads the result back. 0 gives `0s`, which [`parse`] refuses. A part
 /// below 1 ms is lost.
 #[must_use]
-pub fn write(_duration: Duration) -> String {
-    String::new()
+pub fn write(duration: Duration) -> String {
+    let millis = duration.as_millis();
+    if millis == 0 {
+        return "0s".to_owned();
+    }
+    let (name, millis_per_unit) = UNITS
+        .into_iter()
+        .find(|(_, millis_per_unit)| millis.is_multiple_of(*millis_per_unit))
+        .unwrap_or(MILLISECOND);
+    format!("{}{name}", millis / millis_per_unit)
 }
 
 #[cfg(test)]
