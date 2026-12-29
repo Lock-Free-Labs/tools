@@ -100,12 +100,13 @@ impl Port {
     }
 }
 
-/// A process listening on a port.
+/// A process that listens on a TCP port, or that has a UDP port.
 ///
 /// A single `ListeningProcess` represents all sockets that a given process
 /// has open on a single port. A process can listen on multiple addresses
 /// for the same port (e.g., `0.0.0.0` and `::` for dual-stack); those are
-/// collected into `addresses` in sorted order.
+/// collected into `addresses` in sorted order. The TCP port and the UDP port of
+/// one number are two ports, thus two values.
 #[derive(Debug, Clone)]
 pub struct ListeningProcess {
     /// Process ID.
@@ -129,11 +130,11 @@ pub fn group_by_process(flat: Vec<ListeningProcess>) -> Vec<ListeningProcess> {
 
     // Key by (port, pid, name). Track insertion order via a parallel Vec so
     // the output is deterministic given a deterministic input order.
-    let mut index: HashMap<(u16, Pid, String), usize> = HashMap::new();
+    let mut index: HashMap<(Port, Pid, String), usize> = HashMap::new();
     let mut groups: Vec<ListeningProcess> = Vec::new();
 
     for entry in flat {
-        let key = (entry.port.number, entry.pid, entry.name.clone());
+        let key = (entry.port, entry.pid, entry.name.clone());
         match index.get(&key) {
             Some(&i) => groups[i].addresses.extend(entry.addresses),
             None => {
@@ -170,16 +171,15 @@ pub fn escape_controls(name: &str) -> String {
     escaped
 }
 
-/// Collects all processes currently listening on ports.
+/// Collects each process that listens on a TCP port or has a UDP port.
 ///
 /// Uses the `listeners` crate, which reads the kernel directly to find the
-/// listening sockets: libproc through FFI on macOS, and `/proc` on Linux. It
-/// starts no external program.
+/// sockets: libproc through FFI on macOS, and `/proc` on Linux. It starts no
+/// external program.
 ///
-/// The crate returns each TCP socket and each UDP socket. The list keeps only
-/// the sockets in the state `Listen`, which only a TCP socket has. A client that
-/// is connected from a port does not listen on it, and `portcul kill` must not
-/// stop that client.
+/// The crate returns each TCP socket and each UDP socket, and [`has_row`] tells
+/// which of them the list keeps. The list also holds the UDP ports of clients,
+/// thus `portcul kill` takes its targets from [`kill_candidates`].
 ///
 /// # Errors
 ///
@@ -190,8 +190,23 @@ pub fn collect_listeners() -> anyhow::Result<Vec<ListeningProcess>> {
     rows_of_sockets(&sockets).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
+/// Tells whether a row of the list shows `socket`.
+///
+/// TCP has a state for a socket that listens, and only such a socket has a row. A
+/// client that is connected from a port does not listen on it.
+///
+/// UDP has no such state, so a server and a client look the same, and each of the
+/// two has a row. Port 0 is not a port: the socket is bound to none.
+fn has_row(socket: &Listener) -> bool {
+    match socket.protocol {
+        Protocol::TCP => socket.state == SocketState::Listen,
+        Protocol::UDP => socket.socket.port() != 0,
+    }
+}
+
 /// Gives one row for each process and port of `sockets`, sorted by the number of
-/// the port and then by the PID.
+/// the port and then by the PID. If a process has the TCP port and the UDP port of
+/// one number, the TCP port comes first.
 ///
 /// # Errors
 ///
@@ -201,7 +216,7 @@ fn rows_of_sockets<'a>(
 ) -> Result<Vec<ListeningProcess>, PidRangeError> {
     let flat = sockets
         .into_iter()
-        .filter(|socket| socket.state == SocketState::Listen)
+        .filter(|socket| has_row(socket))
         .map(|socket| {
             Ok(ListeningProcess {
                 pid: Pid::try_from(socket.process.pid)?,
@@ -216,7 +231,7 @@ fn rows_of_sockets<'a>(
         .collect::<Result<Vec<_>, _>>()?;
 
     let mut rows = group_by_process(flat);
-    rows.sort_by_key(|row| (row.port.number, row.pid));
+    rows.sort_by_key(|row| (row.port.number, row.pid, row.port.protocol == Protocol::UDP));
     Ok(rows)
 }
 
