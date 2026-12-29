@@ -151,8 +151,13 @@ fn a_removed_field_leaves_the_other_fields_and_never_a_reset() {
             "7990;opacity=0.5;blink-rate=2;日本=語",
             Some("\x1b]7990;opacity=0.5;日本=語\x07"),
         ),
+        // An empty field says nothing, and alone it is the text of the reset.
+        ("7990;blink-rate=3;", Some("")),
+        ("7990;;blink-rate=3", Some("")),
+        ("7990;;blink-rate=3;;opacity=1", Some("\x1b]7990;opacity=1\x07")),
         // The change has no such field.
         ("7990;opacity=0.5", None),
+        ("7990;;opacity=0.5;", None),
         ("7990;blink-rate-2=5;blink-rate", None),
         ("7990", None),
     ] {

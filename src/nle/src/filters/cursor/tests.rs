@@ -675,9 +675,17 @@ fn the_emulator_shows_the_shape_the_blink_and_the_color_of_the_options() {
 fn the_emulator_shows_the_blink_rate_of_the_options() {
     let recording = "\x1b[3 q\x1b]7990;blink-rate=5\x07";
     for rate in [0.5, 1.0, 2.0] {
-        // The last reset of the list resets only the cursor settings.
-        for reset in ["", "\x1bc", "\x1b[!p", "\x1b[62\"p", "\x1b]7990\x07"] {
-            let events = vec![out(0.0, recording), out(1.0, reset), out(2.0, recording)];
+        for change in [
+            "",
+            "\x1bc",
+            "\x1b[!p",
+            "\x1b[62\"p",
+            // This reset sets back only the cursor settings.
+            "\x1b]7990\x07",
+            // The empty field that stays after the rate must not become that reset.
+            "\x1b]7990;blink-rate=5;\x07",
+        ] {
+            let events = vec![out(0.0, recording), out(1.0, change), out(2.0, recording)];
 
             let got = run(events, json!({ "blink_rate": rate }), FilterRegion::All).unwrap();
 
@@ -685,7 +693,7 @@ fn the_emulator_shows_the_blink_rate_of_the_options() {
                 assert_eq!(
                     look_after(&got[..end]).settings,
                     at_rate(rate),
-                    "{rate}, {reset:?}, after {end} events"
+                    "{rate}, {change:?}, after {end} events"
                 );
             }
         }
