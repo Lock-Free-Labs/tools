@@ -541,8 +541,9 @@ The editing engine of the crate has eight parts:
   color scheme filter are in-place filters, the backspace removal filter is a
   cut filter, the keystroke HUD and the viewport filter are screen filters,
   and each other one is a span filter:
-  - `cursor` (`visibility`, `shape`, `blink`, `blink_rate`, `color`, issue
-    #168): sets how the cursor looks.
+  - `cursor` (`visibility`, `shape`, `blink`, `color`, issue #168, and `size`,
+    `fill`, `opacity`, `effect`, `blink_rate`, `blink_style`, `animation`, issues
+    #990 and #991): sets how the cursor looks.
     [The cursor filter](#the-cursor-filter) below gives its options.
   - `color-scheme` (`theme`, `swap`, `cube`, `grayscale`, `truecolor`, issue
     #166): plays its region in the colors of another theme.
@@ -975,10 +976,10 @@ The `cursor` filter sets how the cursor looks in the rendered recording. It
 rewrites the escape sequences that set the cursor in the output events. Thus
 `beta play` and the web export of `beta` show the visibility, the shape, the
 blink, and the color as a terminal shows them. The video export of `beta` also
-draws them. The web export and the video export also show the blink rate, but
-`beta play` does not. The
-[README of beta](../beta/README.md#the-cursor-in-a-video) gives the rules of the
-draw in a video.
+draws them. No standard sequence sets the other options, thus only the exports show
+them: the video export shows each one, and the web export shows only the blink
+rate. The [README of beta](../beta/README.md#the-cursor-in-a-video) gives the rules
+of the draw in a video.
 
 The window cannot add this filter to a project yet. A project file names it in
 its `filters` list:
@@ -995,31 +996,43 @@ its `filters` list:
 |---|---|---|
 | `visibility` | `honor` (the default), `always-visible`, `always-hidden`, `smart` | `honor` obeys the DECTCEM sequences (`CSI ? 25 h` and `CSI ? 25 l`) of the recording. `always-visible` and `always-hidden` drop them and set the cursor. `smart` obeys the recording, but hides the cursor during a burst of output. |
 | `burst_gap` | seconds, above zero, 0.1 by default | For `smart` only. A burst is two or more output events, each less than `burst_gap` after the one before it, with no input event between them. Thus the echo of typed keys is not a burst. |
-| `shape` | `block`, `underline`, `bar` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. A recording that sets no blink has a steady cursor. |
+| `shape` | `block`, `underline`, `bar`, `rounded-block`, `circle` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. A recording that sets no blink has a steady cursor. For `rounded-block` and `circle`, DECSCUSR gives a block, and the private sequence below gives the shape. Thus `beta play` and the web export show a block. |
+| `size` | `thin`, `half`, `full` | Sets the thickness of an underline (its height) or of a bar (its width): a thin line, half of the cell, or the full cell. The filter refuses this option together with a `shape` that is not `underline` or `bar`. With no `shape`, the option has no effect while the recording shows a block. |
+| `fill` | `filled`, `outline` | `outline` draws only a line along the edge of the shape. |
+| `opacity` | a number from 0 to 1 | Sets how much the cursor and its effect hide what is below them. |
+| `effect` | `none`, `glow`, `shadow` | Puts a light in the color of the cursor around it, or a black shadow to the right of it and below it. |
 | `blink` | `true`, `false` | Sets the blink through DECSCUSR, and drops mode 12 of the recording. The shape of the recording stays, unless `shape` is set. |
 | `blink_rate` | a number from 0.1 to 10 | Sets the number of blinks in each second through a private OSC sequence, and drops each `blink-rate` field of the recording. The blink of the recording stays, unless `blink` is set, and a steady cursor stays steady. The filter refuses this option together with `"blink": false`. |
+| `blink_style` | `hard`, `smooth` | `hard` switches the cursor on and off. `smooth` fades it out and in again. As for `blink_rate`, the blink of the recording stays, and the filter refuses this option together with `"blink": false`. |
+| `animation` | `none`, `pulse`, `bounce` | `pulse` changes the size of the cursor around the center of the cell. `bounce` makes the cursor smaller, and moves it up and down in its cell. |
 | `color` | `#rrggbb` | Sets the color through OSC 12, and drops each cursor color of the recording: OSC 12, OSC 112, and the cursor slot of an OSC 10 or 11 list. |
 
 An option that the options do not name obeys the recording. An unknown key or
 value fails the render, and the message names it.
 
-No standard escape sequence sets the blink rate. Thus `blink_rate` writes a
-private OSC sequence, for example `OSC 7990 ; blink-rate=2 ST`. The video export
-and the HTML player of `beta` read it, and a terminal ignores it. The README of
-`beta` gives
+No standard escape sequence sets `size`, `fill`, `opacity`, `effect`,
+`blink_rate`, `blink_style`, `animation`, or a custom shape. Thus the filter writes
+a private OSC sequence, for example `OSC 7990 ; effect=glow ; blink-rate=2 ST`. The
+exports of `beta` read it, and a terminal ignores it. The README of `beta` gives
 [the number, the fields, and the reset](../beta/README.md#the-private-cursor-sequence)
-of the sequence. The filter keeps each field of the recording that is not a blink
-rate.
+of the sequence. The filter drops each field of the recording that one of its options
+sets, and it keeps each other field. An option with the default value, for example
+`"effect": "none"`, thus removes that setting of the recording.
 
 On a range, the filter sets the cursor at the start of the range, and it sets
 the state of the recording back at the end. The filter sees only its range, thus
 it takes the state before the range to be a visible, steady cursor with the
-default shape, the default color, and the default blink rate. With `shape` or
-`blink`, for a recording that sets no blink, the end of the range writes
-`CSI 0 SP q` and then `CSI ? 12 l`. With `blink_rate`, for a recording that sets
-no rate, it writes `OSC 7990 ; blink-rate=1 ST`. After a full reset (RIS) or a
-soft reset (DECSTR or DECSCL) of the terminal in the recording, the filter sets
-the cursor again.
+default shape, the default color, and the default of each field of the private
+sequence. With `shape` or `blink`, for a recording that sets no blink, the end of
+the range writes `CSI 0 SP q` and then `CSI ? 12 l`. With an option of the private
+sequence, for a recording that does not set it, the end of the range writes the
+default, for example `OSC 7990 ; blink-rate=1 ST`. The filter does not write a
+value that the output already shows.
+
+With `shape`, the start of the range also writes the field `shape`, because an
+earlier filter can leave a custom shape. After a full reset (RIS) or a soft reset
+(DECSTR or DECSCL) of the terminal in the recording, the filter sets the cursor
+again.
 
 ## The color scheme filter
 
