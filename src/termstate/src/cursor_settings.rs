@@ -155,17 +155,22 @@ impl<'a> Change<'a> {
 
     /// The sequence of this change without the fields that have the name `name`,
     /// with `terminator` at its end. It is `None` when the change has no such
-    /// field, and it is empty when the change has no other field.
+    /// field, and it is empty when the change has no other field. An empty field
+    /// does not stay, because alone it is the text of the reset.
     pub fn without(&self, name: &str, terminator: &str) -> Option<String> {
         let Self::Set(fields) = self else {
             return None;
         };
+        let has_name = |field: &str| field.split_once('=').is_some_and(|(other, _)| other == name);
+        if !fields.iter().any(|field| has_name(field)) {
+            return None;
+        }
         let kept: Vec<&str> = fields
             .iter()
             .copied()
-            .filter(|field| field.split_once('=').is_none_or(|(other, _)| other != name))
+            .filter(|field| !field.is_empty() && !has_name(field))
             .collect();
-        (kept.len() < fields.len()).then(|| sequence_of(&kept, terminator))
+        Some(sequence_of(&kept, terminator))
     }
 }
 
