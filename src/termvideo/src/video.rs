@@ -481,7 +481,7 @@ fn generate_and_encode_video(
         }
 
         // Render frame
-        let with_cursor = shows_cursor(&terminal_state, current_time - last_output);
+        let with_cursor = shows_cursor(&terminal_state, current_time - last_output, settings.fps);
         let (mut frame, grid) = painter.draw(
             &terminal_state,
             &mut font_manager,
@@ -529,15 +529,24 @@ fn fill_box(image: &mut RgbImage, area: PixelBox, (red, green, blue): (u8, u8, u
     draw_filled_rect_mut(image, rect, Rgb([red, green, blue]));
 }
 
+/// A part of a blink that is much larger than the rounding error in the time of a
+/// frame, and much smaller than the part between two frames. It holds a frame at
+/// the start of a half of a blink in that half.
+const BLINK_ROUNDING: f64 = 1e-6;
+
 /// Tells if a frame shows the cursor, `since_output` seconds after the last
-/// output event. A blinking cursor is on for the first half of each blink. Each
-/// output event starts the blink again, thus the cursor stays on while a program
-/// writes, as in a terminal.
-fn shows_cursor(terminal_state: &TerminalState, since_output: f64) -> bool {
+/// output event, in a video of `fps` frames each second. A blinking cursor is on
+/// for the first half of each blink. Each output event starts the blink again,
+/// thus the cursor stays on while a program writes, as in a terminal.
+///
+/// A video with less than 2 frames for each blink cannot show the blink, and each
+/// frame can read the same half of it. The cursor then stays on.
+fn shows_cursor(terminal_state: &TerminalState, since_output: f64, fps: u32) -> bool {
     let look = terminal_state.cursor_look();
-    let period = look.settings.blink_rate.period();
-    let is_on = since_output.rem_euclid(period) < period / 2.0;
-    terminal_state.is_cursor_visible() && (is_on || !look.blink)
+    let rate = look.settings.blink_rate.get();
+    let blinks = look.blink && f64::from(fps) >= 2.0 * rate;
+    let is_on = (since_output * rate + BLINK_ROUNDING).rem_euclid(1.0) < 0.5;
+    terminal_state.is_cursor_visible() && (is_on || !blinks)
 }
 
 /// Draws one frame: the cells of `terminal_state`, and its cursor when
