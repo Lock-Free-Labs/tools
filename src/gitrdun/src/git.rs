@@ -31,6 +31,14 @@ pub struct ScanOptions {
     pub exclude_repos: Vec<GlobMatcher>,
 }
 
+impl ScanOptions {
+    /// Whether `exclude_repos` leaves out the repository at `path`.
+    fn excludes(&self, path: &Path) -> bool {
+        let name = path.file_name().unwrap_or_default();
+        self.exclude_repos.iter().any(|glob| glob.is_match(name))
+    }
+}
+
 /// Directories to skip while walking the filesystem
 const SKIP_DIRS: &[&str] = &[
     ".git",
@@ -106,18 +114,36 @@ impl CommitInfo {
     /// Read `commit`, whose author wrote it at `date`.
     fn from_commit(commit: &Commit, date: DateTime<Local>) -> Self {
         let author = commit.author();
+        let message = String::from_utf8_lossy(commit.message_bytes());
         Self {
             hash: commit.id().to_string(),
-            message: format!(
-                "{} {}",
-                commit.id(),
-                get_first_line(commit.message().unwrap_or(""))
-            ),
+            message: format!("{} {}", commit.id(), get_first_line(&message)),
             author_name: author.name().unwrap_or("").to_string(),
             author_email: author.email().unwrap_or("").to_string(),
             date,
-            full_message: commit.message().unwrap_or("").to_string(),
+            full_message: message.into_owned(),
         }
+    }
+
+    /// Whether a `Co-Authored-By:` trailer names Claude, in any case.
+    pub fn names_claude(&self) -> bool {
+        self.trailers("Co-Authored-By")
+            .any(|name| name.to_ascii_lowercase().contains("claude"))
+    }
+
+    /// The value of each line `<key>: <value>` after the subject, in any case of
+    /// the key.
+    ///
+    /// Git reads trailers only from the last paragraph. This function reads each
+    /// line, because a squash commit can have its `Branch:` line in a paragraph
+    /// after the other trailers.
+    fn trailers<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a str> {
+        self.full_message
+            .lines()
+            .skip(1)
+            .filter_map(|line| line.split_once(':'))
+            .filter(move |(name, _)| name.trim().eq_ignore_ascii_case(key))
+            .map(|(_, value)| value.trim())
     }
 }
 
@@ -194,7 +220,8 @@ pub fn search(
         .iter()
         .filter_map(|path| path.canonicalize().ok())
         .collect();
-    let repositories = std::mem::take(&mut *scan.repositories.lock());
+    let mut repositories = std::mem::take(&mut *scan.repositories.lock());
+    repositories.retain(|_, found| !options.excludes(&found.path));
     let count = repositories.len();
     for (common_dir, found) in repositories {
         scan.report_progress(count, &found.path);
@@ -334,7 +361,10 @@ impl Scan<'_> {
             let by_user =
                 !self.options.filter_by_user || author.email_bytes() == user_email.as_bytes();
             if in_range && by_user {
-                commits.push(CommitInfo::from_commit(&commit, date));
+                let commit = CommitInfo::from_commit(&commit, date);
+                if !self.options.claude_only || commit.names_claude() {
+                    commits.push(commit);
+                }
             }
         }
         self.stats.record_log(timer.elapsed());
