@@ -166,13 +166,14 @@ impl CommitInfo {
     ///
     /// Git reads trailers only from the last paragraph. This function reads each
     /// line, because a squash commit can have its `Branch:` line in a paragraph
-    /// after the other trailers.
+    /// after the other trailers. An indented line is a quotation, thus the
+    /// function keeps the spaces before the key.
     fn trailers<'a>(&'a self, key: &'a str) -> impl Iterator<Item = &'a str> {
         self.full_message
             .lines()
             .skip(1)
             .filter_map(|line| line.split_once(':'))
-            .filter(move |(name, _)| name.trim().eq_ignore_ascii_case(key))
+            .filter(move |(name, _)| name.trim_end().eq_ignore_ascii_case(key))
             .map(|(_, value)| value.trim())
     }
 }
