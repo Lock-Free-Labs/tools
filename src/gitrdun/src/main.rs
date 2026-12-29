@@ -11,6 +11,7 @@ use std::time::Duration;
 mod cli;
 mod date;
 mod git;
+mod lines;
 mod ollama;
 mod results;
 mod stats;
@@ -66,6 +67,7 @@ async fn main() -> Result<()> {
         find_nested: args.find_nested,
         ignore_failures: args.ignore_failures,
         claude_only: args.claude,
+        count_lines: false,
         exclude_repos: args
             .exclude_repo
             .iter()

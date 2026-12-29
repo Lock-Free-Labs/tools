@@ -100,6 +100,7 @@ impl Fixture {
             authored: at,
             committed: at,
             message: "fixture".to_string(),
+            merged: None,
             changes: TreeUpdateBuilder::new(),
         }
     }
@@ -135,6 +136,7 @@ pub struct NewCommit<'repo> {
     authored: DateTime<Local>,
     committed: DateTime<Local>,
     message: String,
+    merged: Option<Oid>,
     changes: TreeUpdateBuilder,
 }
 
@@ -146,6 +148,17 @@ impl NewCommit<'_> {
 
     pub fn authored(mut self, at: DateTime<Local>) -> Self {
         self.authored = at;
+        self
+    }
+
+    pub fn committer(mut self, email: &str) -> Self {
+        self.committer = email.to_string();
+        self
+    }
+
+    /// Adds a parent after the commit that the branch names now.
+    pub fn merge(mut self, other: Oid) -> Self {
+        self.merged = Some(other);
         self
     }
 
@@ -193,6 +206,9 @@ impl NewCommit<'_> {
                 .find_tree(self.changes.create_updated(self.repo, &tree)?)
         })
         .expect("the fixture tree must write");
+        let merged = self
+            .merged
+            .map(|other| self.repo.find_commit(other).expect("a parent must exist"));
         let signature = |email: &str, at: DateTime<Local>| {
             Signature::new("Fixture", email, &Time::new(at.timestamp(), 0))
                 .expect("the signature must be valid")
@@ -205,7 +221,7 @@ impl NewCommit<'_> {
                 &signature(&self.committer, self.committed),
                 &self.message,
                 &tree,
-                &parent.iter().collect::<Vec<_>>(),
+                &parent.iter().chain(&merged).collect::<Vec<_>>(),
             )
             .expect("the fixture commit must write");
         self.repo

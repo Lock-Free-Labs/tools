@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use walkdir::WalkDir;
 
+use crate::lines::{LineCounter, RepositoryLines};
 use crate::stats::{GitStats, Timer};
 
 /// Gets the count of the directories, the count of the repositories, and the
@@ -27,6 +28,8 @@ pub struct ScanOptions {
     pub ignore_failures: bool,
     /// Whether to keep only the commits with a trailer that names Claude
     pub claude_only: bool,
+    /// Whether to count the rows of each commit
+    pub count_lines: bool,
     /// Leaves out each repository whose directory name one of these matches
     pub exclude_repos: Vec<GlobMatcher>,
 }
@@ -102,6 +105,7 @@ fn get_first_line(message: &str) -> &str {
 /// Commit information
 #[derive(Debug, Clone)]
 pub struct CommitInfo {
+    pub oid: Oid,
     pub hash: String,
     pub message: String,
     pub author_name: String,
@@ -116,6 +120,7 @@ impl CommitInfo {
         let author = commit.author();
         let message = String::from_utf8_lossy(commit.message_bytes());
         Self {
+            oid: commit.id(),
             hash: commit.id().to_string(),
             message: format!("{} {}", commit.id(), get_first_line(&message)),
             author_name: author.name().unwrap_or("").to_string(),
@@ -123,6 +128,11 @@ impl CommitInfo {
             date,
             full_message: message.into_owned(),
         }
+    }
+
+    /// The first line of the message.
+    pub fn subject(&self) -> &str {
+        get_first_line(&self.full_message)
     }
 
     /// Whether a `Co-Authored-By:` trailer names Claude, in any case.
@@ -156,6 +166,9 @@ pub struct SearchResult {
     pub abs_paths: Vec<PathBuf>,
     pub threshold: DateTime<Local>,
     pub end_time: Option<DateTime<Local>>,
+    /// The counted rows of each repository, in path order. This list replaces
+    /// `repositories` when the search counts rows.
+    pub lines: Option<Vec<RepositoryLines>>,
     pub stats: GitStats,
 }
 
@@ -168,6 +181,7 @@ impl SearchResult {
             abs_paths: Vec::new(),
             threshold,
             end_time,
+            lines: None,
             stats: GitStats::new(),
         }
     }
@@ -223,17 +237,31 @@ pub fn search(
     let mut repositories = std::mem::take(&mut *scan.repositories.lock());
     repositories.retain(|_, found| !options.excludes(&found.path));
     let count = repositories.len();
-    for (common_dir, found) in repositories {
-        scan.report_progress(count, &found.path);
-        match scan.read_commits(&common_dir, &found, &result, user_email) {
-            Ok(commits) if commits.is_empty() => {}
-            Ok(commits) => {
-                result.found_commits = true;
-                result.repositories.insert(found.path, commits);
+    let counter = options.count_lines.then(LineCounter::default);
+    let mut lines = Vec::new();
+    for (common_dir, FoundRepository { path, heads, .. }) in repositories {
+        scan.report_progress(count, &path);
+        let read = Repository::open(&common_dir).and_then(|repo| {
+            let mut commits = scan.read_commits(&repo, heads, &result, user_email)?;
+            if let Some(counter) = &counter {
+                let path = path.clone();
+                lines.push(counter.count_repository(&repo, path, commits, options.claude_only)?);
+                return Ok(());
             }
-            Err(e) => scan.report_git_error(&found.path, &e),
+            if options.claude_only {
+                commits.retain(CommitInfo::names_claude);
+            }
+            if !commits.is_empty() {
+                result.found_commits = true;
+                result.repositories.insert(path.clone(), commits);
+            }
+            Ok(())
+        });
+        if let Err(e) = read {
+            scan.report_git_error(&path, &e);
         }
     }
+    result.lines = counter.map(|_| lines);
     result.inaccessible_dirs = scan.inaccessible_dirs.into_inner();
     result.stats = scan.stats;
     result
@@ -319,24 +347,22 @@ impl Scan<'_> {
         }
     }
 
-    /// Read the commits of one repository that are in the range of `result`.
+    /// Read the commits of `repo` that are in the range of `result`.
     ///
-    /// One walk starts from all of the start points, thus a commit on more than
+    /// One walk starts from `starts` and from each branch that the options name, thus a commit on more than
     /// one branch comes one time.
     fn read_commits(
         &self,
-        common_dir: &Path,
-        found: &FoundRepository,
+        repo: &Repository,
+        mut starts: Vec<Oid>,
         result: &SearchResult,
         user_email: &str,
     ) -> Result<Vec<CommitInfo>, git2::Error> {
         let timer = Timer::new();
-        let repo = Repository::open(common_dir)?;
         let mut walk = repo.revwalk()?;
         walk.set_sorting(Sort::TIME)?;
-        let mut starts = found.heads.clone();
         if self.options.search_all_branches {
-            starts.extend(branch_tips(&repo, BranchType::Local)?);
+            starts.extend(branch_tips(repo, BranchType::Local)?);
         }
         for start in starts {
             walk.push(start)?;
@@ -361,10 +387,7 @@ impl Scan<'_> {
             let by_user =
                 !self.options.filter_by_user || author.email_bytes() == user_email.as_bytes();
             if in_range && by_user {
-                let commit = CommitInfo::from_commit(&commit, date);
-                if !self.options.claude_only || commit.names_claude() {
-                    commits.push(commit);
-                }
+                commits.push(CommitInfo::from_commit(&commit, date));
             }
         }
         self.stats.record_log(timer.elapsed());

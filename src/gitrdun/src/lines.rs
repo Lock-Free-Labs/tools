@@ -3,12 +3,14 @@
 //! The unit is the row of `git log --numstat`. The rules of `cdva` divide the
 //! added rows between the tests and the production code.
 
+use crate::git::CommitInfo;
 use cdva::{Counter, Language, PathRules, Span, TreeMode, TreeRules};
 use git2::{
     Delta, Diff, DiffFile, DiffFindOptions, DiffLineType, DiffOptions, FileMode, Oid, Patch,
     Repository,
 };
 use std::ops::AddAssign;
+use std::path::PathBuf;
 
 /// The languages of `cdva` that hold text or data, and not code. The lock files
 /// that `cdva` knows are in this list too, because each one is JSON or YAML.
@@ -48,6 +50,34 @@ impl AddAssign for Rows {
     }
 }
 
+/// The rows of one commit that counts.
+#[derive(Debug, Clone)]
+pub struct CountedCommit {
+    pub commit: CommitInfo,
+    pub rows: Rows,
+}
+
+/// The squash commits that do not count, for the footer of the report.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct NotCounted {
+    /// The squash commits whose branch still exists.
+    pub branch_exists: u64,
+    /// With `--claude`, the squash commits that have no trailer and whose branch
+    /// is gone.
+    pub no_trailer: u64,
+    /// The added rows of the `no_trailer` commits.
+    pub no_trailer_rows: u64,
+}
+
+/// The commits of one repository in the report.
+#[derive(Debug, Clone)]
+pub struct RepositoryLines {
+    /// The main worktree.
+    pub path: PathBuf,
+    pub commits: Vec<CountedCommit>,
+    pub not_counted: NotCounted,
+}
+
 /// Counts the rows of one commit at a time.
 pub struct LineCounter {
     counter: Counter,
@@ -63,6 +93,30 @@ impl Default for LineCounter {
 }
 
 impl LineCounter {
+    /// Count the rows of each commit of `commits` that counts.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if git cannot read a branch or an object of a commit.
+    pub fn count_repository(
+        &self,
+        repo: &Repository,
+        path: PathBuf,
+        commits: Vec<CommitInfo>,
+        _claude_only: bool,
+    ) -> Result<RepositoryLines, git2::Error> {
+        let mut counted = Vec::new();
+        for commit in commits {
+            let rows = self.count_commit(repo, commit.oid)?;
+            counted.push(CountedCommit { commit, rows });
+        }
+        Ok(RepositoryLines {
+            path,
+            commits: counted,
+            not_counted: NotCounted::default(),
+        })
+    }
+
     /// Count the rows that `commit` changed against its first parent.
     ///
     /// The diff finds renames, thus a moved file counts only its changed rows.

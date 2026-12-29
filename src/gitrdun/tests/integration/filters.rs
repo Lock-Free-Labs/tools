@@ -1,10 +1,18 @@
-//! Holds the filters of a search: `--claude` and `--exclude-repo`.
+//! Holds the filters of a search: `--claude`, `--exclude-repo`, and the commits
+//! that do not count with `--lines`.
 
 use crate::support::{january, options, Workspace};
 use clap::Parser;
 use gitrdun::cli::Args;
 use gitrdun::git::{ScanOptions, SearchResult};
+use gitrdun::lines::NotCounted;
 use globset::Glob;
+
+/// The committer of each commit that a person makes on the website of GitHub.
+const GITHUB: &str = "noreply@github.com";
+
+/// The trailer of a commit that Claude Code made.
+const TRAILER: &str = "Co-Authored-By: Claude <noreply@anthropic.com>";
 
 /// The first words of each commit message of `result`, without the identifier.
 fn subjects(result: &SearchResult) -> Vec<String> {
@@ -127,4 +135,163 @@ fn a_glob_that_does_not_parse_is_a_usage_error() {
         .to_string();
     assert!(error.contains("--exclude-repo"), "{error}");
     assert!(error.contains("[a"), "{error}");
+}
+
+/// The subjects of the commits that count, in the order of their text, and the
+/// numbers of the footer. The workspace holds one repository.
+fn counted(workspace: &Workspace, claude_only: bool) -> (Vec<String>, NotCounted) {
+    let result = workspace.search(&ScanOptions {
+        count_lines: true,
+        claude_only,
+        ..options()
+    });
+    let lines = result.lines.expect("the search must count rows");
+    let [repository] = &lines[..] else {
+        panic!("the workspace must hold one repository: {lines:?}");
+    };
+    let mut subjects: Vec<_> = repository
+        .commits
+        .iter()
+        .map(|counted| counted.commit.subject().to_string())
+        .collect();
+    subjects.sort();
+    (subjects, repository.not_counted)
+}
+
+#[test]
+fn a_merge_commit_does_not_count() {
+    let workspace = Workspace::new();
+    let a = workspace.repository("a");
+    a.commit(january(5, 9)).message("base").create();
+    a.point("refs/heads/side", a.tip("refs/heads/main"));
+    let side = a
+        .commit(january(5, 10))
+        .on("refs/heads/side")
+        .message("side")
+        .write("side.rs", "fn side() {}\n")
+        .create();
+    a.commit(january(5, 11))
+        .message("merge")
+        .merge(side)
+        .write("side.rs", "fn side() {}\n")
+        .create();
+
+    assert_eq!(
+        counted(&workspace, false),
+        (
+            vec!["base".to_string(), "side".to_string()],
+            NotCounted::default()
+        )
+    );
+}
+
+/// A squash commit repeats the commits of its branch. It counts only when the
+/// branch is gone, because those commits are then gone too.
+#[test]
+fn a_squash_commit_counts_in_place_of_a_branch_that_is_gone() {
+    let workspace = Workspace::new();
+    let a = workspace.repository("a");
+    a.commit(january(5, 9)).message("base").create();
+    a.point("refs/heads/local", a.tip("refs/heads/main"));
+    a.point(
+        "refs/remotes/origin/feature/remote",
+        a.tip("refs/heads/main"),
+    );
+    // The name of a remote can hold a slash too.
+    a.repo
+        .remote("fork/tim", "https://example.com/a.git")
+        .expect("the remote must be added");
+    a.point("refs/remotes/fork/tim/forked", a.tip("refs/heads/main"));
+    for branch in ["local", "feature/remote", "forked", "gone"] {
+        a.commit(january(6, 9))
+            .committer(GITHUB)
+            .message(&format!("squash of {branch}\n\nWhy.\n\nBranch: {branch}\n"))
+            .create();
+    }
+
+    assert_eq!(
+        counted(&workspace, false),
+        (
+            vec!["base".to_string(), "squash of gone".to_string()],
+            NotCounted {
+                branch_exists: 3,
+                ..NotCounted::default()
+            }
+        )
+    );
+}
+
+/// A line `Branch:` alone does not make a squash commit, and the committer alone
+/// does not either.
+#[test]
+fn a_commit_is_a_squash_commit_only_with_the_committer_and_the_line() {
+    let workspace = Workspace::new();
+    let a = workspace.repository("a");
+    a.commit(january(5, 9))
+        .message("not from GitHub\n\nBranch: main\n")
+        .create();
+    a.commit(january(5, 10))
+        .committer(GITHUB)
+        .message("no line\n\nThe text Branch: main is in a sentence.\n")
+        .create();
+    a.commit(january(5, 11))
+        .committer(GITHUB)
+        .message("no name\n\nBranch:\n")
+        .create();
+
+    let (subjects, not_counted) = counted(&workspace, false);
+    assert_eq!(subjects, ["no line", "no name", "not from GitHub"]);
+    assert_eq!(not_counted, NotCounted::default());
+}
+
+#[test]
+fn claude_reports_the_squash_commits_with_no_trailer() {
+    let workspace = Workspace::new();
+    let a = workspace.repository("a");
+    a.commit(january(5, 9)).message("by hand").create();
+    a.commit(january(5, 10))
+        .message(&format!("by Claude\n\n{TRAILER}\n"))
+        .create();
+    a.commit(january(6, 9))
+        .committer(GITHUB)
+        .message(&format!("trailer, gone\n\nBranch: one\n\n{TRAILER}\n"))
+        .write("one.rs", "one\n")
+        .create();
+    a.commit(january(6, 10))
+        .committer(GITHUB)
+        .message("no trailer, gone\n\nBranch: two\n")
+        .write("two.rs", "one\ntwo\n")
+        .write("tests/two.rs", "one\n")
+        .create();
+    a.commit(january(6, 11))
+        .committer(GITHUB)
+        .message("no trailer, also gone\n\nBranch: three\n")
+        .write("three.rs", "one\ntwo\n")
+        .create();
+    a.commit(january(6, 12))
+        .committer(GITHUB)
+        .message("no trailer, exists\n\nBranch: main\n")
+        .create();
+
+    assert_eq!(
+        counted(&workspace, true),
+        (
+            vec!["by Claude".to_string(), "trailer, gone".to_string()],
+            NotCounted {
+                branch_exists: 1,
+                no_trailer: 2,
+                no_trailer_rows: 5,
+            }
+        )
+    );
+
+    let (subjects, not_counted) = counted(&workspace, false);
+    assert_eq!(subjects.len(), 5);
+    assert_eq!(
+        not_counted,
+        NotCounted {
+            branch_exists: 1,
+            ..NotCounted::default()
+        }
+    );
 }

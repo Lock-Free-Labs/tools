@@ -7,13 +7,59 @@ use std::path::PathBuf;
 
 /// Each repository of `result` with the count of its commits, in path order.
 fn commit_counts(result: &SearchResult) -> Vec<(PathBuf, usize)> {
-    let mut counts: Vec<_> = result
+    let listed = result
         .repositories
         .iter()
-        .map(|(path, commits)| (path.clone(), commits.len()))
-        .collect();
+        .map(|(path, commits)| (path.clone(), commits.len()));
+    let counted = result
+        .lines
+        .iter()
+        .flatten()
+        .map(|repository| (repository.path.clone(), repository.commits.len()));
+    let mut counts: Vec<_> = listed.chain(counted).collect();
     counts.sort();
     counts
+}
+
+fn with_lines(options: ScanOptions) -> ScanOptions {
+    ScanOptions {
+        count_lines: true,
+        ..options
+    }
+}
+
+/// Makes sure that a search of `paths` finds the `expected` commits. Each path is
+/// below `workspace`.
+fn assert_commits(
+    workspace: &Workspace,
+    paths: &[&str],
+    options: &ScanOptions,
+    expected: &[(&str, usize)],
+) {
+    let paths: Vec<_> = paths
+        .iter()
+        .map(|path| workspace.path().join(path))
+        .collect();
+    let expected: Vec<_> = expected
+        .iter()
+        .map(|(path, count)| (workspace.path().join(path), *count))
+        .collect();
+    assert_eq!(
+        commit_counts(&search(&paths, options)),
+        expected,
+        "with {options:?}"
+    );
+}
+
+/// Makes sure that `--lines` does not change the commits of a search.
+fn assert_commits_in_both_modes(
+    workspace: &Workspace,
+    paths: &[&str],
+    options: ScanOptions,
+    expected: &[(&str, usize)],
+) {
+    assert_commits(workspace, paths, &options, expected);
+    assert_commits(workspace, paths, &with_lines(options), expected);
 }
 
 #[test]
@@ -21,10 +67,7 @@ fn the_git_directory_is_not_a_second_repository() {
     let workspace = Workspace::new();
     workspace.three_commits("a");
 
-    assert_eq!(
-        commit_counts(&workspace.search(&options())),
-        [(workspace.path().join("a"), 3)]
-    );
+    assert_commits_in_both_modes(&workspace, &["."], options(), &[("a", 3)]);
 }
 
 #[test]
@@ -37,10 +80,7 @@ fn a_commit_on_two_branches_comes_one_time() {
         search_all_branches: true,
         ..options()
     };
-    assert_eq!(
-        commit_counts(&workspace.search(&all)),
-        [(workspace.path().join("a"), 3)]
-    );
+    assert_commits_in_both_modes(&workspace, &["."], all, &[("a", 3)]);
 }
 
 #[test]
@@ -49,23 +89,16 @@ fn a_linked_worktree_is_not_a_second_repository() {
     let a = workspace.three_commits("a");
     a.worktree("linked", &workspace.path().join("linked"));
 
-    assert_eq!(
-        commit_counts(&workspace.search(&options())),
-        [(workspace.path().join("a"), 3)]
-    );
+    assert_commits_in_both_modes(&workspace, &["."], options(), &[("a", 3)]);
 }
 
 #[test]
 fn a_linked_worktree_alone_gives_the_path_of_the_main_worktree() {
     let workspace = Workspace::new();
     let a = workspace.three_commits("a");
-    let linked = workspace.path().join("linked");
-    a.worktree("linked", &linked);
+    a.worktree("linked", &workspace.path().join("linked"));
 
-    assert_eq!(
-        commit_counts(&search(&[linked], &options())),
-        [(workspace.path().join("a"), 3)]
-    );
+    assert_commits_in_both_modes(&workspace, &["linked"], options(), &[("a", 3)]);
 }
 
 #[test]
@@ -75,14 +108,17 @@ fn two_search_paths_that_hold_one_repository_give_it_one_time() {
     std::fs::create_dir(workspace.path().join("worktrees")).expect("a directory must be made");
     a.worktree("linked", &workspace.path().join("worktrees/linked"));
 
-    let paths = ["main", "worktrees"].map(|name| workspace.path().join(name));
-    assert_eq!(
-        commit_counts(&search(&paths, &options())),
-        [(workspace.path().join("main/a"), 3)]
+    assert_commits_in_both_modes(
+        &workspace,
+        &["main", "worktrees"],
+        options(),
+        &[("main/a", 3)],
     );
 }
 
-/// The `HEAD` of each worktree is a start point, also without `--all`.
+/// The `HEAD` of each worktree is a start point, also without `--all`. No
+/// worktree is on the branch `other`, thus only `--all` finds its commit, and
+/// `--lines` implies `--all`.
 #[test]
 fn the_head_of_a_linked_worktree_adds_its_commits() {
     let workspace = Workspace::new();
@@ -92,11 +128,27 @@ fn the_head_of_a_linked_worktree_adds_its_commits() {
     a.point("refs/heads/other", a.tip("refs/heads/main"));
     a.commit(january(6, 10)).on("refs/heads/other").create();
 
-    assert_eq!(
-        commit_counts(&workspace.search(&options())),
-        [(workspace.path().join("a"), 4)],
-        "the commit of `other` must stay out, because no worktree is on it"
-    );
+    assert_commits(&workspace, &["."], &options(), &[("a", 4)]);
+    assert_commits(&workspace, &["."], &with_lines(options()), &[("a", 5)]);
+}
+
+/// A branch that a cleanup removed locally is often still a remote-tracking
+/// branch. Only `--lines` starts from it.
+#[test]
+fn lines_starts_from_each_remote_tracking_branch() {
+    let workspace = Workspace::new();
+    let a = workspace.three_commits("a");
+    a.point("refs/remotes/origin/issue-1", a.tip("refs/heads/main"));
+    a.commit(january(6, 9))
+        .on("refs/remotes/origin/issue-1")
+        .create();
+
+    let all = ScanOptions {
+        search_all_branches: true,
+        ..options()
+    };
+    assert_commits(&workspace, &["."], &all, &[("a", 3)]);
+    assert_commits(&workspace, &["."], &with_lines(options()), &[("a", 4)]);
 }
 
 /// After a rebase, the author time of a commit can be much older than its commit
@@ -114,9 +166,12 @@ fn an_old_author_time_does_not_stop_the_walk() {
         .message("rebased")
         .create();
 
-    let result = workspace.search(&options());
-    assert_eq!(commit_counts(&result), [(workspace.path().join("a"), 3)]);
-    for commit in result.repositories.values().flatten() {
+    assert_commits_in_both_modes(&workspace, &["."], options(), &[("a", 3)]);
+    for commit in search(&[workspace.path()], &options())
+        .repositories
+        .values()
+        .flatten()
+    {
         assert!(commit.message.ends_with("in the range"), "{commit:?}");
     }
 }
@@ -127,21 +182,17 @@ fn a_nested_repository_needs_find_nested() {
     workspace.three_commits("outer");
     workspace.three_commits("outer/deep/inner");
 
-    assert_eq!(
-        commit_counts(&workspace.search(&options())),
-        [(workspace.path().join("outer"), 3)]
-    );
+    assert_commits_in_both_modes(&workspace, &["."], options(), &[("outer", 3)]);
 
     let nested = ScanOptions {
         find_nested: true,
         ..options()
     };
-    assert_eq!(
-        commit_counts(&workspace.search(&nested)),
-        [
-            (workspace.path().join("outer"), 3),
-            (workspace.path().join("outer/deep/inner"), 3),
-        ]
+    assert_commits_in_both_modes(
+        &workspace,
+        &["."],
+        nested,
+        &[("outer", 3), ("outer/deep/inner", 3)],
     );
 }
 
@@ -159,10 +210,11 @@ fn a_bare_repository_and_its_worktree_give_the_path_of_the_bare_one() {
     bare.worktree("linked", &workspace.path().join("linked"), None)
         .expect("the worktree must be added");
 
-    let paths = ["bare.git", "linked"].map(|name| workspace.path().join(name));
-    assert_eq!(
-        commit_counts(&search(&paths, &options())),
-        [(workspace.path().join("bare.git"), 3)]
+    assert_commits_in_both_modes(
+        &workspace,
+        &["bare.git", "linked"],
+        options(),
+        &[("bare.git", 3)],
     );
 }
 
