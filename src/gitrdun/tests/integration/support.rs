@@ -5,7 +5,7 @@
 //! runs the tests.
 
 use chrono::{DateTime, Local, TimeZone};
-use git2::{build::TreeUpdateBuilder, FileMode, Oid, Repository, Signature, Time};
+use git2::{build::TreeUpdateBuilder, Oid, Repository, Signature, Time};
 use gitrdun::git::{self, ScanOptions, SearchResult};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -95,13 +95,12 @@ impl Fixture {
         NewCommit {
             repo: &self.repo,
             reference: MAIN.to_string(),
-            parents: None,
             author: USER.to_string(),
             committer: USER.to_string(),
             authored: at,
             committed: at,
             message: "fixture".to_string(),
-            files: Vec::new(),
+            changes: TreeUpdateBuilder::new(),
         }
     }
 
@@ -131,25 +130,17 @@ impl Fixture {
 pub struct NewCommit<'repo> {
     repo: &'repo Repository,
     reference: String,
-    parents: Option<Vec<Oid>>,
     author: String,
     committer: String,
     authored: DateTime<Local>,
     committed: DateTime<Local>,
     message: String,
-    /// Each path, with its mode and its content, or `None` for a file to remove.
-    files: Vec<(String, Option<(FileMode, Vec<u8>)>)>,
+    changes: TreeUpdateBuilder,
 }
 
 impl NewCommit<'_> {
     pub fn on(mut self, reference: &str) -> Self {
         self.reference = reference.to_string();
-        self
-    }
-
-    /// Sets the parents. The default is the commit that the branch names now.
-    pub fn parents(mut self, parents: &[Oid]) -> Self {
-        self.parents = Some(parents.to_vec());
         self
     }
 
@@ -164,47 +155,24 @@ impl NewCommit<'_> {
     }
 
     /// Writes the commit, moves its branch to it, and gives its identifier.
-    pub fn create(self) -> Oid {
-        let parents: Vec<_> = self
-            .parents
-            .unwrap_or_else(|| {
-                self.repo
-                    .refname_to_id(&self.reference)
-                    .into_iter()
-                    .collect()
-            })
-            .into_iter()
-            .map(|parent| self.repo.find_commit(parent).expect("a parent must exist"))
-            .collect();
-        let baseline = match parents.first() {
-            Some(parent) => parent.tree().expect("the tree of a parent must exist"),
-            None => {
-                let empty = self
-                    .repo
-                    .treebuilder(None)
-                    .and_then(|builder| builder.write())
-                    .expect("the empty tree must write");
-                self.repo
-                    .find_tree(empty)
-                    .expect("the empty tree must exist")
-            }
-        };
-        let mut update = TreeUpdateBuilder::new();
-        for (path, file) in &self.files {
-            match file {
-                Some((mode, content)) => {
-                    let blob = self.repo.blob(content).expect("a fixture file must write");
-                    update.upsert(path.as_str(), blob, *mode);
-                }
-                None => {
-                    update.remove(path.as_str());
-                }
-            }
+    pub fn create(mut self) -> Oid {
+        let parent = self
+            .repo
+            .find_reference(&self.reference)
+            .and_then(|branch| branch.peel_to_commit())
+            .ok();
+        let tree = match &parent {
+            Some(parent) => parent.tree(),
+            None => self
+                .repo
+                .treebuilder(None)
+                .and_then(|empty| self.repo.find_tree(empty.write()?)),
         }
-        let tree = update
-            .create_updated(self.repo, &baseline)
-            .and_then(|tree| self.repo.find_tree(tree))
-            .expect("the fixture tree must write");
+        .and_then(|tree| {
+            self.repo
+                .find_tree(self.changes.create_updated(self.repo, &tree)?)
+        })
+        .expect("the fixture tree must write");
         let signature = |email: &str, at: DateTime<Local>| {
             Signature::new("Fixture", email, &Time::new(at.timestamp(), 0))
                 .expect("the signature must be valid")
@@ -217,7 +185,7 @@ impl NewCommit<'_> {
                 &signature(&self.committer, self.committed),
                 &self.message,
                 &tree,
-                &parents.iter().collect::<Vec<_>>(),
+                &parent.iter().collect::<Vec<_>>(),
             )
             .expect("the fixture commit must write");
         self.repo

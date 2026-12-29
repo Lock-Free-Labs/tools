@@ -1,5 +1,6 @@
 use buildinfo::version_string;
 use clap::Parser;
+use globset::Glob;
 use std::path::PathBuf;
 
 #[derive(Parser, Debug, Clone)]
@@ -45,6 +46,14 @@ pub struct Args {
     /// Search all branches, not just the current branch
     #[arg(long)]
     pub all: bool,
+
+    /// Only show commits with a Co-Authored-By trailer that names Claude
+    #[arg(long)]
+    pub claude: bool,
+
+    /// Leave out each repository whose directory name matches (can come more than one time)
+    #[arg(long = "exclude-repo", value_name = "GLOB")]
+    pub exclude_repo: Vec<Glob>,
 
     /// Use Ollama to generate summaries of work done in each repository
     #[arg(long)]
@@ -97,6 +106,8 @@ impl Default for Args {
             find_nested: false,
             stats: false,
             all: false,
+            claude: false,
+            exclude_repo: Vec::new(),
             ollama: false,
             meta_ollama: false,
             ollama_model: "gpt-oss".to_string(),

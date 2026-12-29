@@ -1,6 +1,7 @@
 use anyhow::Result;
 use chrono::Local;
 use clap::Parser;
+use globset::Glob;
 use std::io::{self, IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -64,6 +65,12 @@ async fn main() -> Result<()> {
         filter_by_user: args.filter_user,
         find_nested: args.find_nested,
         ignore_failures: args.ignore_failures,
+        claude_only: args.claude,
+        exclude_repos: args
+            .exclude_repo
+            .iter()
+            .map(Glob::compile_matcher)
+            .collect(),
     };
 
     // Run the progress UI

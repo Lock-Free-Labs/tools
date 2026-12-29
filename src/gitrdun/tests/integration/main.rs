@@ -6,6 +6,7 @@
 
 mod commit_set;
 mod current_branch;
+mod filters;
 mod library;
 mod start;
 mod support;

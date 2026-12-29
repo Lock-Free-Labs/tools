@@ -4671,6 +4671,7 @@ dependencies = [
  "clocktext",
  "crossterm",
  "git2",
+ "globset",
  "parking_lot 0.12.5",
  "ratatui",
  "reqwest",

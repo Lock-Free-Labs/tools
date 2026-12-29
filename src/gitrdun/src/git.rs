@@ -1,6 +1,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Local, TimeZone};
 use git2::{BranchType, Commit, ErrorCode, Oid, Repository, Sort, Time};
+use globset::GlobMatcher;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,10 @@ pub struct ScanOptions {
     pub find_nested: bool,
     /// Whether to ignore access failures
     pub ignore_failures: bool,
+    /// Whether to keep only the commits with a trailer that names Claude
+    pub claude_only: bool,
+    /// Leaves out each repository whose directory name one of these matches
+    pub exclude_repos: Vec<GlobMatcher>,
 }
 
 /// Directories to skip while walking the filesystem
