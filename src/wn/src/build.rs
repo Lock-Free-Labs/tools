@@ -16,9 +16,9 @@
 //!
 //! `--output-format stream-json --verbose` carries both. It makes the run write
 //! one JSON object for each event as the event happens, which [`crate::stream`]
-//! reads on a thread and [`crate::progress`] puts on the line. The last of
-//! those objects is the envelope that carries the plan and the price beside it,
-//! which [`crate::envelope`] takes apart. A run that failed and printed an
+//! reads on a thread and [`crate::progress`] puts on the line. One object at the
+//! end is the envelope that carries the plan and the price beside it, which
+//! [`crate::envelope`] takes apart. A run that failed and printed an
 //! envelope says what it cost as well, because such a run spent the money
 //! before it failed.
 //!
@@ -332,8 +332,8 @@ const ALLOWED_TOOLS: &str = "Bash Read Glob Grep Agent Task TodoWrite Skill";
 /// to a line, written as the event happens. [`crate::stream`] reads them, and
 /// the line on standard error names the tool the run just reached for.
 ///
-/// The last of those objects is the envelope that says what the run cost, and
-/// the plan is its `result` field, which [`Envelope`] takes back out. The
+/// One object at the end is the envelope that says what the run cost, and the
+/// plan is its `result` field, which [`Envelope`] takes back out. The
 /// plain `json` mode carries that envelope and nothing else, so it can say
 /// what a run cost and it can never say what a run is doing.
 ///
@@ -1149,8 +1149,8 @@ pub enum BuildError {
     /// The run printed something that is no envelope.
     ///
     /// The run is asked for `--output-format stream-json`, so what it prints
-    /// is one JSON object for each event of the run. The last of those
-    /// objects is the envelope, and the plan is one field of it.
+    /// is one JSON object for each event of the run. One object at the end is
+    /// the envelope, and the plan is one field of it.
     /// [`Transcript::envelope`] picks that `result` line out of the stream,
     /// and for a run that wrote none it gives the end of what the run printed
     /// instead. This refusal stands when what it gives is no envelope.

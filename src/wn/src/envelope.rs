@@ -5,7 +5,7 @@
 //! and every reader of a plan: it takes the envelope apart and gives back the
 //! document.
 //!
-//! The envelope arrives as the last line of the stream of events the run
+//! The envelope arrives as one line at the end of the stream of events the run
 //! writes, and [`crate::stream`] is what picks that line out. This module is
 //! handed the one line and never the stream.
 //!
@@ -286,6 +286,23 @@ impl Envelope {
             .map(of)
             .fold(0_u64, |sum, counted| sum.saturating_add(counted))
     }
+}
+
+/// Whether `event`, a `result` event of the stream, is the end of a turn that
+/// did not fail and that answered nothing.
+///
+/// Such an event holds no plan and no reason. A turn that failed is not such a
+/// turn, also when it gives no reason, because the failure is what it says.
+pub(crate) fn answered_nothing(event: &Value) -> bool {
+    let failed = event
+        .get(IS_ERROR)
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let blank = event
+        .get(RESULT)
+        .and_then(Value::as_str)
+        .is_some_and(|said| said.trim().is_empty());
+    blank && !failed
 }
 
 /// Every model of `usage`, the `modelUsage` of an envelope, the dearest first.

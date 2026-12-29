@@ -459,6 +459,11 @@
   after it wrote 63k output tokens. In a measured run of `claude` 2.1.358 with one subagent in the
   background, the clock said 35.3 seconds and the last `duration_ms` said 55 milliseconds. The
   module doc of `src/wn/src/envelope.rs` gives the four measured runs.
+- **A run with more than one turn writes more than one envelope**, and the last one that answered
+  something is the plan. In two measured runs with subagents in the background, the last envelope
+  had an empty `result`, and the answer was in one before it. An empty answer thus never replaces
+  an envelope that is already there. A turn that failed does replace it, because the failure is
+  what the run says.
 - **The run names its own model and its own level of effort**, and neither is the machine's
   default. How long a plan takes and what it costs are properties of the model that builds it
   and of the level it works at, so a tool that named neither had neither property: the same
