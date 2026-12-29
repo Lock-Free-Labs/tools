@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Reject a push that fails the full list of Rust checks, with the Kani proofs. A
-# push that only deletes refs runs no check.
+# Reject a push that fails the full list of Rust checks, with the proofs of
+# Verus and of Kani. A push that only deletes refs runs no check.
 #
 # In a step of issue-fleet, which sets ISSUE_FLEET_RUN, the push runs only
 # cargo audit. CI runs the full list on the pull request that issue-fleet

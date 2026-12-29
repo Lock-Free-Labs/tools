@@ -83,6 +83,12 @@ the tree holds a test. It follows each `mod` item to the file that rustc reads f
 
 See [src/modtree/README.md](src/modtree/README.md) for the rules.
 
+### proven
+A shared Rust library that holds the kernels whose full specs [Verus](https://github.com/verus-lang/verus) proves for
+each input: the shell quoter, the splitter of a byte stream into lines, the payload budget of the Kitty graphics
+protocol, and a ring buffer. The crate that owns the job calls the kernel, thus a tool runs the code that Verus proved.
+Used by `glance`, `gsw`, `shellquote`, and `termgfx`.
+
 ### ttydetach
 A shared Rust library that starts a child process with no terminal. The child cannot ask for a passphrase on the
 terminal of the person, and an interactive shell cannot suspend the process group of its parent. It gives one function

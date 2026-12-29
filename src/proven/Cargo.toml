@@ -1,0 +1,17 @@
+[package]
+name = "proven"
+version = "0.1.0"
+edition.workspace = true
+description = "The kernels of this workspace whose full specs Verus proves for each input"
+license.workspace = true
+
+[dependencies]
+vstd.workspace = true
+
+[lints]
+workspace = true
+
+# Verus proves only a crate with this setting. Without it, `cargo verus verify`
+# proves nothing and exits 0.
+[package.metadata.verus]
+verify = true
