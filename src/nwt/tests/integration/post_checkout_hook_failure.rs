@@ -235,6 +235,12 @@ fn assert_a_hook_that_moves_head_is_a_failed_hook(branch: &str, move_head: &str,
     assert_the_hook_kept_with_status(&repo, &worktree, &output, hook_status);
     assert_names_no_collision(&output);
     assert_no_made_branch_line(&output);
+    let head = git_stdout(&worktree, &["rev-parse", "--symbolic-full-name", "HEAD"]);
+    assert_ne!(
+        head.trim_end(),
+        format!("refs/heads/{branch}"),
+        "the fixture hook must move HEAD away from the branch of the run"
+    );
 }
 
 /// Demand that no line of `output` says that the run made a branch that stays.
