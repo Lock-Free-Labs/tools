@@ -1215,6 +1215,7 @@ fn css_hex((red, green, blue): (u8, u8, u8)) -> String {
 #[cfg(test)]
 mod tests {
     use super::render_page;
+    use termstate::cursor_settings::CursorSettings;
     use termstate::{TerminalState, TerminalTheme};
     use termvideo::annotation::{Annotation, AnnotationTransition, TextAnnotation};
     use termvideo::{Chapter, Event, EventType};
@@ -2996,20 +2997,30 @@ console.log(host.parentNode.children.map((e) => e.className || 'terminal').join(
 
     #[test]
     fn a_page_with_a_blink_rate_sets_the_time_of_the_blink_of_xterm() {
-        for output in [BLINK_FAST, "\u{9d}7990;blink-rate=4\u{9c}"] {
-            let html = page(&recording_with_outputs(&[output]), false);
-            let cursor = css_rule(&html, "#terminal .xterm-cursor.xterm-cursor-blink");
-            assert!(
-                cursor.contains("animation-duration: var(--cursor-blink-period);"),
-                "{cursor}"
-            );
-        }
+        let html = page(&recording_with_outputs(&[BLINK_FAST]), false);
+        let cursor = css_rule(&html, "#terminal .xterm-cursor.xterm-cursor-blink");
+        assert!(
+            cursor.contains("animation-duration: var(--cursor-blink-period);"),
+            "{cursor}"
+        );
     }
 
     #[test]
     fn a_page_of_a_recording_with_no_cursor_setting_holds_no_code_for_one() {
-        // A hard cut of nle writes the reset, which sets nothing.
-        for output in ["a", "\x1b[5 q", "\x1b]7990\x1b\\", "7990;blink-rate=4"] {
+        for output in [
+            "a",
+            "\x1b[5 q",
+            // A hard cut of nle writes the reset, which sets nothing.
+            "\x1b]7990\x1b\\",
+            "7990;blink-rate=4",
+            // The emulator of the video does not know the 8-bit introducer.
+            "\u{9d}7990;blink-rate=4\u{9c}",
+        ] {
+            let mut terminal = TerminalState::new(80, 24, TerminalTheme::auto());
+            terminal.process_output(output).expect("a feed");
+            let settings = terminal.cursor_look().settings;
+            assert_eq!(settings, CursorSettings::default(), "{output:?}");
+
             let mut recording = recording_with_outputs(&[output]);
             recording.events.push(Event {
                 time: 0.5,
