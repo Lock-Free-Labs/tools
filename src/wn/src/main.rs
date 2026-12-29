@@ -63,6 +63,7 @@ mod render;
 mod report;
 mod stream;
 mod strike;
+mod table;
 
 use std::io::{IsTerminal, Read};
 use std::process::ExitCode;
@@ -249,9 +250,23 @@ struct Cli {
     #[arg(long)]
     refresh: bool,
 
+    /// Write the answer as one table, with one row for each stream of a plan.
+    #[arg(long)]
+    table: bool,
+
     /// Write no color.
     #[arg(long)]
     no_color: bool,
+}
+
+/// The shape `wn` writes the answer in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// A row for each step, and the answer under the rows. A plan of streams
+    /// gets one block for each stream.
+    Blocks,
+    /// One table, with one row for each stream.
+    Table,
 }
 
 /// What the environment said about the two inputs `wn` reaches for on its own.
@@ -416,6 +431,11 @@ fn run(
         &chain,
         &reading,
         &repo,
+        if cli.table {
+            Shape::Table
+        } else {
+            Shape::Blocks
+        },
         width,
         start,
         &|wanted: &[IssueNumber]| github::fetch(&repo, wanted),
@@ -682,12 +702,13 @@ fn respond(
     chain: &input::Chain,
     reading: &Reading,
     repo: &Repo,
+    shape: Shape,
     width: usize,
     start: &StartCommand,
     fetch: &dyn Fn(&[IssueNumber]) -> Result<Vec<Entry>>,
 ) -> Result<ExitCode> {
     chain.refuse_another_repository(named_repository(reading), repo)?;
-    answer(reading, repo, width, start, fetch)
+    answer(reading, repo, shape, width, start, fetch)
 }
 
 /// Ask GitHub about the work `reading` names, hold its order to what the issues
@@ -720,6 +741,7 @@ fn respond(
 fn answer(
     reading: &Reading,
     repo: &Repo,
+    shape: Shape,
     width: usize,
     start: &StartCommand,
     fetch: &dyn Fn(&[IssueNumber]) -> Result<Vec<Entry>>,
@@ -752,6 +774,19 @@ fn answer(
     Ok(
         match declared::settle(graph, &each_stream, states, fetch)? {
             Settled::Agrees(states) => match reading {
+                Reading::Plan(plan) if shape == Shape::Table => {
+                    let lines: Vec<table::Line> = plan
+                        .streams()
+                        .iter()
+                        .map(|stream| {
+                            table::Line::apart(
+                                stream.label(),
+                                Report::of_steps(stream.steps(), &states),
+                            )
+                        })
+                        .collect();
+                    answer_table(&lines, repo, width, start)
+                }
                 Reading::Plan(plan) => answer_plan(plan, &states, repo, width, start),
                 Reading::Chain(chain) => answer_chain(chain, &states, repo, width, start),
                 Reading::Document(_) | Reading::Picture(_) => {
@@ -794,6 +829,21 @@ fn answer_plan(
             .iter()
             .all(|stream| stream.report.missing().is_empty()),
     )
+}
+
+/// Print one table with a row for each of `lines`, and give the status the run
+/// exits with.
+fn answer_table(
+    lines: &[table::Line],
+    repo: &Repo,
+    width: usize,
+    start: &StartCommand,
+) -> ExitCode {
+    println!(
+        "{}",
+        table::render_table(lines, &repo.to_string(), width, start)
+    );
+    exit_status(lines.iter().all(table::Line::every_number_is_known))
 }
 
 /// Print the rows of one chain and the step to take, and give the status the
@@ -1128,7 +1178,15 @@ mod tests {
         fetch: &dyn Fn(&[IssueNumber]) -> Result<Vec<Entry>>,
     ) -> Result<ExitCode> {
         let reading = reading_of(chain.text()).expect("the text reads");
-        respond(chain, &reading, repo, 80, &StartCommand::new(None), fetch)
+        respond(
+            chain,
+            &reading,
+            repo,
+            Shape::Blocks,
+            80,
+            &StartCommand::new(None),
+            fetch,
+        )
     }
 
     #[test]

@@ -72,7 +72,7 @@ const MARK_LATER: char = '·';
 const MARK_MISSING: char = '?';
 
 /// The columns between the number and the title.
-const COLUMN_GAP: usize = 2;
+pub(crate) const COLUMN_GAP: usize = 2;
 
 /// The words that open the last column of a row of a picture.
 const WAITS_FOR: &str = "waits for ";
@@ -321,7 +321,7 @@ fn row(
 
 /// The lines between the rows and the answer: what the chain says that the
 /// answer alone does not.
-fn notes(report: &Report, repo: &str) -> Vec<String> {
+pub(crate) fn notes(report: &Report, repo: &str) -> Vec<String> {
     let mut notes = Vec::new();
 
     let missing = report.missing();
@@ -422,14 +422,14 @@ fn answer(report: &Report, start: &StartCommand) -> String {
 ///
 /// A step that names only such an issue names work that is in flight, and
 /// [`Action::of`] reads this to give that step the action of the pair.
-struct InFlight(BTreeMap<IssueNumber, IssueNumber>);
+pub(crate) struct InFlight(BTreeMap<IssueNumber, IssueNumber>);
 
 impl InFlight {
     /// The open pull requests of `entries` that close an issue.
     ///
     /// When two of them close one issue, the first in plan order owns it. That
     /// is the rule [`crate::graph::Work::of`] holds.
-    fn of<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Self {
+    pub(crate) fn of<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Self {
         let mut open = BTreeMap::new();
         for entry in entries {
             if !entry.is_pull_request() || !entry.status.is_open() {
@@ -450,7 +450,7 @@ impl InFlight {
 
 /// What the answer tells the reader to do with one step somebody can take now.
 #[derive(Debug, PartialEq, Eq)]
-enum Action {
+pub(crate) enum Action {
     /// An issue: start it with the start command.
     Start(IssueNumber),
     /// An open pull request: the work exists, so review it and merge it.
@@ -469,7 +469,7 @@ impl Action {
     /// An open pull request is work to finish, not work to start, and this is
     /// where that rule lives. A step that names only the issue of such a pull
     /// request names the same work, so it gets the action of that pull request.
-    fn of(entry: &Entry, in_flight: &InFlight) -> Self {
+    pub(crate) fn of(entry: &Entry, in_flight: &InFlight) -> Self {
         if entry.is_pull_request() {
             Self::Finish {
                 pull_request: entry.number,
@@ -487,7 +487,7 @@ impl Action {
 
     /// The name an answer writes for the step: `#278` for an issue, and
     /// `PR #515 (closes #512)` for a pull request.
-    fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         match self {
             Self::Start(number) => number.to_string(),
             Self::Finish {
@@ -502,7 +502,7 @@ impl Action {
     ///
     /// Both stand in the same place of an answer and take the same paint, so
     /// a reader finds the next thing to do in one place whatever the step is.
-    fn instruction(&self, start: &StartCommand) -> String {
+    pub(crate) fn instruction(&self, start: &StartCommand) -> String {
         match self {
             Self::Start(number) => command(start, *number),
             Self::Finish { .. } => FINISH_WORDS.to_string(),

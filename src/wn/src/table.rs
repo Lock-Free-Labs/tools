@@ -1,0 +1,257 @@
+//! Painting the answer as one table: one row for each stream of a plan.
+//!
+//! [`crate::render`] writes a block for each stream, which is the shape for a
+//! reader who walks one stream. A reader who picks a stream reads the titles
+//! side by side, and a reader who pastes the answer wants seven lines and not
+//! forty. The table is the same answer in one screen.
+//!
+//! # A row holds one step
+//!
+//! The step is the first open step of the stream. No row carries a mark,
+//! because the mark of a block parts the step to take from the steps around
+//! it, and a table has no steps around it.
+//!
+//! # The width
+//!
+//! The titles give way first. Each other column is as wide as its widest cell,
+//! and the titles are cut to the columns that are left.
+//!
+//! # The notes stand under the table
+//!
+//! A note keeps the text that a block gives it, and the name of its stream
+//! stands in front of it.
+
+use textfit::truncate_to_budget;
+use unicode_width::UnicodeWidthStr;
+
+use crate::render::{notes, Action, InFlight, COLUMN_GAP};
+use crate::report::Report;
+use crate::StartCommand;
+
+/// The header over the labels of the streams.
+const STREAM_HEADER: &str = "Stream";
+
+/// The header over the step of each stream.
+const NEXT_HEADER: &str = "Next";
+
+/// The header over the title of each step.
+const TITLE_HEADER: &str = "Title";
+
+/// The header over the command that starts each step.
+const START_HEADER: &str = "Start";
+
+/// One stream of a plan, as the table answers it.
+pub struct Line {
+    /// The label the plan gave the stream.
+    label: String,
+    /// What GitHub says about every step of the stream.
+    report: Report,
+}
+
+impl Line {
+    /// The stream `label`, which stands apart from every other stream.
+    #[must_use]
+    pub fn apart(label: &str, report: Report) -> Self {
+        Self {
+            label: label.to_string(),
+            report,
+        }
+    }
+
+    /// Does the repository have every number of the stream?
+    #[must_use]
+    pub fn every_number_is_known(&self) -> bool {
+        self.report.missing().is_empty()
+    }
+}
+
+/// The text of each cell of one row.
+///
+/// The color is no part of it, because the width of a column comes out of the
+/// text alone.
+#[derive(Default)]
+struct Row {
+    /// The label of the stream.
+    stream: String,
+    /// The step to take.
+    next: String,
+    /// The title of that step.
+    title: String,
+    /// What to do with that step.
+    start: String,
+}
+
+impl Row {
+    /// The row of `line`, in a plan whose open pull requests `in_flight`
+    /// holds.
+    fn of(line: &Line, in_flight: &InFlight, start: &StartCommand) -> Self {
+        let stream = line.label.clone();
+        let Some(entry) = line.report.next_entry() else {
+            return Self {
+                stream,
+                ..Self::default()
+            };
+        };
+        let action = Action::of(entry, in_flight);
+        Self {
+            stream,
+            next: action.name(),
+            title: entry.title.clone(),
+            start: action.instruction(start),
+        }
+    }
+}
+
+/// One column of the table: a header, and one cell for each row under it.
+struct Column {
+    header: String,
+    cells: Vec<String>,
+}
+
+impl Column {
+    /// The column that writes `cell` of each row under `header`.
+    fn new(header: &str, rows: &[Row], cell: fn(&Row) -> &str) -> Self {
+        Self {
+            header: header.to_string(),
+            cells: rows.iter().map(|row| cell(row).to_string()).collect(),
+        }
+    }
+
+    /// The columns of the terminal that the widest cell occupies, the header
+    /// included.
+    fn width(&self) -> usize {
+        self.cells
+            .iter()
+            .chain([&self.header])
+            .map(|cell| UnicodeWidthStr::width(cell.as_str()))
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// This column, with each cell and the header cut to `budget`.
+    fn cut(self, budget: usize) -> Self {
+        Self {
+            header: truncate_to_budget(&self.header, budget),
+            cells: self
+                .cells
+                .iter()
+                .map(|cell| truncate_to_budget(cell, budget))
+                .collect(),
+        }
+    }
+}
+
+/// The columns of the terminal that `width` leaves for one more column beside
+/// `columns`, with a gap between each of them.
+fn room_beside(columns: &[&Column], width: usize) -> usize {
+    let taken: usize = columns
+        .iter()
+        .map(|column| column.width() + COLUMN_GAP)
+        .sum();
+    width.saturating_sub(taken)
+}
+
+/// The table of `rows`, one line of text for the header and one for each row.
+fn paint(rows: &[Row], width: usize) -> Vec<String> {
+    let stream = Column::new(STREAM_HEADER, rows, |row| &row.stream);
+    let next = Column::new(NEXT_HEADER, rows, |row| &row.next);
+    let start = Column::new(START_HEADER, rows, |row| &row.start);
+    let title = Column::new(TITLE_HEADER, rows, |row| &row.title);
+    let title = title.cut(room_beside(&[&stream, &next, &start], width));
+    let columns = [stream, next, title, start];
+
+    let header = line_of(&columns, |column| &column.header);
+    let mut lines = vec![header];
+    lines.extend((0..rows.len()).map(|place| {
+        line_of(&columns, |column| {
+            column.cells.get(place).map_or("", String::as_str)
+        })
+    }));
+    lines
+}
+
+/// One line of the table: the text `cell` gives for each of `columns`, with
+/// each text at the place of its column.
+///
+/// The line ends at its last text. A cell with no text after it gets no pad,
+/// so no line ends in spaces.
+fn line_of<'a>(columns: &'a [Column], cell: impl Fn(&'a Column) -> &'a str) -> String {
+    let mut line = String::new();
+    // The spaces before the next text. They are written with that text, so a
+    // line with no more text writes none.
+    let mut pad = 0;
+    for column in columns {
+        let text = cell(column);
+        if !text.is_empty() {
+            line.push_str(&" ".repeat(pad));
+            line.push_str(text);
+            pad = 0;
+        }
+        pad += column
+            .width()
+            .saturating_sub(UnicodeWidthStr::width(text))
+            .saturating_add(COLUMN_GAP);
+    }
+    line
+}
+
+/// Paint a plan as one table, with one row for each of `lines`, and the notes
+/// that the streams earn under it.
+///
+/// `repo`, `width`, and `start` mean what they mean in
+/// [`crate::render::render`].
+#[must_use]
+pub fn render_table(lines: &[Line], repo: &str, width: usize, start: &StartCommand) -> String {
+    let in_flight = InFlight::of(lines.iter().flat_map(|line| line.report.entries()));
+    let rows: Vec<Row> = lines
+        .iter()
+        .map(|line| Row::of(line, &in_flight, start))
+        .collect();
+    let mut text = paint(&rows, width);
+
+    let labels: Vec<&str> = lines.iter().map(|line| line.label.as_str()).collect();
+    let said: Vec<String> = lines
+        .iter()
+        .flat_map(|line| {
+            let name = name_in_a_note(&line.label, &labels);
+            notes(&line.report, repo)
+                .into_iter()
+                .map(move |note| format!("{name}: {note}"))
+        })
+        .collect();
+    if !said.is_empty() {
+        text.push(String::new());
+        text.extend(said);
+    }
+    text.join("\n")
+}
+
+/// The name that a note writes for the stream `label` of a plan whose streams
+/// are `labels`.
+///
+/// It is the id that opens the label, when that id names one stream alone. A
+/// label is written by hand and has no bound on its length, and the row of the
+/// stream starts with the same id. A label that opens with no id, and an id
+/// that two streams share, give the whole label, because a note must name one
+/// stream.
+fn name_in_a_note<'a>(label: &'a str, labels: &[&str]) -> &'a str {
+    let id = id_of(label);
+    let holders = labels.iter().filter(|other| id_of(other) == id).count();
+    match id {
+        Some(id) if holders == 1 => id,
+        _ => label,
+    }
+}
+
+/// The id that opens `label`, such as the `S1` of `S1 — lifecycle` and the `A`
+/// of `A — visualizers`: one capital letter, and then digits or nothing.
+///
+/// A word such as `daemon` or `The` is no id. A note that wrote it would name
+/// no stream.
+fn id_of(label: &str) -> Option<&str> {
+    let word = label.split_whitespace().next()?;
+    let id = word.trim_end_matches(|c: char| !c.is_alphanumeric());
+    let mut letters = id.chars();
+    let opens = letters.next().is_some_and(|c| c.is_ascii_uppercase());
+    (opens && letters.all(|c| c.is_ascii_digit())).then_some(id)
+}
