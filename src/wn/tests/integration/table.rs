@@ -645,3 +645,21 @@ S2: #10 is already closed, out of order.
 "
     );
 }
+
+#[test]
+fn the_label_of_a_markdown_plan_holds_no_control_character() {
+    // A tab moves the terminal to the next tab stop, so the cells after it do
+    // not line up. An ESC is a command to the terminal.
+    let gh = FakeGh::new(&answer_of(&[issue(1, "One", true), issue(2, "Two", true)]));
+    let plan = "| Stream | Order |\n| --- | --- |\n| S1\ttab\u{1b}[31m | #1 |\n| S2 | #2 |\n";
+    let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], "80", plan);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream             Next  Title  Start
+S1 tab\\u{1b}[31m  #1    One    si 1
+S2                 #2    Two    si 2
+"
+    );
+}
