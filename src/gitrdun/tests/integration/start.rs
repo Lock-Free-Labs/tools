@@ -198,6 +198,50 @@ fn an_end_goes_back_from_now() {
     assert_end(&["yesterday 5pm"], now, local(2026, 12, 19, 17, 0));
 }
 
+/// Some names of each unit that a count can have.
+const UNITS: [&str; 10] = [
+    "s", "m", "minutes", "h", "hours", "d", "w", "weeks", "months", "years",
+];
+
+/// `--end 7d` was 7 days after now, thus the report had no end and gave no message.
+#[test]
+fn a_count_with_no_ago_goes_back_as_for_the_start() {
+    let now = sunday_afternoon();
+    assert_end(&["7d", "1w", "7 days"], now, local(2026, 12, 13, 17, 39));
+    for unit in UNITS {
+        let text = format!("2 {unit}");
+        let start = parse_start(&text, now).expect("a count and a unit are a start");
+        assert_end(
+            &[&text, &format!("2{unit}"), &format!("{text} ago")],
+            now,
+            start,
+        );
+    }
+}
+
+/// A count after one of these words, or before a clock time, names no time. Each of
+/// these ends was after now.
+#[test]
+fn a_count_that_does_not_go_back_is_refused() {
+    for unit in UNITS {
+        for text in [
+            format!("last 2 {unit}"),
+            format!("next 2 {unit}"),
+            format!("this 2{unit}"),
+            format!("2 {unit} 5pm"),
+        ] {
+            assert_both_are_refused(&[&text]);
+        }
+    }
+    assert_end(
+        &["2 days ago 5pm"],
+        sunday_afternoon(),
+        local(2026, 12, 18, 17, 0),
+    );
+    let half_an_hour_ago = local(2026, 12, 20, 17, 9);
+    assert_end(&["-30m"], sunday_afternoon(), half_an_hour_ago);
+}
+
 /// The README gives `last week` as a form of `--end`.
 #[test]
 fn the_last_week_ends_7_days_before_now() {
