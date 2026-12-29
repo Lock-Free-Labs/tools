@@ -3190,6 +3190,25 @@ fn the_plan_of_a_stream_is_the_result_of_its_last_line() {
 }
 
 #[test]
+fn the_plan_stands_when_a_later_turn_of_the_run_answers_nothing() {
+    // A run that starts a subagent in the background writes one `result` line
+    // for each turn, and the last of them can hold an empty `result`. The plan
+    // is in the line before it, and the reader paid for that plan.
+    let stream = [
+        opens_the_run(),
+        envelope("The subagent runs. I write the plan when it ends."),
+        envelope(&undated(JSON_PLAN)),
+        envelope(""),
+    ]
+    .join("\n");
+    let body = format!("cat <<'WN_FAKE_CLAUDE_STREAM'\n{stream}\nWN_FAKE_CLAUDE_STREAM\n");
+    let gh = FakeGh::new(JSON_ISSUES).with_claude(&body);
+    let output = run_building(&gh, &["--repo", REPO], &[]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(stdout(&output), JSON_ANSWER);
+}
+
+#[test]
 fn a_stream_whose_last_line_says_the_run_failed_carries_the_reason() {
     // The envelope of a failing run stands at the end of a stream like every
     // other envelope, and the sentence a reader can act on stands in it. A

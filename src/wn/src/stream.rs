@@ -291,6 +291,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::envelope::Envelope;
 
     /// The stream of one measured run, with the lines and the fields that name
     /// the machine it ran on taken out.
@@ -690,6 +691,24 @@ mod tests {
             "{}",
             transcript.envelope()
         );
+    }
+
+    /// The three `result` lines of one measured run, with the fields that name
+    /// the machine it ran on taken out.
+    ///
+    /// The run started one subagent in the background, so it had three turns
+    /// and it wrote one such line for each. The first line says that the
+    /// subagent runs. The second one holds the answer. The third one belongs to
+    /// a turn that asked no model, and its `result` is empty.
+    const BACKGROUND: &str = include_str!("../fixtures/claude-stream-background.jsonl");
+
+    #[test]
+    fn a_later_turn_that_answered_nothing_does_not_replace_the_answer() {
+        // The reader paid for the plan, and the empty line of the turn after it
+        // holds none of it.
+        let (transcript, _) = stream(BACKGROUND);
+        let envelope = Envelope::read(transcript.envelope()).expect("the envelope reads");
+        assert_eq!(envelope.answer().expect("the run did not fail"), "done");
     }
 
     #[test]
