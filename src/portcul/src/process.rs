@@ -525,20 +525,105 @@ mod tests {
         }
     }
 
-    /// `portcul kill <port>` stops each process of the list. A client that is
-    /// connected from a port, the accepted side of a connection, and a UDP
-    /// socket do not listen, so none of them can be in the list.
+    /// The raw socket of the process `pid` on `address`, for example
+    /// `127.0.0.1:80`.
+    fn socket(pid: u32, address: &str, protocol: Protocol, state: SocketState) -> Listener {
+        Listener {
+            process: listeners::Process {
+                pid,
+                name: "server".to_string(),
+                path: String::new(),
+            },
+            socket: address.parse().expect("a socket address"),
+            protocol,
+            state,
+        }
+    }
+
+    /// The PID and the port of each row that `sockets` gives.
+    fn rows(sockets: &[Listener]) -> Vec<(u32, Port)> {
+        rows_of_sockets(sockets)
+            .expect("each PID is in range")
+            .iter()
+            .map(|row| (row.pid.as_u32(), row.port))
+            .collect()
+    }
+
+    /// A TCP client has a port too, but it does not listen on it.
     #[test]
-    fn collect_listeners_holds_only_sockets_that_listen() {
+    fn test_a_tcp_socket_has_a_row_only_while_it_listens() {
+        for state in [
+            SocketState::Established,
+            SocketState::SynSent,
+            SocketState::SynReceived,
+            SocketState::FinWait1,
+            SocketState::FinWait2,
+            SocketState::TimeWait,
+            SocketState::Closed,
+            SocketState::CloseWait,
+            SocketState::LastAck,
+            SocketState::Closing,
+            SocketState::Unknown,
+        ] {
+            let client = socket(1, "127.0.0.1:80", Protocol::TCP, state);
+            assert_eq!(rows(&[client]), [], "{state}");
+        }
+        let server = socket(1, "127.0.0.1:80", Protocol::TCP, SocketState::Listen);
+        assert_eq!(rows(&[server]), [(1, Port::tcp(80))]);
+    }
+
+    /// UDP has no state that tells a server from a client, thus each UDP socket
+    /// has a row. Port 0 is the port of a socket that is bound to no port.
+    #[test]
+    fn test_a_udp_socket_has_a_row_for_each_port_but_0() {
+        let udp = |address| socket(1, address, Protocol::UDP, SocketState::Unknown);
+        for (address, port) in [
+            ("0.0.0.0:1", 1),
+            ("127.0.0.53:53", 53),
+            ("[::]:5353", 5353),
+            ("192.0.2.7:65535", 65535),
+        ] {
+            assert_eq!(rows(&[udp(address)]), [(1, Port::udp(port))], "{address}");
+        }
+        assert_eq!(rows(&[udp("0.0.0.0:0"), udp("[::]:0")]), []);
+    }
+
+    /// The sockets arrive in a random order, and a row that moves at each refresh
+    /// is hard to select.
+    #[test]
+    fn test_the_two_protocols_of_one_port_are_two_rows_in_a_fixed_order() {
+        let mut sockets = [
+            socket(7, "0.0.0.0:53", Protocol::TCP, SocketState::Listen),
+            socket(7, "0.0.0.0:53", Protocol::UDP, SocketState::Unknown),
+            socket(8, "0.0.0.0:53", Protocol::UDP, SocketState::Unknown),
+        ];
+        let expected = [(7, Port::tcp(53)), (7, Port::udp(53)), (8, Port::udp(53))];
+        assert_eq!(rows(&sockets), expected);
+        sockets.reverse();
+        assert_eq!(rows(&sockets), expected);
+    }
+
+    /// The sockets of a real process, as the system reports them. A TCP client and
+    /// the accepted side of a TCP connection do not listen. A UDP client has a row,
+    /// as a UDP server has.
+    #[test]
+    fn collect_listeners_holds_the_tcp_listeners_and_the_udp_sockets() {
         use std::net::{TcpListener, TcpStream, UdpSocket};
 
+        /// Sorts `ports` as the list does. A UDP port can have the number of a
+        /// TCP port.
+        fn sorted<const N: usize>(mut ports: [Port; N]) -> [Port; N] {
+            ports.sort_by_key(|port| (port.number, port.protocol == Protocol::UDP));
+            ports
+        }
+
         let _lock = lock_sockets_and_children();
-        let own_ports = || -> Vec<u16> {
+        let own_ports = || -> Vec<Port> {
             collect_listeners()
                 .expect("the list of the listeners can be read")
                 .iter()
                 .filter(|listener| listener.pid.as_u32() == std::process::id())
-                .map(|listener| listener.port.number)
+                .map(|listener| listener.port)
                 .collect()
         };
 
@@ -546,15 +631,22 @@ mod tests {
         let address = listener.local_addr().expect("the listener has an address");
         let client = TcpStream::connect(address).expect("connect to the listener");
         let (server, _) = listener.accept().expect("accept the connection");
-        let datagram = UdpSocket::bind("127.0.0.1:0").expect("bind a UDP port");
 
-        assert_eq!(own_ports(), [address.port()], "only the listener listens");
+        let udp_server = UdpSocket::bind("127.0.0.1:0").expect("bind a UDP port");
+        let udp_address = udp_server.local_addr().expect("the server has an address");
+        let udp_client = UdpSocket::bind("127.0.0.1:0").expect("bind a second UDP port");
+        udp_client.connect(udp_address).expect("connect a UDP port");
+        let client_address = udp_client.local_addr().expect("the client has an address");
 
-        // No other test of this crate opens a socket, so this process listens
-        // on no port after the listener is closed.
+        let tcp = Port::tcp(address.port());
+        let udp = [udp_address, client_address].map(|address| Port::udp(address.port()));
+        assert_eq!(own_ports(), sorted([tcp, udp[0], udp[1]]));
+
+        // No other test of this crate opens a socket, so this process has only
+        // the two UDP ports after the listener is closed.
         drop(listener);
-        assert_eq!(own_ports(), [0_u16; 0], "no open socket listens");
-        drop((client, server, datagram));
+        assert_eq!(own_ports(), sorted(udp), "no open TCP socket listens");
+        drop((client, server, udp_server, udp_client));
     }
 
     /// A PID that no process can have, so a real kill(2) of it gives ESRCH.
