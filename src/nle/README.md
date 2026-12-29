@@ -259,7 +259,8 @@ timeline:
   at the in point, not only with the changes after the in point. This also
   applies to the first clip. The repaint brings a clear terminal to that
   screen: the cells, the scroll region, autowrap, the pen, the saved cursor,
-  the character sets, the cursor with its shape, blink, blink rate, and color,
+  the character sets, the cursor with its shape, blink, color, and each setting
+  of the [private cursor sequence](../beta/README.md#the-private-cursor-sequence),
   and an escape sequence that the source left open. An event at the in point is
   the first event of the clip. In a padded terminal, the repaint covers only
   the rows and the columns of the clip.
