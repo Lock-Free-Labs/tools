@@ -165,3 +165,37 @@ fn a_bare_repository_and_its_worktree_give_the_path_of_the_bare_one() {
         [(workspace.path().join("bare.git"), 3)]
     );
 }
+
+/// The walk of `libgit2` reads the whole history before it gives the first
+/// commit, thus one missing commit takes away all of them.
+#[test]
+fn a_history_with_a_missing_commit_is_reported() {
+    let workspace = Workspace::new();
+    let a = workspace.three_commits("a");
+    let oldest = a
+        .repo
+        .revparse_single("main~2")
+        .expect("the first commit must exist")
+        .id()
+        .to_string();
+    let (directory, file) = oldest.split_at(2);
+    std::fs::remove_file(a.repo.path().join("objects").join(directory).join(file))
+        .expect("the object must be a loose one");
+
+    let result = workspace.search(&options());
+    let path = workspace.path().join("a").display().to_string();
+    assert!(
+        matches!(&result.inaccessible_dirs[..], [failure] if failure.starts_with(&path)),
+        "the report must name the repository: {:?}",
+        result.inaccessible_dirs
+    );
+
+    let ignore = ScanOptions {
+        ignore_failures: true,
+        ..options()
+    };
+    assert_eq!(
+        workspace.search(&ignore).inaccessible_dirs,
+        Vec::<String>::new()
+    );
+}
