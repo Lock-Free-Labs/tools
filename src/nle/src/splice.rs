@@ -10,7 +10,7 @@ use termstate::{TerminalState, TerminalTheme};
 
 use crate::error::NleError;
 use crate::pipeline::TerminalSize;
-use crate::repaint::{self, Writer, ASCII_SET, DEFAULT_CURSOR_STYLE, SHOW_CURSOR};
+use crate::repaint::{self, Writer, ASCII_SET, SHOW_CURSOR};
 use crate::types::{Clip, EditProject, Event, EventType, Fade, TimelineTrack, Transition};
 
 mod fade;
@@ -205,8 +205,8 @@ pub(crate) struct Spliced<'a> {
 /// 6. Each clip that plays, after the first one, starts with a hard cut: one
 ///    output event at its start that leaves the alternate screen, resets
 ///    origin mode, selects G0 and puts the ASCII set into G0 and G1, shows the
-///    cursor, gives it the default shape, blink, and color, resets the
-///    attributes, sets the scroll region, clears the screen, and moves the
+///    cursor, gives it the default shape, blink, settings, and color, resets
+///    the attributes, sets the scroll region, clears the screen, and moves the
 ///    cursor home. Thus the next clip gets none of these modes of the earlier
 ///    clip. The cut resets no other mode, for example autowrap (DECAWM).
 /// 7. The scroll region of a clip with fewer rows than the terminal holds the
@@ -231,8 +231,8 @@ pub(crate) struct Spliced<'a> {
 ///     event at its start also holds the bytes that bring a blank terminal of
 ///     the size of the source to that screen and to the state that the source
 ///     shows after its output events before the in point
-///     (`repaint::restore`). That state includes the shape, the blink, and the
-///     color of the cursor. An event of the source at the in point is the
+///     (`repaint::restore`). That state includes the shape, the blink, the
+///     color, and the settings of the cursor. An event of the source at the in point is the
 ///     first event of the clip, thus it is not in the repaint.
 /// 12. A clip that plays, and whose next clip that plays has a fade as its
 ///     transition, ends with that fade (the private `fade` module). The
@@ -470,14 +470,15 @@ fn own_region(rows: u16, terminal_rows: u16) -> Option<u16> {
 /// The exit from the alternate screen comes first, because it restores the
 /// cursor that the entry saved. The resets after it undo what that restore
 /// gives back, and the move home comes last. The cut also gives the cursor the
-/// default shape, blink, and color, because the repaint of a clip writes only
-/// the parts of the look that are not the default.
+/// default shape, blink, settings, and color, because the repaint of a clip
+/// writes only the parts of the look that are not the default.
 fn cut_text(rows: Option<u16>) -> String {
     let region = rows.map_or_else(|| RESET_SCROLL_REGION.to_owned(), scroll_region);
     format!(
         "{LEAVE_ALTERNATE_SCREEN}{RESET_ORIGIN_MODE}{ASCII_SET}{SHOW_CURSOR}\
-         {DEFAULT_CURSOR_STYLE}{RESET_CURSOR_COLOR}{RESET_ATTRIBUTES}{region}\
-         {CLEAR_SCREEN}{CURSOR_HOME}"
+         {}{RESET_CURSOR_COLOR}{RESET_ATTRIBUTES}{region}\
+         {CLEAR_SCREEN}{CURSOR_HOME}",
+        repaint::reset_cursor_look()
     )
 }
 

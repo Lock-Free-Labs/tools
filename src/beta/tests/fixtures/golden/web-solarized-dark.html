@@ -301,13 +301,18 @@
                 this.playPauseBtn.textContent = '▶️ Play';
             }
             
+            // Write RIS into the stream. xterm.js parses each write later, and
+            // its `reset()` does not wait for the writes before it.
+            resetTerminal() {
+                this.terminal.write('\x1bc');
+            }
+            
             restart() {
                 const wasPlaying = this.isPlaying;
                 this.pause();
                 this.currentEventIndex = 0;
                 this.pausedAt = 0;
-                this.terminal.reset();
-                this.terminal.clear();
+                this.resetTerminal();
                 this.updateDisplay();
                 if (wasPlaying) {
                     this.play();
@@ -329,8 +334,7 @@
                 this.pause();
                 
                 this.currentEventIndex = 0;
-                this.terminal.reset();
-                this.terminal.clear();
+                this.resetTerminal();
                 
                 // Replay all events up to the target time
                 for (let i = 0; i < this.events.length; i++) {

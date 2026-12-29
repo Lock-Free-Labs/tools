@@ -1,3 +1,4 @@
+use crate::cursor_settings::{BlinkRate, CursorSettings, RESET};
 use crate::{
     line_drawing_glyph, Cell, ColorSource, CursorLook, CursorShape, SavedCursor, TerminalState,
     TerminalTheme,
@@ -2545,7 +2546,10 @@ fn the_cursor_of_a_new_terminal_is_a_steady_block_with_no_color_of_its_own() {
         CursorLook {
             shape: CursorShape::Block,
             blink: false,
-            color: None
+            color: None,
+            settings: CursorSettings {
+                blink_rate: BlinkRate::default()
+            },
         }
     );
 }
@@ -2692,13 +2696,16 @@ fn decstr_and_ris_give_a_steady_block_and_keep_the_color_of_the_cursor() {
 #[test]
 fn a_restore_of_the_cursor_keeps_its_look() {
     for (save, restore) in [("\x1b7", "\x1b8"), ("\x1b[?1049h", "\x1b[?1049l")] {
-        let state = feed_text(&format!("{save}\x1b[5 q\x1b]12;#102030\x07{restore}"));
+        let state = feed_text(&format!(
+            "{save}\x1b[5 q\x1b]12;#102030\x07{BLINK_TWICE}{restore}"
+        ));
         assert_eq!(
             state.cursor_look(),
             CursorLook {
                 shape: CursorShape::Bar,
                 blink: true,
                 color: Some((16, 32, 48)),
+                settings: blink_rate(2.0),
             },
             "{restore:?}"
         );
@@ -2707,8 +2714,88 @@ fn a_restore_of_the_cursor_keeps_its_look() {
 
 #[test]
 fn a_clone_keeps_the_look_of_the_cursor() {
-    let state = feed_text("\x1b[3 q\x1b]12;#102030\x07");
+    let state = feed_text(&format!("\x1b[3 q\x1b]12;#102030\x07{BLINK_TWICE}"));
     let copy = state.clone();
-    assert_ne!(copy.cursor_look(), CursorLook::default());
     assert_eq!(copy.cursor_look(), state.cursor_look());
+    assert_eq!(
+        copy.cursor_look(),
+        CursorLook {
+            shape: CursorShape::Underline,
+            blink: true,
+            color: Some((16, 32, 48)),
+            settings: blink_rate(2.0),
+        }
+    );
+}
+
+// Tests of the private OSC sequence of the cursor settings.
+
+/// The private sequence that sets a blink rate of 2.
+const BLINK_TWICE: &str = "\x1b]7990;blink-rate=2\x1b\\";
+
+/// The cursor settings with a rate of `blinks` for each second.
+fn blink_rate(blinks: f64) -> CursorSettings {
+    CursorSettings {
+        blink_rate: BlinkRate::new(blinks).expect("a rate"),
+    }
+}
+
+#[test]
+fn the_blink_rate_is_the_rate_of_the_last_private_sequence_until_its_reset() {
+    let mut term = TerminalState::new(4, 1, TerminalTheme::auto());
+    for (output, expected) in [
+        ("a", blink_rate(1.0)),
+        (BLINK_TWICE, blink_rate(2.0)),
+        ("\x1b]7990;blink-rate=0.5\x07", blink_rate(0.5)),
+        // A value that is no rate, and a setting that the emulator does not
+        // know, keep the rate.
+        ("\x1b]7990;blink-rate=fast\x07", blink_rate(0.5)),
+        ("\x1b]7990;opacity=0.5\x07", blink_rate(0.5)),
+        // The standard sequences of the look keep the rate.
+        (
+            "\x1b[5 q\x1b[?12l\x1b[?12h\x1b]12;red\x07\x1b]112\x07",
+            blink_rate(0.5),
+        ),
+        (RESET, blink_rate(1.0)),
+        // A sequence can start in one event and end in a later one.
+        ("\x1b]7990;blink-", blink_rate(1.0)),
+        ("rate=4\x07", blink_rate(4.0)),
+        ("\x1b]7990\x07", blink_rate(1.0)),
+    ] {
+        term.process_output(output).expect("a feed");
+        assert_eq!(term.cursor_look().settings, expected, "after {output:?}");
+    }
+    assert_eq!(term.get_grid()[0][1].ch, ' ', "the sequence prints nothing");
+}
+
+#[test]
+fn the_private_sequence_keeps_the_other_parts_of_the_look() {
+    let before = feed_text("\x1b[5 q\x1b]12;#102030\x07").cursor_look();
+    for sequence in [BLINK_TWICE, RESET] {
+        let after = feed_text(&format!("\x1b[5 q\x1b]12;#102030\x07{sequence}")).cursor_look();
+        assert_eq!(
+            CursorLook {
+                settings: before.settings,
+                ..after
+            },
+            before,
+            "{sequence:?}"
+        );
+    }
+}
+
+#[test]
+fn each_reset_of_the_terminal_sets_the_blink_rate_back() {
+    for reset in ["\x1bc", DECSTR, "\x1b[61\"p", "\x1b[64;1\"p"] {
+        let state = feed_text(&format!("{BLINK_TWICE}{reset}"));
+        assert_eq!(state.cursor_look().settings, blink_rate(1.0), "{reset:?}");
+    }
+    // A DECSCL with a different level is no reset.
+    let state = feed_text(&format!("{BLINK_TWICE}\x1b[60\"p"));
+    assert_eq!(state.cursor_look().settings, blink_rate(2.0));
+}
+
+#[test]
+fn the_blink_rate_counts_although_the_screen_is_the_same() {
+    assert!(feed_text("ab") != feed_text(&format!("ab{BLINK_TWICE}")));
 }

@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use termstate::cursor_settings::{BlinkRate, CursorSettings};
 use termstate::{ColorSource, CursorLook, TerminalState, TerminalTheme};
 
 use super::cut_text;
@@ -10,8 +11,8 @@ use crate::pipeline::FilterRegistry;
 use crate::preview::PreviewTheme;
 use crate::repaint::{glyph_of, pen_of, Glyph};
 use crate::types::{
-    Clip, ClipId, EditProject, Event, EventType, Fade, FadeTarget, Recording, Seconds,
-    TimelineTrack, TrackId, Transition,
+    AppliedFilter, Clip, ClipId, EditProject, Event, EventType, Fade, FadeTarget, FilterKind,
+    FilterRegion, Recording, Seconds, TimelineTrack, TrackId, Transition,
 };
 
 // Tests of the repaint of a clip whose in point is above 0 (rule 11).
@@ -237,6 +238,13 @@ fn look_source(look: &str) -> Recording {
     )
 }
 
+/// A source of `duration` seconds that changes each part of the look of the
+/// cursor at `time`: the shape, the blink, the color, and the blink rate.
+fn look_of_earlier_clip(width: u16, height: u16, time: f64, duration: f64) -> Recording {
+    let look = "\x1b[3 q\x1b]12;#00ff00\x07\x1b]7990;blink-rate=5\x07";
+    recording(width, height, vec![output(time, look)], duration)
+}
+
 #[test]
 fn a_trimmed_clip_keeps_the_look_of_the_cursor_of_its_source_at_the_in_point() {
     for look in [
@@ -248,10 +256,14 @@ fn a_trimmed_clip_keeps_the_look_of_the_cursor_of_its_source_at_the_in_point() {
         "\x1b]12;#0a0b0c\x07",
         "\x1b[5 q\x1b]12;#ff8800\x07",
         "\x1b[5 q\x1b[!p",
+        "\x1b]7990;blink-rate=2\x07",
+        "\x1b[5 q\x1b]12;#ff8800\x07\x1b]7990;blink-rate=0.5\x07",
+        "\x1b]7990;blink-rate=2\x07\x1b]7990\x07",
+        "\x1b]7990;blink-rate=2\x07\x1bc",
     ] {
         let source = look_source(look);
         let expected = screen_of(20, 5, &source.events, |time| time < 2.5);
-        let earlier = recording(20, 5, vec![output(0.0, "\x1b[3 q\x1b]12;#00ff00\x07")], 1.0);
+        let earlier = look_of_earlier_clip(20, 5, 0.0, 1.0);
         let first = project_of(vec![clip(1, source.clone(), 2.5, 0.0)]);
         let second = project_of(vec![clip(1, earlier, 0.0, 0.0), clip(2, source, 2.5, 1.0)]);
 
@@ -268,7 +280,7 @@ fn the_next_clip_starts_with_the_default_look_of_the_cursor() {
     // The look comes before the window of the fade, then in the window.
     for transition in [Transition::Cut, fade] {
         for time in [0.0, 1.75] {
-            let a = recording(4, 2, vec![output(time, "\x1b[5 q\x1b]12;#ff8800\x07")], 2.0);
+            let a = look_of_earlier_clip(4, 2, time, 2.0);
             let b = recording(4, 2, vec![output(0.0, "b0")], 1.0);
             let project = faded_project(a, transition, b);
 
@@ -280,6 +292,42 @@ fn the_next_clip_starts_with_the_default_look_of_the_cursor() {
                 "{transition:?}, the look at {time} s"
             );
         }
+    }
+}
+
+#[test]
+fn the_blink_rate_of_a_cursor_filter_stays_through_each_cut_and_a_crop() {
+    let clips = [
+        recording(4, 2, vec![output(0.0, "\x1b[5 qa0")], 1.0),
+        look_of_earlier_clip(4, 2, 0.5, 1.0),
+        recording(4, 2, vec![output(0.25, "\x1b[!pc0")], 1.0),
+    ];
+    let mut project = project_of(vec![
+        clip(1, clips[0].clone(), 0.0, 0.0),
+        clip(2, clips[1].clone(), 0.0, 1.0),
+        clip(3, clips[2].clone(), 0.0, 2.0),
+    ]);
+    project.filters = [
+        ("cursor", serde_json::json!({ "blink_rate": 2 })),
+        ("viewport", serde_json::json!({ "hide_rows": [1] })),
+    ]
+    .map(|(kind, options)| AppliedFilter {
+        kind: FilterKind::new(kind),
+        region: FilterRegion::All,
+        options: serde_json::from_value(options).unwrap(),
+    })
+    .to_vec();
+
+    let rendered = crate::filters::registry().render(&project).unwrap();
+
+    let want = CursorSettings {
+        blink_rate: BlinkRate::new(2.0).unwrap(),
+    };
+    for time in [0.0, 0.75, 1.0, 1.75, 2.0, 2.75] {
+        let screen = screen_of(rendered.width, rendered.height, &rendered.events, |at| {
+            at <= time
+        });
+        assert_eq!(screen.cursor_look().settings, want, "at {time} s");
     }
 }
 
