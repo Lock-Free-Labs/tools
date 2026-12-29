@@ -197,6 +197,29 @@ fn a_nested_repository_needs_find_nested() {
     );
 }
 
+/// A person who names a path wants a search of it, also when the walk skips a
+/// directory with that name.
+#[test]
+fn a_search_path_is_never_skipped() {
+    let workspace = Workspace::new();
+    workspace.three_commits("build");
+
+    assert_commits_in_both_modes(&workspace, &["build"], options(), &[("build", 3)]);
+}
+
+#[test]
+fn find_nested_does_not_go_into_a_skipped_directory() {
+    let workspace = Workspace::new();
+    workspace.three_commits("outer");
+    workspace.three_commits("outer/vendor/inner");
+
+    let nested = ScanOptions {
+        find_nested: true,
+        ..options()
+    };
+    assert_commits_in_both_modes(&workspace, &["."], nested, &[("outer", 3)]);
+}
+
 #[test]
 fn a_bare_repository_and_its_worktree_give_the_path_of_the_bare_one() {
     let workspace = Workspace::new();
