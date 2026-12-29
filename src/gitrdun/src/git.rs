@@ -1,6 +1,6 @@
 use anyhow::Result;
 use chrono::{DateTime, Local, TimeZone};
-use git2::{BranchType, Commit, ErrorCode, Oid, Repository, Sort, Time};
+use git2::{BranchType, Commit, ErrorCode, Oid, ReferenceType, Repository, Sort, Time};
 use globset::GlobMatcher;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -267,7 +267,7 @@ pub fn search(
     for (common_dir, FoundRepository { path, heads, .. }) in repositories {
         scan.report_progress(count, &path);
         let read = Repository::open(&common_dir).and_then(|repo| {
-            let mut commits = scan.read_commits(&repo, heads, &result, user_email)?;
+            let mut commits = scan.read_commits(&repo, &path, heads, &result, user_email)?;
             if let Some(counter) = &counter {
                 let path = path.clone();
                 lines.push(counter.count_repository(&repo, path, commits, options.claude_only)?);
@@ -347,14 +347,17 @@ impl Scan<'_> {
 
     /// Add the worktree at `path` to its repository.
     fn add_repository(&self, path: &Path, repo: &Repository) {
-        let head = match repo.head().and_then(|head| head.peel_to_commit()) {
-            Ok(commit) => Some(commit.id()),
-            // The branch of the worktree has no commit.
-            Err(e) if matches!(e.code(), ErrorCode::UnbornBranch | ErrorCode::NotFound) => None,
-            Err(e) => {
-                self.report_git_error(path, &e);
-                None
-            }
+        // Only `head` can tell that the branch of the worktree has no commit. A
+        // lost commit gives `NotFound` from the peel, and that is a failure.
+        let head = match repo.head() {
+            Err(e) if e.code() == ErrorCode::UnbornBranch => None,
+            head => match head.and_then(|head| head.peel_to_commit()) {
+                Ok(commit) => Some(commit.id()),
+                Err(e) => {
+                    self.report_git_error(path, &e);
+                    None
+                }
+            },
         };
         let common_dir = canonical(repo.commondir());
         let mut repositories = self.repositories.lock();
@@ -372,13 +375,14 @@ impl Scan<'_> {
         }
     }
 
-    /// Read the commits of `repo` that are in the range of `result`.
+    /// Read the commits of `repo`, at `path`, that are in the range of `result`.
     ///
     /// One walk starts from `starts` and from each branch that the options name,
     /// thus a commit on more than one branch comes one time.
     fn read_commits(
         &self,
         repo: &Repository,
+        path: &Path,
         mut starts: Vec<Oid>,
         result: &SearchResult,
         user_email: &str,
@@ -387,11 +391,11 @@ impl Scan<'_> {
         let mut walk = repo.revwalk()?;
         walk.set_sorting(Sort::TIME)?;
         if self.options.search_all_branches || self.options.count_lines {
-            starts.extend(branch_tips(repo, BranchType::Local)?);
+            starts.extend(self.branch_tips(repo, path, BranchType::Local)?);
         }
         // A branch that a cleanup removed locally is often still here.
         if self.options.count_lines {
-            starts.extend(branch_tips(repo, BranchType::Remote)?);
+            starts.extend(self.branch_tips(repo, path, BranchType::Remote)?);
         }
         for start in starts {
             walk.push(start)?;
@@ -421,6 +425,41 @@ impl Scan<'_> {
         }
         self.stats.record_log(timer.elapsed());
         Ok(commits)
+    }
+
+    /// The commit at the tip of each branch of `kind` of `repo`, at `path`.
+    ///
+    /// A branch whose tip does not give a commit goes into the report, and the
+    /// other branches stay.
+    fn branch_tips(
+        &self,
+        repo: &Repository,
+        path: &Path,
+        kind: BranchType,
+    ) -> Result<Vec<Oid>, git2::Error> {
+        let mut tips = Vec::new();
+        for branch in repo.branches(Some(kind))? {
+            let (branch, _) = branch?;
+            let reference = branch.get();
+            // `origin/HEAD` often names a remote branch that is gone. No commit
+            // is lost, thus this is not a failure.
+            if reference.kind() == Some(ReferenceType::Symbolic)
+                && matches!(reference.resolve(), Err(e) if e.code() == ErrorCode::NotFound)
+            {
+                continue;
+            }
+            match reference.peel_to_commit() {
+                Ok(commit) => tips.push(commit.id()),
+                Err(e) => {
+                    let name = String::from_utf8_lossy(branch.name_bytes()?);
+                    self.report_failure(format!(
+                        "{}, branch {name} (git error: {e})",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        Ok(tips)
     }
 
     /// Tell the caller where the search is.
@@ -454,17 +493,6 @@ fn main_worktree(common_dir: &Path) -> PathBuf {
         Ok(repo) => canonical(repo.workdir().unwrap_or(common_dir)),
         Err(_) => common_dir.to_path_buf(),
     }
-}
-
-/// The commit at the tip of each branch of `kind`. A branch that names no commit
-/// is left out.
-fn branch_tips(repo: &Repository, kind: BranchType) -> Result<Vec<Oid>, git2::Error> {
-    Ok(repo
-        .branches(Some(kind))?
-        .flatten()
-        .filter_map(|(branch, _)| branch.get().peel_to_commit().ok())
-        .map(|commit| commit.id())
-        .collect())
 }
 
 /// The name of each local branch and of each remote-tracking branch. The name of
