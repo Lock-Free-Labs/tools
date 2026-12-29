@@ -19,6 +19,7 @@ mod dependency_wall;
 mod dev_profile;
 mod doc_links;
 mod doc_placement;
+mod duration_wall;
 mod git_env_sweep;
 mod gix_open_ban;
 mod interactive_shell;

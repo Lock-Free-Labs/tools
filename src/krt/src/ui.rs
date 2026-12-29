@@ -119,13 +119,13 @@
 //! color, and a red `▇` alone would read on every one of them as the slowest
 //! sample of the window.
 //!
-//! The module also writes the one duration text of the crate. The resolved
+//! Each period of time goes through `durations::write`. The resolved
 //! configuration, the status line of a round, and the head of the frame each
-//! name a period of time, and a second writer of a duration would print `1s` in
-//! one of those three places and `1000ms` in another.
+//! name one, and a second writer of a duration would print `1s` in one of those
+//! three places and `1000ms` in another.
 
 use crate::stats::{Address, HopStats, Sample, TtlRow};
-use crate::{ROUND, SECONDS_PER_HOUR, SECONDS_PER_MINUTE, UNKNOWN};
+use crate::{ROUND, UNKNOWN};
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Alignment, Constraint, Rect};
 use ratatui::style::{Color, Style};
@@ -246,7 +246,7 @@ impl Header<'_> {
             .map_or_else(|| UNKNOWN.to_owned(), |address| address.to_string());
         let interval = self
             .interval
-            .map_or_else(|| UNKNOWN.to_owned(), render_duration);
+            .map_or_else(|| UNKNOWN.to_owned(), durations::write);
         let size = self.bytes.map_or_else(|| UNKNOWN.to_owned(), render_size);
         [
             target,
@@ -363,29 +363,6 @@ fn render_size(bytes: u64) -> String {
         unit += 1;
     }
     format!("{size:.SIZE_DECIMALS$} {}", SIZE_UNITS[unit])
-}
-
-/// Writes the shortest text of a duration, to the millisecond.
-///
-/// A duration that carries milliseconds becomes milliseconds. A whole number of
-/// hours becomes hours. A whole number of minutes becomes minutes. Every other
-/// duration becomes seconds. The text reads like the text a user types, so
-/// `Duration::from_secs(3600)` becomes `1h`. A duration that carries less than
-/// one millisecond loses that remainder. No caller gives such a duration today,
-/// because every duration comes from `parse_duration`, which stops at
-/// milliseconds.
-pub(crate) fn render_duration(duration: Duration) -> String {
-    let seconds = duration.as_secs();
-    if duration.subsec_millis() != 0 || seconds == 0 {
-        return format!("{}ms", duration.as_millis());
-    }
-    if seconds.is_multiple_of(SECONDS_PER_HOUR) {
-        return format!("{}h", seconds / SECONDS_PER_HOUR);
-    }
-    if seconds.is_multiple_of(SECONDS_PER_MINUTE) {
-        return format!("{}m", seconds / SECONDS_PER_MINUTE);
-    }
-    format!("{seconds}s")
 }
 
 /// The number of terminal columns that the text occupies.
@@ -1705,8 +1682,8 @@ fn read_line(buffer: &Buffer, line: u16, width: u16, paint: Paint) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        display_width, frame_columns_of, render_duration, render_size, sparkline,
-        truncate_to_width, Frame, Header, Paint, RecentPicture, Rendered,
+        display_width, frame_columns_of, render_size, sparkline, truncate_to_width, Frame, Header,
+        Paint, RecentPicture, Rendered,
     };
     use crate::record::RoundRecord;
     use crate::stats::{HopTable, Sample};
@@ -1993,46 +1970,6 @@ mod tests {
             "1023.4 KB",
             "a size that rounds to less than a whole unit keeps its unit"
         );
-    }
-
-    #[test]
-    fn renders_milliseconds() {
-        assert_eq!(render_duration(Duration::from_millis(500)), "500ms");
-    }
-
-    #[test]
-    fn renders_one_second() {
-        assert_eq!(render_duration(Duration::from_secs(1)), "1s");
-    }
-
-    #[test]
-    fn renders_many_seconds() {
-        assert_eq!(render_duration(Duration::from_secs(90)), "90s");
-    }
-
-    #[test]
-    fn renders_minutes() {
-        assert_eq!(render_duration(Duration::from_mins(2)), "2m");
-    }
-
-    #[test]
-    fn renders_one_hour() {
-        assert_eq!(render_duration(Duration::from_hours(1)), "1h");
-    }
-
-    #[test]
-    fn renders_seconds_that_make_a_whole_hour_as_hours() {
-        assert_eq!(render_duration(Duration::from_secs(3600)), "1h");
-    }
-
-    #[test]
-    fn renders_whole_hours_as_hours() {
-        assert_eq!(render_duration(Duration::from_hours(2)), "2h");
-    }
-
-    #[test]
-    fn renders_a_duration_that_carries_milliseconds_as_milliseconds() {
-        assert_eq!(render_duration(Duration::from_millis(1500)), "1500ms");
     }
 
     /// A name of wide glyphs. Each of the eight characters takes two columns,

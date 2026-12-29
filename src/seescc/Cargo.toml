@@ -19,6 +19,7 @@ clap.workspace = true
 colored.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
+durations.workspace = true
 human_bytes.workspace = true
 liveframe.workspace = true
 num-format.workspace = true

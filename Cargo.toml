@@ -336,6 +336,7 @@ buildinfo = { path = "src/buildinfo" }
 cdva = { path = "src/cdva" }
 childenv = { path = "src/childenv" }
 clocktext = { path = "src/clocktext" }
+durations = { path = "src/durations" }
 sysclip = { path = "src/sysclip" }
 claude-transcript = { path = "src/claude-transcript" }
 nle-plugin-guest = { path = "src/nle-plugin-guest" }

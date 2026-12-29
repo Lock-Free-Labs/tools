@@ -2758,6 +2758,7 @@ dependencies = [
  "childenv",
  "clap",
  "colored",
+ "durations",
  "ghrest",
  "gitscratch",
  "repowalker",
@@ -3538,6 +3539,7 @@ dependencies = [
  "childenv",
  "clap",
  "crossterm",
+ "durations",
  "human_bytes",
  "libc",
  "parking_lot 0.12.5",
@@ -3716,6 +3718,10 @@ name = "dunce"
 version = "1.0.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
+
+[[package]]
+name = "durations"
+version = "0.1.0"
 
 [[package]]
 name = "dyn-clone"
@@ -4012,6 +4018,7 @@ dependencies = [
  "clocktext",
  "comfy-table",
  "crossterm",
+ "durations",
  "gitscratch",
  "libc",
  "occ",
@@ -5714,6 +5721,7 @@ dependencies = [
  "childenv",
  "clap",
  "dirs",
+ "durations",
  "gitscratch",
  "libc",
  "objc2",
@@ -6045,6 +6053,7 @@ dependencies = [
  "clocktext",
  "crossterm",
  "dirs",
+ "durations",
  "ghrest",
  "gitscratch",
  "open",
@@ -7276,6 +7285,7 @@ dependencies = [
  "chrono",
  "clap",
  "crossterm",
+ "durations",
  "image",
  "mockito",
  "portable-pty",
@@ -9708,6 +9718,7 @@ dependencies = [
  "childenv",
  "clap",
  "crossterm",
+ "durations",
  "libc",
  "listeners",
  "ratatui",
@@ -11333,6 +11344,7 @@ dependencies = [
  "colored",
  "crossterm",
  "dirs",
+ "durations",
  "gitscratch",
  "human_bytes",
  "liveframe",

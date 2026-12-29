@@ -23,6 +23,7 @@ clocktext.workspace = true
 clap.workspace = true
 comfy-table.workspace = true
 crossterm.workspace = true
+durations.workspace = true
 occ.workspace = true
 ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 sparkline.workspace = true

@@ -19,8 +19,8 @@ impl Interval {
     /// The default interval of 1 second.
     pub const DEFAULT: Interval = Interval(Duration::from_secs(DEFAULT_SECONDS));
 
-    /// The smallest interval, in seconds. A shorter interval costs more CPU time than it shows.
-    pub const MINIMUM_SECONDS: f64 = 0.25;
+    /// The smallest interval. A shorter interval costs more CPU time than it shows.
+    pub const MINIMUM: Duration = Duration::from_millis(250);
 
     /// The interval as a duration.
     #[must_use]
@@ -46,53 +46,11 @@ impl fmt::Display for Interval {
 
 /// The reason that a text is not an interval.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum IntervalError {
-    /// The text is not a decimal number.
-    NotANumber {
-        /// The text that the person gave.
-        text: String,
-    },
-    /// The number is NaN or infinite.
-    NotFinite {
-        /// The text that the person gave.
-        text: String,
-    },
-    /// The number is below `Interval::MINIMUM_SECONDS`.
-    BelowMinimum {
-        /// The text that the person gave.
-        text: String,
-    },
-    /// The number is too large for a duration.
-    TooLarge {
-        /// The text that the person gave.
-        text: String,
-    },
-}
+pub struct IntervalError(durations::ParseError);
 
 impl fmt::Display for IntervalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            IntervalError::NotANumber { text } => {
-                write!(
-                    f,
-                    "the interval must be a number of seconds, and {text:?} is not"
-                )
-            }
-            IntervalError::NotFinite { text } => {
-                write!(f, "the interval must be a finite number, and {text} is not")
-            }
-            IntervalError::BelowMinimum { text } => write!(
-                f,
-                "the interval must be at least {} seconds, and {text} is less",
-                Interval::MINIMUM_SECONDS
-            ),
-            IntervalError::TooLarge { text } => {
-                write!(
-                    f,
-                    "the interval is too large, and {text} seconds do not fit"
-                )
-            }
-        }
+        self.0.fmt(f)
     }
 }
 
@@ -105,23 +63,12 @@ impl FromStr for Interval {
     ///
     /// # Errors
     ///
-    /// Returns an error if the text is not a number, is not finite, is below
-    /// `Interval::MINIMUM_SECONDS`, or is too large for a duration.
+    /// Returns an error if the text is not a number, is below
+    /// `Interval::MINIMUM`, or is too large for a duration.
     fn from_str(text: &str) -> Result<Interval, IntervalError> {
-        let trimmed = text.trim();
-        let owned = || trimmed.to_owned();
-        let seconds: f64 = trimmed
-            .parse()
-            .map_err(|_| IntervalError::NotANumber { text: owned() })?;
-        if !seconds.is_finite() {
-            return Err(IntervalError::NotFinite { text: owned() });
-        }
-        if seconds < Interval::MINIMUM_SECONDS {
-            return Err(IntervalError::BelowMinimum { text: owned() });
-        }
-        Duration::try_from_secs_f64(seconds)
+        durations::parse_seconds(text, Interval::MINIMUM)
             .map(Interval)
-            .map_err(|_| IntervalError::TooLarge { text: owned() })
+            .map_err(IntervalError)
     }
 }
 
@@ -154,41 +101,10 @@ mod tests {
     }
 
     #[test]
-    fn a_number_below_the_minimum_is_refused() {
-        for text in ["0.1", "0", "-1"] {
-            assert!(
-                matches!(parse(text), Err(IntervalError::BelowMinimum { .. })),
-                "{text}"
-            );
+    fn a_text_that_is_not_an_interval_is_refused() {
+        for text in ["0.24", "0", "-1", "abc", "", "NaN", "inf", "1e300"] {
+            assert!(parse(text).is_err(), "{text:?} must be refused");
         }
-    }
-
-    #[test]
-    fn a_text_that_is_not_a_number_is_refused() {
-        for text in ["abc", ""] {
-            assert!(
-                matches!(parse(text), Err(IntervalError::NotANumber { .. })),
-                "{text:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn nan_and_infinity_are_refused() {
-        for text in ["NaN", "inf"] {
-            assert!(
-                matches!(parse(text), Err(IntervalError::NotFinite { .. })),
-                "{text}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_number_too_large_for_a_duration_is_refused() {
-        assert!(matches!(
-            parse("1e300"),
-            Err(IntervalError::TooLarge { .. })
-        ));
     }
 
     #[test]
@@ -209,10 +125,13 @@ mod tests {
         assert_eq!(Interval::DEFAULT.to_string(), "1");
     }
 
+    /// clap names the flag before this message, thus the message gives only the
+    /// fault and the accepted form.
     #[test]
-    fn the_message_of_a_refusal_names_the_text_and_the_minimum() {
-        let message = parse("0.1").unwrap_err().to_string();
-        assert!(message.contains("0.25"), "{message}");
-        assert!(message.contains("0.1"), "{message}");
+    fn the_message_of_a_refusal_is_the_message_of_the_parser() {
+        assert_eq!(
+            parse("0.1").unwrap_err().to_string(),
+            "`0.1` is below the minimum of 0.25 seconds: write a number of seconds, as in `2` or `2.5`"
+        );
     }
 }
