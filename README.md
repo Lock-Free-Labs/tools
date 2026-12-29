@@ -106,13 +106,15 @@ The guard `repo_guards::sparkline_wall` refuses a second glyph table in this wor
 Used by `faulte`, `krt`, and `seescc`.
 
 ### durations
-A shared Rust library that reads a duration from the text of a flag or of a setting, and writes it back. It gives:
+A shared Rust library that reads a duration from the text of a flag or of a setting, writes it back, and writes an
+elapsed time for a person. It gives:
 - `parse()`, which reads a whole number above 0 and one unit: `ms`, `s`, `m`, `h`, or `d`
 - `parse_seconds()`, which reads a decimal number of seconds with a minimum of the caller
 - `write()`, which gives the largest unit that divides the duration exactly, for example `2d`, `90m`, or `500ms`
+- `elapsed()`, which gives the two largest units in at most 7 columns, for example `45s`, `12m 03s`, or `3d 04h`
 - One error, whose message names the text, the fault, and the accepted forms
 
-The guard `repo_guards::duration_wall` refuses a second parser in this workspace.
+The guard `repo_guards::duration_wall` refuses a second parser and a second writer in this workspace.
 
 Used by `cctop`, `cwt`, `diskhog`, `faulte`, `glance`, `ha`, `krt`, `occ`, `portcul`, `seescc`, and `spv`.
 
