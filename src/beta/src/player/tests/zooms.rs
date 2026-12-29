@@ -312,3 +312,145 @@ fn a_wide_character_on_the_edge_of_the_region_stays_clear() {
         assert_eq!(viewer.colors(1, column), dimmed(weight), "column {column}");
     }
 }
+
+// The tests below hold rules that the draw from the emulator already gives.
+
+#[test]
+fn a_pause_keeps_the_dim_of_its_time() {
+    let mut viewer = viewer_of(&colored_screen(), vec![zoom()]);
+    viewer.play_to(1.5);
+    viewer.press(KeyCode::Char(' '));
+
+    viewer.player.advance(Duration::from_secs(60));
+    viewer.draw();
+    assert_dim(&viewer, 0.5);
+
+    viewer.press(KeyCode::Char(' '));
+    viewer.play_to(2.0);
+    assert_dim(&viewer, 1.0);
+}
+
+#[test]
+fn a_seek_shows_the_dim_of_its_time() {
+    let mut viewer = viewer_of(&colored_screen(), vec![zoom()]);
+    viewer.play_to(1.25);
+
+    for (code, weight) in [
+        (KeyCode::Right, 0.0),
+        (KeyCode::Left, 0.15625),
+        (KeyCode::Left, 0.0),
+    ] {
+        viewer.press(code);
+        assert_dim(&viewer, weight);
+    }
+}
+
+#[test]
+fn a_change_of_speed_moves_the_dim_too() {
+    let mut viewer = viewer_of(&colored_screen(), vec![zoom()]);
+    viewer.press(KeyCode::Up);
+
+    // One real second is now 1.5 s of the recording.
+    for weight in [0.5, 1.0, 0.5, 0.0] {
+        viewer.player.advance(Duration::from_secs(1));
+        viewer.draw();
+        assert_dim(&viewer, weight);
+    }
+}
+
+#[test]
+fn a_new_size_of_the_terminal_keeps_the_dim_on_its_cells() {
+    let mut viewer = viewer_of(&colored_screen(), vec![zoom()]);
+    viewer.play_to(3.0);
+
+    viewer.terminal = TerminalState::new(30, 6, TerminalTheme::auto());
+    viewer.player.resize((30, 6));
+    viewer.draw();
+
+    let outside = (ColorSource::Default, ColorSource::Default);
+    for (row, column, expected) in [
+        (0, 0, dimmed(1.0)),
+        (1, 5, dimmed(0.0)),
+        (3, 19, dimmed(1.0)),
+        // A cell outside the recording is not in the view of the zoom.
+        (0, 20, outside),
+        (4, 0, outside),
+    ] {
+        assert_eq!(viewer.colors(row, column), expected, "({row}, {column})");
+    }
+}
+
+/// The dim is over the cells of the recording and under the texts. A text above the
+/// recording moves the recording down, and the region moves with it.
+#[test]
+fn a_zoom_dims_no_annotation_and_moves_with_the_recording() {
+    let mut recording = recording(vec![output(0.0, &colored_screen())]);
+    let mut no_box = note("clear", over(0, 10));
+    no_box.style.background = String::from("none");
+    recording.annotations = texts(vec![
+        note("up", AnnotationPosition::Above),
+        note("HI", over(0, 0)),
+        no_box,
+    ]);
+    recording.zooms = vec![zoom()];
+    let mut viewer = Viewer::of((COLUMNS, ROWS + 1), recording);
+
+    viewer.play_to(2.0);
+
+    assert_eq!(
+        viewer.rows()[..2],
+        owned(&["         up", "HIaaaaaaaaclearaaaaa"])
+    );
+    let (_, dim_background) = dimmed(1.0);
+    let default = (ColorSource::Default, ColorSource::Default);
+    for (row, column, expected) in [
+        (0, 0, default),
+        (0, 9, (NOTE_FOREGROUND, NOTE_BACKGROUND)),
+        (1, 0, (NOTE_FOREGROUND, NOTE_BACKGROUND)),
+        (1, 5, dimmed(1.0)),
+        (1, 10, (NOTE_FOREGROUND, dim_background)),
+        // The first row and the last row of the region.
+        (2, 5, dimmed(0.0)),
+        (3, 9, dimmed(0.0)),
+        (4, 5, dimmed(1.0)),
+    ] {
+        assert_eq!(viewer.colors(row, column), expected, "({row}, {column})");
+    }
+}
+
+/// `beta` does not check the values of a zoom. A region outside the screen gets the
+/// last row and the last column, as in each other player.
+#[test]
+fn a_region_outside_the_recording_keeps_its_last_cell_clear() {
+    let zoom = Zoom {
+        region: region([90, 95, 90, 95]),
+        ..zoom()
+    };
+    let mut viewer = viewer_of(&colored_screen(), vec![zoom]);
+
+    viewer.play_to(3.0);
+
+    let last_cell = [ROWS - 1, ROWS - 1, COLUMNS - 1, COLUMNS - 1];
+    assert_cells(&viewer, |row, column| {
+        dimmed(if is_in(last_cell, row, column) {
+            0.0
+        } else {
+            1.0
+        })
+    });
+}
+
+#[test]
+fn a_recording_with_no_cells_plays_its_zooms() {
+    let mut recording = recording(vec![output(0.0, "a\tb\r\n\u{1b}[5;5Hc")]);
+    (recording.width, recording.height) = (0, 0);
+    recording.zooms = vec![zoom()];
+    let mut viewer = Viewer::of((10, 4), recording);
+
+    viewer.play_to(3.0);
+
+    // The emulator has one cell at least, and that cell is the region.
+    assert_eq!(viewer.rows(), owned(&["c", "", "", ""]));
+    let default = (ColorSource::Default, ColorSource::Default);
+    assert_eq!(viewer.colors(0, 0), default);
+}
