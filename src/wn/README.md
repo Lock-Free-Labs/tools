@@ -604,9 +604,8 @@
   so does an id that two streams share. The exit status is the exit status of the blocks.
 - The window decides the width of the table. The titles take the columns that the other cells leave,
   and they give way first, down to 18 columns or to the widest title when that is less. Then a long
-  list of blockers keeps its first numbers and counts the rest, as in `#100, #101 +4`. The cut is
-  always between two numbers, and `wn` without `--table` writes each number. A window that then
-  leaves the titles fewer than 5 columns drops the `Title` column, and the lists get its columns
+  list of blockers keeps its first numbers and counts the rest, as in `#100, #101 +4`. A window that
+  then leaves the titles fewer than 5 columns drops the `Title` column, and the lists get its columns
   back. A label that is too long is cut last, but it keeps 8 columns, because a row that names no
   stream answers nothing.
 - Usage: `wn "#277 → #278 ∥ #279"`, `wn` (reads the clipboard, and builds a plan when it holds
