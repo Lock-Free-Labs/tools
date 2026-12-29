@@ -222,7 +222,8 @@ let row: String = bars(&values, &Scale::window(&values)).into_iter().collect();
 - `scale.part(value)` gives the position from 0 to 1, for a picture that has no
   glyphs. `krt` draws the image of `--graphics` with it.
 - `sparkline::GLYPHS` is the table. A test reads it, and it does not write the
-  glyphs again.
+  table again. But a test writes its expected row as a string, in a function or
+  in a `let`.
 
 The colors, the marks for a missing value, and the step that puts a series into
 columns stay in the tool.
