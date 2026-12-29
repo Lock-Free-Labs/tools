@@ -93,20 +93,24 @@ const MAX_DIGITS: usize = 6;
 ///
 /// - It cuts words at a byte index, thus each character must be one byte.
 /// - It calculates with a number before it looks at its size.
-/// - It takes the character after a `.` as the fraction of a second. A fraction
-///   can have more digits.
+/// - It takes the character after a `.` as the fraction of a second.
+///
+/// Only the fraction of a second can have more digits. It comes after a `:` and
+/// the seconds, as in `12:30:00.123456789`. After a word, as in `may.5pm`, the
+/// crate reads the digits as an hour.
 fn is_safe_to_read(text: &str) -> bool {
     let is_digit = |c: char| c.is_ascii_digit();
     let has_small_numbers = |text: &str| {
         text.split(|c: char| !is_digit(c))
             .all(|digits| digits.len() <= MAX_DIGITS)
     };
-    let mut parts = text.split('.');
+    let mut after_seconds = false;
     text.is_ascii()
-        && parts.next().is_some_and(has_small_numbers)
-        && parts.all(|part| {
+        && text.split('.').enumerate().all(|(index, part)| {
             let rest = part.trim_start_matches(is_digit);
-            rest.len() < part.len() && has_small_numbers(rest)
+            let numbers = if after_seconds { rest } else { part };
+            after_seconds = part.trim_end_matches(is_digit).ends_with(':');
+            (index == 0 || rest.len() < part.len()) && has_small_numbers(numbers)
         })
 }
 
