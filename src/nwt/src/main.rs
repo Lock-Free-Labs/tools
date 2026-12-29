@@ -1935,8 +1935,9 @@ POST-CHECKOUT HOOK:
 
     - Git gives no answer, for example when it cannot list the worktrees.
     - A different run made a worktree at the same path at the same time.
-    - The run made no branch before 'git worktree add'. This is each run with '-c REF' and
-      each run in a repository with no commit.
+    - The run made no branch before 'git worktree add'. This is each run with '-c REF', and
+      each run that starts a new branch at a 'HEAD' with no commit, for example in a new
+      repository.
 
     nwt then prints this line:
 
@@ -2988,7 +2989,8 @@ const GIT_DIE_EXIT_CODE: i32 = 128;
 /// then a worktree at the path can belong to another run. When the run made a
 /// branch, `made_branch` names it, and `HEAD` of the kept worktree must then
 /// have had that branch ([`had_checked_out`]). A run that makes no branch before
-/// the add (`-c <ref>`, or a repository with no commit) has only the listing.
+/// the add (`-c <ref>`, or a new branch at a `HEAD` that names no commit) has
+/// only the listing.
 /// That is sufficient after an exit code, but not after a signal. Then the
 /// answer is [`AddLeftover::Unconfirmed`].
 ///
@@ -3071,8 +3073,9 @@ fn had_checked_out(repo_root: &Path, worktree: &Path, branch: &str) -> bool {
 /// does not try a new name. `made_branch` of a failed add is empty when git
 /// answers that the branch is not there any more.
 ///
-/// When `HEAD` names no commit, a new branch has no commit where it can start.
-/// The run then makes no branch of its own, and
+/// When `source` is [`WorktreeSource::NewBranchAtHead`] and `HEAD` names no
+/// commit, the new branch has no commit where it can start. The run then makes
+/// no branch of its own, and
 /// `git worktree add <path> -b <branch_name>` runs. In a repository with no
 /// branch, that add makes an orphan worktree. Git runs no `post-checkout` hook
 /// for it, so an exit code of that add is never a failed hook. In a repository

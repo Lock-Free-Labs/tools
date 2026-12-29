@@ -277,7 +277,7 @@ If something is at the path, nwt does not know in these cases if it is the new w
 
 - Git gives no answer, for example when it cannot list the worktrees.
 - A different run made a worktree at the same path at the same time.
-- The run made no branch before `git worktree add`. This is each run with `-c <ref>` and each run in a repository with no commit.
+- The run made no branch before `git worktree add`. This is each run with `-c <ref>`, and each run that starts a new branch at a `HEAD` with no commit, for example in a new repository.
 
 nwt then prints this line:
 
