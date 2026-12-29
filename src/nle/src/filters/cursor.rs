@@ -12,11 +12,12 @@
 //!   before it, with no input event between them.
 //! - `burst_gap`: for `smart` only, in seconds, above zero. The default is
 //!   `DEFAULT_BURST_GAP`.
-//! - `shape`: `block`, `underline`, or `bar`, through DECSCUSR
-//!   (`CSI Ps SP q`). The blink of the recording stays, from DECSCUSR or from
-//!   mode 12. A recording that sets no blink has a steady cursor. The shapes
-//!   `rounded-block` and `circle` also need the private OSC sequence below, and
-//!   their DECSCUSR gives a block, which a terminal shows.
+//! - `shape`: `block`, `underline`, `bar`, `rounded-block`, or `circle`,
+//!   through DECSCUSR (`CSI Ps SP q`) and the field `shape` of the private OSC
+//!   sequence below. The filter drops that field of the recording. For the last
+//!   two, DECSCUSR gives a block, which a terminal shows. The blink of the
+//!   recording stays, from DECSCUSR or from mode 12. A recording that sets no
+//!   blink has a steady cursor.
 //! - `blink`: `true` or `false`, through DECSCUSR. The shape of the recording
 //!   stays. The filter also drops mode 12, which starts and stops the blink.
 //! - `color`: `#rrggbb`, through OSC 12. The filter drops OSC 12, OSC 112,
