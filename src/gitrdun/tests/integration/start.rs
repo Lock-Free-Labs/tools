@@ -162,7 +162,55 @@ fn the_name_of_a_month_is_the_most_recent_one() {
     );
 }
 
-/// The first three letters of a weekday or of a month name it.
+/// The full names of the weekdays and of the months.
+const NAMES: [&str; 19] = [
+    "monday",
+    "tuesday",
+    "wednesday",
+    "thursday",
+    "friday",
+    "saturday",
+    "sunday",
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
+/// `last decade` was December 1, and `monkey` was a Monday, with no message.
+#[test]
+fn a_word_that_only_starts_as_a_name_is_refused() {
+    assert_both_are_refused(&[
+        "last decade",
+        "1 decade ago",
+        "1 dec ago",
+        "monthly",
+        "monkey",
+    ]);
+    let now = sunday_afternoon();
+    for name in NAMES {
+        let day = parse_end(name, now).expect("a full name is an end");
+        for length in 1..=name.len() {
+            let short = &name[..length];
+            if length < 3 {
+                assert_both_are_refused(&[short]);
+            } else {
+                assert_end(&[short], now, day);
+            }
+            assert_both_are_refused(&[&format!("{short}x"), &format!("last {short}x")]);
+        }
+    }
+}
+
+/// Three letters or more of a weekday or of a month name it, and `weds` does too.
 #[test]
 fn a_short_name_is_the_weekday_or_the_month() {
     let wednesday = local(2026, 12, 16, 0, 0);
