@@ -2448,7 +2448,30 @@ mod redaction_tests {
         );
     }
 
-    /// The two tests above cover the two credential flags that exist today.
+    /// `ufa config check` reads the cloud credential too, so its help text is
+    /// one more that can print the key.
+    #[test]
+    fn the_config_check_help_text_does_not_print_the_site_manager_key_from_the_environment() {
+        let _var = ScopedVar::set("UNIFI_SITE_MANAGER_API_KEY", FAKE_CLOUD_KEY);
+
+        let help = Args::command()
+            .find_subcommand_mut("config")
+            .and_then(|config| config.find_subcommand_mut("check"))
+            .expect("ufa config must have a check subcommand")
+            .render_long_help()
+            .to_string();
+
+        assert!(
+            !help.contains(FAKE_CLOUD_KEY),
+            "the help text must not print the key the environment holds, got {help}"
+        );
+        assert!(
+            help.contains("UNIFI_SITE_MANAGER_API_KEY"),
+            "the help text must still name the variable the flag reads, got {help}"
+        );
+    }
+
+    /// The tests above cover the credential flags that exist today.
     /// This one covers the one somebody adds tomorrow, by asking clap which
     /// flags read a credential rather than trusting a list.
     #[test]

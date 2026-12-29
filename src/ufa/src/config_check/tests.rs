@@ -5,7 +5,8 @@
 //! [`TestVault`] in place of 1Password, and a [`TestServer`] in place of each
 //! API.
 
-use super::{check_configuration, has_a_problem, Check, Entry, Outcome, Settings};
+use super::{check_configuration, has_a_problem, report, Check, Entry, Outcome, Settings};
+use crate::output::OutputFormat;
 use crate::site_manager::SiteManagerClient;
 use crate::test_server::{json_response, json_response_with_status, TestServer, INTEGRATION_API};
 use crate::test_support::{parse_args_for_test, ScopedVar, FAKE_CLOUD_KEY, FAKE_CONTROLLER_KEY};
@@ -1121,4 +1122,265 @@ async fn a_connection_that_nobody_verifies_gives_the_warning_of_each_command() {
         checked.notes
     );
     assert!(!has_a_problem(&checked.entries));
+}
+
+// --- The report --------------------------------------------------------------
+
+/// The document of the report of `entries`.
+fn document(entries: &[Entry], format: OutputFormat) -> String {
+    report(entries, format)
+        .expect("the entries are text")
+        .document()
+        .expect("the report has a document")
+        .to_string()
+}
+
+/// One entry with each part, and one entry with none of the optional parts.
+fn two_entries() -> [Entry; 2] {
+    [
+        Entry {
+            check: Check::ConfigFile,
+            result: Outcome::Warning,
+            source: Some("/a/config.toml".to_string()),
+            fact: Some("The fact.".to_string()),
+            next_step: Some("The step.".to_string()),
+        },
+        Entry {
+            check: Check::SiteManagerKey,
+            result: Outcome::NotConfigured,
+            source: None,
+            fact: None,
+            next_step: None,
+        },
+    ]
+}
+
+/// The text gives the result and the name of each check first, and it omits
+/// each part that an entry does not have.
+#[test]
+fn the_text_gives_each_part_of_each_entry() {
+    assert_eq!(
+        document(&two_entries(), OutputFormat::Table),
+        "[warning] config file\n  \
+         source: /a/config.toml\n  \
+         The fact.\n  \
+         Next step: The step.\n\
+         \n\
+         [not configured] Site Manager key"
+    );
+}
+
+/// Each result has its own word, so a person finds each problem.
+#[test]
+fn the_text_names_each_result() {
+    for (result, word) in [
+        (Outcome::Ok, "[ok] "),
+        (Outcome::Warning, "[warning] "),
+        (Outcome::Problem, "[problem] "),
+        (Outcome::Skipped, "[skipped] "),
+        (Outcome::NotConfigured, "[not configured] "),
+    ] {
+        let [mut entry, _] = two_entries();
+        entry.result = result;
+        let text = document(&[entry], OutputFormat::Table);
+        assert!(text.starts_with(word), "{result:?} gives {text:?}");
+    }
+}
+
+/// A program gets the same entries as one document, and each entry has the
+/// same keys.
+#[test]
+fn the_json_document_holds_the_same_entries() {
+    let document: serde_json::Value =
+        serde_json::from_str(&document(&two_entries(), OutputFormat::Json)).expect("one document");
+
+    assert_eq!(
+        document,
+        serde_json::json!([
+            {
+                "check": "config-file",
+                "result": "warning",
+                "source": "/a/config.toml",
+                "fact": "The fact.",
+                "nextStep": "The step.",
+            },
+            {
+                "check": "site-manager-key",
+                "result": "not-configured",
+                "source": null,
+                "fact": null,
+                "nextStep": null,
+            },
+        ])
+    );
+}
+
+/// The name of an unknown key is text that a person wrote. A control character
+/// in it must not reach the terminal.
+#[tokio::test]
+async fn a_control_character_in_the_name_of_a_key_shows_as_an_escape() {
+    let person = Person::with_config("control", "\"a\\u001b[2Jb\" = 1\n\"日本語\" = 2\n");
+
+    let text = document(&person.check(&no_1password()).await, OutputFormat::Table);
+
+    assert!(!text.contains('\u{1b}'), "got {text:?}");
+    assert!(text.contains("`日本語`"), "got {text:?}");
+}
+
+// --- No key in the report ----------------------------------------------------
+
+/// A key that a test puts into one place, and then looks for in each output.
+const MARKED_KEY: &str = "marked-key-6Tz4Lq9Bw";
+
+/// The servers that a marked key can go to. Some of them repeat the key in
+/// their answer.
+async fn servers() -> Vec<TestServer> {
+    let echo = format!(r#"{{"message":"{MARKED_KEY}"}}"#);
+    vec![
+        TestServer::replying(&application_info()).await,
+        TestServer::replying(&no_hosts()).await,
+        TestServer::replying(&json_response(&echo)).await,
+        TestServer::replying(&json_response_with_status("401 Unauthorized", &echo)).await,
+        TestServer::replying(&json_response_with_status("403 Forbidden", &echo)).await,
+        TestServer::replying(&json_response_with_status(
+            "500 Internal Server Error",
+            &echo,
+        ))
+        .await,
+        TestServer::hanging_up().await,
+    ]
+}
+
+/// Assert that no output of the check of `person` holds the marked key, and
+/// that the check leaves the config file as it was.
+async fn assert_no_key_in_the_output(
+    place: &str,
+    person: &Person,
+    vault: &TestVault,
+    server: &TestServer,
+) {
+    let before = fs::read(&person.settings.config_path).ok();
+
+    let checked = person.check_against(vault, Some(server)).await;
+
+    for format in [OutputFormat::Table, OutputFormat::Json] {
+        let document = document(&checked.entries, format);
+        // An empty document holds no key for the wrong reason.
+        assert!(document.contains("config"), "{place}: got {document:?}");
+        assert!(
+            !document.contains(MARKED_KEY),
+            "{place}: the {format:?} report holds the key: {document}"
+        );
+    }
+    assert!(
+        !checked.notes.contains(MARKED_KEY),
+        "{place}: the notes hold the key: {}",
+        checked.notes
+    );
+    assert_eq!(
+        fs::read(&person.settings.config_path).ok(),
+        before,
+        "{place}: the check must leave the config file as it was"
+    );
+}
+
+/// The report never shows a key, for each place of the config file that can
+/// hold one, and for each answer of an API.
+#[tokio::test]
+async fn a_key_in_the_config_file_is_not_in_the_report() {
+    for server in servers().await {
+        let origin = server.origin();
+        let address = origin.trim_start_matches("http://");
+        for (place, text) in [
+            (
+                "api_key",
+                format!("url = \"{origin}\"\napi_key = \"{MARKED_KEY}\"\n"),
+            ),
+            (
+                "site_manager_api_key",
+                format!("site_manager_api_key = \"{MARKED_KEY}\"\n"),
+            ),
+            (
+                "op_path",
+                format!("url = \"{origin}\"\nop_path = \"{MARKED_KEY}\"\n"),
+            ),
+            (
+                "op_path with the prefix",
+                format!("url = \"{origin}\"\nop_path = \"op://{MARKED_KEY}\"\n"),
+            ),
+            ("sm_op_path", format!("sm_op_path = \"{MARKED_KEY}\"\n")),
+            ("no closing quote", format!("api_key = \"{MARKED_KEY}\n")),
+            ("no name", format!("{MARKED_KEY}\n")),
+            ("a wrong type", format!("insecure = \"{MARKED_KEY}\"\n")),
+            (
+                "the value of an unknown key",
+                format!("api_kee = \"{MARKED_KEY}\"\n"),
+            ),
+            (
+                "the URL",
+                format!("url = \"{MARKED_KEY}\"\napi_key = \"a-key\"\n"),
+            ),
+            (
+                "the password of the URL",
+                format!("url = \"http://user:{MARKED_KEY}@{address}\"\napi_key = \"a-key\"\n"),
+            ),
+            (
+                "the user of the URL",
+                format!("url = \"http://{MARKED_KEY}@{address}\"\napi_key = \"a-key\"\n"),
+            ),
+            (
+                "the password of a URL with no controller",
+                format!("url = \"ftp://user:{MARKED_KEY}@{address}\"\napi_key = \"a-key\"\n"),
+            ),
+            (
+                "the path of the URL",
+                format!("url = \"{origin}/{MARKED_KEY}\"\napi_key = \"a-key\"\n"),
+            ),
+        ] {
+            let person = Person::with_config("marked", &text);
+            assert_no_key_in_the_output(place, &person, &no_1password(), &server).await;
+        }
+    }
+}
+
+/// The same for a key that the flags, the environment, or 1Password gives.
+#[tokio::test]
+async fn a_key_from_a_different_source_is_not_in_the_report() {
+    for server in servers().await {
+        let args = {
+            let _var = ScopedVar::set("UNIFI_API_KEY", MARKED_KEY);
+            let _var = ScopedVar::set("UNIFI_SITE_MANAGER_API_KEY", MARKED_KEY);
+            parse_args_for_test(["ufa", "--url", server.origin(), "config", "check"])
+                .expect("ufa config check parses")
+        };
+        let mut person = Person::with_no_configuration("marked-environment");
+        person.settings = Settings::supplied_by(&args, person.directory.config_file());
+        assert_no_key_in_the_output("the environment", &person, &no_1password(), &server).await;
+
+        person.settings.url = Some(format!(
+            "http://user:{MARKED_KEY}@{}",
+            server.origin().trim_start_matches("http://")
+        ));
+        assert_no_key_in_the_output("UNIFI_URL", &person, &no_1password(), &server).await;
+
+        let person = Person::with_config(
+            "marked-1password",
+            &format!(
+                "url = \"{}\"\nop_path = \"{REFERENCE}\"\nsm_op_path = \"{SITE_MANAGER_REFERENCE}\"\n",
+                server.origin()
+            ),
+        );
+        for (place, cached, current) in [
+            ("1Password", "a-key", Some(MARKED_KEY)),
+            ("the copy of op-cache", MARKED_KEY, Some("a-key")),
+            ("a copy with no 1Password", MARKED_KEY, None),
+        ] {
+            let vault = TestVault::new(
+                "marked-vault",
+                &[(REFERENCE, cached), (SITE_MANAGER_REFERENCE, cached)],
+                current,
+            );
+            assert_no_key_in_the_output(place, &person, &vault, &server).await;
+        }
+    }
 }
