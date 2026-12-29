@@ -2557,6 +2557,14 @@ fn the_check_script_installs_the_pinned_verus_one_time() {
         assert!(passed, "{machine}: {output}");
         assert!(passed_again, "{machine}: {output_again}");
         assert_eq!(downloads.len(), 2, "{machine}: {downloads:?}");
+        // With only `--retry`, the curl 8.14.1 of macOS does not try again after a
+        // connection reset. It keeps a part of the archive and exits 0.
+        assert!(
+            downloads
+                .iter()
+                .all(|call| call.contains("--retry 3 --retry-all-errors ")),
+            "{machine}: curl must try again after each error: {downloads:?}"
+        );
         for part in [version.as_str(), verus_platform] {
             assert!(downloads[0].contains(part), "{machine}: {downloads:?}");
         }
