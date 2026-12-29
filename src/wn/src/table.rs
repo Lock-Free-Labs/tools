@@ -20,7 +20,7 @@
 //!
 //! The titles give way first. Each other column is as wide as its widest cell,
 //! and the titles are cut to the columns that are left. A window that leaves
-//! none drops the column of the titles.
+//! less than the word `Title` needs drops the column of the titles.
 //!
 //! The labels give way next, because a label is written by hand and has no
 //! bound on its length. They keep [`MIN_LABEL_WIDTH`] columns, as they do in
@@ -345,7 +345,7 @@ fn paint(rows: &[Row], width: usize) -> Vec<String> {
         .chain([next])
         .collect();
     let title_room = room_beside(columns.iter().chain(&after_the_title), width);
-    if title_room > 0 {
+    if title_room >= UnicodeWidthStr::width(TITLE_HEADER) {
         columns.push(title.cut(title_room));
     }
     columns.extend(after_the_title);

@@ -601,8 +601,8 @@
   such id, or an id that two streams share, writes the whole label. The exit status is the exit
   status of the blocks.
 - The window decides the width of the table. The titles take the columns that the other cells leave,
-  and a window that leaves none drops the `Title` column. A label that is too long is cut as well,
-  but it keeps 8 columns, because a row that names no stream answers nothing.
+  and a window that leaves them fewer than 5 columns drops the `Title` column. A label that is too
+  long is cut as well, but it keeps 8 columns, because a row that names no stream answers nothing.
 - Usage: `wn "#277 → #278 ∥ #279"`, `wn` (reads the clipboard, and builds a plan when it holds
   none), `wn --refresh`, `wn --table`, `wn -R timmattison/tools "#1 → #2"`, `pbpaste | wn` (a chain, a whole
   plan, a plan drawn as a picture, or a plan written as JSON),
