@@ -472,3 +472,39 @@ fn a_separate_git_directory_alone_gives_its_own_path() {
         &[("store/a-git", 3)],
     );
 }
+
+/// A rebase gives many commits the same second. The walk of the scan gives the
+/// heads of nested worktrees from the outer one to the inner one, thus the two
+/// layouts give the heads in two orders.
+#[test]
+fn the_order_of_the_commits_does_not_depend_on_the_order_of_the_worktrees() {
+    let subjects = |outer: &str, inner: &str| -> Vec<String> {
+        let workspace = Workspace::new();
+        let a = workspace.three_commits("a");
+        let outer_path = workspace.path().join(outer);
+        a.worktree(outer, &outer_path);
+        a.worktree(inner, &outer_path.join(inner));
+        for branch in ["x", "y"] {
+            a.commit(january(6, 9))
+                .on(&format!("refs/heads/{branch}"))
+                .message(branch)
+                .create();
+        }
+
+        let nested = ScanOptions {
+            find_nested: true,
+            ..options()
+        };
+        search(&[outer_path], &nested)
+            .repositories
+            .into_values()
+            .flatten()
+            .map(|commit| commit.full_message)
+            .collect()
+    };
+
+    let x_outside = subjects("x", "y");
+
+    assert_eq!(x_outside.len(), 5, "{x_outside:?}");
+    assert_eq!(x_outside, subjects("y", "x"));
+}
