@@ -33,6 +33,9 @@
 //! under the same wrappers, so `wn` needs the same answers. The only way to
 //! reach them was to write them a second time.
 //!
+//! `seescc` held a copy of the width rule and of the color rule. It takes both from
+//! this crate now, with a width offset of 0, because it has no flag for one.
+//!
 //! `grind` and `grime` paint the diff of a conflict by one rule. A copy of that
 //! rule in each tool is a fix that reaches one binary and misses the other, so
 //! [`should_force_colors_here`] holds the one copy.

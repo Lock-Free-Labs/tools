@@ -920,6 +920,111 @@ nothing is reported, so a stale entry fails too. The list holds eight entries:
 - `runat` - the countdown view, through the ratatui session, with mouse capture
 - `seescc` - the watch view
 
+## Live Frames
+
+Every tool in this repository that owns the screen and paints a text frame again
+and again **must** paint it through the `liveframe` library crate at
+`src/liveframe/`. A second copy of the paint fails the guard.
+
+This section does not apply to a tool that draws with ratatui, which paints only
+the cells that changed.
+
+### Why
+
+`gsw` and `seescc` each held a copy of the same parts: the choice between one
+frame and a live view, the paint of a frame, the rule that skips a frame that did
+not change, and the thread that reads the keys and the resizes. The comment of
+one copy said "Copied faithfully from `gsw`". The copies did not agree. After a
+resize, `seescc` painted an equal frame again, and `gsw` did not, thus `gsw` kept
+the text that the terminal moved.
+
+### Usage
+
+Take the crate with `liveframe.workspace = true`:
+
+```rust
+match liveframe::decide_mode(cli.one_shot, std::io::stdout().is_terminal()) {
+    Mode::OneShot => println!("{}", render()),
+    Mode::Live => run()?,
+}
+```
+
+The live view enters the screen through [`altscreen`](#alternate-screen), and
+then its loop uses these parts:
+
+```rust
+let _session = altscreen::Session::enter(altscreen::Options::default())?;
+let (tx, rx) = mpsc::channel();
+liveframe::spawn_event_reader(tx, forward_input);
+
+let mut painter = liveframe::Painter::new();
+painter.paint(&mut io::stdout(), &frame)?;
+```
+
+- `Painter::paint` goes home, clears the screen, changes each `\n` to `\r\n`,
+  writes, and flushes. It writes nothing for a frame that is on the screen
+  already, and it tells if it painted. Give it each frame.
+- **Call `Painter::force_next` after each resize.** The terminal moves the text on
+  the screen when its size changes, thus an equal frame is wrong too.
+- `spawn_event_reader` takes a function that gives `Forward::Skip`,
+  `Forward::Send(event)` or `Forward::SendAndStop(event)` for each event of
+  crossterm. The tool keeps its own type of event.
+- `is_quit_key` is true for a press of `q`, `Esc` or Ctrl-C, and never for a
+  release. `gsw` does not use it, because the meaning of its keys changes with
+  its mode.
+
+The tool keeps its loop, its timers, and its keys. The width and the height of the
+frame come from the crate `termwindow`.
+
+A test gives `paint` a buffer and reads the bytes. It gives `forward_events` a
+source of events, thus it needs no terminal.
+
+### The Guard
+
+`repo_guards::liveframe_wall` parses each file that cargo compiles, except the
+files of `src/liveframe/` and `src/altscreen/`. It refuses a function whose body
+holds both `MoveTo(0, 0)` and `Clear(ClearType::All)`, in any order. A short path
+and a full path are the same call. The guard finds an argument of `execute!`, of
+`queue!` and of the method `queue`, and it finds the receiver of `write_ansi`.
+
+`altscreen` clears the screen when a tool enters it, which is a different job. A
+file that does not parse is a refusal and not a clean report. The choice of the
+mode has no guard, because it is one boolean expression.
+
+### The Exemptions
+
+`repo_guards::liveframe_wall::EXEMPTIONS` keys each entry on (file, function), so
+a new paint in an exempt file is still a violation. An entry that matches nothing
+is reported, so a stale entry fails too. The list holds two entries:
+
+- `src/krt/src/live.rs`, `paint` — the live view writes the images of `--graphics`
+  in the same write as its text, and it removes the old images first.
+- `src/beta/src/player.rs`, `draw` — `beta play` goes back in a recording. It
+  clears the screen, and then it writes the bytes of the recording again, which are
+  not a text frame.
+
+### What the Guard Does Not Prove
+
+- The two calls in two functions, where a third function calls both.
+- An escape sequence in a string, for example `"\x1b[H\x1b[2J"`.
+- A `use … as` rename of `MoveTo` or `Clear`, a coordinate in a constant, or a
+  different command with the same effect, such as `MoveToRow(0)`.
+- That a tool calls `force_next` after a resize. The tests of the loops of `gsw` and
+  `seescc` prove it for those two.
+
+### Guards Enforcing This
+
+- `repo_guards::liveframe_wall` (`src/repo-guards/src/liveframe_wall.rs`) — no
+  function outside `liveframe` and `altscreen` paints a live frame, other than the
+  exempt ones. `src/repo-guards/tests/integration/liveframe_wall.rs` holds one
+  fixture for each spelling, and one test that audits this workspace.
+
+### Tools Currently Using liveframe
+
+- `gsw` - the mode, the paint of the watch view, and the event reader
+- `seescc` - the mode, the paint of the watch view, the quit keys, and the event
+  reader
+
 ## System Clipboard
 
 Every tool in this repository that reads or writes the clipboard of the machine
