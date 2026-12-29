@@ -882,6 +882,26 @@ fn a_git_that_gives_no_listing_after_a_failed_add_names_the_path_before_the_bran
     );
 }
 
+/// A regular file is where the worktrees directory must be, so git can make no
+/// worktree. The path of the worktree gives an error that is not "not found".
+/// Nothing is at the path, and `nwt` does not say that something is there.
+#[test]
+fn a_worktrees_directory_that_is_a_file_holds_nothing() {
+    let (temp, repo) = init_repo();
+    let worktrees = worktrees_dir(temp.path());
+    std::fs::write(&worktrees, "").expect("write the file at the worktrees directory");
+
+    let branch = unique_branch("below-a-file");
+    let output = run_nwt(&repo, &["-b", &branch]);
+
+    assert_the_hook_is_not_blamed(&output);
+    assert_says_the_run_made(&branch, &output);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stated = worktrees.join(&branch);
+    let line = unconfirmed_worktree_line(stated.to_str().expect("a UTF-8 path"));
+    assert!(!stderr.contains(&line), "nothing is at the path:\n{stderr}");
+}
+
 /// A fake git that puts a directory with a file in it at the path of the first
 /// `git worktree add` call, one time, and then runs the real git. Another
 /// program that takes the path between the check and the add does the same.
