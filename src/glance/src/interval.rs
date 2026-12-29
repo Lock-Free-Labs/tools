@@ -125,10 +125,13 @@ mod tests {
         assert_eq!(Interval::DEFAULT.to_string(), "1");
     }
 
+    /// clap names the flag before this message, thus the message gives only the
+    /// fault and the accepted form.
     #[test]
-    fn the_message_of_a_refusal_names_the_text_and_the_minimum() {
-        let message = parse("0.1").unwrap_err().to_string();
-        assert!(message.contains("0.25"), "{message}");
-        assert!(message.contains("0.1"), "{message}");
+    fn the_message_of_a_refusal_is_the_message_of_the_parser() {
+        assert_eq!(
+            parse("0.1").unwrap_err().to_string(),
+            "`0.1` is below the minimum of 0.25 seconds: write a number of seconds, as in `2` or `2.5`"
+        );
     }
 }
