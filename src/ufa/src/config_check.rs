@@ -784,6 +784,7 @@ fn check_key(
     };
     let source = field_of_config(field, path);
     let setup = setting.setup;
+    let different_key = format!("To use a different key, change {source}, or run `{setup}`.");
     let (fact, next_step) = if reference.is_some_and(|text| config::field_reference(text).is_none())
     {
         (
@@ -804,9 +805,7 @@ fn check_key(
                     "The 1Password field {} is blank.",
                     reference.unwrap_or_default()
                 ),
-                format!(
-                    "Put the key into that field. To give a different reference, run `{setup}`."
-                ),
+                format!("Put the key into that field. {different_key}"),
             ),
             // op-cache reads a blank field as a field that it cannot read, so
             // the next step names that cause too.
@@ -814,7 +813,7 @@ fn check_key(
                 format!("ufa could not read the key from 1Password: {error:#}"),
                 format!(
                     "Unlock 1Password, and make sure that the field exists and that it holds \
-                     the key. To give a different reference, run `{setup}`."
+                     the key. {different_key}"
                 ),
             ),
         }
