@@ -3971,7 +3971,7 @@ fn refuses_a_blocker_inside_a_knot_that_one_order_puts_after_its_step() {
 
 /// A plan of streams that puts `#10` before `#30` in one stream, and `#20`
 /// before `#10` in another.
-const FINISHED_BETWEEN_PLAN: &str = "\
+pub(crate) const FINISHED_BETWEEN_PLAN: &str = "\
 | Stream | Order | Zone |
 |--------|-------|------|
 | S1 — first | #10 → #30 | src/first |
@@ -3980,7 +3980,7 @@ const FINISHED_BETWEEN_PLAN: &str = "\
 
 /// What GitHub says about [`FINISHED_BETWEEN_PLAN`]: `#10` is done, `#20` is
 /// open, and `#30` says under `Blocked by` that `#20` comes first.
-const FINISHED_BETWEEN_ISSUES: &str = r###"{"data":{"repository":{
+pub(crate) const FINISHED_BETWEEN_ISSUES: &str = r###"{"data":{"repository":{
 "i10":{"__typename":"Issue","number":10,"title":"The tenth","state":"CLOSED","stateReason":"COMPLETED","body":""},
 "i30":{"__typename":"Issue","number":30,"title":"The thirtieth","state":"OPEN","stateReason":null,
        "body":"## Blocked by\n\n- #20\n"},

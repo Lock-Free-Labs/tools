@@ -13,9 +13,10 @@
 use unicode_width::UnicodeWidthStr;
 
 use crate::cli::{
-    run, run_with_stdin, stderr, stdout, undated, FakeGh, BOX_ISSUES, BOX_TABLE, JSON_ISSUES,
-    JSON_PLAN, PICTURE, PICTURE_ISSUES, REPO, WAITS_ISSUES, WAITS_ISSUES_ONE_DONE,
-    WAITS_ISSUES_WITH_A_TYPO, WAITS_PLAN, WAITS_PLAN_WITH_A_TYPO, WAVE_ISSUES, WAVE_PLAN_APART,
+    run, run_with_stdin, stderr, stdout, undated, FakeGh, BOX_ISSUES, BOX_TABLE,
+    FINISHED_BETWEEN_ISSUES, FINISHED_BETWEEN_PLAN, JSON_ISSUES, JSON_PLAN, PICTURE,
+    PICTURE_ISSUES, REPO, WAITS_ISSUES, WAITS_ISSUES_ONE_DONE, WAITS_ISSUES_WITH_A_TYPO,
+    WAITS_PLAN, WAITS_PLAN_WITH_A_TYPO, WAVE_ISSUES, WAVE_PLAN_APART,
 };
 
 /// The flag these tests are about.
@@ -556,6 +557,28 @@ fn a_note_writes_the_whole_label_when_no_id_names_the_stream() {
 S1 — wn: #2 is already closed, out of order.
 S1 — gsw: #4 is already closed, out of order.
 The leak: #6 is already closed, out of order.
+"
+    );
+}
+
+#[test]
+fn a_step_of_two_streams_earns_its_note_under_each_of_them() {
+    // #10 closed while #20, which comes before it, is open. Both streams hold
+    // #10, so both say so, as two blocks of a plan do.
+    let gh = FakeGh::new(FINISHED_BETWEEN_ISSUES);
+    let args = ["--repo", REPO, TABLE];
+    let output = run_with_stdin(&gh, &args, "80", FINISHED_BETWEEN_PLAN);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(
+        stdout(&output),
+        "\
+Stream       Next  Title          Waits for  Start
+S1 — first   #30   The thirtieth  #20
+S2 — second  #20   The twentieth             si 20
+
+S1: #10 is already closed, out of order.
+S1: #30 waits for #20: the issue says so, and the order does not.
+S2: #10 is already closed, out of order.
 "
     );
 }
