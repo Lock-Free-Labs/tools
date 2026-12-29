@@ -9,7 +9,8 @@ use super::{check_configuration, has_a_problem, report, Check, Entry, Outcome, S
 use crate::output::OutputFormat;
 use crate::site_manager::SiteManagerClient;
 use crate::test_server::{
-    json_response, json_response_with_status, TestServer, API_KEY_HEADER, INTEGRATION_API,
+    json_response, json_response_with_status, plain_http_host, TestServer, API_KEY_HEADER,
+    INTEGRATION_API,
 };
 use crate::test_support::{parse_args_for_test, ScopedVar, FAKE_CLOUD_KEY, FAKE_CONTROLLER_KEY};
 use crate::test_vault::{TempConfigDir, TestVault};
@@ -964,7 +965,7 @@ async fn a_server_that_does_not_answer_is_a_problem() {
 /// repair is a setting and not the URL.
 #[tokio::test]
 async fn a_tls_failure_is_a_problem_that_names_the_insecure_setting() {
-    let (port, host) = crate::test_server::plain_http_host().await;
+    let (port, host) = plain_http_host().await;
     let mut person = Person::with_no_configuration("tls");
     let path = person.path();
     person.settings.url = Some(format!("https://127.0.0.1:{port}"));
@@ -1307,6 +1308,7 @@ async fn assert_no_key_in_the_output(
 /// hold one, and for each answer of an API.
 #[tokio::test]
 async fn a_key_in_the_config_file_is_not_in_the_report() {
+    let (tls_port, tls_host) = plain_http_host().await;
     for server in servers().await {
         let origin = server.origin();
         let address = origin.trim_start_matches("http://");
@@ -1355,11 +1357,23 @@ async fn a_key_in_the_config_file_is_not_in_the_report() {
                 "the path of the URL",
                 format!("url = \"{origin}/{MARKED_KEY}\"\napi_key = \"a-key\"\n"),
             ),
+            (
+                "the path of a cloud console URL",
+                format!("url = \"https://unifi.ui.com/consoles/{MARKED_KEY}\"\n"),
+            ),
+            (
+                "the URL of a TLS failure",
+                format!(
+                    "url = \"https://a:{MARKED_KEY}@127.0.0.1:{tls_port}/{MARKED_KEY}\"\n\
+                     api_key = \"a-key\"\n"
+                ),
+            ),
         ] {
             let person = Person::with_config("marked", &text);
             assert_no_key_in_the_output(place, &person, &no_1password(), &server).await;
         }
     }
+    tls_host.abort();
 }
 
 /// The same for a key that the flags, the environment, or 1Password gives.
