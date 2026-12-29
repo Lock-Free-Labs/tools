@@ -124,8 +124,8 @@ const WORDS: [&str; 11] = [
     "z",
 ];
 
-/// The names of the weekdays and of the months.
-const NAMES: [&str; 19] = [
+/// The full names of the weekdays.
+const WEEKDAYS: [&str; 7] = [
     "monday",
     "tuesday",
     "wednesday",
@@ -133,6 +133,10 @@ const NAMES: [&str; 19] = [
     "friday",
     "saturday",
     "sunday",
+];
+
+/// The full names of the months.
+const MONTHS: [&str; 12] = [
     "january",
     "february",
     "march",
@@ -150,6 +154,11 @@ const NAMES: [&str; 19] = [
 /// The smallest count of letters that names a weekday or a month.
 const MIN_NAME_LETTERS: usize = 3;
 
+/// True if `word` is three letters or more from the start of one of `names`.
+fn is_name(word: &str, names: &[&str]) -> bool {
+    word.len() >= MIN_NAME_LETTERS && names.iter().any(|name| name.starts_with(word))
+}
+
 /// `word` as `interim` must get it, or `None` if it is not a word of a date.
 ///
 /// Three letters or more from the start of a weekday or of a month name it, and so
@@ -158,8 +167,27 @@ fn known_word(word: &str) -> Option<&str> {
     if word == "weds" {
         return Some("wed");
     }
-    let is_name = word.len() >= MIN_NAME_LETTERS && NAMES.iter().any(|name| name.starts_with(word));
+    let is_name = is_name(word, &WEEKDAYS) || is_name(word, &MONTHS);
     (is_name || WORDS.contains(&word) || Unit::from_name(word).is_some()).then_some(word)
+}
+
+/// True if `word` can come after `before`, the text in front of it with no space at
+/// its end.
+///
+/// `ago`, `am`, `pm` and `z` have their own checks in `readable`.
+fn can_follow(word: &str, before: &str) -> bool {
+    let is_first = before.is_empty();
+    let has_direction = ["last", "next", "this"].contains(&before);
+    let has_number = before.ends_with(|c: char| c.is_ascii_digit());
+    if Unit::from_name(word).is_some() {
+        has_direction || has_number
+    } else if is_name(word, &MONTHS) {
+        is_first || has_direction || has_number
+    } else if is_name(word, &WEEKDAYS) {
+        is_first || has_direction
+    } else {
+        is_first || ["ago", "am", "pm", "z"].contains(&word)
+    }
 }
 
 /// The offset from UTC that `text` names, for example `z`, `+02`, `+0200`, or
@@ -189,7 +217,9 @@ fn offset_from_utc(text: &str) -> Option<FixedOffset> {
 /// - All text after `am` or `pm` has no effect, and a `z` or a `-` after a month has
 ///   none.
 /// - A space can come between a point and its fraction of a second.
-/// - Two letters are sufficient for a unit, thus `weds` is a week.
+/// - After a number, two letters are sufficient for a unit. Thus `weds` is a week,
+///   `3 mon` is 3 months after now, and `last yesterday` is one year ago.
+/// - One word after a month has no effect, thus `may monday` is May 1.
 /// - A unit with no count is the current time.
 /// - `ago` after a date has no effect.
 /// - A count with no `ago` and no `-` goes forward, thus `last 2 weeks` is 2 weeks
@@ -214,10 +244,10 @@ fn readable(text: &str) -> Option<(String, Option<FixedOffset>)> {
             continue;
         }
         let word = known_word(&run)?;
+        if !can_follow(word, readable.trim_end()) {
+            return None;
+        }
         if Unit::from_name(word).is_some() {
-            if readable.is_empty() {
-                return None;
-            }
             let before = readable.trim_end();
             let sign = before.trim_end_matches(is_digit);
             count_goes_forward = sign.len() < before.len() && !sign.trim_end().ends_with('-');

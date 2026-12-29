@@ -269,8 +269,9 @@ fn a_count_with_no_ago_goes_back_as_for_the_start() {
     }
 }
 
-/// A count after one of these words, or before a clock time, names no time. Each of
-/// these ends was after now.
+/// A count after one of these words, or before a clock time, names no time. A count
+/// before a weekday or `yesterday` names none. Each of these ends was after now, but
+/// `last yesterday` was one year ago.
 #[test]
 fn a_count_that_does_not_go_back_is_refused() {
     for unit in UNITS {
