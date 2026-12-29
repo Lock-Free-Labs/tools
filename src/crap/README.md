@@ -29,10 +29,10 @@
   resuming — and finds a session under another account or in a backup the same way a resume does,
   honoring `--user <name>` or falling back self-first, but only ever *reading* it (no copy, no
   fork); a cross-user miss that stepped over an owner-only directory prints the same copy-it-first
-  guidance. `--status` with no id lists every session for the current directory (as a table, or
-  JSON with `--json`) showing each one's state and start/last times; that per-directory listing is
-  inherently your own, so it stays current-user-only. Run `crap --shell-setup` once to install the
-  shell function.
+  guidance, unless the session is live. `--status` with no id lists every session for the current
+  directory (as a table, or JSON with `--json`) showing each one's state and start/last times; that
+  per-directory listing is inherently your own, so it stays current-user-only. Run
+  `crap --shell-setup` once to install the shell function.
 - To install: `cargo install --git https://github.com/timmattison/tools crap`
 
 Resume a Claude Code session from any directory. You give `crap` a session id; it finds that session under `~/.claude/projects`, recovers the directory the session originally ran in, changes into it, and re-launches Claude with `--resume <id>` from there.
@@ -196,6 +196,25 @@ Error: no readable Claude session found with id '99999999-8888-7777-6666-5555555
          /Users/me/claude-backups/alice-work-mac-dot-claude/projects
 ```
 
+## When a session has no transcript
+
+Claude Code writes a directory `<id>/` beside the transcript `<id>.jsonl` of a session. The directory holds the records of the subagents, among other things. Some ids have only the directory, for example the internal runs of a tool that starts Claude. You can find such an id on the disk, but there is no transcript that Claude can resume. `crap` then names the directory, and it does not say that the id is unknown:
+
+```text
+Error: session 'b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75' has no transcript to resume
+       found a metadata directory (usually of a subagent or a non-interactive session) but no b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75.jsonl:
+         /Users/me/.claude/projects/-Users-me-code-foo/b81d30f7-ea8e-4bb2-afdb-6754b8e7cf75
+       looked under /Users/me/.claude/projects
+       no fix is known, because there is no transcript of this id.
+       'crap --status' lists the sessions of the current directory.
+```
+
+`--here` and `--expand` give the same message, and so does `--status` for a session that is [not live](#check-a-sessions-state---status). The exit code is `1`, as for an unknown id. A transcript in a different account or in a backup comes before the directory. If the search skipped a folder that it cannot read, the message says "no *readable* transcript", because [that folder](#when-a-project-directory-is-owner-only) can hold the transcript. The message then gives the guidance for that folder in place of the last two lines.
+
+With `--user <name>`, `crap` searches that account only. The first line then ends with `in the account '<name>'`. In place of the last two lines, `crap` tells you to run the command again without `--user`.
+
+`--forks` has a different first line: `no Claude session and no fork log line has id`. After a skipped folder, that line says "no *readable* Claude session". All of the other lines are the same.
+
 ## When a project directory is owner-only
 
 Claude Code creates its project folders with whatever the owner's umask gives them, and on a shared machine that is often `0o700` — the owner may read, list, and enter; nobody else may do anything. Such a directory is *opaque*, not merely unreadable: `crap` can't list it, so it can't even tell whether the session you asked for is inside. Seeing inside would take `sudo`, and `crap` scans other homes with exactly the privileges you invoked it with.
@@ -223,7 +242,11 @@ Those four lines do exactly what `crap` would have done for you if it could see:
 
 That is where `crap` stops. It prints the escalation for you to read, weigh, and run yourself — it never runs one, not even to satisfy the request you just made. This isn't a convention a later change could quietly relax: a test scans the compiled source for every program the binary spawns and fails on anything outside a two-entry allowlist (`ps`, for the is-it-still-running check, and `bash`, which the shell-integration tests use), and it holds the shell function `--shell-setup` installs to the same rule. Escalating stays your decision, and the audit trail points at you rather than at a tool that reached for `sudo` on your behalf.
 
-A miss with nothing skipped is unchanged: `crap` looked everywhere it can look, so it still says plainly that no session has that id.
+If nothing was skipped and you did not give `--user`, `crap` looked everywhere it can look. It then says plainly that no session has that id, or, for an id that has only a metadata directory, that [the session has no transcript](#when-a-session-has-no-transcript). With `--user`, `crap` looked in one account only. The message then names the account, and it tells you to run the command again without `--user`.
+
+Claude Code writes each transcript with mode `0600`. Thus a transcript can be unreadable in a folder that `crap` can read. `crap` then found the session, thus it does not say that the id is unknown. It names the file and the read error. For a file of another account that you do not have permission to read, it gives the same commands. A resume, `--here`, and `--expand` give this message, and so does `--status` for a session that is [not live](#check-a-sessions-state---status). `crap` then writes nothing into your tree, and the exit code is `1`.
+
+A resume, and `--status` for a session that is not live, also give this message for a transcript that is not UTF-8 text. `--here` does not need the text, thus it continues with such a file.
 
 ## When the original directory is gone or sealed, or the account is wrong
 
@@ -290,7 +313,7 @@ The tokens are stable and newline-terminated, so they script cleanly:
 [ "$(crap --status "$id")" = waiting-for-user ] && echo "ready for you"
 ```
 
-`--status` exits non-zero for a malformed id or a session that is neither live nor on disk.
+`--status` exits non-zero for a malformed id, or for a session that is not live and has no transcript that `crap` can read.
 
 ### List every session for the current directory
 
@@ -547,14 +570,14 @@ The function sends `--status`, `--forks`, `--help`, `-h`, `--version`, `-V`, and
 ## Exit Codes
 
 - `0`: Success
-- `1`: No session found with that id (for `--forks`: no transcript and no line of the fork log has that id)
+- `1`: No session found with that id, or [the id has no transcript](#when-a-session-has-no-transcript) (for `--forks`: no transcript and no line of the fork log has that id), or `crap` found the transcript and [cannot read it](#when-a-project-directory-is-owner-only)
 - `2`: Session has no recorded working directory
 - `3`: The session's original directory no longer exists
 - `4`: Invalid session id
 - `5`: Shell setup failed
 - `6`: Could not determine your home directory
 - `7`: The session is already running in another process (use `--force` to override)
-- `8`: `--here`, `--expand`, a cross-user resume (whether `--user` asked for one or the automatic fallback found it), or a resume from a backup: could not import the session into the project folder (create the folder, or make the symlink for a same-user source / copy the transcript for a cross-user source or a backup / read the transcript and write the expanded import for `--expand`)
+- `8`: `--here`, `--expand`, a cross-user resume (whether `--user` asked for one or the automatic fallback found it), or a resume from a backup: could not import the session into the project folder (create the folder, or make the symlink for a same-user source / copy the transcript for a cross-user source or a backup / write the expanded import for `--expand`)
 - `9`: `--here`: could not determine the current working directory
 - `10`: `--here`: the requested new session id already names an existing session (choose a fresh id so the fork can't overwrite it)
 - `11`: The session's original directory exists but can't be entered from this account (a sealed parent, or a missing search bit) — use `crap --here <id>` to fork it in the current directory instead
