@@ -1,5 +1,6 @@
 use crate::http::{
-    build_client, read_json_response, read_response_without_document, Api, Timeouts,
+    build_client, read_json_response, read_response_without_document, unanswered_request, Api,
+    NoAnswer, Timeouts,
 };
 use anyhow::{Context, Result};
 use reqwest::{Client, Url};
@@ -206,14 +207,34 @@ impl UnifiClient {
     }
 
     fn handle_request_error(&self, error: reqwest::Error, method: &str) -> anyhow::Error {
-        if is_tls_failure(&error) {
-            anyhow::anyhow!(
+        let reason = no_answer_because_of(&error);
+        let message = match reason {
+            NoAnswer::Tls => format!(
                 "TLS certificate error: {}\n\nTo connect to a UniFi controller with a self-signed certificate:\n  - Use the --insecure flag\n  - Or set UNIFI_INSECURE=true in the .env file beside the config file (`ufa config path` prints the config file)\n\nNote: This disables certificate verification and should only be used for trusted networks.",
                 error
-            )
-        } else {
-            anyhow::anyhow!("Failed to send {} request: {}", method, error)
-        }
+            ),
+            NoAnswer::Connection => format!("Failed to send {method} request: {error}"),
+        };
+
+        // The message holds the text of the error, so the error is no source.
+        unanswered_request(reason, message, None)
+    }
+}
+
+/// Why a request got no answer, from the error of the request.
+///
+/// # Arguments
+///
+/// * `error` - The error that reqwest gave for the request.
+///
+/// # Returns
+///
+/// The reason.
+pub fn no_answer_because_of(error: &reqwest::Error) -> NoAnswer {
+    if is_tls_failure(error) {
+        NoAnswer::Tls
+    } else {
+        NoAnswer::Connection
     }
 }
 

@@ -997,12 +997,13 @@ impl Config {
     }
 }
 
-/// What the connection test of the setup wizard found.
+/// What the connection test of the setup wizard and of `ufa config check`
+/// found.
 ///
 /// The test is one request for the application info of the controller, with
 /// the key the user gave. Building the client opens no connection, so a client
 /// that builds proves nothing. Only the answer to the request passes the test.
-enum ConnectionTest {
+pub enum ConnectionTest {
     /// The controller gave its application info.
     Passed {
         /// The version of the network application on the controller.
@@ -1033,7 +1034,7 @@ enum SaveDecision {
 /// # Returns
 ///
 /// What the test found.
-async fn run_connection_test(
+pub async fn run_connection_test(
     controller_url: &str,
     api_key: &Secret,
     insecure: bool,

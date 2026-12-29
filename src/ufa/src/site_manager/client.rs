@@ -1,4 +1,5 @@
-use crate::http::{build_client, read_json_response, Api, Timeouts};
+use crate::client::no_answer_because_of;
+use crate::http::{build_client, read_json_response, unanswered_request, Api, Timeouts};
 use crate::site_manager::models::{Host, HostResponse, HostsResponse};
 use anyhow::{Context, Result};
 use reqwest::{Client, Url};
@@ -222,12 +223,13 @@ impl SiteManagerClient {
     where
         T: DeserializeOwned,
     {
-        let response = self
-            .client
-            .get(url)
-            .send()
-            .await
-            .context("Failed to send request to Site Manager API")?;
+        let response = self.client.get(url).send().await.map_err(|error| {
+            unanswered_request(
+                no_answer_because_of(&error),
+                "Failed to send request to Site Manager API".to_string(),
+                Some(error),
+            )
+        })?;
 
         read_json_response(Api::SiteManager, response).await
     }

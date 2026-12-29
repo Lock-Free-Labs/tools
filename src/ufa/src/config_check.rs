@@ -15,12 +15,14 @@
 //! text of an entry names the setting, and `ufa info` and `ufa cloud hosts`
 //! show the full error of a request.
 
-use crate::config::{self, Config, KeyStore, ResolvedKey};
+use crate::config::{self, Config, ConnectionTest, KeyStore, ResolvedKey};
+use crate::http::{failed_answer, reason_for_no_answer, FailedAnswer, NoAnswer};
 use crate::output::{OutputFormat, Report};
 use crate::secret::Secret;
 use crate::site_manager::{is_cloud_console_url, SiteManagerClient};
 use crate::{Args, Commands, ConfigCommand, Credential, FoundCredential, FoundUrl};
 use anyhow::Result;
+use reqwest::StatusCode;
 use serde::Serialize;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -98,6 +100,35 @@ const SITE_MANAGER_KEY: KeySetting = KeySetting {
     key_field: "site_manager_api_key",
     reference_example: config::SITE_MANAGER_REFERENCE_EXAMPLE,
     setup: "ufa config cloud",
+};
+
+/// An API that a check sends a key to, with the words that a report uses for
+/// it.
+struct Api {
+    /// The check of the connection.
+    check: Check,
+    /// The API, as a fact names it at the start of a sentence.
+    name: &'static str,
+    /// Where a person makes a key for the API.
+    new_key: &'static str,
+    /// The command that sends a request and shows the whole error of it.
+    command: &'static str,
+}
+
+/// The API of the controller.
+const CONTROLLER_API: Api = Api {
+    check: Check::ControllerConnection,
+    name: "The controller",
+    new_key: "in Settings -> Control Plane -> Integrations of the controller",
+    command: "ufa info",
+};
+
+/// The Site Manager API.
+const SITE_MANAGER_API: Api = Api {
+    check: Check::SiteManagerConnection,
+    name: "The Site Manager API",
+    new_key: "in the API section of unifi.ui.com",
+    command: "ufa cloud hosts",
 };
 
 /// What a check needs of the command line, of the environment, and of the
@@ -345,8 +376,8 @@ impl ConfigFile {
 pub async fn check_configuration(
     settings: &Settings,
     keys: &impl KeyStore,
-    _site_manager: impl Fn(&Secret) -> Result<SiteManagerClient>,
-    _notes: &mut impl Write,
+    site_manager: impl Fn(&Secret) -> Result<SiteManagerClient>,
+    notes: &mut impl Write,
 ) -> Result<Vec<Entry>> {
     let path = settings.config_path.as_path();
     let (file_entry, file) = check_config_file(path);
@@ -402,21 +433,74 @@ pub async fn check_configuration(
     };
 
     let controller_connection = match (url, key) {
+        // The file can hold `insecure`, and nobody knows what it holds. A
+        // request with the default can then fail for a reason that is not true
+        // for this person.
+        (Value::Usable { .. }, Value::Usable { .. })
+            if matches!(file, ConfigFile::Refused) && settings.insecure.is_none() =>
+        {
+            Entry::skipped(Check::ControllerConnection, &[Check::ConfigFile])
+        }
         (
             Value::Usable {
-                source: url_source, ..
+                value: url,
+                source: url_source,
             },
             Value::Usable {
-                source: key_source, ..
+                value: key,
+                source: key_source,
             },
-        ) => Entry::ok(
-            Check::ControllerConnection,
-            format!("{url_source}, and {key_source}"),
-        ),
+        ) => {
+            let insecure = crate::resolve_insecure(settings.insecure, file.config(), notes)?;
+            let place = place_of_the_key(&key, &key_source);
+            let url = url.as_str();
+            let result = crate::run_with_the_current_key(
+                CONTROLLER_KEY.credential,
+                key,
+                keys,
+                notes,
+                |key| async move {
+                    match config::run_connection_test(url, &key, insecure).await {
+                        ConnectionTest::Passed { .. } => Ok(()),
+                        ConnectionTest::Failed(error) => Err(error),
+                    }
+                },
+            )
+            .await;
+            check_connection(
+                &CONTROLLER_API,
+                format!("{url_source}, and {key_source}"),
+                &place,
+                &format!("Make sure that {url_source} gives the URL of a UniFi controller."),
+                Some(path),
+                result,
+            )
+        }
         (url, key) => without_a_value(Check::ControllerConnection, [url.cause(), key.cause()]),
     };
     let site_manager_connection = match site_manager_key {
-        Value::Usable { source, .. } => Entry::ok(Check::SiteManagerConnection, source),
+        Value::Usable { value: key, source } => {
+            let place = place_of_the_key(&key, &source);
+            let result = crate::run_with_the_current_key(
+                SITE_MANAGER_KEY.credential,
+                key,
+                keys,
+                notes,
+                |key| {
+                    let client = site_manager(&key);
+                    async move { client?.get_hosts().await.map(drop) }
+                },
+            )
+            .await;
+            check_connection(
+                &SITE_MANAGER_API,
+                source,
+                &place,
+                "Make sure that this machine can open https://api.ui.com.",
+                None,
+                result,
+            )
+        }
         key => without_a_value(Check::SiteManagerConnection, [key.cause(), None]),
     };
 
@@ -726,6 +810,119 @@ fn check_key(
         Entry::problem(check, Some(source), fact, next_step),
         Value::Refused(check),
     )
+}
+
+/// Where a person puts a new key.
+///
+/// # Arguments
+///
+/// * `key` - The key that ufa uses now.
+/// * `source` - The source of that key, as the report names it.
+///
+/// # Returns
+///
+/// The source itself, or the field of 1Password when the source holds a
+/// reference.
+fn place_of_the_key(key: &ResolvedKey, source: &str) -> String {
+    match key.reference() {
+        Some(_) => format!("the 1Password field that {source} names"),
+        None => source.to_string(),
+    }
+}
+
+/// The entry of a connection, from the result of its request.
+///
+/// The entry gives the status of an answer, and never its text, because a
+/// server can repeat the key that it got. It also gives no text of the error,
+/// because the error of a request holds the URL. The next step names the
+/// command that shows the whole error.
+///
+/// # Arguments
+///
+/// * `api` - The API that got the request.
+/// * `source` - Where the settings of the request came from.
+/// * `place` - Where a person puts a new key.
+/// * `address` - The step that makes sure that the request goes to the API.
+/// * `insecure_path` - The path of the config file, when its `insecure`
+///   setting applies to this API.
+/// * `result` - The result of the request.
+///
+/// # Returns
+///
+/// The entry.
+fn check_connection(
+    api: &Api,
+    source: String,
+    place: &str,
+    address: &str,
+    insecure_path: Option<&Path>,
+    result: Result<()>,
+) -> Entry {
+    let error = match result {
+        Ok(()) => return Entry::ok(api.check, source),
+        Err(error) => error,
+    };
+
+    let Api {
+        name,
+        new_key,
+        command,
+        ..
+    } = api;
+    let whole_error = format!("`{command}` shows the whole error.");
+    let (fact, next_step) = match (failed_answer(&error), reason_for_no_answer(&error)) {
+        (FailedAnswer::Refused(status), _) if status == StatusCode::FORBIDDEN => (
+            format!(
+                "{name} refused the request (HTTP {status}). A key with limited permissions can \
+                 cause this answer."
+            ),
+            format!(
+                "Give the key more permissions. As an alternative, make a new key {new_key}, and \
+                 put it into {place}."
+            ),
+        ),
+        (FailedAnswer::Refused(status), _) if status == StatusCode::UNAUTHORIZED => (
+            format!("{name} refused the key (HTTP {status})."),
+            format!("Make a new key {new_key}, and put it into {place}."),
+        ),
+        (FailedAnswer::Refused(status), _) => (
+            format!("{name} answered with an error (HTTP {status})."),
+            format!("{address} {whole_error}"),
+        ),
+        (FailedAnswer::Unreadable(status), _) => (
+            format!(
+                "{name} answered (HTTP {status}), but ufa could not read the document of the \
+                 answer."
+            ),
+            format!("{address} {whole_error}"),
+        ),
+        (FailedAnswer::Missing, Some(NoAnswer::Tls)) => (
+            format!("{name} gave no answer, because the TLS connection failed."),
+            match insecure_path {
+                Some(path) => format!(
+                    "If the certificate is self-signed and you trust the network, set \
+                     `insecure = true` in {}, or give `--insecure true`. If the controller does \
+                     not use TLS, start the URL with http://. {whole_error}",
+                    path.display()
+                ),
+                None => format!(
+                    "Make sure that no proxy changes the TLS connections of this machine. \
+                     {whole_error}"
+                ),
+            },
+        ),
+        (FailedAnswer::Missing, Some(NoAnswer::Connection)) => (
+            format!("{name} gave no answer."),
+            format!(
+                "{address} Make sure that the network connects this machine to it. {whole_error}"
+            ),
+        ),
+        (FailedAnswer::Missing, None) => (
+            "ufa could not send the request, or it could not complete it.".to_string(),
+            format!("Make sure that {place} holds only the key, with no line break. {whole_error}"),
+        ),
+    };
+    Entry::problem(api.check, Some(source), fact, next_step)
 }
 
 /// Whether one of the entries is a problem.
