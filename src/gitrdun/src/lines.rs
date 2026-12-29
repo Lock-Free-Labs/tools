@@ -387,6 +387,9 @@ impl LineCounter {
     ///
     /// The count uses each core, and the commits keep their order.
     ///
+    /// After a cancel of `cancel`, the work stops. The result then holds only a
+    /// part of the commits, thus the caller must not show it.
+    ///
     /// # Errors
     ///
     /// Returns an error if git cannot read a branch or an object of a commit.
@@ -398,7 +401,6 @@ impl LineCounter {
         claude_only: bool,
         cancel: &CancellationToken,
     ) -> Result<RepositoryLines, git2::Error> {
-        let _ = cancel;
         let branches = git::branch_names(repo)?;
         let mut lines = RepositoryLines {
             path,
@@ -427,6 +429,7 @@ impl LineCounter {
         let git_dir = repo.path().to_path_buf();
         let counted: Vec<_> = to_count
             .into_par_iter()
+            .take_any_while(|_| !cancel.is_cancelled())
             .map_init(
                 || Repository::open(&git_dir),
                 |repo, (commit, no_trailer)| {

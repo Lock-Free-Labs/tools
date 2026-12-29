@@ -231,6 +231,9 @@ struct FoundRepository {
 /// A repository is identified by its common directory. A linked worktree is
 /// thus not a second repository, also when a different path of `paths` holds it.
 ///
+/// After a cancel of `cancel`, the work stops. The result then holds only a part
+/// of the commits, thus the caller must not show it.
+///
 /// # Panics
 ///
 /// Panics if a scan thread panics.
@@ -269,6 +272,9 @@ pub fn search(
     let counter = options.count_lines.then(LineCounter::default);
     let mut lines = Vec::new();
     for (common_dir, FoundRepository { path, heads, .. }) in repositories {
+        if cancel.is_cancelled() {
+            break;
+        }
         scan.report_progress(count, &path);
         let read = Repository::open(&common_dir).and_then(|repo| {
             let mut commits = scan.read_commits(&repo, &path, heads, &result, user_email)?;
@@ -330,6 +336,9 @@ impl Scan<'_> {
             });
 
         while let Some(entry) = walker.next() {
+            if self.cancel.is_cancelled() {
+                break;
+            }
             let entry = match entry {
                 Ok(entry) => entry,
                 Err(e) => {
