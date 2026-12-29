@@ -72,7 +72,7 @@ const MARK_LATER: char = '·';
 const MARK_MISSING: char = '?';
 
 /// The columns between the number and the title.
-const COLUMN_GAP: usize = 2;
+pub(crate) const COLUMN_GAP: usize = 2;
 
 /// The words that open the last column of a row of a picture.
 const WAITS_FOR: &str = "waits for ";
@@ -114,7 +114,7 @@ const SUMMARY_HEADING: &str = "Take one from each stream:";
 /// is. This is the width of `Stream 1`, the name `plan::label_of` gives a
 /// stream the plan does not name, and thus the shortest label the tool itself
 /// ever writes.
-const MIN_LABEL_WIDTH: usize = 8;
+pub(crate) const MIN_LABEL_WIDTH: usize = 8;
 
 /// The answer of a stream where every step is finished.
 const EVERY_ISSUE_CLOSED: &str = "every issue is closed";
@@ -135,7 +135,7 @@ const GRAPH_CLOSED: &str = "Every issue in the graph is closed. Nothing to start
 /// A picture and a table never reach this sentence: a picture names two steps
 /// or it claims no text, and a table with no row earns a message about its
 /// missing `Order` field.
-const GRAPH_EMPTY: &str = "The plan holds no work. Nothing to start.";
+pub(crate) const GRAPH_EMPTY: &str = "The plan holds no work. Nothing to start.";
 
 /// The answer of a picture where nothing is open and something could not be
 /// read.
@@ -321,7 +321,7 @@ fn row(
 
 /// The lines between the rows and the answer: what the chain says that the
 /// answer alone does not.
-fn notes(report: &Report, repo: &str) -> Vec<String> {
+pub(crate) fn notes(report: &Report, repo: &str) -> Vec<String> {
     let mut notes = Vec::new();
 
     let missing = report.missing();
@@ -422,14 +422,14 @@ fn answer(report: &Report, start: &StartCommand) -> String {
 ///
 /// A step that names only such an issue names work that is in flight, and
 /// [`Action::of`] reads this to give that step the action of the pair.
-struct InFlight(BTreeMap<IssueNumber, IssueNumber>);
+pub(crate) struct InFlight(BTreeMap<IssueNumber, IssueNumber>);
 
 impl InFlight {
     /// The open pull requests of `entries` that close an issue.
     ///
     /// When two of them close one issue, the first in plan order owns it. That
     /// is the rule [`crate::graph::Work::of`] holds.
-    fn of<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Self {
+    pub(crate) fn of<'a>(entries: impl IntoIterator<Item = &'a Entry>) -> Self {
         let mut open = BTreeMap::new();
         for entry in entries {
             if !entry.is_pull_request() || !entry.status.is_open() {
@@ -450,7 +450,7 @@ impl InFlight {
 
 /// What the answer tells the reader to do with one step somebody can take now.
 #[derive(Debug, PartialEq, Eq)]
-enum Action {
+pub(crate) enum Action {
     /// An issue: start it with the start command.
     Start(IssueNumber),
     /// An open pull request: the work exists, so review it and merge it.
@@ -469,7 +469,7 @@ impl Action {
     /// An open pull request is work to finish, not work to start, and this is
     /// where that rule lives. A step that names only the issue of such a pull
     /// request names the same work, so it gets the action of that pull request.
-    fn of(entry: &Entry, in_flight: &InFlight) -> Self {
+    pub(crate) fn of(entry: &Entry, in_flight: &InFlight) -> Self {
         if entry.is_pull_request() {
             Self::Finish {
                 pull_request: entry.number,
@@ -487,7 +487,7 @@ impl Action {
 
     /// The name an answer writes for the step: `#278` for an issue, and
     /// `PR #515 (closes #512)` for a pull request.
-    fn name(&self) -> String {
+    pub(crate) fn name(&self) -> String {
         match self {
             Self::Start(number) => number.to_string(),
             Self::Finish {
@@ -502,7 +502,7 @@ impl Action {
     ///
     /// Both stand in the same place of an answer and take the same paint, so
     /// a reader finds the next thing to do in one place whatever the step is.
-    fn instruction(&self, start: &StartCommand) -> String {
+    pub(crate) fn instruction(&self, start: &StartCommand) -> String {
         match self {
             Self::Start(number) => command(start, *number),
             Self::Finish { .. } => FINISH_WORDS.to_string(),
@@ -621,19 +621,27 @@ fn waits_text(numbers: &[IssueNumber]) -> String {
     if numbers.is_empty() {
         return String::new();
     }
-    let written: Vec<String> = numbers.iter().map(ToString::to_string).collect();
-    format!("{WAITS_FOR}{}", written.join(NUMBER_SEPARATOR))
+    format!("{WAITS_FOR}{}", numbers_text(numbers))
 }
 
-/// The answer of a picture: one line for each step somebody can take now. See
-/// [`next_line`].
+/// The numbers of a column that names the work a step waits for: `#247, #248`.
 ///
-/// The lines stand in the order of the rows, so a reader who read the rows
-/// reads the answers in the same order and finds the row of each of them. Two
-/// ready rows that give one action give one line, at the place of the first.
-fn graph_answer(report: &Report, start: &StartCommand) -> Vec<String> {
+/// The column of a row and the column of a table hold the same list, so both
+/// of them write it here.
+pub(crate) fn numbers_text(numbers: &[IssueNumber]) -> String {
+    let written: Vec<String> = numbers.iter().map(ToString::to_string).collect();
+    written.join(NUMBER_SEPARATOR)
+}
+
+/// Each step of a picture somebody can take now, with what to do with it.
+///
+/// The steps stand in the order of the rows. Two ready rows that give one
+/// action give one step, at the place of the first: a row that names an issue
+/// and a row that names the open pull request that closes it are one piece of
+/// work.
+pub(crate) fn ready_steps(report: &Report) -> Vec<(&Entry, Action)> {
     let in_flight = InFlight::of(report.entries());
-    let mut actions: Vec<Action> = Vec::new();
+    let mut steps: Vec<(&Entry, Action)> = Vec::new();
     let ready = report
         .entries()
         .iter()
@@ -641,16 +649,27 @@ fn graph_answer(report: &Report, start: &StartCommand) -> Vec<String> {
         .filter(|(position, _)| report.is_ready(*position));
     for (_, entry) in ready {
         let action = Action::of(entry, &in_flight);
-        if !actions.contains(&action) {
-            actions.push(action);
+        if !steps.iter().any(|(_, held)| *held == action) {
+            steps.push((entry, action));
         }
     }
-    if actions.is_empty() {
+    steps
+}
+
+/// The answer of a picture: one line for each step somebody can take now. See
+/// [`next_line`].
+///
+/// The lines stand in the order of the rows, so a reader who read the rows
+/// reads the answers in the same order and finds the row of each of them.
+/// [`ready_steps`] says when two rows give one line.
+fn graph_answer(report: &Report, start: &StartCommand) -> Vec<String> {
+    let steps = ready_steps(report);
+    if steps.is_empty() {
         return vec![nothing_to_start(report)];
     }
-    actions
+    steps
         .iter()
-        .map(|action| next_line(action, start))
+        .map(|(_, action)| next_line(action, start))
         .collect()
 }
 
@@ -663,7 +682,7 @@ fn graph_answer(report: &Report, start: &StartCommand) -> Vec<String> {
 /// those steps waits for work that is missing or dropped. A picture with
 /// nothing open and a step nobody could read is not finished, and saying it is
 /// would be a guess about the number nobody could read.
-fn nothing_to_start(report: &Report) -> String {
+pub(crate) fn nothing_to_start(report: &Report) -> String {
     let entries = report.entries();
     if entries.is_empty() {
         return GRAPH_EMPTY.dimmed().to_string();
