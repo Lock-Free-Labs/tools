@@ -173,3 +173,86 @@ fn a_removed_field_leaves_the_other_fields_and_never_a_reset() {
         );
     }
 }
+
+/// Each word setting and each number setting with the values that it has. The
+/// first value is the default.
+const VALUES: [(&str, &[&str]); 7] = [
+    ("shape", &["standard", "rounded-block", "circle"]),
+    ("size", &["thin", "half", "full"]),
+    ("fill", &["filled", "outline"]),
+    ("opacity", &["1", "0", "0.25"]),
+    ("effect", &["none", "glow", "shadow"]),
+    ("blink-style", &["hard", "smooth"]),
+    ("animation", &["none", "pulse", "bounce"]),
+];
+
+/// The sequence that brings a new terminal to the settings after `text`.
+fn sequence_after(text: &str) -> String {
+    let mut settings = CursorSettings::default();
+    Change::parse(text)
+        .unwrap_or_else(|| panic!("{text:?} is the private sequence"))
+        .apply_to(&mut settings);
+    settings.sequence()
+}
+
+#[test]
+fn each_setting_keeps_its_value_and_no_field_holds_a_default() {
+    for (name, values) in VALUES {
+        for (index, value) in values.iter().enumerate() {
+            let field = format!("{name}={value}");
+            let expected = if index == 0 {
+                String::new()
+            } else {
+                format!("\x1b]7990;{field}\x1b\\")
+            };
+            assert_eq!(sequence_after(&format!("7990;{field}")), expected);
+        }
+    }
+}
+
+#[test]
+fn a_value_that_a_setting_does_not_have_changes_nothing() {
+    for (name, values) in VALUES {
+        let last = values.last().expect("a value");
+        for value in [
+            "",
+            "x",
+            "THIN",
+            " none",
+            "日本語",
+            "-0.5",
+            "1.5",
+            ".5",
+            "NaN",
+        ] {
+            assert_eq!(
+                sequence_after(&format!("7990;{name}={last};{name}={value}")),
+                format!("\x1b]7990;{name}={last}\x1b\\"),
+                "{name}={value}"
+            );
+        }
+    }
+}
+
+#[test]
+fn one_sequence_holds_all_of_the_settings_and_the_reset_sets_each_one_back() {
+    let fields: Vec<String> = VALUES
+        .iter()
+        .map(|(name, values)| format!("{name}={}", values.last().expect("a value")))
+        .chain([String::from("blink-rate=2")])
+        .collect();
+    let all = format!("7990;{}", fields.join(";"));
+    let mut settings = CursorSettings::default();
+    let mut apply = |text: &str| {
+        Change::parse(text)
+            .expect("the private sequence")
+            .apply_to(&mut settings);
+        settings.sequence()
+    };
+
+    let sequence = apply(&all);
+    for field in &fields {
+        assert!(sequence.contains(field.as_str()), "{field}: {sequence:?}");
+    }
+    assert_eq!(apply("7990"), "");
+}
