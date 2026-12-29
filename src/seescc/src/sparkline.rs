@@ -146,10 +146,15 @@ mod tests {
         //    1 -> floor(1/12 * 7) = floor(0.58) = 0 -> ▁
         //    5 -> floor(5/12 * 7) = floor(2.92) = 2 -> ▃
         // A scale that rounds to the nearest glyph draws ▂ and ▄ for the two.
+        let shares: (&[f64], _) = (&[0.0, 1.0, 5.0, 12.0], "▁▁▃▇");
+        // The window starts at 6 and not at 0. A scale from 0 draws ▄▆▇.
+        let window: (&[f64], _) = (&[6.0, 9.0, 12.0], "▁▄▇");
         for kind in [MetricKind::Count, MetricKind::Rate, MetricKind::Size] {
-            let cells = metric_spark_cells(kind, &[0.0, 1.0, 5.0, 12.0]);
-            let glyphs: String = cells.iter().map(|cell| cell.input.as_str()).collect();
-            assert_eq!(glyphs, "▁▁▃▇", "{kind:?}");
+            for (values, row) in [shares, window] {
+                let cells = metric_spark_cells(kind, values);
+                let glyphs: String = cells.iter().map(|cell| cell.input.as_str()).collect();
+                assert_eq!(glyphs, row, "{kind:?} {values:?}");
+            }
         }
     }
 
