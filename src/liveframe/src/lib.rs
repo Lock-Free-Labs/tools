@@ -10,8 +10,11 @@
 //! the crate `termwindow`.
 
 use std::io::{self, Write};
+use std::sync::mpsc::Sender;
+use std::thread;
 
 use crossterm::cursor::MoveTo;
+use crossterm::event::{Event, KeyEvent};
 use crossterm::queue;
 use crossterm::terminal::{Clear, ClearType};
 
@@ -88,8 +91,57 @@ impl Painter {
     }
 }
 
+/// Tells if `event` is a press of `q`, `Esc` or Ctrl-C.
+///
+/// Some terminals also report the release of a key. A release is never a quit.
+#[must_use]
+pub fn is_quit_key(_event: &KeyEvent) -> bool {
+    false
+}
+
+/// What the reader does with one event of the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forward<E> {
+    /// Read the next event.
+    Skip,
+    /// Send this event to the loop of the tool, and read the next one.
+    Send(E),
+    /// Send this event, and read no more. The keys that come after it stay for the
+    /// program that owns the terminal next.
+    SendAndStop(E),
+}
+
+/// Starts a thread that reads the events of the terminal, and that sends to `tx`
+/// what `forward` gives.
+///
+/// The thread stops as [`forward_events`] does.
+pub fn spawn_event_reader<E: Send + 'static>(
+    tx: Sender<E>,
+    forward: impl Fn(Event) -> Forward<E> + Send + 'static,
+) {
+    thread::spawn(move || forward_events(crossterm::event::read, &tx, forward));
+}
+
+/// Reads events from `source` on this thread, and sends to `tx` what `forward`
+/// gives.
+///
+/// The function returns after a [`Forward::SendAndStop`], when a send fails because
+/// the loop of the tool ended, or when `source` gives an error because the terminal
+/// is gone. A test gives a `source` of its own, thus it needs no terminal.
+pub fn forward_events<E>(
+    _source: impl FnMut() -> io::Result<Event>,
+    _tx: &Sender<E>,
+    _forward: impl Fn(Event) -> Forward<E>,
+) {
+}
+
 #[cfg(test)]
 mod tests {
+    use std::collections::VecDeque;
+    use std::sync::mpsc;
+
+    use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
+
     use super::*;
 
     /// The bytes that move the cursor home and clear the screen.
@@ -226,5 +278,121 @@ mod tests {
                 "force_one_shot={force_one_shot}, stdout_is_tty={stdout_is_tty}",
             );
         }
+    }
+
+    /// A key with a modifier and a kind.
+    fn key(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> KeyEvent {
+        KeyEvent::new_with_kind(code, modifiers, kind)
+    }
+
+    #[test]
+    fn a_press_of_q_esc_or_ctrl_c_is_a_quit() {
+        for (code, modifiers) in [
+            (KeyCode::Char('q'), KeyModifiers::NONE),
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Char('c'), KeyModifiers::CONTROL),
+            (
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL.union(KeyModifiers::SHIFT),
+            ),
+        ] {
+            assert!(
+                is_quit_key(&key(code, modifiers, KeyEventKind::Press)),
+                "{code:?} with {modifiers:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn a_release_is_never_a_quit() {
+        for (code, modifiers) in [
+            (KeyCode::Char('q'), KeyModifiers::NONE),
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ] {
+            assert!(
+                !is_quit_key(&key(code, modifiers, KeyEventKind::Release)),
+                "{code:?} with {modifiers:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn each_other_key_is_not_a_quit() {
+        for (code, modifiers) in [
+            (KeyCode::Char('c'), KeyModifiers::NONE),
+            (KeyCode::Char('c'), KeyModifiers::ALT),
+            (KeyCode::Char('x'), KeyModifiers::NONE),
+            (KeyCode::Char('d'), KeyModifiers::CONTROL),
+            (KeyCode::Enter, KeyModifiers::NONE),
+        ] {
+            assert!(
+                !is_quit_key(&key(code, modifiers, KeyEventKind::Press)),
+                "{code:?} with {modifiers:?}",
+            );
+        }
+    }
+
+    /// The columns of a resize that the reader skips.
+    const SKIP: u16 = 1;
+
+    /// The columns of a resize that ends the reader.
+    const STOP: u16 = 2;
+
+    /// Gives the columns of a resize to the loop, by the rule of the two constants.
+    fn columns_of(event: Event) -> Forward<u16> {
+        match event {
+            Event::Resize(SKIP, _) => Forward::Skip,
+            Event::Resize(STOP, _) => Forward::SendAndStop(STOP),
+            Event::Resize(columns, _) => Forward::Send(columns),
+            _ => Forward::Skip,
+        }
+    }
+
+    /// Runs the reader on one resize for each of `columns`, and then on an error.
+    /// Gives how many events the reader did not read.
+    fn unread_after(columns: &[u16], tx: &Sender<u16>) -> usize {
+        let mut events: VecDeque<Event> = columns
+            .iter()
+            .map(|columns| Event::Resize(*columns, 24))
+            .collect();
+        forward_events(
+            || {
+                events
+                    .pop_front()
+                    .ok_or_else(|| io::ErrorKind::BrokenPipe.into())
+            },
+            tx,
+            columns_of,
+        );
+        events.len()
+    }
+
+    #[test]
+    fn the_reader_sends_each_event_but_a_skipped_one_until_a_read_fails() {
+        let (tx, rx) = mpsc::channel();
+
+        assert_eq!(unread_after(&[80, SKIP, 90], &tx), 0);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [80, 90]);
+    }
+
+    #[test]
+    fn the_reader_reads_nothing_after_send_and_stop() {
+        let (tx, rx) = mpsc::channel();
+
+        assert_eq!(unread_after(&[80, STOP, 90], &tx), 1);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [80, STOP]);
+    }
+
+    #[test]
+    fn the_reader_stops_when_the_loop_is_gone() {
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+
+        assert_eq!(
+            unread_after(&[SKIP, 80, 90], &tx),
+            1,
+            "the first send that fails is the last read",
+        );
     }
 }
