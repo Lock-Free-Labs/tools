@@ -2339,8 +2339,8 @@ Each job of the Rust checks does these steps:
 4. Install the toolchain, the components, and the target `wasm32-wasip2` that
    `rust-toolchain.toml` names. The tests of `nle` build plugins for that target.
 5. Install `cargo-machete` and `cargo-audit`.
-6. Restore the Cargo cache. Only a run on `main` saves a cache, and a pull
-   request reads that cache.
+6. Restore the Cargo cache. Only a run on `main` saves a cache. A pull request
+   and a merge group read that cache.
 7. Run `scripts/rust-checks.sh --full`. The script installs Kani, because the
    script holds the version.
 
