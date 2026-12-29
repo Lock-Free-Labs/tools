@@ -16,6 +16,7 @@ use wdid::defs;
 use wdid::history::{self, HistoryError};
 use wdid::render;
 use wdid::shell::{self, Definitions, Resolver, ShellError, ShellKind};
+use wdid::stop;
 use wdid::tally::{tally, Window};
 use wdid::workspace::{self, WorkspaceError};
 
@@ -186,6 +187,9 @@ fn definitions(shell: Option<OsString>) -> Result<Definitions, ShellError> {
     let kind = ShellKind::of(Path::new(&shell)).ok_or_else(|| ShellError::NotSupported {
         shell: shell.to_string_lossy().into_owned(),
     })?;
+    // An error leaves each stop signal with its default action, and the report
+    // still works.
+    let _ = stop::arm();
     shell::read(childenv::command(&shell), kind, shell::TIMEOUT)
 }
 

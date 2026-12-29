@@ -10,6 +10,13 @@
 # lint, or test that code. GitHub does not charge for standard runners in a
 # public repository.
 #
+# The workflow starts for each pull request, for each push to main, for each
+# merge group, and by hand. A GitHub merge queue tests each pull request in a
+# `merge_group` event, and it removes a pull request whose required checks do
+# not report there. Thus each job runs for that event too. Without a merge
+# queue, that trigger starts no run. `repo_guards::ci_triggers` refuses a
+# workflow that lacks the merge group, the pull request, or the push.
+#
 # Each third-party action is pinned to a full commit SHA, with its release tag
 # in a comment. A tag can move, but a commit SHA cannot.
 name: CI
@@ -18,6 +25,7 @@ on:
   push:
     branches: [main]
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -25,9 +33,12 @@ permissions:
 
 concurrency:
   # A new push to a pull request stops the run of the old push. Each other run
-  # (a push to main, a manual start) has a group of its own. GitHub keeps only
-  # one pending run in a group and cancels it when a newer run queues, also
-  # with cancel-in-progress false.
+  # (a push to main, a merge group, a manual start) has a group of its own.
+  # The event of a merge group holds no pull request number, thus its group is
+  # the run ID, and nothing cancels the run. The merge queue reads the result
+  # of that run, and a canceled run removes the pull request from the queue.
+  # GitHub keeps only one pending run in a group and cancels it when a newer
+  # run queues, also with cancel-in-progress false.
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -121,12 +132,14 @@ jobs:
       - name: Restore the Cargo cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          # Only main saves a cache. A pull request reads the cache of main,
-          # thus the caches of pull requests do not fill the 10 GB limit.
+          # Only main saves a cache. A pull request and a merge group read the
+          # cache of main, thus their caches do not fill the 10 GB limit.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Run the Rust checks
-        run: ./scripts/rust-checks.sh
+        # --full also runs the Kani proofs. The script installs the version of
+        # Kani that it pins, and it prints the time of the proofs.
+        run: ./scripts/rust-checks.sh --full
 
   plugin-checks:
     name: Plugin checks

@@ -182,7 +182,7 @@ impl WatchState {
 ///   poll, apply, render, and repaint **only if the frame differs** from what's
 ///   displayed. Byte-identical suppression skips repaints for ticks landing
 ///   within the same clock second (sub-second intervals only, since the render
-///   closure embeds a live `%H:%M:%S` header that advances each second).
+///   closure embeds a live 12-hour clock header that advances each second).
 /// - **Resize ⇒ forced repaint.** A resize re-renders from the *current* state
 ///   (no poll — the numbers haven't changed) and paints **unconditionally**,
 ///   even when the bytes match `displayed`, because the on-screen layout is
@@ -595,7 +595,7 @@ pub(crate) fn run(
         // sparklines bucket history up to "now".
         |state| {
             let width = current_watch_width();
-            let clock = chrono::Local::now().format("%H:%M:%S").to_string();
+            let clock = clocktext::clock_seconds(&chrono::Local::now(), &chrono::Local);
             compose_watch_frame(state, config, width, &clock, Instant::now())
         },
         paint_output,
@@ -765,7 +765,7 @@ mod tests {
         let mut state = WatchState::new(TEST_WINDOW, now);
         state.apply_poll(Ok(stats.clone()), now);
 
-        let frame = compose_watch_frame(&state, &config, 80, "12:34:56", now);
+        let frame = compose_watch_frame(&state, &config, 80, "12:34:56 PM", now);
 
         for (label, value) in expected_rows(&config, &stats) {
             assert!(
@@ -810,7 +810,7 @@ mod tests {
             &state,
             &config,
             80,
-            "12:34:56",
+            "12:34:56 PM",
             base + Duration::from_secs(1),
         );
 
@@ -841,7 +841,7 @@ mod tests {
         let mut state = WatchState::new(TEST_WINDOW, now);
         state.apply_poll(Err(anyhow::anyhow!("connection refused")), now);
 
-        let frame = compose_watch_frame(&state, &config, 80, "12:34:56", now);
+        let frame = compose_watch_frame(&state, &config, 80, "12:34:56 PM", now);
 
         assert!(
             frame.contains("connection refused"),
@@ -918,7 +918,7 @@ mod tests {
         let now = base + POLL_STEP * 2;
         state.apply_poll(Ok(fixture_with_rust(2000, 1100)), now);
 
-        let frame = compose_watch_frame(&state, &config, 80, "12:34:56", now);
+        let frame = compose_watch_frame(&state, &config, 80, "12:34:56 PM", now);
 
         let hits_label = "Cache hits";
         let hits_row =
@@ -964,7 +964,7 @@ mod tests {
         state.apply_poll(Ok(fixture_stats()), now);
 
         let width = 80;
-        let frame = compose_watch_frame(&state, &config, width, "12:34:56", now);
+        let frame = compose_watch_frame(&state, &config, width, "12:34:56 PM", now);
 
         // The budget the renderer computes for this frame, from the same rows it
         // lays out — the spark length must match it exactly.
@@ -1016,7 +1016,7 @@ mod tests {
             "precondition: the chosen narrow width must zero the spark budget",
         );
 
-        let frame = compose_watch_frame(&state, &config, narrow, "12:34:56", now);
+        let frame = compose_watch_frame(&state, &config, narrow, "12:34:56 PM", now);
 
         assert!(
             !has_any_spark_glyph(&frame),
@@ -1055,7 +1055,7 @@ mod tests {
         let now = base + POLL_STEP * 3;
         state.apply_poll(Ok(fixture_with_rust(30, 20)), now);
 
-        let frame = compose_watch_frame(&state, &config, 80, "12:34:56", now);
+        let frame = compose_watch_frame(&state, &config, 80, "12:34:56 PM", now);
 
         let rate_row =
             row_line(&frame, "Hit rate").expect("the hit_rate row must be present in the frame");
@@ -1087,7 +1087,7 @@ mod tests {
         let now = base + POLL_STEP * 2;
         state.apply_poll(Err(anyhow::anyhow!("connection refused")), now);
 
-        let frame = compose_watch_frame(&state, &config, 80, "12:34:56", now);
+        let frame = compose_watch_frame(&state, &config, 80, "12:34:56 PM", now);
 
         assert!(
             frame.contains("connection refused"),

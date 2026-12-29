@@ -5,17 +5,17 @@
 #
 #   - .husky/pre-commit, when a staged change touches Rust. It gives
 #     --skip-audit.
-#   - .husky/pre-push, for each push but one that only deletes refs. In a step
-#     of issue-fleet it gives --only-audit.
-#   - .github/workflows/ci.yml, for each pull request and each push to main.
+#   - .husky/pre-push, for each push but one that only deletes refs. It gives
+#     --full. In a step of issue-fleet it gives --only-audit.
+#   - .github/workflows/ci.yml, in each of its runs. It gives --full.
 #
-# Add a new check to this script, not to a caller. Only the two audit options
-# can make the checks of two callers different.
+# Add a new check to this script, not to a caller. Only the three options can
+# make the checks of two callers different.
 #
 # CLAUDE.md, "Checks in an issue-fleet Step", gives what a step runs instead.
 #
-# The five Rust gates run cheapest-first so a run fails fast on the quickest
-# check:
+# The Rust gates run cheapest-first so a run fails fast on the quickest check.
+# A run with no option does the first five, and --full does all six:
 #
 #   1. cargo fmt --check  - formatting drift; no compile, so it is fastest.
 #   2. cargo machete      - unused-dependency detector. Like fmt it compiles
@@ -57,6 +57,11 @@
 #                           Without it, cargo stops at the first failed target,
 #                           and each later failure costs one more full run. The
 #                           step still exits non-zero when a test fails.
+#   6. cargo kani         - the proofs that the arithmetic kernels do not panic.
+#                           Only --full runs them. They build the dependencies
+#                           a second time with the compiler of Kani, and the
+#                           first run downloads that compiler. CLAUDE.md, "Kani
+#                           Proofs", gives the rules of a harness.
 #
 # The script reads the working tree of the repository that holds it, whatever
 # the current directory of the caller is.
@@ -72,21 +77,45 @@ set -euo pipefail
 
 readonly LOG_PREFIX="rust-checks:"
 
-# Which checks this run does: all, skip-audit, or only-audit.
+# The version of Kani that each machine runs. The script installs it when the
+# machine has none or a different one, because two versions can give two
+# verdicts. Before you change it, make sure that the release is 7 days old.
+# The run stops when PATH still gives a different version after the install.
+readonly KANI_VERSION="0.68.0"
+
+# Each crate that has a Kani harness. The test
+# the_full_list_proves_each_crate_with_a_harness of repo-guards fails when a
+# crate with a harness is not here, and when a crate here has no harness.
+readonly KANI_CRATES=(
+    ghrest
+    gitrdun
+    gsw
+    ha
+    hexfind
+    ic
+    krt
+    subito
+    termgfx
+    tvfind
+    whyslow
+)
+
+# Which checks this run does: all, full, skip-audit, or only-audit.
 checks=all
 
 usage() {
-    echo "Usage: $0 [--skip-audit|--only-audit] [-h|--help]"
+    echo "Usage: $0 [--full|--skip-audit|--only-audit] [-h|--help]"
     echo ""
     echo "Runs the Rust checks of this repository: cargo fmt, cargo machete,"
     echo "cargo audit, cargo clippy, and cargo test. The git hooks and CI run it."
     echo ""
     echo "Options:"
+    echo "  --full        Run each check, then the Kani proofs (a push and CI)"
     echo "  --skip-audit  Run each check but cargo audit (the pre-commit hook)"
     echo "  --only-audit  Run cargo audit alone (a push of an issue-fleet step)"
     echo "  -h, --help    Show this help message"
     echo ""
-    echo "If you give both audit options, the last one applies."
+    echo "If you give more than one of the first three options, the last one applies."
 }
 
 while [[ $# -gt 0 ]]; do
@@ -95,7 +124,7 @@ while [[ $# -gt 0 ]]; do
             usage
             exit 0
             ;;
-        --skip-audit | --only-audit)
+        --full | --skip-audit | --only-audit)
             checks="${1#--}"
             shift
             ;;
@@ -121,6 +150,41 @@ run_audit() {
         exit 1
     fi
     without_git_environment cargo audit
+}
+
+# True when cargo-kani is on PATH and is the pinned version. The version line is
+# `Kani Rust Verifier <version> (cargo plugin)`.
+has_pinned_kani() {
+    command -v cargo-kani >/dev/null 2>&1 &&
+        [[ "$(without_git_environment cargo-kani --version)" == *" $KANI_VERSION "* ]]
+}
+
+# Run each Kani harness of the workspace, in one cargo command. One command
+# builds each dependency one time. A command for each crate selects different
+# features of the same dependency, and builds it again.
+run_kani() {
+    if ! has_pinned_kani; then
+        echo "$LOG_PREFIX Kani $KANI_VERSION not found; installing it once (cargo install kani-verifier, then cargo kani setup)…"
+        without_git_environment cargo install --locked --version "$KANI_VERSION" kani-verifier
+        without_git_environment cargo kani setup
+        if ! has_pinned_kani; then
+            local found
+            found="$(command -v cargo-kani || echo none)"
+            echo "$LOG_PREFIX cargo installed Kani $KANI_VERSION, but PATH gives a different cargo-kani: $found" >&2
+            echo "    Put the bin directory of cargo install (usually ~/.cargo/bin) first on PATH, then run the checks again." >&2
+            exit 1
+        fi
+    fi
+
+    local packages=() crate
+    for crate in "${KANI_CRATES[@]}"; do
+        packages+=(-p "$crate")
+    done
+
+    echo "$LOG_PREFIX running cargo kani -j --output-format terse ${packages[*]}"
+    local started=$SECONDS
+    without_git_environment cargo kani -j --output-format terse "${packages[@]}"
+    echo "$LOG_PREFIX cargo kani took $((SECONDS - started)) s (build and proofs)"
 }
 
 if [[ "$checks" == only-audit ]]; then
@@ -177,3 +241,7 @@ echo "$LOG_PREFIX running cargo test --locked --no-fail-fast --workspace (CLICOL
 # such tests in `gsw`.
 without_git_environment env CLICOLOR_FORCE=1 COLORTERM=truecolor \
     cargo test --locked --no-fail-fast --workspace
+
+if [[ "$checks" == full ]]; then
+    run_kani
+fi

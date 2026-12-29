@@ -14,6 +14,7 @@ anyhow.workspace = true
 buildinfo.workspace = true
 childenv.workspace = true
 chrono.workspace = true
+clocktext.workspace = true
 clap.workspace = true
 colored.workspace = true
 crossterm.workspace = true
@@ -32,6 +33,7 @@ which.workspace = true
 [dev-dependencies]
 gitscratch = { workspace = true, features = ["testing"] }
 tempfile.workspace = true
+testcolor.workspace = true
 testwait.workspace = true
 
 [lints]

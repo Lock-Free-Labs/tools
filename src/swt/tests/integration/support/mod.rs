@@ -41,6 +41,9 @@
 //!   manual one — so every worktree path and branch name is keyed on
 //!   [`std::process::id`] plus a nanosecond timestamp via [`unique`].
 
+#[cfg(unix)]
+pub mod running;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};

@@ -8,6 +8,7 @@
 //! environment or a process of its own thus starts this binary again, with
 //! `gitscratch::testing::run_child_half`.
 
+mod background;
 mod bisect;
 mod conflicts;
 mod console_progress;
@@ -17,6 +18,7 @@ mod executable;
 mod halts;
 mod hook_environment;
 mod isolation;
+mod measurement;
 mod merges;
 mod pty;
 mod pty_descriptors;

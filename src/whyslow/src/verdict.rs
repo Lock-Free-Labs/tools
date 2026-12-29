@@ -310,7 +310,7 @@ fn unexplained(facts: &Facts, state: CpuState) -> Option<u64> {
     }
     let total = facts.ticks.total();
     let busy = u128::from(total.saturating_sub(facts.ticks.idle));
-    let machine = percent_u128(busy * u128::from(facts.processors), u128::from(total));
+    let machine = percent_u128(busy * u128::from(facts.processors), total);
     let groups: CpuTime = facts.groups.iter().map(|total| total.cpu).sum();
     let left = machine.saturating_sub(groups.percent_of(facts.window));
     (left >= UNEXPLAINED_PERCENT).then_some(left)
@@ -328,16 +328,23 @@ enum Resource {
 /// Gives `part` as a percent of `total`, rounded half up. A total of zero
 /// gives 0.
 fn percent(part: u64, total: u64) -> u64 {
-    percent_u128(u128::from(part), u128::from(total))
+    percent_u128(u128::from(part), total)
 }
 
 /// Gives `part` as a percent of `total`, rounded half up, with room for a
 /// part that is many times the total. A total of zero gives 0.
-fn percent_u128(part: u128, total: u128) -> u64 {
+///
+/// A percent that does not fit in `u64` gives `u64::MAX`, and so does a part
+/// whose 200 times do not fit in `u128`.
+fn percent_u128(part: u128, total: u64) -> u64 {
     if total == 0 {
         return 0;
     }
-    u64::try_from((part * 100 * 2 + total) / (total * 2)).unwrap_or(u64::MAX)
+    let total = u128::from(total);
+    part.checked_mul(100 * 2)
+        .and_then(|doubled| doubled.checked_add(total))
+        .and_then(|rounded| u64::try_from(rounded / (total * 2)).ok())
+        .unwrap_or(u64::MAX)
 }
 
 /// Gives the number that ranks one group by `resource`.
@@ -443,6 +450,25 @@ fn worktree_shares(
     (shown, more)
 }
 
+#[cfg(kani)]
+mod proofs {
+    use super::percent_u128;
+
+    /// No percent panics, and a part of the total is not more than 100 percent:
+    /// each `u128` part and each `u64` total.
+    #[kani::proof]
+    fn percent_u128_of_a_part_is_at_most_100() {
+        let part: u128 = kani::any();
+        let total: u64 = kani::any();
+
+        let percent = percent_u128(part, total);
+
+        if part <= u128::from(total) {
+            assert!(percent <= 100);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -452,6 +478,13 @@ mod tests {
     use crate::tally::WorktreeTotal;
     use crate::worktree::NO_WORKTREE;
     use std::path::PathBuf;
+
+    /// A part that is too large for the arithmetic gives the largest percent,
+    /// and it does not overflow.
+    #[test]
+    fn a_percent_of_the_largest_part_saturates() {
+        assert_eq!(percent_u128(u128::MAX, 1), u64::MAX);
+    }
 
     /// The change is the difference of each counter. A counter that went back
     /// gives 0 and does not wrap, and the other fields stay right.

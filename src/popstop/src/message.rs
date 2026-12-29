@@ -54,14 +54,11 @@ pub fn stop_command(state_dir: Option<&Path>) -> String {
 }
 
 /// Gives the start time of a copy as a local date and time, for example
-/// `2026-09-18 10:00:00`.
+/// `2026-09-18 10:00:00 AM`.
 #[must_use]
 pub fn start_time_text(start: StartTime) -> String {
     start_time_text_in(start, &Local)
 }
-
-/// The format of a start time: the date and the time to the second.
-const START_TIME_FORMAT: &str = "%Y-%m-%d %H:%M:%S";
 
 /// Gives the start time of a copy as a date and time in `zone`.
 ///
@@ -79,11 +76,7 @@ where
         .and_then(DateTime::from_timestamp_micros)
         .map_or_else(
             || format!("{micros} microseconds after the Unix epoch"),
-            |utc| {
-                utc.with_timezone(zone)
-                    .format(START_TIME_FORMAT)
-                    .to_string()
-            },
+            |utc| clocktext::date_clock_seconds(&utc, zone),
         )
 }
 
@@ -466,17 +459,17 @@ mod tests {
     fn a_start_time_shows_as_a_date_and_a_time_to_the_second_in_the_zone() {
         assert_eq!(
             start_time_text_in(TEN_O_CLOCK_UTC, &Utc),
-            "2026-09-18 10:00:00"
+            "2026-09-18 10:00:00 AM"
         );
         let east = FixedOffset::east_opt(2 * HOUR).expect("a valid offset");
         assert_eq!(
             start_time_text_in(TEN_O_CLOCK_UTC, &east),
-            "2026-09-18 12:00:00"
+            "2026-09-18 12:00:00 PM"
         );
         let west = FixedOffset::west_opt(11 * HOUR).expect("a valid offset");
         assert_eq!(
             start_time_text_in(TEN_O_CLOCK_UTC, &west),
-            "2026-09-17 23:00:00",
+            "2026-09-17 11:00:00 PM",
             "a zone west of UTC can show the day before"
         );
     }
@@ -491,7 +484,7 @@ mod tests {
 
         assert_eq!(
             refusal_in(&holder, "popstop --stop", &Utc),
-            "popstop: another copy runs (pid 4242, foreground, started 2026-09-18 10:00:00), so \
+            "popstop: another copy runs (pid 4242, foreground, started 2026-09-18 10:00:00 AM), so \
              this copy did not start\n\
              popstop: to stop the copy that runs, use this command: popstop --stop"
         );
@@ -503,7 +496,7 @@ mod tests {
         };
         assert_eq!(
             refusal_in(&background, "popstop --stop --state-dir '/tmp/state'", &Utc),
-            "popstop: another copy runs (pid 5353, background, started 2026-09-18 10:00:00), so \
+            "popstop: another copy runs (pid 5353, background, started 2026-09-18 10:00:00 AM), so \
              this copy did not start\n\
              popstop: to stop the copy that runs, use this command: popstop --stop --state-dir \
              '/tmp/state'"
@@ -574,7 +567,7 @@ mod tests {
 
         assert_eq!(
             status_lines_in(&holder, "Klipsch R-51PM", &Utc),
-            "popstop: a copy runs (pid 4242, foreground, started 2026-09-18 10:00:00)\n\
+            "popstop: a copy runs (pid 4242, foreground, started 2026-09-18 10:00:00 AM)\n\
              popstop: \"Klipsch R-51PM\" is the default output device"
         );
 
@@ -587,7 +580,7 @@ mod tests {
         };
         assert_eq!(
             status_lines_without_device_name_in(&background, &"the device gave no name", &Utc),
-            "popstop: a copy runs (pid 5353, background, started 2026-09-18 10:00:00)\n\
+            "popstop: a copy runs (pid 5353, background, started 2026-09-18 10:00:00 AM)\n\
              popstop: the name of the default output device cannot be read: the device gave no name"
         );
     }

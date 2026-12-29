@@ -628,14 +628,20 @@ const STDIN_MARKER: &str = "--- stdin: ";
 /// because on Linux a file that this process held open for writing gives
 /// ETXTBSY when the hook runs it while another test thread forks.
 fn install_fake_program(dir: &Path, program: &str, fails_on: Option<&str>) -> FakeRecording {
-    let bin_dir = dir.join("fake-bin");
-    fs::create_dir_all(&bin_dir).expect("create fake bin dir");
-    let log = dir.join(format!("{program}-recording.txt"));
     let failure = fails_on
         .map(|prefix| format!("case \"$*\" in '{prefix}'*) exit 1 ;; esac\n"))
         .unwrap_or_default();
+    install_fake_program_running(dir, program, &failure)
+}
+
+/// Make the fake of [`install_fake_program`]. It runs the shell code of
+/// `before_exit` after it records the call, and then it exits zero.
+fn install_fake_program_running(dir: &Path, program: &str, before_exit: &str) -> FakeRecording {
+    let bin_dir = dir.join("fake-bin");
+    fs::create_dir_all(&bin_dir).expect("create fake bin dir");
+    let log = dir.join(format!("{program}-recording.txt"));
     let script = format!(
-        "#!/bin/sh\nenv >> '{log}'\necho '{CALL_MARKER}'\"$*\" >> '{log}'\nsed 's/^/{STDIN_MARKER}/' >> '{log}'\n{failure}exit 0\n",
+        "#!/bin/sh\nenv >> '{log}'\necho '{CALL_MARKER}'\"$*\" >> '{log}'\nsed 's/^/{STDIN_MARKER}/' >> '{log}'\n{before_exit}exit 0\n",
         log = log.display()
     );
     let fake = bin_dir.join(program);
@@ -649,20 +655,27 @@ fn install_fake_cargo(dir: &Path) -> FakeRecording {
     install_fake_program(dir, "cargo", None)
 }
 
-/// The `PATH` for a child: the fake directory first, the real `PATH` after it.
-fn path_with_fake_first(bin_dir: &Path) -> std::ffi::OsString {
-    let mut paths = vec![bin_dir.to_path_buf()];
-    paths.extend(std::env::split_paths(
-        &std::env::var_os("PATH").unwrap_or_default(),
-    ));
-    std::env::join_paths(paths).expect("join PATH")
+/// The programs of the machine that the hooks, the scripts, and the fake
+/// programs run.
+const SYSTEM_PROGRAMS: [&str; 7] = [HUSKY_SHELL, "bash", "dirname", "env", "git", "grep", "sed"];
+
+/// The `PATH` for a child with fake programs: the fake directory, then links to
+/// [`SYSTEM_PROGRAMS`], and nothing else. The child does not find a tool with no
+/// fake. Thus the test fails the same way on each machine, and it never starts
+/// that tool of the machine.
+fn closed_path(bin_dir: &Path) -> std::ffi::OsString {
+    let fixture = bin_dir
+        .parent()
+        .expect("the fake directory is in the fixture");
+    let links = directory_of_links(fixture, &SYSTEM_PROGRAMS);
+    std::env::join_paths([bin_dir, &links]).expect("join PATH")
 }
 
 /// Give `command` the fake program and three `GIT_` variables, after the sweep.
 /// One variable is a name that git has never invented.
 fn plant_fake_and_git_variables(command: &mut std::process::Command, fake: &FakeRecording) {
     command
-        .env("PATH", path_with_fake_first(&fake.bin_dir))
+        .env("PATH", closed_path(&fake.bin_dir))
         .env("GIT_CONFIG_PARAMETERS", "'hook.envleakprobe=leaked'")
         .env("GIT_AUTHOR_NAME", "Leaked Author")
         .env("GIT_SOMETHING_GIT_INVENTS_LATER", "leaked");
@@ -892,7 +905,7 @@ fn plugin_block_without_a_plugin_directory_validates_only_the_marketplace() {
     let claude = install_fake_program(&dir, "claude", None);
 
     let HookRun { passed, output } = run_hook_configured(&dir, |command| {
-        command.env("PATH", path_with_fake_first(&claude.bin_dir));
+        command.env("PATH", closed_path(&claude.bin_dir));
     });
     let calls = read_recording(&claude);
     cleanup(&dir);
@@ -906,20 +919,33 @@ fn plugin_block_without_a_plugin_directory_validates_only_the_marketplace() {
 const NO_CLAUDE_REFUSAL: &str = "plugin-checks: the claude CLI is not on PATH";
 
 /// Make a directory that holds a link to each of `programs` and nothing else.
-/// Each link points at the first match on the inherited `PATH`.
+/// Each link points at the first executable match on the inherited `PATH`, as a
+/// shell finds it. A directory of `PATH` can hold a text file named `env`. A
+/// link that exists already stays.
 fn directory_of_links(dir: &Path, programs: &[&str]) -> PathBuf {
     let bin_dir = dir.join("links-bin");
     fs::create_dir_all(&bin_dir).expect("create links bin dir");
     let inherited = std::env::var_os("PATH").unwrap_or_default();
     for program in programs {
+        let link = bin_dir.join(program);
+        if link.is_symlink() {
+            continue;
+        }
         let target = std::env::split_paths(&inherited)
             .map(|path| path.join(program))
-            .find(|candidate| candidate.is_file())
+            .find(|candidate| is_executable(candidate))
             .unwrap_or_else(|| panic!("{program} is not on PATH"));
-        std::os::unix::fs::symlink(&target, bin_dir.join(program))
+        std::os::unix::fs::symlink(&target, link)
             .unwrap_or_else(|e| panic!("link {program} to {}: {e}", target.display()));
     }
     bin_dir
+}
+
+/// True when `path` is a file that a shell can run.
+fn is_executable(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
 /// With no claude CLI on `PATH`, a staged file of a plugin must fail the commit
@@ -1004,7 +1030,7 @@ fn failed_plugin_test_fails_the_commit() {
     let claude = install_fake_program(&dir, "claude", Some("plugin test"));
 
     let HookRun { passed, output } = run_hook_configured(&dir, |command| {
-        command.env("PATH", path_with_fake_first(&claude.bin_dir));
+        command.env("PATH", closed_path(&claude.bin_dir));
     });
     let calls = read_recording(&claude);
     cleanup(&dir);
@@ -1920,10 +1946,11 @@ const AUDIT_BINARY_NAME: &str = "cargo-audit";
 const AUDIT_CARGO_CALL: &str = "audit";
 
 /// Make a fake `cargo` that exits 1 when its arguments start with `fails_on`,
-/// and a fake `cargo-audit` next to it. The check script looks for the tool on
-/// `PATH`, and the machine that runs this test can lack it.
-fn install_fake_cargo_and_audit(dir: &Path, fails_on: Option<&str>) -> FakeRecording {
+/// and next to it a fake of the tools that the check script looks for on `PATH`.
+fn install_fake_cargo_and_tools(dir: &Path, fails_on: Option<&str>) -> FakeRecording {
+    install_fake_program(dir, MACHETE_BINARY_NAME, None);
     install_fake_program(dir, AUDIT_BINARY_NAME, None);
+    install_fake_kani(dir, &pinned_kani());
     install_fake_program(dir, "cargo", fails_on)
 }
 
@@ -1933,7 +1960,7 @@ fn install_fake_cargo_and_audit(dir: &Path, fails_on: Option<&str>) -> FakeRecor
 #[test]
 fn failed_audit_refuses_the_push() {
     let dir = push_fixture();
-    let cargo = install_fake_cargo_and_audit(&dir, Some(AUDIT_CARGO_CALL));
+    let cargo = install_fake_cargo_and_tools(&dir, Some(AUDIT_CARGO_CALL));
 
     let PushRun { accepted, output } = push(&dir, |command| {
         plant_fake_and_git_variables(command, &cargo);
@@ -1956,7 +1983,7 @@ fn failed_audit_refuses_the_push() {
 fn push_of_an_issue_fleet_step_runs_only_the_audit() {
     for (fails_on, passes) in [(None, true), (Some(AUDIT_CARGO_CALL), false)] {
         let dir = push_fixture();
-        let cargo = install_fake_cargo_and_audit(&dir, fails_on);
+        let cargo = install_fake_cargo_and_tools(&dir, fails_on);
 
         let PushRun { accepted, output } = push(&dir, |command| {
             plant_fake_and_git_variables(command, &cargo);
@@ -1985,14 +2012,12 @@ const AUDIT_INSTALL_COMMAND: &str = "cargo install cargo-audit --locked";
 /// command. A run that skips the audit reports the same result as a run whose
 /// audit passed. The script must not install the tool itself.
 ///
-/// `PATH` holds only the fake `cargo` and the programs that the push, the hook
-/// and the script run, so a `cargo-audit` of this machine cannot be found.
+/// `PATH` is closed, so a `cargo-audit` of this machine cannot be found.
 #[test]
 fn push_without_cargo_audit_fails_and_prints_the_install_command() {
     let dir = push_fixture();
     let cargo = install_fake_cargo(&dir);
-    let links = directory_of_links(&dir, &[HUSKY_SHELL, "bash", "dirname", "env", "git", "sed"]);
-    let path = std::env::join_paths([&cargo.bin_dir, &links]).expect("join PATH");
+    let path = closed_path(&cargo.bin_dir);
 
     let PushRun { accepted, output } = push(&dir, |command| {
         command.env("PATH", path);
@@ -2027,7 +2052,7 @@ fn commit_of_a_rust_file_does_not_run_the_audit() {
     let dir = unique_fixture_dir();
     write_fixture_package(&dir);
     git_init_and_stage(&dir, &["src/main.rs"]);
-    let cargo = install_fake_cargo_and_audit(&dir, Some(AUDIT_CARGO_CALL));
+    let cargo = install_fake_cargo_and_tools(&dir, Some(AUDIT_CARGO_CALL));
 
     let HookRun { passed, output } = run_hook_with_planted_git_variables(&dir, &cargo);
     let calls = read_recording(&cargo);
@@ -2056,7 +2081,7 @@ fn commit_of_a_rust_file_does_not_run_the_audit() {
 #[test]
 fn push_runs_the_full_list_without_git_variables() {
     let dir = push_fixture();
-    let cargo = install_fake_cargo_and_audit(&dir, None);
+    let cargo = install_fake_cargo_and_tools(&dir, None);
 
     let PushRun { accepted, output } = push(&dir, |command| {
         plant_fake_and_git_variables(command, &cargo);
@@ -2066,10 +2091,263 @@ fn push_runs_the_full_list_without_git_variables() {
 
     assert_clean_recording(
         &calls,
-        &["fmt", "machete", "audit", "clippy", "test"],
+        &["fmt", "machete", "audit", "clippy", "test", "kani"],
         "pre-push hook",
     );
     assert!(accepted, "the push must pass with a fake cargo: {output}");
+}
+
+/// The file name of the tool that cargo starts for `cargo kani`.
+const KANI_BINARY_NAME: &str = "cargo-kani";
+
+/// The start of the one cargo call that runs the proofs. The names of the
+/// crates come after it.
+const KANI_CARGO_CALL: &str = "kani -j --output-format terse -p ";
+
+/// The version of Kani that the check script pins. The script is the one place
+/// that holds it.
+fn pinned_kani() -> String {
+    let path = rust_checks_path();
+    let script = fs::read_to_string(&path).expect("read the check script");
+    script
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("readonly KANI_VERSION=\"")?
+                .strip_suffix('"')
+        })
+        .unwrap_or_else(|| {
+            panic!(
+                "no line `readonly KANI_VERSION=\"<version>\"` in {}: write the pin in that form",
+                path.display()
+            )
+        })
+        .to_owned()
+}
+
+/// Make a fake `cargo-kani` that reports `version` and exits zero. The check
+/// script asks this program, and not cargo, for the version of Kani.
+fn install_fake_kani(dir: &Path, version: &str) {
+    let bin_dir = dir.join("fake-bin");
+    fs::create_dir_all(&bin_dir).expect("create fake bin dir");
+    write_executable(
+        bin_dir.join(KANI_BINARY_NAME),
+        format!(
+            "#!/bin/sh\necho {}\n",
+            shellquote::shell_quote(&format!("Kani Rust Verifier {version} (cargo plugin)"))
+        ),
+    )
+    .expect("write fake cargo-kani");
+}
+
+/// Make a fake `cargo` whose install of `kani-verifier` works. That call puts a
+/// fake `cargo-kani` of `version` into the directory of the fake programs.
+fn install_fake_cargo_that_installs_kani(dir: &Path, version: &str) -> FakeRecording {
+    let installed = dir.join("installed");
+    install_fake_kani(&installed, version);
+    let source = installed.join("fake-bin").join(KANI_BINARY_NAME);
+    let destination = dir.join("fake-bin").join(KANI_BINARY_NAME);
+    // The closed `PATH` has no `cp`, thus the fake names it by its path.
+    let install = format!(
+        "case \"$*\" in *' kani-verifier') /bin/cp {} {} ;; esac\n",
+        shellquote::shell_quote(&source.to_string_lossy()),
+        shellquote::shell_quote(&destination.to_string_lossy())
+    );
+    install_fake_program_running(dir, "cargo", &install)
+}
+
+/// Run the real check script with `options` in a new fixture, with the fake
+/// programs on a closed `PATH`, and give back the arguments of each cargo call.
+fn cargo_calls_of_the_check_script(options: &[&str]) -> Vec<String> {
+    let dir = unique_fixture_dir();
+    write_toolchain_and_check_script(&dir);
+    let cargo = install_fake_cargo_and_tools(&dir, None);
+
+    let mut command = childenv::fixture_command(dir.join(RUST_CHECKS_SCRIPT));
+    plant_fake_and_git_variables(&mut command, &cargo);
+    let output = command
+        .args(options)
+        .output()
+        .expect("failed to spawn the check script");
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert!(
+        output.status.success(),
+        "the check script must pass with a fake cargo ({options:?}): {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_clean_recording(&calls, &[], "check script");
+    calls.arguments
+}
+
+/// With `--full`, the check script must run each check of a run with no option,
+/// and then the proofs. No other option may run the proofs, because Kani is too
+/// slow for a commit.
+#[test]
+fn only_the_full_option_runs_the_proofs() {
+    let plain = cargo_calls_of_the_check_script(&[]);
+    for (call, check) in plain
+        .iter()
+        .zip(["fmt", "machete", "audit", "clippy", "test"])
+    {
+        assert!(call.starts_with(check), "{check} is not next: {plain:?}");
+    }
+    assert_eq!(plain.len(), 5, "a run with no option: {plain:?}");
+
+    let skip_audit = cargo_calls_of_the_check_script(&["--skip-audit"]);
+    assert!(
+        !skip_audit.iter().any(|call| call.starts_with("kani")),
+        "a commit must not run the proofs: {skip_audit:?}"
+    );
+
+    let full = cargo_calls_of_the_check_script(&["--full"]);
+    assert_eq!(full[..plain.len()], plain, "the same checks come first");
+    assert_eq!(full.len(), plain.len() + 1, "one call more: {full:?}");
+    assert!(
+        full[plain.len()].starts_with(KANI_CARGO_CALL),
+        "the last call must run the proofs: {full:?}"
+    );
+}
+
+/// The proofs must cover each crate that has a Kani harness, and only those.
+/// `cargo kani` passes on a crate with no harness, and nothing runs the harness
+/// of a crate that the command does not name.
+#[test]
+fn the_full_list_proves_each_crate_with_a_harness() {
+    let calls = cargo_calls_of_the_check_script(&["--full"]);
+    let call = calls.last().expect("the run starts cargo");
+    let words: Vec<&str> = call.split_whitespace().collect();
+    let proved: Vec<String> = words
+        .windows(2)
+        .filter(|pair| pair[0] == "-p")
+        .map(|pair| pair[1].to_owned())
+        .collect();
+
+    let with_harness: Vec<String> = repo_guards::kani_harnesses::crates(&repository_root())
+        .expect("the guard reads the workspace")
+        .into_iter()
+        .collect();
+    assert_eq!(
+        proved, with_harness,
+        "KANI_CRATES of scripts/rust-checks.sh must name each crate that has a Kani harness, \
+         in alphabetical order. Add or remove the crates that differ."
+    );
+}
+
+/// A push must fail when a proof fails. Each other cargo command passes, so
+/// only the proofs can refuse the push.
+#[test]
+fn failed_proof_refuses_the_push() {
+    let dir = push_fixture();
+    let cargo = install_fake_cargo_and_tools(&dir, Some(KANI_CARGO_CALL));
+
+    let PushRun { accepted, output } = push(&dir, |command| {
+        plant_fake_and_git_variables(command, &cargo);
+    });
+    cleanup(&dir);
+
+    assert!(!accepted, "a failed proof must refuse the push: {output}");
+}
+
+/// The check script must install the pinned version of Kani when the machine has
+/// none, and when it has a different one. With the pinned version, it must
+/// install nothing. A machine that keeps an old version gives a different
+/// verdict from CI, and nothing says so.
+#[test]
+fn the_full_list_installs_the_pinned_kani_one_time() {
+    let pinned = pinned_kani();
+    let install = format!("install --locked --version {pinned} kani-verifier");
+    let install_calls = [install.as_str(), "kani setup"];
+    // A version that only ends in the pinned one is a different version.
+    let longer = format!("1{pinned}");
+    for (version, installs) in [
+        (None, true),
+        (Some("0.0.1"), true),
+        (Some(longer.as_str()), true),
+        (Some(pinned.as_str()), false),
+    ] {
+        let dir = push_fixture();
+        install_fake_program(&dir, AUDIT_BINARY_NAME, None);
+        let cargo = install_fake_cargo_that_installs_kani(&dir, &pinned);
+        if let Some(version) = version {
+            install_fake_kani(&dir, version);
+        }
+        // `PATH` is closed, so a `cargo-kani` of this machine cannot be found.
+        let path = closed_path(&cargo.bin_dir);
+
+        let PushRun { accepted, output } = push(&dir, |command| {
+            command.env("PATH", path);
+        });
+        let calls = read_recording(&cargo);
+        cleanup(&dir);
+
+        let found: Vec<&str> = calls
+            .arguments
+            .iter()
+            .map(String::as_str)
+            .filter(|call| install_calls.contains(call))
+            .collect();
+        let expected: &[&str] = if installs { &install_calls } else { &[] };
+        assert_eq!(found, expected, "with {version:?}: {output}");
+        assert!(
+            calls
+                .arguments
+                .last()
+                .is_some_and(|call| call.starts_with(KANI_CARGO_CALL)),
+            "the proofs must run last, with {version:?}: {:?}",
+            calls.arguments
+        );
+        assert!(accepted, "the push must pass with {version:?}: {output}");
+    }
+}
+
+/// The install can pass while `PATH` still gives a different `cargo-kani`, for
+/// example one from a second install root. The check script must then stop
+/// before the proofs, and it must name that file.
+#[test]
+fn a_different_kani_after_the_install_refuses_the_push() {
+    let dir = push_fixture();
+    install_fake_program(&dir, AUDIT_BINARY_NAME, None);
+    // This fake `cargo` installs nothing, thus the old version stays.
+    let cargo = install_fake_cargo(&dir);
+    install_fake_kani(&dir, "0.0.1");
+    let path = closed_path(&cargo.bin_dir);
+
+    let PushRun { accepted, output } = push(&dir, |command| {
+        command.env("PATH", path);
+    });
+    let calls = read_recording(&cargo);
+    cleanup(&dir);
+
+    assert!(!accepted, "a different Kani must refuse the push: {output}");
+    assert!(
+        !calls
+            .arguments
+            .iter()
+            .any(|call| call.starts_with(KANI_CARGO_CALL)),
+        "no proof must start: {:?}",
+        calls.arguments
+    );
+    let found = cargo.bin_dir.join(KANI_BINARY_NAME);
+    assert!(
+        output.contains(&*found.to_string_lossy()),
+        "the error must name {}: {output}",
+        found.display()
+    );
+}
+
+/// CI must run the same list as a push. A workflow that starts the script with
+/// no option passes on code whose proofs fail.
+#[test]
+fn the_ci_workflow_runs_the_full_list() {
+    let workflow = fs::read_to_string(repository_root().join(".github/workflows/ci.yml"))
+        .expect("read the CI workflow");
+    let runs: Vec<&str> = workflow
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("run:") && line.contains("rust-checks.sh"))
+        .collect();
+    assert_eq!(runs, ["run: ./scripts/rust-checks.sh --full"]);
 }
 
 /// Git writes the pushed refs to the standard input of a pre-push hook, and it
@@ -2085,7 +2363,7 @@ fn push_gives_the_checks_an_empty_standard_input() {
     let second_update = format!("HEAD:{OLD_REF_AFTER}");
     for in_a_step in [false, true] {
         let dir = push_fixture_with_old_refs();
-        let cargo = install_fake_cargo_and_audit(&dir, None);
+        let cargo = install_fake_cargo_and_tools(&dir, None);
 
         let (succeeded, output) = push_refspecs(&dir, &[&update, &second_update], |command| {
             plant_fake_and_git_variables(command, &cargo);
@@ -2144,7 +2422,7 @@ fn push_that_only_deletes_refs_runs_no_check() {
     for refspecs in pushes {
         for in_a_step in [false, true] {
             let dir = push_fixture_with_old_refs();
-            let cargo = install_fake_cargo_and_audit(&dir, Some(AUDIT_CARGO_CALL));
+            let cargo = install_fake_cargo_and_tools(&dir, Some(AUDIT_CARGO_CALL));
 
             let (succeeded, output) = push_refspecs(&dir, refspecs, |command| {
                 plant_fake_and_git_variables(command, &cargo);
@@ -2194,7 +2472,7 @@ fn push_that_does_not_only_delete_refs_runs_the_full_list() {
     ];
     for (name, refspecs) in pushes {
         let dir = push_fixture_with_old_refs();
-        let cargo = install_fake_cargo_and_audit(&dir, None);
+        let cargo = install_fake_cargo_and_tools(&dir, None);
 
         let (succeeded, output) = push_refspecs(&dir, refspecs, |command| {
             plant_fake_and_git_variables(command, &cargo);

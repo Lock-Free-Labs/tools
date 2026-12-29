@@ -116,6 +116,21 @@ disallowed-methods = [
     # an `#[expect]` and a reason at its sites. The matching type ban is in
     # `disallowed-types` below.
     { path = "arboard::Clipboard::new", reason = "open the clipboard through sysclip::Clipboard::open, or sysclip::Clipboard::open_native for a poll; sysclip keeps the mosh-rs shims and the order rule" },
+    # A time that a person reads is in the time zone of that person and in the
+    # 12-hour format. Each tool had its own format string, and the strings did
+    # not agree: most of them gave the 24-hour format, and `crap`, `op-cache` and
+    # `ufa` gave UTC. `clocktext` holds the four formats, and the caller gives it
+    # the time zone.
+    #
+    # `chrono::NaiveDate::format` stays open, because a date has no clock. Thus a
+    # date with no clock goes through `date_naive()`.
+    #
+    # A format that a program reads stays as it is: a file name, an API parameter,
+    # a signature, or the prompt of a model. Such a call says so at its site with an
+    # `#[expect]` and a reason.
+    { path = "chrono::DateTime::format", reason = "write a time that a person reads with clocktext; write a date with no clock with date_naive().format(); a format that a program reads says so with an #[expect]" },
+    { path = "chrono::NaiveDateTime::format", reason = "write a time that a person reads with clocktext; write a date with no clock with date().format(); a format that a program reads says so with an #[expect]" },
+    { path = "chrono::NaiveTime::format", reason = "write a time that a person reads with clocktext; a format that a program reads says so with an #[expect]" },
     # Three signals stop a tool: SIGHUP, SIGINT and SIGTERM. The tools that clean
     # up before they end held their own lists of them, their own arithmetic for
     # the exit status, and their own answers to one question: does the tool
@@ -142,6 +157,13 @@ disallowed-methods = [
     { path = "tokio::signal::ctrl_c", reason = "wait for stopsignals::first_stop_signal instead; this call reads SIGINT only, and it replaces a SIGINT that the parent set to ignore" },
     { path = "tokio::signal::unix::signal", reason = "wait for stopsignals::first_stop_signal instead; a direct registration replaces a signal that the parent set to ignore" },
     { path = "stopsignals::iterator", reason = "call stopsignals::read_in_thread instead; it starts the thread before the registration, thus a thread that cannot start leaves each signal its default action. A tool that must end its thread before the process ends says so at its call site with an #[expect]" },
+    # A child that keeps the terminal of the person can take the keyboard, and an
+    # interactive shell can suspend the whole `git commit` of that person. Four
+    # crates held copies of one `setsid` between the fork and the exec, and one of
+    # these copies dropped the error. `ttydetach` is the one entrance.
+    # `repo_guards::interactive_shell` refuses the shell itself, which clippy
+    # cannot do, because that predicate is about the arguments.
+    { path = "libc::setsid", reason = "call ttydetach::detach_from_terminal or ttydetach::interactive_shell instead; they start the child in a session of its own and give the error of a setsid that fails. A tool that detaches its own process, or that gives a child a different terminal, says so at its call site with an #[expect]" },
 ]
 
 # A full-screen tool enters the alternate screen so that the shell screen comes

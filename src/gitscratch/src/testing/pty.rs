@@ -6,7 +6,7 @@
 //! in a wide window and another answer in a narrow one. A test therefore opens
 //! a pseudo-terminal of a size it chose, and gives it to the child.
 //!
-//! A test gives the terminal to the child in one of four shapes.
+//! A test gives the terminal to the child in one of five shapes.
 //!
 //! - [`Pty::give_as_controlling_terminal`] makes the pseudo-terminal the
 //!   controlling terminal of the child. `/dev/tty` in the child then resolves
@@ -24,6 +24,9 @@
 //!   also puts standard input of the child on the pseudo-terminal and types an
 //!   answer into it. A test of a tool that asks a question only when a person
 //!   can answer it needs this shape.
+//! - [`Pty::run_within`] does the same as the third shape, and also stops a
+//!   child that does not end in a time limit. A test of a child that can wait
+//!   for input from its terminal needs this shape.
 //!
 //! Each shape also gives the child a terminal type. A child whose command
 //! states no `TERM` sees `TERM=xterm-256color`, the value of [`Pty::TERM`]. A
@@ -46,11 +49,16 @@ use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::ptr;
+use std::time::{Duration, Instant};
 
 /// The name of the variable that holds the type of a terminal.
 const TERM_VARIABLE: &str = "TERM";
+
+/// The pause of [`Pty::run_within`] between two looks at a child and at a
+/// terminal that holds no bytes.
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 /// A pseudo-terminal of a size that a test chose.
 ///
@@ -258,6 +266,10 @@ impl Pty {
         // happen.
         unsafe {
             command.pre_exec(move || {
+                #[expect(
+                    clippy::disallowed_methods,
+                    reason = "the child gets a different terminal in the next call, and ttydetach gives it none"
+                )]
                 if libc::setsid() == -1 {
                     return Err(io::Error::last_os_error());
                 }
@@ -325,13 +337,56 @@ impl Pty {
         self.run_on_terminal(command, false)
     }
 
-    /// The one body of the two runs that put standard output on the terminal.
+    /// The one body of the two runs that put standard output on the terminal
+    /// and wait for the end of the output.
     ///
     /// `stderr_on_terminal` picks where standard error goes: to the terminal
     /// when it is true, and to a pipe that the method reads when it is false.
-    /// One body keeps the spawn, the reader thread, and the close order the
-    /// same in both runs.
-    fn run_on_terminal(self, mut command: Command, stderr_on_terminal: bool) -> Output {
+    fn run_on_terminal(self, command: Command, stderr_on_terminal: bool) -> Output {
+        let (child, reader) = self.start_on_terminal(command, stderr_on_terminal, |master| {
+            let (ready, is_ready) = std::sync::mpsc::channel();
+            let reader = std::thread::spawn(move || {
+                // A failed send has no effect on the read.
+                let _ = ready.send(());
+                read_until_hangup(master)
+            });
+            // The spawn of the child waits until the reader thread runs. An
+            // error here means that the thread panicked, and the join reports
+            // that panic.
+            let _ = is_ready.recv();
+            reader
+        });
+        let finished = child
+            .wait_with_output()
+            .unwrap_or_else(|error| panic!("the wait for the child must succeed: {error}"));
+        let stdout = reader
+            .join()
+            .expect("the reader of the master end must not panic")
+            .unwrap_or_else(|error| {
+                panic!("the master end must give back what the child wrote: {error}")
+            });
+
+        Output { stdout, ..finished }
+    }
+
+    /// Start the child of `command` with its standard output on this terminal,
+    /// and give back the child and the result of `take_master`.
+    ///
+    /// Standard input of the child is null. `stderr_on_terminal` picks where
+    /// standard error goes, as in [`Pty::run_on_terminal`]. When the method
+    /// returns, this process holds no copy of the slave end.
+    ///
+    /// `take_master` gets the master end before the child starts, thus a
+    /// caller can start its reader there. macOS waits about 600 ms for a
+    /// reader when a child closes the terminal, and then drops the output. A
+    /// reader that starts after the child can thus lose the output of a fast
+    /// child on a loaded machine.
+    fn start_on_terminal<R>(
+        self,
+        mut command: Command,
+        stderr_on_terminal: bool,
+        take_master: impl FnOnce(OwnedFd) -> R,
+    ) -> (Child, R) {
         self.give_as_controlling_terminal(&mut command);
         let stdout = self
             .slave
@@ -349,7 +404,7 @@ impl Pty {
         command.stdin(Stdio::null()).stdout(stdout).stderr(stderr);
 
         let Pty { master, slave } = self;
-        let reader = std::thread::spawn(move || read_until_hangup(master));
+        let taken = take_master(master);
         let child = command.spawn();
 
         // Every copy of the slave end that this process holds closes here: the
@@ -357,22 +412,12 @@ impl Pty {
         // `stderr_on_terminal` is true, for standard error, and the copy that
         // the terminal opened with. The child holds the rest. They close before
         // the result of the spawn is read, so a child that did not start still
-        // ends the read, and the reader ends with it.
+        // ends the read of a reader that `take_master` started.
         drop(command);
         drop(slave);
 
         let child = child.unwrap_or_else(|error| panic!("the child must start: {error}"));
-        let finished = child
-            .wait_with_output()
-            .unwrap_or_else(|error| panic!("the wait for the child must succeed: {error}"));
-        let stdout = reader
-            .join()
-            .expect("the reader of the master end must not panic")
-            .unwrap_or_else(|error| {
-                panic!("the master end must give back what the child wrote: {error}")
-            });
-
-        Output { stdout, ..finished }
+        (child, taken)
     }
 
     /// Run `command` with its standard output and its standard error on this
@@ -397,6 +442,100 @@ impl Pty {
     /// Panics in the same cases as [`Pty::run_with_stdout_on_terminal`].
     pub fn run_with_output_on_terminal(self, command: Command) -> Output {
         self.run_on_terminal(command, true)
+    }
+
+    /// Run `command` as [`Pty::run_with_output_on_terminal`] does, and stop a
+    /// child that does not end in `limit`.
+    ///
+    /// The run waits for the child and not for the end of the output. A process
+    /// that the child leaves behind can hold the terminal open, thus the run
+    /// ends when the child ended and the terminal holds no more bytes. The
+    /// calling thread does the reads, thus no late reader can lose bytes.
+    ///
+    /// # Arguments
+    /// * `limit` - The longest time of the whole run.
+    /// * `command` - The command to start the child from. This method sets its
+    ///   three standard streams, and its `TERM` when it states none.
+    ///
+    /// # Returns
+    /// The exit status of the child, and every byte that reached the terminal
+    /// in `stdout`. The `stderr` of the result is empty.
+    ///
+    /// # Panics
+    /// Panics when the run does not end in `limit`. The method then kills the
+    /// child, and the message holds the text that the terminal got. Panics also
+    /// when the child does not start, or when a call on the child or on the
+    /// terminal fails.
+    pub fn run_within(self, limit: Duration, command: Command) -> Output {
+        let (mut child, master) = self.start_on_terminal(command, true, |master| master);
+
+        // SAFETY: `fcntl` with `F_GETFL` reads no pointer, and the descriptor
+        // is open, because an `OwnedFd` owns it.
+        let flags = unsafe { libc::fcntl(master.as_raw_fd(), libc::F_GETFL) };
+        assert_ne!(
+            flags,
+            -1,
+            "the master end must give its flags: {}",
+            io::Error::last_os_error()
+        );
+        // SAFETY: `fcntl` with `F_SETFL` reads no pointer, and the descriptor
+        // is open, because an `OwnedFd` owns it.
+        let set =
+            unsafe { libc::fcntl(master.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
+        assert_ne!(
+            set,
+            -1,
+            "the master end must not block a read: {}",
+            io::Error::last_os_error()
+        );
+
+        let mut master = File::from(master);
+        let mut bytes = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        let start = Instant::now();
+        loop {
+            // The look at the child comes before the read. If the child ended
+            // before a read that finds nothing, each byte of it is in `bytes`.
+            let ended = child
+                .try_wait()
+                .unwrap_or_else(|error| panic!("the wait for the child must succeed: {error}"));
+            let empty = match master.read(&mut chunk) {
+                Ok(0) => true,
+                Ok(count) => {
+                    bytes.extend_from_slice(&chunk[..count]);
+                    false
+                }
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => false,
+                Err(error)
+                    if error.kind() == io::ErrorKind::WouldBlock
+                        || error.raw_os_error() == Some(libc::EIO) =>
+                {
+                    true
+                }
+                Err(error) => panic!("the master end must give back the output: {error}"),
+            };
+
+            if let (true, Some(status)) = (empty, ended) {
+                return Output {
+                    status,
+                    stdout: bytes,
+                    stderr: Vec::new(),
+                };
+            }
+            // Each turn looks at the time, thus a process that writes with no
+            // end cannot extend the run.
+            if start.elapsed() >= limit {
+                child.kill().expect("the system must kill the child");
+                child.wait().expect("the system must reap the child");
+                panic!(
+                    "the child did not end in {limit:?}, and it wrote:\n{}",
+                    String::from_utf8_lossy(&bytes)
+                );
+            }
+            if empty {
+                std::thread::sleep(POLL_INTERVAL);
+            }
+        }
     }
 
     /// Run `command` with its standard input on this terminal, and type
@@ -493,5 +632,56 @@ fn read_until_hangup(master: OwnedFd) -> io::Result<Vec<u8>> {
         // output is whole.
         Err(error) if error.raw_os_error() == Some(libc::EIO) => Ok(bytes),
         Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The exit status of the child of the test that found no marker file.
+    const NO_MARKER_STATUS: i32 = 3;
+
+    /// The taker of the master end runs before the child exists.
+    ///
+    /// macOS waits about 600 ms for a reader when a child closes the terminal,
+    /// and then drops the output. A reader that starts after the child can thus
+    /// lose all of the output of a fast child on a loaded machine.
+    ///
+    /// The child of this test looks for a file that `take_master` makes. It
+    /// looks before its `exec`, and the spawn returns only after the `exec`,
+    /// thus the result does not depend on the speed of the machine.
+    #[test]
+    fn the_taker_of_the_master_end_runs_before_the_child_starts() {
+        let directory = tempfile::tempdir().expect("the system must give a temporary directory");
+        let marker = directory.path().join("the-taker-ran");
+        let marker_path = std::ffi::CString::new(marker.as_os_str().as_encoded_bytes())
+            .expect("the path of a temporary directory holds no NUL");
+        let mut command = childenv::fixture_command("true");
+        // SAFETY: the closure calls only `access` and `_exit`, which are
+        // async-signal-safe, and it reads a string that the parent made before
+        // the fork.
+        unsafe {
+            command.pre_exec(move || {
+                if libc::access(marker_path.as_ptr(), libc::F_OK) != 0 {
+                    libc::_exit(NO_MARKER_STATUS);
+                }
+                Ok(())
+            });
+        }
+
+        // The test keeps the master end until the child ended. A terminal
+        // with no master end sends SIGHUP to the child.
+        let (mut child, master) = Pty::open(80).start_on_terminal(command, false, |master| {
+            File::create(&marker).expect("the test must make its marker file");
+            master
+        });
+
+        let status = child.wait().expect("the wait for the child must succeed");
+        drop(master);
+        assert!(
+            status.success(),
+            "the child started before the taker of the master end ran: {status}"
+        );
     }
 }
