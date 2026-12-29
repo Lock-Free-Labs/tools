@@ -1076,10 +1076,7 @@ fn sets_cursor(recording: &Recording) -> bool {
         .filter(|event| matches!(event.event_type, EventType::Output))
         .map(|event| event.data.as_str())
         .collect();
-    // The two forms of the introducer of an OSC sequence.
-    ["\x1b]", "\u{9d}"]
-        .iter()
-        .any(|introducer| output.contains(&format!("{introducer}{OSC_NUMBER};")))
+    output.contains(&format!("\x1b]{OSC_NUMBER};"))
 }
 
 /// The rules of the private OSC sequence that the player obeys. They come from
