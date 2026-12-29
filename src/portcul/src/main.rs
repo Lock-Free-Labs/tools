@@ -1,6 +1,7 @@
 //! portcul - A pretty TUI for viewing and killing processes listening on ports.
 //!
-//! Displays an interactive table of all processes with open listening sockets.
+//! Displays an interactive table of all processes that listen on a TCP port or
+//! have a UDP port, with the protocol of each port.
 //! Navigate with arrow keys, kill with 'd' or Enter, force kill (SIGKILL) with
 //! 'D', refresh with 'r'. Filter the rows by process name or port with '/'.
 
@@ -71,17 +72,17 @@ fn parse_refresh(text: &str) -> Result<Duration, String> {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Kill all processes listening on a port
+    /// Kill all processes listening on a TCP port
     Kill {
-        /// Port number to kill processes on
+        /// TCP port number to kill processes on
         port: u16,
         /// Skip confirmation prompt
         #[arg(short, long)]
         yes: bool,
     },
-    /// List processes listening on ports
+    /// List processes listening on TCP ports, and processes with UDP ports
     List {
-        /// Only show processes on this port
+        /// Only show processes on this port, TCP and UDP
         port: Option<u16>,
     },
 }
@@ -113,7 +114,7 @@ fn cmd_tui(refresh: Duration) -> Result<()> {
     run_app(session.terminal(), refresh, listeners)
 }
 
-/// Kills all processes on a given port (CLI mode).
+/// Kills all processes that listen on a given TCP port (CLI mode).
 ///
 /// After the confirmation, it reads the list again and sends SIGTERM only to
 /// each process that still listens on the port. With `--yes` there is no
@@ -162,7 +163,7 @@ fn send_sigterm(pid: Pid) -> Result<()> {
     kill_process(pid, KillSignal::Term)
 }
 
-/// Lists processes listening on ports (CLI mode).
+/// Lists the processes that listen on a TCP port or have a UDP port (CLI mode).
 fn cmd_list(port: Option<u16>) -> Result<()> {
     let listeners = collect_listeners()?;
 

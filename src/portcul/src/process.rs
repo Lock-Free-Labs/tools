@@ -480,7 +480,7 @@ pub fn format_process_line(listener: &ListeningProcess, address: &str) -> String
 /// The display width of the name column of [`format_process_line`].
 const NAME_COLUMN_WIDTH: usize = 20;
 
-/// Filters listeners to only those on the given port.
+/// Filters listeners to only those on the given port, TCP and UDP.
 pub fn filter_by_port(listeners: &[ListeningProcess], port: u16) -> Vec<&ListeningProcess> {
     listeners.iter().filter(|l| l.port.number == port).collect()
 }
