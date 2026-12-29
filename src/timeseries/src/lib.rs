@@ -542,6 +542,19 @@ mod tests {
     }
 
     #[test]
+    fn a_picture_before_the_epoch_is_on_the_same_grid() {
+        // 1s for each column, and the epoch is base+20s. At 10.6s the right edge is
+        // base+11s, thus the grid point base+10s divides the two samples.
+        let base = Instant::now();
+        let mut history = History::new(Duration::from_secs(4), base + Duration::from_secs(20));
+        history.push(base + Duration::from_millis(9950), Sample(1));
+        history.push(base + Duration::from_millis(10_050), Sample(2));
+
+        let buckets = history.bucket_last(base + Duration::from_millis(10_600), 4);
+        assert_eq!(tags(&buckets), vec![None, None, Some(1), Some(2)]);
+    }
+
+    #[test]
     fn bucket_last_degenerate_sub_columns_ns_window_falls_back_without_panicking() {
         // 2ns over 5 columns gives a column of 0ns, and a grid of 0ns does not
         // exist. The right edge is then `now` itself.
