@@ -250,6 +250,36 @@ S2 iterm  #2    si 2
 }
 
 #[test]
+fn a_window_with_less_room_than_the_title_header_drops_the_title_column() {
+    // The other three columns and their gaps take 24 columns, and the last
+    // column of the window stays empty. Thus 30 columns leave the five columns
+    // of the word `Title`, and 29 columns leave four. A column of four holds
+    // `Tit…`, which says nothing.
+    let gh = FakeGh::new(&answer_of(&[issue(100, "Plain words", true)]));
+    let plan = "| Stream | Order |\n| --- | --- |\n| S2 iterm | #100 |\n";
+    for (columns, table) in [
+        (
+            "30",
+            "\
+Stream    Next  Title  Start
+S2 iterm  #100  Plai…  si 100
+",
+        ),
+        (
+            "29",
+            "\
+Stream    Next  Start
+S2 iterm  #100  si 100
+",
+        ),
+    ] {
+        let output = run_with_stdin(&gh, &["--repo", REPO, TABLE], columns, plan);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        assert_eq!(stdout(&output), table, "in {columns} columns");
+    }
+}
+
+#[test]
 fn a_label_with_no_bound_is_cut_to_the_window() {
     let gh = FakeGh::new(&wide_streams());
     let plan = "| Stream | Order |\n| --- | --- |\n\
