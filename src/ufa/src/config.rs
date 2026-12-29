@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use dirs::config_dir;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::fs;
 use std::io::{self, Write};
 use std::ops::Range;
@@ -513,18 +514,91 @@ impl Config {
             return Ok(None);
         }
 
-        let contents = fs::read_to_string(config_path)
-            .with_context(|| format!("Failed to read config file: {}", config_path.display()))?;
+        Self::read_text(config_path)?
+            .map(|contents| Self::parse(config_path, &contents))
+            .transpose()
+    }
 
-        let config: Config = toml::from_str(&contents).map_err(|error| {
+    /// Read the text of the config file.
+    ///
+    /// The text can hold a key, so no caller shows it.
+    ///
+    /// # Arguments
+    ///
+    /// * `config_path` - The path of the config file.
+    ///
+    /// # Returns
+    ///
+    /// The text, or `None` when there is no such file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the file cannot be read, and if a directory above
+    /// it cannot be opened. [`Config::load_from`] reads the second case as no
+    /// file.
+    pub fn read_text(config_path: &Path) -> Result<Option<String>> {
+        match fs::read_to_string(config_path) {
+            Ok(contents) => Ok(Some(contents)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error)
+                .with_context(|| format!("Failed to read config file: {}", config_path.display())),
+        }
+    }
+
+    /// Parse the text of the config file.
+    ///
+    /// # Arguments
+    ///
+    /// * `config_path` - The path of the config file, which the error names.
+    /// * `contents` - The text of the config file.
+    ///
+    /// # Returns
+    ///
+    /// The configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the text cannot be parsed. The error names the
+    /// position and no text of the file, as [`unparsable_toml`] says.
+    pub fn parse(config_path: &Path, contents: &str) -> Result<Self> {
+        toml::from_str(contents).map_err(|error| {
             unparsable_toml(
                 &format!("config file {}", config_path.display()),
-                &contents,
+                contents,
                 error.span(),
             )
-        })?;
+        })
+    }
 
-        Ok(Some(config))
+    /// The keys in the text of the config file that no field of `Config` has.
+    ///
+    /// The parse ignores such a key, and a save keeps it, so each command
+    /// works with the file. A typing error in the name of a field gives such a
+    /// key too, and `ufa config check` names it.
+    ///
+    /// # Arguments
+    ///
+    /// * `contents` - The text of the config file.
+    ///
+    /// # Returns
+    ///
+    /// The names of the keys, in the order of the file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the text cannot be parsed, as [`Config::parse`]
+    /// does.
+    pub fn unknown_keys(contents: &str) -> Result<Vec<String>> {
+        let document = contents
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|error| unparsable_toml("the config file", contents, error.span()))?;
+        let known = Self::field_names()?;
+
+        Ok(document
+            .iter()
+            .map(|(key, _)| key.to_owned())
+            .filter(|key| !known.contains(key))
+            .collect())
     }
 
     /// Apply an edit to the saved configuration and write it back.
@@ -725,7 +799,7 @@ impl Config {
     /// # Errors
     ///
     /// Returns an error if the configuration cannot be serialized.
-    fn field_names() -> Result<Vec<String>> {
+    pub fn field_names() -> Result<Vec<String>> {
         let every_field = Config {
             url: Some(String::new()),
             api_key: Some(Secret::from("")),
@@ -770,15 +844,7 @@ impl Config {
             })?;
         }
 
-        let existing = match fs::read_to_string(config_path) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!("Failed to read config file: {}", config_path.display())
-                })
-            }
-        };
+        let existing = Self::read_text(config_path)?.unwrap_or_default();
         let contents = self
             .written_over(&existing)
             .with_context(|| format!("Failed to update config file: {}", config_path.display()))?;
@@ -1101,7 +1167,7 @@ const SITE_MANAGER_SOURCES: [(&str, SiteManagerSource); 3] = [
 ];
 
 /// An example of a 1Password reference that holds the Site Manager key.
-const SITE_MANAGER_REFERENCE_EXAMPLE: &str = "op://Private/ufa/site manager key";
+pub const SITE_MANAGER_REFERENCE_EXAMPLE: &str = "op://Private/ufa/site manager key";
 
 /// The question that reads the 1Password reference of the Site Manager key.
 const SITE_MANAGER_REFERENCE_QUESTION: &str = "1Password reference [skip]: ";
@@ -1149,12 +1215,13 @@ fn prompt_for_site_manager_key(console: &mut impl Console) -> Result<SiteManager
 ///
 /// # Arguments
 ///
-/// * `answer` - What the user typed, without the space around it.
+/// * `answer` - What the user typed, without the space around it, or what a
+///   reference field of the config file holds.
 ///
 /// # Returns
 ///
 /// The reference, or `None` when the answer does not name a field.
-fn field_reference(answer: &str) -> Option<op_cache::OpPath> {
+pub fn field_reference(answer: &str) -> Option<op_cache::OpPath> {
     let parts: Vec<&str> = answer
         .strip_prefix(OP_REFERENCE_PREFIX)?
         .split('/')
@@ -1166,6 +1233,23 @@ fn field_reference(answer: &str) -> Option<op_cache::OpPath> {
     op_path(answer).ok()
 }
 
+/// The necessary form of a 1Password reference that names a field.
+///
+/// # Arguments
+///
+/// * `example` - A correct reference for the key that the person wants to give.
+///
+/// # Returns
+///
+/// Two sentences: the form with the example, and the characters that a
+/// reference cannot hold.
+pub fn reference_form(example: &str) -> String {
+    format!(
+        "The necessary form is {OP_REFERENCE_PREFIX}<vault>/<item>/<field>, for example \
+         {example}. It cannot hold a shell metacharacter, for example ; or $."
+    )
+}
+
 /// Said when an answer is not a 1Password reference.
 ///
 /// The answer can be a key that the user pasted by mistake. So this text gives
@@ -1173,10 +1257,8 @@ fn field_reference(answer: &str) -> Option<op_cache::OpPath> {
 /// error of [`op_path`] repeats the answer, so setup does not show that error.
 fn not_a_reference() -> String {
     format!(
-        "That answer is not a 1Password reference. The necessary form is \
-         {OP_REFERENCE_PREFIX}<vault>/<item>/<field>, for example \
-         {SITE_MANAGER_REFERENCE_EXAMPLE}. \
-         It cannot hold a shell metacharacter, for example ; or $."
+        "That answer is not a 1Password reference. {}",
+        reference_form(SITE_MANAGER_REFERENCE_EXAMPLE)
     )
 }
 
@@ -1600,6 +1682,44 @@ fn resolve_secret_from(
     anyhow::bail!("{missing}")
 }
 
+/// 1Password holds only blank space at a reference.
+///
+/// The error has a type of its own, so [`holds_no_key`] tells it from a
+/// reference that cannot be read, and never from the text of the message.
+#[derive(Debug)]
+struct BlankKey {
+    /// The reference that was read.
+    reference: String,
+}
+
+impl fmt::Display for BlankKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            formatter,
+            "The 1Password reference {} holds no key. Put the key in that field, \
+             or run 'ufa config setup' to name another reference.",
+            self.reference
+        )
+    }
+}
+
+impl std::error::Error for BlankKey {}
+
+/// Whether a read of a key failed because 1Password holds only blank space at
+/// the reference.
+///
+/// # Arguments
+///
+/// * `error` - The error of [`Config::resolve_api_key`] or of
+///   [`Config::resolve_site_manager_api_key`].
+///
+/// # Returns
+///
+/// Whether 1Password gave an answer, and the answer holds no key.
+pub fn holds_no_key(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.is::<BlankKey>())
+}
+
 /// The key in what 1Password answered for a reference.
 ///
 /// # Arguments
@@ -1617,10 +1737,9 @@ fn resolve_secret_from(
 /// space.
 fn key_in_answer(reference: &str, answer: String) -> Result<Secret> {
     if is_blank(&answer) {
-        anyhow::bail!(
-            "The 1Password reference {reference} holds no key. Put the key in that field, \
-             or run 'ufa config setup' to name another reference."
-        );
+        anyhow::bail!(BlankKey {
+            reference: reference.to_string()
+        });
     }
 
     Ok(Secret::from(answer))

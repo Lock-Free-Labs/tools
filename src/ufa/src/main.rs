@@ -84,6 +84,28 @@ impl Credential {
         }
     }
 
+    /// The 1Password reference that the configuration file names for this
+    /// credential.
+    ///
+    /// # Arguments
+    ///
+    /// * `config` - The configuration file.
+    ///
+    /// # Returns
+    ///
+    /// The text of the field, or `None` when the field is absent or blank. A
+    /// reference wins over a key in the file, so [`Credential::resolve`] reads
+    /// the reference whenever there is one.
+    fn reference(self, config: &Config) -> Option<&str> {
+        let field = match self {
+            Self::Controller => &config.op_path,
+            Self::SiteManager => &config.sm_op_path,
+        };
+        field
+            .as_deref()
+            .filter(|reference| !config::is_blank(reference))
+    }
+
     /// Read the credential from the configuration file, which may mean
     /// fetching it from 1Password.
     ///
