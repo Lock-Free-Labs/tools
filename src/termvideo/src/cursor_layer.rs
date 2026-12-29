@@ -2,7 +2,7 @@
 
 use image::{Rgb, RgbImage};
 use imageproc::drawing::draw_text_mut;
-use termstate::cursor_settings::{BlinkStyle, CustomShape, Effect, Fill, Size};
+use termstate::cursor_settings::{Animation, BlinkStyle, CustomShape, Effect, Fill, Size};
 use termstate::{CursorLook, CursorShape, TerminalState};
 
 use super::canvas::blend_pixel;
@@ -19,6 +19,15 @@ const BLINK_ROUNDING: f64 = 1e-6;
 
 /// The radius of the corners of a rounded block, in pixels.
 const BLOCK_RADIUS: f64 = 1.5 * SCALE as f64;
+
+/// The time of one pulse and of one bounce, in seconds.
+const ANIMATION_TIME: f64 = 1.0;
+
+/// The smallest size of a cursor that pulses, as a part of its full size.
+const PULSE_SIZE: f64 = 0.6;
+
+/// The size of a cursor that bounces, as a part of its full size.
+const BOUNCE_SIZE: f64 = 0.75;
 
 /// How far a glow goes from the edge of the cursor, in pixels.
 const GLOW_REACH: f64 = 3.0 * SCALE as f64;
@@ -54,6 +63,8 @@ pub struct Cursor {
     color: (u8, u8, u8),
     /// How much the cursor hides what is below it. It is above 0.
     opacity: f64,
+    /// The part of its animation that the cursor completed, from 0 to 1.
+    turn: f64,
     look: CursorLook,
 }
 
@@ -61,6 +72,8 @@ impl Cursor {
     /// The cursor of the frame that shows `terminal`, `since_output` seconds after
     /// the last output event, in a video that shows `fps` frames each second. For a
     /// GIF, `fps` is the rate of the GIF. `None` when the frame shows no cursor.
+    ///
+    /// Each output event starts the blink and the animation again.
     pub fn at(terminal: &TerminalState, since_output: f64, fps: u32) -> Option<Self> {
         let look = terminal.cursor_look();
         let opacity = look.settings.opacity.get() * blink_level(look, since_output, fps);
@@ -82,6 +95,7 @@ impl Cursor {
             background,
             color: look.color.unwrap_or(text_color),
             opacity,
+            turn: (since_output / ANIMATION_TIME).rem_euclid(1.0),
             look,
         })
     }
@@ -139,7 +153,7 @@ impl Cursor {
         }
     }
 
-    /// What the cursor paints in the frame.
+    /// What the cursor paints in the frame. It is always inside the cell.
     fn ink(&self, layout: &FrameLayout) -> Ink {
         let area = layout.cursor(self.column, self.row, &self.look);
         let radius = match self.look.settings.shape {
@@ -148,8 +162,22 @@ impl Cursor {
             // The box makes it half of its side.
             CustomShape::Circle => f64::INFINITY,
         };
+        let still = RoundedBox::new(area, radius);
+        let cell = RoundedBox::new(layout.cell(self.column, self.row), 0.0);
+        let shape = match self.look.settings.animation {
+            Animation::None => still,
+            Animation::Pulse => {
+                let size = PULSE_SIZE + (1.0 - PULSE_SIZE) * wave(self.turn);
+                still.scaled_in(&cell, size)
+            }
+            Animation::Bounce => {
+                // As a ball: fast at the bottom, and slow at the top.
+                let height = (self.turn * std::f64::consts::PI).sin();
+                still.scaled_in(&cell, BOUNCE_SIZE).lifted_in(&cell, height)
+            }
+        };
         Ink {
-            shape: RoundedBox::new(area, radius),
+            shape,
             outline: match self.look.settings.fill {
                 Fill::Filled => None,
                 Fill::Outline => Some(f64::from(layout.cursor_line())),

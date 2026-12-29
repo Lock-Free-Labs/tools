@@ -39,6 +39,30 @@ impl RoundedBox {
         }
     }
 
+    /// This box at `size`, a part of its full size, with the middle of `cell` as the
+    /// point that does not move.
+    pub fn scaled_in(self, cell: &Self, size: f64) -> Self {
+        let place = |middle: f64, center: f64| center + (middle - center) * size;
+        Self {
+            middle: (
+                place(self.middle.0, cell.middle.0),
+                place(self.middle.1, cell.middle.1),
+            ),
+            half: (self.half.0 * size, self.half.1 * size),
+            radius: self.radius * size,
+        }
+    }
+
+    /// This box at a `height` in `cell`: at the bottom of the cell for 0, and at its
+    /// top for 1. The column stays.
+    pub fn lifted_in(self, cell: &Self, height: f64) -> Self {
+        let most = cell.half.1 - self.half.1;
+        Self {
+            middle: (self.middle.0, cell.middle.1 + most * (1.0 - 2.0 * height)),
+            ..self
+        }
+    }
+
     /// The pixels that are in the box or at most `margin` pixels outside it. A pixel
     /// above the frame or to the left of it is not in the answer.
     pub fn area(&self, margin: f64) -> PixelBox {
