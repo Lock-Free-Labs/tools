@@ -380,13 +380,14 @@ const REFUSED_LISTING_LINE: &str = "fake git refuses the listing";
 /// worktree, so the fake refuses only the later calls. The add runs through
 /// `exec`, so a signal stops the direct child of `nwt`.
 fn git_that_gives_no_worktree_listing() -> FakeGit {
+    let refusal = shellquote::shell_quote(REFUSED_LISTING_LINE);
     FakeGit::scripted(|real, dir| {
         format!(
             "#!/bin/sh\n\
              case \"$1 $2\" in\n\
              \x20 'worktree add') : > '{dir}/add-started' ;;\n\
              \x20 'worktree list') if [ -e '{dir}/add-started' ]; then\n\
-             \x20     echo '{REFUSED_LISTING_LINE}' >&2; exit {REFUSED_LISTING_EXIT_CODE}\n\
+             \x20     echo {refusal} >&2; exit {REFUSED_LISTING_EXIT_CODE}\n\
              \x20   fi ;;\n\
              esac\n\
              exec '{real}' \"$@\"\n"
@@ -401,11 +402,12 @@ fn git_that_gives_no_worktree_listing() -> FakeGit {
 /// Other git calls of `nwt` also take `-z`, so the fake refuses only that one
 /// call.
 fn git_with_no_z_for_the_worktree_listing() -> FakeGit {
+    let refusal = shellquote::shell_quote(REFUSED_LISTING_LINE);
     FakeGit::scripted(|real, _dir| {
         format!(
             "#!/bin/sh\n\
              case \"$*\" in\n\
-             \x20 'worktree list --porcelain -z') echo '{REFUSED_LISTING_LINE}' >&2; \
+             \x20 'worktree list --porcelain -z') echo {refusal} >&2; \
              exit {GIT_UNKNOWN_SWITCH_EXIT_CODE} ;;\n\
              esac\n\
              exec '{real}' \"$@\"\n"
