@@ -152,7 +152,7 @@ fn known_word(word: &str) -> Option<&str> {
 ///   causes a panic.
 /// - After a date, `12pm` is the next day, and `12am` is noon. The two are correct
 ///   with their minutes, as in `12:00 pm`.
-/// - An hour after 23 is an hour of the next day.
+/// - An hour after 23 is an hour of the next day, and `13am` is 1:00 PM.
 /// - A number of more than four digits is two numbers, thus `+4294967295:00` is an
 ///   offset of 42 hours.
 /// - A space can come between a point and its fraction of a second.
@@ -201,11 +201,14 @@ fn readable(text: &str) -> Option<String> {
         readable.push_str(word);
     }
 
-    let last_hour = if readable.ends_with("pm") { 12 } else { 23 };
-    let hour = readable
-        .split_once([':', '.'])
-        .and_then(|(before, _)| before.rsplit(|c| !is_digit(c)).next()?.parse::<u32>().ok());
-    let hour_fits = hour.is_none_or(|hour| hour <= last_hour);
+    // Each clock time has a colon or a point here, also `5pm`.
+    let has_half = ["am", "pm"].iter().any(|half| readable.contains(half));
+    let last_hour = if has_half { 12 } else { 23 };
+    let hour_fits = readable.split_once([':', '.']).is_none_or(|(before, _)| {
+        let hour = before.trim_end().rsplit(|c| !is_digit(c)).next();
+        hour.and_then(|hour| hour.parse::<u32>().ok())
+            .is_some_and(|hour| hour <= last_hour)
+    });
 
     // Only the fraction of a second comes after a point.
     let numbers_fit = |text: &str| {
