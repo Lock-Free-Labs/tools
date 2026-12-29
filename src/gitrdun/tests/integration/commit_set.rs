@@ -410,3 +410,65 @@ fn a_git_entry_that_is_a_broken_link_is_reported() {
         "{failures:?}"
     );
 }
+
+/// Moves the git directory of the repository at `worktree` to `git_dir`, as
+/// `git init --separate-git-dir` does. Both paths are below `workspace`.
+fn separate_git_dir(workspace: &Workspace, worktree: &str, git_dir: &str) {
+    let worktree = workspace.path().join(worktree);
+    let git_dir = workspace.path().join(git_dir);
+    std::fs::create_dir_all(git_dir.parent().expect("a parent directory"))
+        .expect("the directory must be made");
+    std::fs::rename(worktree.join(".git"), &git_dir).expect("the git directory must move");
+    std::fs::write(
+        worktree.join(".git"),
+        format!("gitdir: {}\n", git_dir.display()),
+    )
+    .expect("the .git file must write");
+}
+
+/// The walk goes into the link, because its name is not `.git`.
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_git_directory_gives_the_path_of_the_worktree() {
+    let workspace = Workspace::new();
+    workspace.three_commits("elsewhere/a");
+    let search_path = workspace.path().join("search");
+    std::fs::create_dir(&search_path).expect("the directory must be made");
+    std::os::unix::fs::symlink(
+        workspace.path().join("elsewhere/a/.git"),
+        search_path.join("x-git"),
+    )
+    .expect("the link must be made");
+
+    assert_commits_in_both_modes(&workspace, &["search"], options(), &[("elsewhere/a", 3)]);
+}
+
+/// The order of the walk is not known, thus the git directory has a name on each
+/// side of the name of the worktree.
+#[test]
+fn a_separate_git_directory_and_its_worktree_give_the_path_of_the_worktree() {
+    for git_dir in ["1-git", "9-git"] {
+        let workspace = Workspace::new();
+        workspace.three_commits("a");
+        separate_git_dir(&workspace, "a", git_dir);
+
+        assert_commits_in_both_modes(&workspace, &["."], options(), &[("a", 3)]);
+    }
+}
+
+/// `libgit2` names the parent of a separate git directory as its worktree. Here
+/// that parent is a different repository.
+#[test]
+fn a_separate_git_directory_alone_gives_its_own_path() {
+    let workspace = Workspace::new();
+    workspace.three_commits("a");
+    workspace.repository("store");
+    separate_git_dir(&workspace, "a", "store/a-git");
+
+    assert_commits_in_both_modes(
+        &workspace,
+        &["store/a-git"],
+        options(),
+        &[("store/a-git", 3)],
+    );
+}
