@@ -464,7 +464,8 @@ mod tests {
         history.push(base + Duration::from_secs(5), Sample(1));
         history.push(base + Duration::from_secs(100), Sample(2));
 
-        let buckets = history.bucket_last(base + Duration::from_secs(200), 10);
+        let now = base + Duration::from_secs(200);
+        let buckets = history.bucket_last(now, 10);
         assert_eq!(
             tags(&buckets),
             vec![
@@ -482,6 +483,16 @@ mod tests {
             "a sample before the left edge must not be in the picture, and a sample \
              on that edge must be in the first column",
         );
+
+        // `bucket_last` hides an older sample behind the newest one of its column,
+        // thus only `columns` shows that the old sample is not in the first column.
+        let first: Vec<Vec<u64>> = history
+            .columns(now, 10)
+            .iter()
+            .take(1)
+            .map(|column| column.iter().map(|sample| sample.0).collect())
+            .collect();
+        assert_eq!(first, vec![vec![2]]);
     }
 
     #[test]
