@@ -1,6 +1,7 @@
 use anyhow::Context;
 use listeners::{Listener, Protocol, SocketState};
 use std::fmt;
+use unicode_width::UnicodeWidthStr;
 
 /// A process ID, wrapping the raw `u32` from the `listeners` crate.
 ///
@@ -489,15 +490,50 @@ pub fn format_process_line(listener: &ListeningProcess, address: &str) -> String
 /// The display width of the name column of [`format_process_line`].
 const NAME_COLUMN_WIDTH: usize = 20;
 
-/// Formats the text that `portcul list` prints for `listeners`: one line for each
-/// process, port, and address.
+/// The name of each column of the interactive table and of [`format_table`], in
+/// order.
+pub const COLUMN_NAMES: [&str; 5] = ["Port", "Proto", "PID", "Process", "Address"];
+
+/// The spaces between two columns of [`format_table`].
+const COLUMN_GAP: &str = "  ";
+
+/// Formats the table that `portcul list` prints: the header, and one line for each
+/// process, port, and address of `listeners`.
+///
+/// Each column is as wide as its widest value, in display columns, and the
+/// function cuts no value. A pipe has no width, and `grep` must find the whole
+/// name. No line ends with a space.
 pub fn format_table(listeners: &[&ListeningProcess]) -> String {
-    let mut table = String::new();
-    for listener in listeners {
-        for address in &listener.addresses {
-            table.push_str(&format_process_line(listener, address));
-            table.push('\n');
+    let rows = listeners.iter().flat_map(|listener| {
+        listener.addresses.iter().map(|address| {
+            [
+                listener.port.number.to_string(),
+                listener.port.protocol.to_string(),
+                listener.pid.to_string(),
+                listener.name.clone(),
+                address.clone(),
+            ]
+        })
+    });
+    let lines: Vec<[String; COLUMN_NAMES.len()]> = std::iter::once(COLUMN_NAMES.map(String::from))
+        .chain(rows)
+        .collect();
+
+    let mut widths = [0; COLUMN_NAMES.len()];
+    for line in &lines {
+        for (width, value) in widths.iter_mut().zip(line) {
+            *width = value.width().max(*width);
         }
+    }
+
+    let mut table = String::new();
+    for [padded @ .., last] in &lines {
+        for (value, width) in padded.iter().zip(widths) {
+            table.push_str(&textfit::pad_right(value, width));
+            table.push_str(COLUMN_GAP);
+        }
+        table.push_str(last);
+        table.push('\n');
     }
     table
 }
