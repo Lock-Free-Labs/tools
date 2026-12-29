@@ -410,6 +410,13 @@ fn a_unit_with_no_count_and_an_hour_after_the_day_are_refused() {
     assert_both_are_refused(&["2026-12-01 25:00", "2026-12-01 13pm", "2026-12-01 13:30pm"]);
 }
 
+/// `5pm yesterday` was today at 5:00 PM, and `may z` was a local time.
+#[test]
+fn a_text_with_a_part_that_has_no_effect_is_refused() {
+    assert_both_are_refused(&["5pm yesterday", "5pm 6pm", "5:30 am 1/12/2026"]);
+    assert_both_are_refused(&["2 weeks 5pm ago", "may z", "4 july z", "may +02:00"]);
+}
+
 /// The hour of the day that a clock text names, if a clock shows it.
 fn hour_of_the_day(hour: u32, half: &str) -> Option<u32> {
     match half {
