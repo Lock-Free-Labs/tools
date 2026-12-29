@@ -376,6 +376,46 @@ fn an_upstream_that_git_cannot_write_leaves_a_branch_that_the_run_made() {
     assert_the_branch_is_there(&fixture.clone, REMOTE_BRANCH);
 }
 
+/// With `branch.autoSetupMerge=always`, `git branch` makes a branch at `HEAD`
+/// and then writes its upstream. A lock on `.git/config` stops that write, and
+/// git exits 1. The branch was not there before the run, so `nwt` gives the
+/// reason of git. It does not know who made the branch, and it says so.
+#[test]
+fn a_branch_at_head_whose_upstream_git_cannot_write_is_not_a_branch_that_exists() {
+    let (_temp, repo) = init_repo();
+    assert!(
+        run_git(&repo, &["config", "branch.autoSetupMerge", "always"]),
+        "git config failed"
+    );
+    std::fs::write(repo.join(".git").join("config.lock"), "").expect("write the lock file");
+    let branch = unique_branch("locked-config");
+
+    let output = nwt_command(&repo)
+        .args(["-b", &branch, "--no-copy-env", "--no-bootstrap-hooks"])
+        .output()
+        .expect("run the nwt binary");
+
+    assert_failed_without_the_hook(&output, WORKTREE_FAILED);
+    assert_the_branch_is_there(&repo, &branch);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let taken = branch_exists_line(&branch);
+    assert!(
+        !stderr.lines().any(|line| line == taken),
+        "the branch was not there before the run:\n{stderr}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.starts_with("Failed to create worktree: ") && line.contains("config")),
+        "stderr must give the reason of git:\n{stderr}"
+    );
+    let expected = unsure_branch_line(&branch);
+    assert!(
+        stderr.lines().any(|line| line == expected),
+        "stderr must hold the line {expected:?}:\n{stderr}"
+    );
+}
+
 /// A fake git that runs each call with the real git, and removes itself after
 /// `git branch`. With [`FakeGit::alone_on_path`], the next git command of `nwt`
 /// cannot start.
