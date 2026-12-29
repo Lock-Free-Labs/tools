@@ -541,7 +541,11 @@ fn an_effect_at_the_edge_of_the_frame_shows_only_its_part_in_the_frame() {
         (cell.left + 3, cell.top + 3),
         (cell.right + 2, cell.bottom + 2),
     ] {
-        let mut terminal = TerminalState::new(5, 3, TerminalTheme::dracula());
+        let mut terminal = TerminalState::new(
+            usize::from(COLUMNS),
+            usize::from(ROWS),
+            TerminalTheme::dracula(),
+        );
         terminal
             .process_output("\x1b[2;3H\x1b]7990;effect=glow\x07")
             .expect("a feed");
