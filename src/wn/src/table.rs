@@ -22,11 +22,18 @@
 //! the summary of the blocks. In a window too narrow for that, a line runs past
 //! the edge, because a row that names no stream answers nothing.
 //!
+//! # The color
+//!
+//! The header is dimmed, and so is a row that names nothing to start. In each
+//! other row, the step is bold and the command is cyan, as the answer line of a
+//! chain paints them.
+//!
 //! # The notes stand under the table
 //!
 //! A note keeps the text that a block gives it, and the name of its stream
 //! stands in front of it.
 
+use colored::{ColoredString, Colorize};
 use textfit::truncate_to_budget;
 use unicode_width::UnicodeWidthStr;
 
@@ -115,6 +122,24 @@ impl Row {
             start: action.instruction(start),
         }
     }
+
+    /// The shade of the row: dimmed when it names nothing to start.
+    fn shade(&self) -> Shade {
+        if self.start.is_empty() {
+            Shade::Dimmed
+        } else {
+            Shade::Bright
+        }
+    }
+}
+
+/// How a [`Row`] is painted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shade {
+    /// Each cell in the paint of its column.
+    Bright,
+    /// The whole line dimmed, for a line that names nothing to start.
+    Dimmed,
 }
 
 /// What the title cell says for a stream that has no open step.
@@ -134,15 +159,24 @@ fn why_nothing_is_open(report: &Report) -> &'static str {
 struct Column {
     header: String,
     cells: Vec<String>,
+    /// The paint of a cell in a [`Shade::Bright`] row.
+    paint: fn(&str) -> ColoredString,
 }
 
 impl Column {
-    /// The column that writes `cell` of each row under `header`.
+    /// The column that writes `cell` of each row under `header`, in the color
+    /// of the terminal.
     fn new(header: &str, rows: &[Row], cell: fn(&Row) -> &str) -> Self {
         Self {
             header: header.to_string(),
             cells: rows.iter().map(|row| cell(row).to_string()).collect(),
+            paint: |text| text.normal(),
         }
+    }
+
+    /// This column, with `paint` as the paint of its cells.
+    fn painted(self, paint: fn(&str) -> ColoredString) -> Self {
+        Self { paint, ..self }
     }
 
     /// Does no row write anything in this column?
@@ -170,6 +204,7 @@ impl Column {
                 .iter()
                 .map(|cell| truncate_to_budget(cell, budget))
                 .collect(),
+            ..self
         }
     }
 }
@@ -187,8 +222,9 @@ fn room_beside(columns: &[&Column], width: usize) -> usize {
 /// The table of `rows`, one line of text for the header and one for each row.
 fn paint(rows: &[Row], width: usize) -> Vec<String> {
     let stream = Column::new(STREAM_HEADER, rows, |row| &row.stream);
-    let next = Column::new(NEXT_HEADER, rows, |row| &row.next);
-    let start = Column::new(START_HEADER, rows, |row| &row.start);
+    let next = Column::new(NEXT_HEADER, rows, |row| &row.next).painted(|text| text.bold());
+    let start =
+        Column::new(START_HEADER, rows, |row| &row.start).painted(|text| text.cyan().bold());
     let title = Column::new(TITLE_HEADER, rows, |row| &row.title);
 
     let label_room = room_beside(&[&next, &start], width);
@@ -207,10 +243,9 @@ fn paint(rows: &[Row], width: usize) -> Vec<String> {
     }
     columns.push(start);
 
-    let header = line_of(&columns, |column| &column.header);
-    let mut lines = vec![header];
-    lines.extend((0..rows.len()).map(|place| {
-        line_of(&columns, |column| {
+    let mut lines = vec![line_of(&columns, Shade::Dimmed, |column| &column.header)];
+    lines.extend(rows.iter().enumerate().map(|(place, row)| {
+        line_of(&columns, row.shade(), |column| {
             column.cells.get(place).map_or("", String::as_str)
         })
     }));
@@ -222,7 +257,11 @@ fn paint(rows: &[Row], width: usize) -> Vec<String> {
 ///
 /// The line ends at its last text. A cell with no text after it gets no pad,
 /// so no line ends in spaces.
-fn line_of<'a>(columns: &'a [Column], cell: impl Fn(&'a Column) -> &'a str) -> String {
+fn line_of<'a>(
+    columns: &'a [Column],
+    shade: Shade,
+    cell: impl Fn(&'a Column) -> &'a str,
+) -> String {
     let mut line = String::new();
     // The spaces before the next text. They are written with that text, so a
     // line with no more text writes none.
@@ -231,7 +270,10 @@ fn line_of<'a>(columns: &'a [Column], cell: impl Fn(&'a Column) -> &'a str) -> S
         let text = cell(column);
         if !text.is_empty() {
             line.push_str(&" ".repeat(pad));
-            line.push_str(text);
+            match shade {
+                Shade::Bright => line.push_str(&(column.paint)(text).to_string()),
+                Shade::Dimmed => line.push_str(text),
+            }
             pad = 0;
         }
         pad += column
@@ -239,7 +281,10 @@ fn line_of<'a>(columns: &'a [Column], cell: impl Fn(&'a Column) -> &'a str) -> S
             .saturating_sub(UnicodeWidthStr::width(text))
             .saturating_add(COLUMN_GAP);
     }
-    line
+    match shade {
+        Shade::Bright => line,
+        Shade::Dimmed => line.dimmed().to_string(),
+    }
 }
 
 /// Paint a plan as one table, with one row for each of `lines`, and the notes
@@ -313,7 +358,6 @@ mod tests {
 
     use crate::chain::IssueNumber;
     use crate::report::{Entry, Kind, Status};
-    use colored::Colorize;
 
     /// The repository the test states come from.
     const REPO: &str = "timmattison/tools";
