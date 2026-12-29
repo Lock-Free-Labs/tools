@@ -217,8 +217,8 @@ fn offset_from_utc(text: &str) -> Option<FixedOffset> {
 /// - All text after `am` or `pm` has no effect, and a `z` or a `-` after a month has
 ///   none.
 /// - A space can come between a point and its fraction of a second.
-/// - After a number, two letters are sufficient for a unit. Thus `weds` is a week,
-///   `3 mon` is 3 months after now, and `last yesterday` is one year ago.
+/// - Two letters are sufficient for a unit. Thus `2 weds` is 2 weeks and `3 mon` is
+///   3 months after now, and `last yesterday` is one year ago.
 /// - One word after a month has no effect, thus `may monday` is May 1.
 /// - A unit with no count is the current time.
 /// - `ago` after a date has no effect.
