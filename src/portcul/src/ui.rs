@@ -8,7 +8,7 @@ use ratatui::{
 use unicode_width::UnicodeWidthChar;
 
 use crate::process::{
-    format_not_listening, matches_filter, still_listening, KillSignal, ListeningProcess, Pid,
+    format_not_listening, matches_filter, still_listening, KillSignal, ListeningProcess, Pid, Port,
 };
 
 /// Whether a kill confirmation dialog is active.
@@ -20,7 +20,7 @@ pub enum KillConfirm {
     Pending {
         pid: Pid,
         name: String,
-        port: u16,
+        port: Port,
         signal: KillSignal,
     },
     /// Kill was attempted, showing result.
@@ -254,12 +254,14 @@ impl AppState {
     /// The two together name a row, because one process can listen on more than
     /// one port.
     fn selected_row(&self) -> Option<(Pid, u16)> {
-        self.selected_listener().map(|l| (l.pid, l.port))
+        self.selected_listener().map(|l| (l.pid, l.port.number))
     }
 
     /// Returns the PID and the port of each visible row, from top to bottom.
     fn visible_rows(&self) -> Vec<(Pid, u16)> {
-        self.visible_listeners().map(|l| (l.pid, l.port)).collect()
+        self.visible_listeners()
+            .map(|l| (l.pid, l.port.number))
+            .collect()
     }
 
     /// Selects the visible row with the PID and the port of `row`.
@@ -271,7 +273,7 @@ impl AppState {
         let index = self.visible_listeners().count().checked_sub(1).map(|last| {
             row.and_then(|(pid, port)| {
                 self.visible_listeners()
-                    .position(|l| l.pid == pid && l.port == port)
+                    .position(|l| l.pid == pid && l.port.number == port)
             })
             .unwrap_or(fallback.min(last))
         });
@@ -402,7 +404,8 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         .visible_listeners()
         .map(|listener| {
             Row::new(vec![
-                Cell::from(listener.port.to_string()).style(port_style(listener.port)),
+                Cell::from(listener.port.number.to_string())
+                    .style(port_style(listener.port.number)),
                 Cell::from(listener.pid.as_u32().to_string()),
                 Cell::from(truncate_to_width(&listener.name, 30)),
                 Cell::from(format_address_cell(&listener.addresses)),
@@ -461,7 +464,7 @@ fn render_status_bar(frame: &mut Frame, area: Rect, state: &AppState) {
             Line::from(vec![
                 Span::styled(question, Style::default().fg(color)),
                 Span::styled(
-                    format!("{name} (PID {pid}, port {port})"),
+                    format!("{name} (PID {pid}, port {})", port.number),
                     Style::default()
                         .fg(Color::White)
                         .add_modifier(Modifier::BOLD),
@@ -750,7 +753,7 @@ mod tests {
         let listeners = vec![ListeningProcess {
             pid: Pid::try_from(1234_u32).unwrap(),
             name: "test".to_string(),
-            port: 8080,
+            port: Port::tcp(8080),
             addresses: vec!["0.0.0.0".to_string()],
         }];
         let state = AppState::new(listeners);
@@ -763,13 +766,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(1_u32).unwrap(),
                 name: "a".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(2_u32).unwrap(),
                 name: "b".to_string(),
-                port: 443,
+                port: Port::tcp(443),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];
@@ -787,13 +790,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(1_u32).unwrap(),
                 name: "a".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(2_u32).unwrap(),
                 name: "b".to_string(),
-                port: 443,
+                port: Port::tcp(443),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];
@@ -816,7 +819,7 @@ mod tests {
         ListeningProcess {
             pid: Pid::try_from(pid).unwrap(),
             name: format!("proc-{pid}"),
-            port,
+            port: Port::tcp(port),
             addresses: vec!["0.0.0.0".to_string()],
         }
     }
@@ -1073,11 +1076,11 @@ mod tests {
         let rows = vec![row(100, 80), row(100, 443)];
         let mut state = AppState::new(rows.clone());
         state.select_next();
-        assert_eq!(state.selected_listener().unwrap().port, 443);
+        assert_eq!(state.selected_listener().unwrap().port, Port::tcp(443));
 
         state.refresh(rows);
         assert_eq!(state.table_state.selected(), Some(1));
-        assert_eq!(state.selected_listener().unwrap().port, 443);
+        assert_eq!(state.selected_listener().unwrap().port, Port::tcp(443));
     }
 
     #[test]
@@ -1104,13 +1107,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(100_u32).unwrap(),
                 name: "nginx".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(200_u32).unwrap(),
                 name: "node".to_string(),
-                port: 3000,
+                port: Port::tcp(3000),
                 addresses: vec!["127.0.0.1".to_string()],
             },
         ];
@@ -1126,13 +1129,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(50_u32).unwrap(),
                 name: "redis".to_string(),
-                port: 6379,
+                port: Port::tcp(6379),
                 addresses: vec!["127.0.0.1".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(200_u32).unwrap(),
                 name: "node".to_string(),
-                port: 3000,
+                port: Port::tcp(3000),
                 addresses: vec!["127.0.0.1".to_string()],
             },
         ];

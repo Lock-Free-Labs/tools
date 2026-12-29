@@ -1,5 +1,5 @@
 use anyhow::Context;
-use listeners::SocketState;
+use listeners::{Listener, Protocol, SocketState};
 use std::fmt;
 
 /// A process ID, wrapping the raw `u32` from the `listeners` crate.
@@ -69,6 +69,29 @@ impl fmt::Display for Pid {
     }
 }
 
+/// A port: its number and its protocol.
+///
+/// TCP and UDP number their ports apart, thus TCP port 53 and UDP port 53 are two
+/// different ports, and one process can have both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Port {
+    /// The number of the port.
+    pub number: u16,
+    /// The protocol of the port.
+    pub protocol: Protocol,
+}
+
+#[cfg(test)]
+impl Port {
+    /// The TCP port `number`.
+    pub fn tcp(number: u16) -> Self {
+        Self {
+            number,
+            protocol: Protocol::TCP,
+        }
+    }
+}
+
 /// A process listening on a port.
 ///
 /// A single `ListeningProcess` represents all sockets that a given process
@@ -81,8 +104,8 @@ pub struct ListeningProcess {
     pub pid: Pid,
     /// Process name, with each control character escaped by [`escape_controls`].
     pub name: String,
-    /// Port number.
-    pub port: u16,
+    /// The port.
+    pub port: Port,
     /// Bind addresses for this (pid, port), sorted. Non-empty.
     pub addresses: Vec<String>,
 }
@@ -102,7 +125,7 @@ pub fn group_by_process(flat: Vec<ListeningProcess>) -> Vec<ListeningProcess> {
     let mut groups: Vec<ListeningProcess> = Vec::new();
 
     for entry in flat {
-        let key = (entry.port, entry.pid, entry.name.clone());
+        let key = (entry.port.number, entry.pid, entry.name.clone());
         match index.get(&key) {
             Some(&i) => groups[i].addresses.extend(entry.addresses),
             None => {
@@ -154,27 +177,39 @@ pub fn escape_controls(name: &str) -> String {
 ///
 /// Returns an error if the underlying system call to enumerate listeners fails.
 pub fn collect_listeners() -> anyhow::Result<Vec<ListeningProcess>> {
-    let raw_listeners =
+    let sockets =
         listeners::get_all().map_err(|e| anyhow::anyhow!("failed to enumerate listeners: {e}"))?;
+    rows_of_sockets(&sockets).map_err(|e| anyhow::anyhow!("{e}"))
+}
 
-    let flat: Vec<ListeningProcess> = raw_listeners
-        .iter()
-        .filter(|listener| listener.state == SocketState::Listen)
-        .map(|listener| {
+/// Gives one row for each process and port of `sockets`, sorted by the number of
+/// the port and then by the PID.
+///
+/// # Errors
+///
+/// Returns an error when the PID of a socket is out of the range of [`Pid`].
+fn rows_of_sockets<'a>(
+    sockets: impl IntoIterator<Item = &'a Listener>,
+) -> Result<Vec<ListeningProcess>, PidRangeError> {
+    let flat = sockets
+        .into_iter()
+        .filter(|socket| socket.state == SocketState::Listen)
+        .map(|socket| {
             Ok(ListeningProcess {
-                pid: Pid::try_from(listener.process.pid)?,
-                name: escape_controls(&listener.process.name),
-                port: listener.socket.port(),
-                addresses: vec![listener.socket.ip().to_string()],
+                pid: Pid::try_from(socket.process.pid)?,
+                name: escape_controls(&socket.process.name),
+                port: Port {
+                    number: socket.socket.port(),
+                    protocol: socket.protocol,
+                },
+                addresses: vec![socket.socket.ip().to_string()],
             })
         })
-        .collect::<Result<Vec<_>, PidRangeError>>()
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let mut result = group_by_process(flat);
-    // Sort by port number, then by PID for stable ordering
-    result.sort_by(|a, b| a.port.cmp(&b.port).then(a.pid.cmp(&b.pid)));
-    Ok(result)
+    let mut rows = group_by_process(flat);
+    rows.sort_by_key(|row| (row.port.number, row.pid));
+    Ok(rows)
 }
 
 /// A signal that `portcul` sends to stop a process.
@@ -244,10 +279,10 @@ pub fn kill_process(pid: Pid, signal: KillSignal) -> anyhow::Result<()> {
 /// a row with the same PID but a different name or port is a different
 /// process, and a kill must not go to it.
 #[must_use]
-pub fn still_listening(fresh: &[ListeningProcess], pid: Pid, name: &str, port: u16) -> bool {
+pub fn still_listening(fresh: &[ListeningProcess], pid: Pid, name: &str, port: Port) -> bool {
     fresh
         .iter()
-        .any(|l| l.pid == pid && l.port == port && l.name == name)
+        .any(|l| l.pid == pid && l.port.number == port.number && l.name == name)
 }
 
 /// Formats the message for a process that no longer listens on its port.
@@ -255,7 +290,8 @@ pub fn still_listening(fresh: &[ListeningProcess], pid: Pid, name: &str, port: u
 /// For example, `server (PID 100) no longer listens on port 8080. Nothing was
 /// sent.`
 #[must_use]
-pub fn format_not_listening(name: &str, pid: Pid, port: u16) -> String {
+pub fn format_not_listening(name: &str, pid: Pid, port: Port) -> String {
+    let port = port.number;
     format!("{name} (PID {pid}) no longer listens on port {port}. Nothing was sent.")
 }
 
@@ -408,7 +444,7 @@ pub fn format_process_line(listener: &ListeningProcess, address: &str) -> String
         listener.pid,
         textfit::pad_right(&listener.name, NAME_COLUMN_WIDTH),
         address,
-        listener.port
+        listener.port.number
     )
 }
 
@@ -417,7 +453,12 @@ const NAME_COLUMN_WIDTH: usize = 20;
 
 /// Filters listeners to only those on the given port.
 pub fn filter_by_port(listeners: &[ListeningProcess], port: u16) -> Vec<&ListeningProcess> {
-    listeners.iter().filter(|l| l.port == port).collect()
+    listeners.iter().filter(|l| l.port.number == port).collect()
+}
+
+/// Gives the processes that `portcul kill <port>` stops.
+pub fn kill_candidates(listeners: &[ListeningProcess], port: u16) -> Vec<&ListeningProcess> {
+    filter_by_port(listeners, port)
 }
 
 /// Tells whether the name or the port of `listener` contains `text`.
@@ -428,7 +469,7 @@ pub fn filter_by_port(listeners: &[ListeningProcess], port: u16) -> Vec<&Listeni
 #[must_use]
 pub fn matches_filter(listener: &ListeningProcess, text: &str) -> bool {
     let text = text.to_lowercase();
-    listener.name.to_lowercase().contains(&text) || listener.port.to_string().contains(&text)
+    listener.name.to_lowercase().contains(&text) || listener.port.number.to_string().contains(&text)
 }
 
 #[cfg(test)]
@@ -460,7 +501,8 @@ mod tests {
         if let Ok(listeners) = collect_listeners() {
             for window in listeners.windows(2) {
                 assert!(
-                    (window[0].port, window[0].pid) <= (window[1].port, window[1].pid),
+                    (window[0].port.number, window[0].pid)
+                        <= (window[1].port.number, window[1].pid),
                     "listeners should be sorted by (port, pid)"
                 );
             }
@@ -480,7 +522,7 @@ mod tests {
                 .expect("the list of the listeners can be read")
                 .iter()
                 .filter(|listener| listener.pid.as_u32() == std::process::id())
-                .map(|listener| listener.port)
+                .map(|listener| listener.port.number)
                 .collect()
         };
 
@@ -575,7 +617,7 @@ mod tests {
         ListeningProcess {
             pid: Pid::try_from(pid).unwrap(),
             name: "server".to_string(),
-            port: 8080,
+            port: Port::tcp(8080),
             addresses: vec!["0.0.0.0".to_string()],
         }
     }
@@ -647,7 +689,7 @@ mod tests {
     fn test_kill_targets_sends_nothing_when_the_pid_listens_on_a_different_port() {
         let a = kill_target(100);
         let moved = ListeningProcess {
-            port: 9090,
+            port: Port::tcp(9090),
             ..kill_target(100)
         };
         let calls = std::cell::RefCell::new(Vec::new());
@@ -813,7 +855,7 @@ mod tests {
         ListeningProcess {
             pid: Pid::try_from(pid).unwrap(),
             name: name.to_string(),
-            port,
+            port: Port::tcp(port),
             addresses: addresses.iter().map(ToString::to_string).collect(),
         }
     }
@@ -872,7 +914,7 @@ mod tests {
         let listener = ListeningProcess {
             pid: Pid::try_from(1234_u32).unwrap(),
             name: "nginx".to_string(),
-            port: 8080,
+            port: Port::tcp(8080),
             addresses: vec!["0.0.0.0".to_string()],
         };
         let msg = format_kill_result(&listener);
@@ -885,19 +927,19 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(100_u32).unwrap(),
                 name: "nginx".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(200_u32).unwrap(),
                 name: "node".to_string(),
-                port: 3000,
+                port: Port::tcp(3000),
                 addresses: vec!["127.0.0.1".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(300_u32).unwrap(),
                 name: "nginx".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];
@@ -912,7 +954,7 @@ mod tests {
         let listener = ListeningProcess {
             pid: Pid::try_from(1234_u32).unwrap(),
             name: "nginx".to_string(),
-            port: 8080,
+            port: Port::tcp(8080),
             addresses: vec!["0.0.0.0".to_string()],
         };
         let line = format_process_line(&listener, "0.0.0.0");
@@ -926,13 +968,13 @@ mod tests {
         let a = ListeningProcess {
             pid: Pid::try_from(1_u32).unwrap(),
             name: "a".to_string(),
-            port: 80,
+            port: Port::tcp(80),
             addresses: vec!["0.0.0.0".to_string()],
         };
         let b = ListeningProcess {
             pid: Pid::try_from(99999_u32).unwrap(),
             name: "long-process-name".to_string(),
-            port: 443,
+            port: Port::tcp(443),
             addresses: vec!["127.0.0.1".to_string()],
         };
         // Both lines should be well-formed (no panic, contains expected data)
@@ -967,7 +1009,7 @@ mod tests {
             let listener = ListeningProcess {
                 pid: Pid::try_from(1_u32).unwrap(),
                 name: name.to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             };
             let line = format_process_line(&listener, "0.0.0.0");
@@ -985,7 +1027,7 @@ mod tests {
         let listeners = vec![ListeningProcess {
             pid: Pid::try_from(100_u32).unwrap(),
             name: "nginx".to_string(),
-            port: 80,
+            port: Port::tcp(80),
             addresses: vec!["0.0.0.0".to_string()],
         }];
         let filtered = filter_by_port(&listeners, 9999);
@@ -998,20 +1040,20 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(1221_u32).unwrap(),
                 name: "ControlCenter".to_string(),
-                port: 5000,
+                port: Port::tcp(5000),
                 addresses: vec!["::".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(1221_u32).unwrap(),
                 name: "ControlCenter".to_string(),
-                port: 5000,
+                port: Port::tcp(5000),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];
         let grouped = group_by_process(flat);
         assert_eq!(grouped.len(), 1);
         assert_eq!(grouped[0].pid, Pid::try_from(1221_u32).unwrap());
-        assert_eq!(grouped[0].port, 5000);
+        assert_eq!(grouped[0].port, Port::tcp(5000));
         // Addresses should be sorted for stable ordering
         assert_eq!(grouped[0].addresses, vec!["0.0.0.0", "::"]);
     }
@@ -1022,13 +1064,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(100_u32).unwrap(),
                 name: "a".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(200_u32).unwrap(),
                 name: "b".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];
@@ -1043,13 +1085,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(100_u32).unwrap(),
                 name: "a".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(100_u32).unwrap(),
                 name: "a".to_string(),
-                port: 443,
+                port: Port::tcp(443),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];
@@ -1064,13 +1106,13 @@ mod tests {
             ListeningProcess {
                 pid: Pid::try_from(1_u32).unwrap(),
                 name: "x".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
             ListeningProcess {
                 pid: Pid::try_from(1_u32).unwrap(),
                 name: "x".to_string(),
-                port: 80,
+                port: Port::tcp(80),
                 addresses: vec!["0.0.0.0".to_string()],
             },
         ];

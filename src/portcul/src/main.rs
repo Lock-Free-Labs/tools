@@ -19,7 +19,8 @@ mod ui;
 
 use process::{
     collect_listeners, filter_by_port, format_kill_header, format_kill_prompt, format_process_line,
-    kill_after_confirmation, kill_process, kill_targets, KillSignal, ListeningProcess, Pid,
+    kill_after_confirmation, kill_candidates, kill_process, kill_targets, KillSignal,
+    ListeningProcess, Pid,
 };
 use ui::{AppState, KillConfirm};
 
@@ -119,7 +120,7 @@ fn cmd_tui(refresh: Duration) -> Result<()> {
 /// prompt, so it uses the list that it read at the start.
 fn cmd_kill(port: u16, yes: bool) -> Result<()> {
     let listeners = collect_listeners()?;
-    let targets = filter_by_port(&listeners, port);
+    let targets = kill_candidates(&listeners, port);
 
     if targets.is_empty() {
         eprintln!("No processes found on port {port}");
@@ -350,7 +351,7 @@ mod tests {
     use ratatui::{backend::TestBackend, Terminal};
 
     use super::{handle_key, pressed_key, Cli};
-    use crate::process::{KillSignal, ListeningProcess, Pid};
+    use crate::process::{KillSignal, ListeningProcess, Pid, Port};
     use crate::ui::{self, AppState, KillConfirm};
 
     /// A process that listens on `port` of one address.
@@ -358,7 +359,7 @@ mod tests {
         ListeningProcess {
             pid: Pid::try_from(pid).unwrap(),
             name: name.to_string(),
-            port,
+            port: Port::tcp(port),
             addresses: vec!["0.0.0.0".to_string()],
         }
     }
@@ -459,7 +460,9 @@ mod tests {
 
         /// The port of the selected row.
         fn selected_port(&self) -> Option<u16> {
-            self.state.selected_listener().map(|listener| listener.port)
+            self.state
+                .selected_listener()
+                .map(|listener| listener.port.number)
         }
 
         /// The port of each row that the table shows, from top to bottom.
