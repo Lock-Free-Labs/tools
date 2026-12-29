@@ -1,7 +1,7 @@
 use anyhow::{bail, Context, Result};
 use buildinfo::version_string;
 use clap::Parser;
-use get_if_addrs::{get_if_addrs, IfAddr};
+use if_addrs::{get_if_addrs, IfAddr};
 use std::net::{Ipv4Addr, UdpSocket};
 use std::thread;
 use std::time::Duration;
