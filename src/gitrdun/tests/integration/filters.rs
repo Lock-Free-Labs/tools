@@ -50,6 +50,7 @@ fn claude_keeps_only_the_commits_with_a_trailer_that_names_claude() {
         "5 no trailer\n",
         "6 a person\n\nCo-Authored-By: Ann <a@example.com>\n",
         "7 only prose\n\nClaude wrote this. The line Co-Authored-By: Claude is not at its start.\n",
+        "8 quoted\n\nThe old message:\n\n    Co-Authored-By: Claude <noreply@anthropic.com>\n",
         "Co-Authored-By: Claude in the subject\n",
     ] {
         a.commit(january(6, 9)).message(message).create();
@@ -68,7 +69,7 @@ fn claude_keeps_only_the_commits_with_a_trailer_that_names_claude() {
             "4 one of two",
         ]
     );
-    assert_eq!(subjects(&workspace.search(&options())).len(), 8);
+    assert_eq!(subjects(&workspace.search(&options())).len(), 9);
 }
 
 #[test]
@@ -208,11 +209,18 @@ fn a_squash_commit_counts_in_place_of_a_branch_that_is_gone() {
             .message(&format!("squash of {branch}\n\nWhy.\n\nBranch: {branch}\n"))
             .create();
     }
+    // An indented line is a quotation, and not the line of this commit.
+    a.commit(january(6, 10))
+        .committer(GITHUB)
+        .message("squash with an example\n\nBranch: gone\n\n    Branch: local\n")
+        .create();
 
     assert_eq!(
         counted(&workspace, false),
         (
-            vec!["base".to_string(), "squash of gone".to_string()],
+            ["base", "squash of gone", "squash with an example"]
+                .map(str::to_string)
+                .to_vec(),
             NotCounted {
                 branch_exists: 3,
                 ..NotCounted::default()
