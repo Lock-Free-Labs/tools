@@ -277,7 +277,7 @@ fn is_tls_failure(error: &(dyn std::error::Error + 'static)) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::test_server::{empty_json, redirect_to, TestServer};
+    use crate::test_server::{empty_json, plain_http_host, redirect_to, TestServer};
     use std::io;
 
     /// The shape reqwest hands back when rustls rejects a peer: the rustls
@@ -460,43 +460,6 @@ mod tests {
             error.to_string().contains("302"),
             "the redirect must be reported rather than followed, got: {error}"
         );
-    }
-
-    /// What a plain HTTP server writes when a client opens a TLS handshake on
-    /// it: an HTTP answer, which is not a TLS record.
-    const PLAIN_HTTP_ANSWER: &[u8] =
-        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-
-    /// Start a host that answers the first bytes of each connection with
-    /// [`PLAIN_HTTP_ANSWER`], and then closes the connection.
-    ///
-    /// [`TestServer`] reads an HTTP request head before it answers, and a
-    /// `ClientHello` holds no such head, thus this host reads one chunk only.
-    ///
-    /// # Returns
-    ///
-    /// The port of the host, and the task that serves it.
-    async fn plain_http_host() -> (u16, tokio::task::JoinHandle<()>) {
-        use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("a test host must be able to bind a loopback port");
-        let port = listener
-            .local_addr()
-            .expect("a bound listener has a local address")
-            .port();
-
-        let task = tokio::spawn(async move {
-            while let Ok((mut socket, _)) = listener.accept().await {
-                let mut hello = [0_u8; 1_024];
-                let _ = socket.read(&mut hello).await;
-                let _ = socket.write_all(PLAIN_HTTP_ANSWER).await;
-                let _ = socket.flush().await;
-            }
-        });
-
-        (port, task)
     }
 
     /// A real handshake that the host refuses is a TLS failure, in each

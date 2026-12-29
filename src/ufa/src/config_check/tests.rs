@@ -6,7 +6,9 @@
 //! API.
 
 use super::{check_configuration, has_a_problem, Check, Entry, Outcome, Settings};
-use crate::test_support::{FAKE_CLOUD_KEY, FAKE_CONTROLLER_KEY};
+use crate::site_manager::SiteManagerClient;
+use crate::test_server::{json_response, json_response_with_status, TestServer, INTEGRATION_API};
+use crate::test_support::{parse_args_for_test, ScopedVar, FAKE_CLOUD_KEY, FAKE_CONTROLLER_KEY};
 use crate::test_vault::{TempConfigDir, TestVault};
 use std::fs;
 
@@ -40,6 +42,18 @@ const KNOWN_KEYS: [&str; 6] = [
     "op_path",
     "sm_op_path",
 ];
+
+/// The header that carries the key to each API.
+const API_KEY_HEADER: &str = "x-api-key";
+
+/// A key that 1Password held before a person made a new one.
+const OLD_KEY: &str = "old-key-from-before-the-rotation-5Wd8Rk";
+
+/// The key that 1Password holds now.
+const NEW_KEY: &str = "new-key-from-after-the-rotation-2Jm6Xt";
+
+/// Words of the entry of a key that can have limited permissions.
+const PERMISSION_HINT: &str = "limited permissions";
 
 /// A person who runs `ufa config check`: a config directory, and what the
 /// flags and the environment give.
@@ -83,16 +97,65 @@ impl Person {
     /// Run the check with `vault` in place of 1Password. A request to the Site
     /// Manager API fails the test.
     async fn check(&self, vault: &TestVault) -> Vec<Entry> {
+        self.check_against(vault, None).await.entries
+    }
+
+    /// Run the check with `vault` in place of 1Password, and with
+    /// `site_manager` in place of the Site Manager API. Without a server, a
+    /// request to that API fails the test.
+    async fn check_against(&self, vault: &TestVault, site_manager: Option<&TestServer>) -> Checked {
         let mut notes = Vec::new();
-        check_configuration(
+        let entries = check_configuration(
             &self.settings,
             vault,
-            |_| panic!("this test must send no request to the Site Manager API"),
+            |key| {
+                let server = site_manager.expect("this test sends no Site Manager request");
+                Ok(SiteManagerClient::talking_to(server.origin(), key.expose()))
+            },
             &mut notes,
         )
         .await
-        .expect("a vector takes each note")
+        .expect("a vector takes each note");
+
+        Checked {
+            entries,
+            notes: String::from_utf8(notes).expect("the notes are text"),
+        }
     }
+}
+
+/// What one run of the check gave.
+struct Checked {
+    /// The entries of the report.
+    entries: Vec<Entry>,
+    /// Everything written beside the report.
+    notes: String,
+}
+
+/// The answer of a controller that takes the key.
+fn application_info() -> String {
+    json_response(r#"{"applicationVersion":"9.3.45"}"#)
+}
+
+/// The answer of a Site Manager API that takes the key.
+fn no_hosts() -> String {
+    json_response(r#"{"data":[],"httpStatusCode":200,"traceId":"a7dc15e0eb4527142d78"}"#)
+}
+
+/// An answer that refuses the request with `status`.
+fn refusal(status: &str) -> String {
+    json_response_with_status(status, r#"{"message":"refused"}"#)
+}
+
+/// Assert that `server` got one request, for `path`, with `key` in its header.
+#[track_caller]
+fn assert_one_request(server: &TestServer, path: &str, key: &str) {
+    let requests = server.requests();
+    let [request] = requests.as_slice() else {
+        panic!("the check must send one request, got {requests:?}");
+    };
+    assert_eq!(request.request_line(), format!("GET {path} HTTP/1.1"));
+    assert_eq!(request.header(API_KEY_HEADER), Some(key));
 }
 
 /// A 1Password that no read reaches.
@@ -567,4 +630,495 @@ async fn each_of_two_problems_is_in_the_report() {
         &["controller URL", "controller key"],
         &[],
     );
+}
+
+/// A complete configuration has no problem, and each API gets one request with
+/// its own key.
+#[tokio::test]
+async fn a_complete_configuration_has_no_problem() {
+    let controller = TestServer::replying(&application_info()).await;
+    let site_manager = TestServer::replying(&no_hosts()).await;
+    let person = Person::with_config(
+        "complete",
+        &format!(
+            "url = \"{}\"\nop_path = \"{REFERENCE}\"\nsm_op_path = \"{SITE_MANAGER_REFERENCE}\"\n",
+            controller.origin()
+        ),
+    );
+    let path = person.path();
+    let vault = TestVault::new(
+        "complete-vault",
+        &[
+            (REFERENCE, FAKE_CONTROLLER_KEY),
+            (SITE_MANAGER_REFERENCE, FAKE_CLOUD_KEY),
+        ],
+        None,
+    );
+
+    let checked = person.check_against(&vault, Some(&site_manager)).await;
+
+    assert_eq!(
+        results(&checked.entries),
+        [
+            (Check::ConfigFile, Outcome::Ok),
+            (Check::ControllerUrl, Outcome::Ok),
+            (Check::ControllerKey, Outcome::Ok),
+            (Check::ControllerConnection, Outcome::Ok),
+            (Check::SiteManagerKey, Outcome::Ok),
+            (Check::SiteManagerConnection, Outcome::Ok),
+        ]
+    );
+    for (check, source) in [
+        (Check::ConfigFile, ""),
+        (Check::ControllerUrl, "`url` in "),
+        (Check::ControllerKey, "`op_path` in "),
+        (Check::ControllerConnection, "`op_path` in "),
+        (Check::SiteManagerKey, "`sm_op_path` in "),
+        (Check::SiteManagerConnection, "`sm_op_path` in "),
+    ] {
+        let source = format!("{source}{path}");
+        assert_entry(&checked.entries, check, Outcome::Ok, &[&source], &[], &[]);
+    }
+    assert!(!has_a_problem(&checked.entries));
+    assert_eq!(checked.notes, "");
+    assert_one_request(
+        &controller,
+        &format!("{INTEGRATION_API}/info"),
+        FAKE_CONTROLLER_KEY,
+    );
+    assert_one_request(&site_manager, "/v1/hosts", FAKE_CLOUD_KEY);
+}
+
+/// The Site Manager is optional.
+#[tokio::test]
+async fn a_configuration_with_only_the_controller_has_no_problem() {
+    let controller = TestServer::replying(&application_info()).await;
+    let mut person = Person::with_no_configuration("only-controller");
+    person.settings.url = Some(controller.origin().to_string());
+    person.settings.api_key = Some(FAKE_CONTROLLER_KEY.into());
+
+    let entries = person.check(&no_1password()).await;
+
+    assert_eq!(
+        results(&entries),
+        [
+            (Check::ConfigFile, Outcome::NotConfigured),
+            (Check::ControllerUrl, Outcome::Ok),
+            (Check::ControllerKey, Outcome::Ok),
+            (Check::ControllerConnection, Outcome::Ok),
+            (Check::SiteManagerKey, Outcome::NotConfigured),
+            (Check::SiteManagerConnection, Outcome::NotConfigured),
+        ]
+    );
+    assert_entry(
+        &entries,
+        Check::ControllerKey,
+        Outcome::Ok,
+        &["--api-key", "UNIFI_API_KEY"],
+        &[],
+        &[],
+    );
+    assert_one_request(
+        &controller,
+        &format!("{INTEGRATION_API}/info"),
+        FAKE_CONTROLLER_KEY,
+    );
+    assert!(!has_a_problem(&entries));
+}
+
+/// The controller is optional.
+#[tokio::test]
+async fn a_configuration_with_only_the_site_manager_has_no_problem() {
+    let site_manager = TestServer::replying(&no_hosts()).await;
+    let person = Person::with_config(
+        "only-site-manager",
+        &format!("site_manager_api_key = \"{FAKE_CLOUD_KEY}\"\n"),
+    );
+    let path = person.path();
+
+    let checked = person
+        .check_against(&no_1password(), Some(&site_manager))
+        .await;
+
+    assert_eq!(
+        results(&checked.entries),
+        [
+            (Check::ConfigFile, Outcome::Ok),
+            (Check::ControllerUrl, Outcome::NotConfigured),
+            (Check::ControllerKey, Outcome::NotConfigured),
+            (Check::ControllerConnection, Outcome::NotConfigured),
+            (Check::SiteManagerKey, Outcome::Ok),
+            (Check::SiteManagerConnection, Outcome::Ok),
+        ]
+    );
+    assert_entry(
+        &checked.entries,
+        Check::SiteManagerKey,
+        Outcome::Ok,
+        &["`site_manager_api_key`", &path],
+        &[],
+        &[],
+    );
+    assert_one_request(&site_manager, "/v1/hosts", FAKE_CLOUD_KEY);
+    assert!(!has_a_problem(&checked.entries));
+}
+
+/// `UNIFI_SITE_MANAGER_API_KEY` goes through clap and the settings to the
+/// request.
+#[tokio::test]
+async fn the_site_manager_key_of_the_environment_reaches_the_request() {
+    let args = {
+        let _var = ScopedVar::set("UNIFI_SITE_MANAGER_API_KEY", FAKE_CLOUD_KEY);
+        parse_args_for_test(["ufa", "config", "check"]).expect("ufa config check parses")
+    };
+    let site_manager = TestServer::replying(&no_hosts()).await;
+    let mut person = Person::with_no_configuration("environment");
+    person.settings = Settings::supplied_by(&args, person.directory.config_file());
+
+    let checked = person
+        .check_against(&no_1password(), Some(&site_manager))
+        .await;
+
+    assert_entry(
+        &checked.entries,
+        Check::SiteManagerConnection,
+        Outcome::Ok,
+        &["--site-manager-api-key", "UNIFI_SITE_MANAGER_API_KEY"],
+        &[],
+        &[],
+    );
+    assert_one_request(&site_manager, "/v1/hosts", FAKE_CLOUD_KEY);
+}
+
+// --- The two connections -----------------------------------------------------
+
+/// An API that the check sends a request to.
+struct Api {
+    /// The check of the connection.
+    connection: Check,
+    /// The flag that supplies the key.
+    flag: &'static str,
+    /// The words that name the API in a fact.
+    name: &'static str,
+    /// Where a person makes a new key.
+    new_key: &'static str,
+    /// The command that shows the full error of a request.
+    command: &'static str,
+}
+
+/// The controller.
+const CONTROLLER: Api = Api {
+    connection: Check::ControllerConnection,
+    flag: "--api-key",
+    name: "controller",
+    new_key: "Settings -> Control Plane -> Integrations",
+    command: "`ufa info`",
+};
+
+/// The Site Manager API.
+const SITE_MANAGER: Api = Api {
+    connection: Check::SiteManagerConnection,
+    flag: "--site-manager-api-key",
+    name: "Site Manager API",
+    new_key: "unifi.ui.com",
+    command: "`ufa cloud hosts`",
+};
+
+/// The entries of a check that sends one request of each API to `server`.
+async fn check_both_against(label: &str, server: &TestServer) -> Vec<Entry> {
+    let mut person = Person::with_no_configuration(label);
+    person.settings.url = Some(server.origin().to_string());
+    person.settings.api_key = Some(FAKE_CONTROLLER_KEY.into());
+    person.settings.site_manager_api_key = Some(FAKE_CLOUD_KEY.into());
+
+    person
+        .check_against(&no_1password(), Some(server))
+        .await
+        .entries
+}
+
+/// A 401 refuses the key, and a new key is the repair.
+#[tokio::test]
+async fn a_401_is_a_problem_that_asks_for_a_new_key() {
+    let server = TestServer::replying(&refusal("401 Unauthorized")).await;
+
+    let entries = check_both_against("unauthorized", &server).await;
+
+    for api in [CONTROLLER, SITE_MANAGER] {
+        assert_entry(
+            &entries,
+            api.connection,
+            Outcome::Problem,
+            &[api.flag],
+            &[api.name, "refused the key", "401 Unauthorized"],
+            &["new key", api.new_key, api.flag],
+        );
+        let entry = entry(&entries, api.connection);
+        assert!(
+            !format!("{entry:?}").contains(PERMISSION_HINT),
+            "a 401 is no answer to a key with limited permissions, got {entry:#?}"
+        );
+    }
+}
+
+/// A key with limited permissions also gets a 403.
+#[tokio::test]
+async fn a_403_is_a_problem_that_names_the_permissions_of_the_key() {
+    let server = TestServer::replying(&refusal("403 Forbidden")).await;
+
+    let entries = check_both_against("forbidden", &server).await;
+
+    for api in [CONTROLLER, SITE_MANAGER] {
+        assert_entry(
+            &entries,
+            api.connection,
+            Outcome::Problem,
+            &[api.flag],
+            &[api.name, "403 Forbidden", PERMISSION_HINT],
+            &["permissions", "new key", api.new_key, api.flag],
+        );
+    }
+}
+
+/// A server that is not the API answers with a different status, or with a
+/// document that is not the document of the API.
+#[tokio::test]
+async fn an_answer_that_is_not_from_the_api_is_a_problem() {
+    for (answer, status) in [
+        (refusal("404 Not Found"), "404 Not Found"),
+        (refusal("500 Internal Server Error"), "500"),
+        (json_response("\"a web page\""), "200 OK"),
+    ] {
+        let server = TestServer::replying(&answer).await;
+
+        let entries = check_both_against("other-answer", &server).await;
+
+        for api in [CONTROLLER, SITE_MANAGER] {
+            assert_entry(
+                &entries,
+                api.connection,
+                Outcome::Problem,
+                &[api.flag],
+                &[api.name, status],
+                &[api.command],
+            );
+        }
+        assert_entry(
+            &entries,
+            Check::ControllerConnection,
+            Outcome::Problem,
+            &[],
+            &[],
+            &["--url"],
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_does_not_answer_is_a_problem() {
+    let server = TestServer::hanging_up().await;
+
+    let entries = check_both_against("no-answer", &server).await;
+
+    for api in [CONTROLLER, SITE_MANAGER] {
+        assert_entry(
+            &entries,
+            api.connection,
+            Outcome::Problem,
+            &[api.flag],
+            &[api.name, "no answer"],
+            &[api.command],
+        );
+    }
+    assert_entry(
+        &entries,
+        Check::ControllerConnection,
+        Outcome::Problem,
+        &[],
+        &[],
+        &["--url"],
+    );
+}
+
+/// A controller with a self-signed certificate is the usual case, and the
+/// repair is a setting and not the URL.
+#[tokio::test]
+async fn a_tls_failure_is_a_problem_that_names_the_insecure_setting() {
+    let (port, host) = crate::test_server::plain_http_host().await;
+    let mut person = Person::with_no_configuration("tls");
+    let path = person.path();
+    person.settings.url = Some(format!("https://127.0.0.1:{port}"));
+    person.settings.api_key = Some(FAKE_CONTROLLER_KEY.into());
+
+    let entries = person.check(&no_1password()).await;
+    host.abort();
+
+    assert_entry(
+        &entries,
+        Check::ControllerConnection,
+        Outcome::Problem,
+        &["--url"],
+        &["TLS"],
+        &["self-signed", "`insecure = true`", &path, "http://"],
+    );
+}
+
+/// ufa cannot put a key with a line break into a header, so it sends no
+/// request. The entry must not say that the API gave no answer.
+#[tokio::test]
+async fn a_key_that_no_header_can_hold_is_a_problem_of_the_key() {
+    let mut person = Person::with_no_configuration("line-break");
+    person.settings.url = Some("https://127.0.0.1:9".to_string());
+    person.settings.api_key = Some("a-key\nwith-a-line-break".into());
+
+    let entries = person.check(&no_1password()).await;
+
+    assert_entry(
+        &entries,
+        Check::ControllerConnection,
+        Outcome::Problem,
+        &["--api-key"],
+        &["could not send"],
+        &["line break", "`ufa info`"],
+    );
+}
+
+/// A person who makes a new key puts it into 1Password, and op-cache still
+/// holds the old one. Each command reads the key again after the refusal, so
+/// the check does too, and the setup works.
+#[tokio::test]
+async fn a_key_that_changed_in_1password_passes_after_a_401() {
+    let refused = refusal("401 Unauthorized");
+    let controller = TestServer::taking_only(NEW_KEY, &application_info(), &refused).await;
+    let site_manager = TestServer::taking_only(NEW_KEY, &no_hosts(), &refused).await;
+    let person = Person::with_config(
+        "rotated",
+        &format!(
+            "url = \"{}\"\nop_path = \"{REFERENCE}\"\nsm_op_path = \"{SITE_MANAGER_REFERENCE}\"\n",
+            controller.origin()
+        ),
+    );
+    let vault = TestVault::new(
+        "rotated-vault",
+        &[(REFERENCE, OLD_KEY), (SITE_MANAGER_REFERENCE, OLD_KEY)],
+        Some(NEW_KEY),
+    );
+
+    let checked = person.check_against(&vault, Some(&site_manager)).await;
+
+    assert!(
+        !has_a_problem(&checked.entries),
+        "got {:#?}",
+        checked.entries
+    );
+    for (server, check) in [
+        (&controller, Check::ControllerConnection),
+        (&site_manager, Check::SiteManagerConnection),
+    ] {
+        assert_eq!(entry(&checked.entries, check).result, Outcome::Ok);
+        let requests = server.requests();
+        let sent: Vec<Option<&str>> = requests
+            .iter()
+            .map(|request| request.header(API_KEY_HEADER))
+            .collect();
+        assert_eq!(sent, [Some(OLD_KEY), Some(NEW_KEY)], "for {check:?}");
+    }
+    assert_eq!(
+        checked.notes.matches("changed since ufa cached it").count(),
+        2,
+        "each new key gives one note, got {:?}",
+        checked.notes
+    );
+}
+
+/// The first read of a key comes from op-cache. A check that asks 1Password
+/// each time breaks a setup that works while 1Password is locked.
+#[tokio::test]
+async fn a_cached_key_that_works_does_not_touch_1password() {
+    let controller = TestServer::replying(&application_info()).await;
+    let person = Person::with_config(
+        "cached",
+        &format!(
+            "url = \"{}\"\nop_path = \"{REFERENCE}\"\n",
+            controller.origin()
+        ),
+    );
+    let vault = TestVault::new("cached-vault", &[(REFERENCE, FAKE_CONTROLLER_KEY)], None);
+
+    let entries = person.check(&vault).await;
+
+    assert!(!has_a_problem(&entries), "got {entries:#?}");
+    assert_eq!((vault.vault_reads(), vault.forgets()), (0, 0));
+}
+
+/// The config file can hold `insecure`. When nobody knows what the file holds,
+/// a request with the default can fail for a reason that is not true for the
+/// person. A flag or a variable for each setting makes the file unnecessary.
+#[tokio::test]
+async fn a_broken_file_skips_the_connection_only_when_it_can_hold_a_setting() {
+    let controller = TestServer::replying(&application_info()).await;
+    let site_manager = TestServer::replying(&no_hosts()).await;
+    let mut person = Person::with_config("broken-file", "insecure = tru\n");
+    person.settings.url = Some(controller.origin().to_string());
+    person.settings.api_key = Some(FAKE_CONTROLLER_KEY.into());
+    person.settings.site_manager_api_key = Some(FAKE_CLOUD_KEY.into());
+
+    let checked = person
+        .check_against(&no_1password(), Some(&site_manager))
+        .await;
+    assert_entry(
+        &checked.entries,
+        Check::ControllerConnection,
+        Outcome::Skipped,
+        &[],
+        &["config file"],
+        &[],
+    );
+    assert_entry(
+        &checked.entries,
+        Check::SiteManagerConnection,
+        Outcome::Ok,
+        &[],
+        &[],
+        &[],
+    );
+    assert_eq!(controller.requests().len(), 0);
+
+    person.settings.insecure = Some(false);
+    let checked = person
+        .check_against(&no_1password(), Some(&site_manager))
+        .await;
+    assert_entry(
+        &checked.entries,
+        Check::ControllerConnection,
+        Outcome::Ok,
+        &[],
+        &[],
+        &[],
+    );
+}
+
+/// The check sends the key over the connection that a command uses, so it
+/// gives the same warning about that connection.
+#[tokio::test]
+async fn a_connection_that_nobody_verifies_gives_the_warning_of_each_command() {
+    let controller = TestServer::replying(&application_info()).await;
+    let person = Person::with_config(
+        "insecure",
+        &format!(
+            "url = \"{}\"\napi_key = \"{FAKE_CONTROLLER_KEY}\"\ninsecure = true\n",
+            controller.origin()
+        ),
+    );
+
+    let checked = person.check_against(&no_1password(), None).await;
+
+    assert!(
+        checked
+            .notes
+            .contains("TLS certificate verification is off"),
+        "got {:?}",
+        checked.notes
+    );
+    assert!(!has_a_problem(&checked.entries));
 }

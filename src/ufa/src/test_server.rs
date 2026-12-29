@@ -92,10 +92,24 @@ enum Reply {
         /// The raw response for a request that no route matches.
         fallback: String,
     },
+    /// One answer to a request that carries the right API key, and a
+    /// different answer to each other request.
+    ByKey {
+        /// The key that the server takes.
+        key: String,
+        /// The raw response for a request that carries `key`.
+        accepted: String,
+        /// The raw response for each other request.
+        refused: String,
+    },
     /// Nothing at all. The server keeps the connection open, so a client
     /// waits for an answer rather than reads an end of file.
     Silence,
 }
+
+/// The header that carries the API key. Stated here rather than read from the
+/// constant of the client, so a renamed header fails a test.
+const API_KEY_HEADER: &str = "x-api-key";
 
 /// What the server does with one connection, once it has read the request.
 enum Action<'reply> {
@@ -127,6 +141,17 @@ impl Reply {
                 Some((_, answer)) => answer,
                 None => return Action::Write(fallback),
             },
+            Self::ByKey {
+                key,
+                accepted,
+                refused,
+            } => {
+                return Action::Write(if request.header(API_KEY_HEADER) == Some(key) {
+                    accepted
+                } else {
+                    refused
+                })
+            }
             Self::Silence => return Action::HoldOpen,
         };
 
@@ -344,6 +369,30 @@ impl TestServer {
         .await
     }
 
+    /// Start a server that takes one API key and refuses each other key.
+    ///
+    /// This is how an API behaves after a person makes a new key: it refuses
+    /// the old one. The address of the server stays the same, as the address
+    /// of a real API does.
+    ///
+    /// # Arguments
+    ///
+    /// * `key` - The key that the server takes.
+    /// * `accepted` - The raw HTTP response for a request that carries `key`.
+    /// * `refused` - The raw HTTP response for each other request.
+    ///
+    /// # Returns
+    ///
+    /// The running server.
+    pub async fn taking_only(key: &str, accepted: &str, refused: &str) -> Self {
+        Self::start(Reply::ByKey {
+            key: key.to_string(),
+            accepted: accepted.to_string(),
+            refused: refused.to_string(),
+        })
+        .await
+    }
+
     /// Start a server that accepts a connection and never answers it.
     ///
     /// The connection stays open, so a client reads no end of file and no
@@ -500,6 +549,41 @@ impl TestServer {
             "the controller must get the right JSON body, got {request:?}"
         );
     }
+}
+
+/// What a plain HTTP server writes when a client opens a TLS handshake on it:
+/// an HTTP answer, which is not a TLS record.
+const PLAIN_HTTP_ANSWER: &[u8] =
+    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
+/// Start a host that answers the first bytes of each connection with
+/// [`PLAIN_HTTP_ANSWER`], and then closes the connection.
+///
+/// [`TestServer`] reads an HTTP request head before it answers, and a
+/// `ClientHello` holds no such head, thus this host reads one chunk only.
+///
+/// # Returns
+///
+/// The port of the host, and the task that serves it.
+pub async fn plain_http_host() -> (u16, JoinHandle<()>) {
+    let listener = TcpListener::bind(LISTEN_ADDRESS)
+        .await
+        .expect("a test host must be able to bind a loopback port");
+    let port = listener
+        .local_addr()
+        .expect("a bound listener has a local address")
+        .port();
+
+    let task = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            let mut hello = [0_u8; READ_CHUNK_BYTES];
+            let _ = socket.read(&mut hello).await;
+            let _ = socket.write_all(PLAIN_HTTP_ANSWER).await;
+            let _ = socket.flush().await;
+        }
+    });
+
+    (port, task)
 }
 
 /// Read one request off `socket`: the head, then the body that the head
