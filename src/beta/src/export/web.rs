@@ -1324,14 +1324,20 @@ class Terminal {
             registerCsiHandler(id, fn) { handlers[`[${id.intermediates}${id.final}`] = fn; },
             registerEscHandler(id, fn) { handlers[id.final] = fn; },
         };
+        // The data of each write that the parser did not read yet.
+        this.queue = [];
         this.unread = '';
     }
     loadAddon(addon) { addon.activate(this); }
     open() {}
-    // As the real parser does, run the handler of each whole sequence: an OSC
-    // sequence, DECSTR, DECSCL, and RIS. A sequence can end in a later write.
+    // The real terminal parses each write later, thus `write` only keeps the data.
     write(data) {
-        this.unread += data;
+        this.queue.push(data);
+    }
+    // Parse all of the queue. As the real parser does, run the handler of each whole sequence: an OSC
+    // sequence, DECSTR, DECSCL, and RIS. A sequence can end in a later write.
+    parseQueue() {
+        this.unread += this.queue.splice(0).join('');
         const whole = /(?:\x1b\]|\x9d)(\d+);?([^\x07\x1b\x9c]*)(?:\x07|\x1b\\|\x9c)|\x1b\[([\d;]*)([!"])p|\x1bc/g;
         let end = 0;
         for (const [text, ident, payload, params, intermediates] of this.unread.matchAll(whole)) {
@@ -2806,9 +2812,12 @@ console.log(host.parentNode.children.map((e) => e.className || 'terminal').join(
     /// The private sequence that sets a blink rate of 4.
     const BLINK_FAST: &str = "\x1b]7990;blink-rate=4\x07";
 
-    /// Reads the time of one blink in the player.
-    const BLINK_PERIOD: &str =
-        "const period = () => document.getElementById('terminal').style['--cursor-blink-period'];";
+    /// Parses each write that waits in the terminal of the player, and then
+    /// reads the time of one blink.
+    const BLINK_PERIOD: &str = "const period = () => {
+        player.terminal.parseQueue();
+        return document.getElementById('terminal').style['--cursor-blink-period'];
+    };";
 
     #[test]
     fn the_player_blinks_at_the_rate_that_the_emulator_reads_under_node() {
@@ -2934,6 +2943,40 @@ console.log(host.parentNode.children.map((e) => e.className || 'terminal').join(
             ),
         );
         assert_eq!(lines, ["1s", "0.25s", "1s", "0.25s", "1s"]);
+    }
+
+    #[test]
+    fn a_seek_back_and_a_restart_drop_the_output_that_the_terminal_did_not_parse_yet_under_node() {
+        // No `period()` is between the two steps, thus the old output still waits.
+        let lines = run_node(
+            &recording_with_outputs(&["a", BLINK_FAST, "b"]),
+            &format!(
+                "{BLINK_PERIOD}
+                player.seekTo(2);
+                player.seekTo(0);
+                console.log(period());
+                player.seekTo(2);
+                player.restart();
+                console.log(period());"
+            ),
+        );
+        assert_eq!(lines, ["1s", "1s"]);
+    }
+
+    #[test]
+    fn a_seek_back_and_a_restart_write_a_reset_after_the_old_output_under_node() {
+        // The terminal shows only the output after the last RIS.
+        let lines = run_node(
+            &recording_with_outputs(&["a", "b"]),
+            r"const shown = () => JSON.stringify(player.terminal.queue.join('').split('\x1bc').pop());
+            player.seekTo(1);
+            player.seekTo(0);
+            console.log(shown());
+            player.seekTo(1);
+            player.restart();
+            console.log(shown());",
+        );
+        assert_eq!(lines, [r#""a""#, r#""""#]);
     }
 
     #[test]
