@@ -189,10 +189,7 @@ impl Envelope {
         };
         Ok(Self {
             document: result.to_string(),
-            failed: document
-                .get(IS_ERROR)
-                .and_then(Value::as_bool)
-                .unwrap_or(false),
+            failed: says_it_failed(&document),
             dollars: document.get(TOTAL_COST_USD).and_then(Value::as_f64),
             models: models_of(document.get(MODEL_USAGE)),
         })
@@ -294,15 +291,21 @@ impl Envelope {
 /// Such an event holds no plan and no reason. A turn that failed is not such a
 /// turn, also when it gives no reason, because the failure is what it says.
 pub(crate) fn answered_nothing(event: &Value) -> bool {
-    let failed = event
-        .get(IS_ERROR)
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let blank = event
         .get(RESULT)
         .and_then(Value::as_str)
         .is_some_and(|said| said.trim().is_empty());
-    blank && !failed
+    blank && !says_it_failed(event)
+}
+
+/// Whether `event`, a `result` event of the stream, says that its turn failed.
+///
+/// An event whose `is_error` is absent, or is no boolean, does not say so.
+fn says_it_failed(event: &Value) -> bool {
+    event
+        .get(IS_ERROR)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// Every model of `usage`, the `modelUsage` of an envelope, the dearest first.
@@ -444,6 +447,12 @@ mod tests {
             read.answer().expect("the envelope holds a plan"),
             "# The plan\n"
         );
+    }
+
+    #[test]
+    fn an_envelope_that_does_not_say_it_failed_holds_a_plan() {
+        let read = Envelope::read(r#"{"result":"the plan"}"#).expect("the envelope reads");
+        assert_eq!(read.answer().expect("no failure"), "the plan");
     }
 
     #[test]
