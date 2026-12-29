@@ -1028,6 +1028,54 @@ async fn a_tls_failure_is_a_problem_that_names_the_insecure_setting() {
     );
 }
 
+/// The flag and the variable win over the config file. A step that names the
+/// file then has no effect. When the value is already `true`, the certificate
+/// is not the cause.
+#[tokio::test]
+async fn the_tls_step_names_the_place_of_the_insecure_value_that_ufa_uses() {
+    for supplied in [false, true] {
+        let (port, host) = plain_http_host().await;
+        let mut person = Person::with_no_configuration("tls-insecure");
+        let path = person.path();
+        person.settings.url = Some(format!("https://127.0.0.1:{port}"));
+        person.settings.api_key = Some(FAKE_CONTROLLER_KEY.into());
+        person.settings.insecure = Some(supplied);
+
+        let entries = person.check(&no_1password()).await;
+        host.abort();
+
+        let (wanted, unwanted): (&[&str], &[&str]) = if supplied {
+            (&["http://"], &["self-signed", "insecure"])
+        } else {
+            (
+                &[
+                    "self-signed",
+                    "change the flag --insecure or the environment variable UNIFI_INSECURE \
+                     to `true`",
+                    "http://",
+                ],
+                &[&path],
+            )
+        };
+        assert_entry(
+            &entries,
+            Check::ControllerConnection,
+            Outcome::Problem,
+            &[],
+            &["TLS"],
+            wanted,
+        );
+        let entry = entry(&entries, Check::ControllerConnection);
+        let next_step = entry.next_step.as_deref().unwrap_or_default();
+        for unwanted in unwanted {
+            assert!(
+                !next_step.contains(unwanted),
+                "the next step must not hold {unwanted:?}, got {entry:#?}"
+            );
+        }
+    }
+}
+
 /// The setting `insecure` applies to the controller only, and it turns off the
 /// check of the certificate of the controller. Thus a TLS failure of the Site
 /// Manager API must not tell a person to set it.
