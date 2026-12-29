@@ -1203,6 +1203,8 @@ states its exemption in the same way.
   `testing::start_with_dispositions`
 - `wdid` - the end of the shell that reads the definitions and the removal of
   its temporary `ZDOTDIR`, through `read_in_thread`, and the exit status
+- `nwt` - the tests of a signal that stops `git worktree add`, through
+  `testing::start_with_dispositions`
 
 ## Children Without the Terminal
 
