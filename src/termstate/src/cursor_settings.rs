@@ -185,7 +185,10 @@ macro_rules! decimal_setting {
             /// The setting with this value, or `None` when the value is not from
             /// `MIN` to `MAX`.
             pub fn new(value: f64) -> Option<Self> {
-                (Self::MIN..=Self::MAX).contains(&value).then_some(Self(value))
+                // The sum changes only -0.0, which no reader can read, to 0.0.
+                (Self::MIN..=Self::MAX)
+                    .contains(&value)
+                    .then_some(Self(value + 0.0))
             }
 
             /// The value.
