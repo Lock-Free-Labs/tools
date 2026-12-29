@@ -276,19 +276,21 @@ fn rgb((red, green, blue): Color) -> ColorSource {
 /// is in the row `cells`.
 ///
 /// A terminal gives the two cells of a wide character the look of the first one.
-/// Thus the first cell gets the lower opacity of the two, and a zoom never dims a
-/// cell of its region.
+/// Thus each of the two cells gets the lower opacity of the two, and a zoom never
+/// dims a cell of its region.
 fn dim_at(view: &View, cells: &[Cell], (column, row): (u16, u16)) -> f64 {
     let dim = view.dim(column, row);
-    let next = column.saturating_add(1);
-    let is_wide = cells
-        .get(usize::from(next))
-        .is_some_and(Cell::is_wide_continuation);
-    if is_wide {
-        dim.min(view.dim(next, row))
+    let is_second = |at: u16| {
+        cells
+            .get(usize::from(at))
+            .is_some_and(Cell::is_wide_continuation)
+    };
+    let other = if is_second(column) {
+        column.checked_sub(1)
     } else {
-        dim
-    }
+        Some(column.saturating_add(1)).filter(|next| is_second(*next))
+    };
+    other.map_or(dim, |other| dim.min(view.dim(other, row)))
 }
 
 /// The value of the color `source` in `theme`. `default` is the default color of
