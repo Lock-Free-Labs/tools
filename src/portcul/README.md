@@ -39,6 +39,7 @@
   `--yes` skips the confirmation. After the confirmation, `kill` reads the list again, and it sends nothing to a
   process that no longer listens on the port. It never stops a process that has only the UDP port of that
   number, because that process can be a client. To stop one, select its row in the table and press `d`.
-- `list` exits with status 1 when no process has the port. `kill` exits with status 1 when no process listens on
-  the TCP port, when a kill fails, or when a process no longer listens.
+- `list` exits with status 1 and writes a message to standard error when it has no row to print. `portcul` with no
+  subcommand does the same when its standard output is not a terminal. `kill` exits with status 1 when no process
+  listens on the TCP port, when a kill fails, or when a process no longer listens.
 - To install: `cargo install --git https://github.com/timmattison/tools portcul`
