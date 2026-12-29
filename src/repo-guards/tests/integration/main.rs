@@ -28,6 +28,7 @@ mod manifest_dir_read;
 mod op_wall;
 mod pre_commit_hook;
 mod setsid_ban;
+mod sparkline_wall;
 mod stop_signal_ban;
 mod support;
 mod swt_check_ignored;
