@@ -271,6 +271,35 @@ fn a_blinking_cursor_is_on_for_half_a_second_and_off_for_half_a_second() {
 }
 
 #[test]
+fn a_blinking_cursor_blinks_at_the_rate_of_the_private_sequence() {
+    let at_rate = |blinks: &str| format!("{BLINKING_BAR}\u{1b}]7990;blink-rate={blinks}\u{7}");
+    let fast = at_rate("2");
+    for (output, expected) in [
+        (at_rate("0.5"), "####...."),
+        (at_rate("1"), "##..##.."),
+        (fast.clone(), "#.#.#.#."),
+        // A value that is no rate changes nothing.
+        (at_rate("fast"), "##..##.."),
+        // Each reset gives the default rate. The full reset also stops the
+        // blink, thus the sequence of the blink comes again.
+        (format!("{fast}\u{1b}]7990\u{7}"), "##..##.."),
+        (format!("{fast}\u{1b}c{BLINKING_BAR}"), "##..##.."),
+        // The rate starts no blink.
+        (format!("{fast}{STEADY_BAR}"), "########"),
+    ] {
+        let frames = cursor_in_each_frame(&[(0.0, "o", &output)]);
+        assert_eq!(frames, expected, "{output:?}");
+    }
+}
+
+#[test]
+fn a_blink_rate_can_change_during_the_video() {
+    let fast = "\u{1b}]7990;blink-rate=2\u{7}";
+    let events = [(0.0, "o", BLINKING_BAR), (1.0, "o", fast)];
+    assert_eq!(cursor_in_each_frame(&events), "##..#.#.");
+}
+
+#[test]
 fn a_steady_cursor_shows_in_each_frame_and_a_hidden_one_in_no_frame() {
     // A recording that sets no blink has a steady cursor.
     let hidden = format!("{BLINKING_BAR}{HIDE_CURSOR}");
