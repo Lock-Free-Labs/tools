@@ -17,7 +17,7 @@
 
 use crate::config::{self, Config, ConnectionTest, KeyStore, ResolvedKey};
 use crate::http::{failed_answer, reason_for_no_answer, FailedAnswer, NoAnswer};
-use crate::output::{OutputFormat, Report};
+use crate::output::{render_output, OutputFormat, Report};
 use crate::secret::Secret;
 use crate::site_manager::{is_cloud_console_url, SiteManagerClient};
 use crate::{Args, Commands, ConfigCommand, Credential, FoundCredential, FoundUrl};
@@ -231,6 +231,19 @@ pub enum Outcome {
     Skipped,
     /// The part is optional, and no source names it.
     NotConfigured,
+}
+
+impl Outcome {
+    /// The word for the result, as a person reads it.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Ok => "ok",
+            Self::Warning => "warning",
+            Self::Problem => "problem",
+            Self::Skipped => "skipped",
+            Self::NotConfigured => "not configured",
+        }
+    }
 }
 
 /// What one check gave, as the report shows it.
@@ -941,6 +954,9 @@ pub fn has_a_problem(entries: &[Entry]) -> bool {
 
 /// Render the entries.
 ///
+/// The text format is a list and not a table, because a fact and a next step
+/// are sentences, and a table of sentences is wider than a terminal.
+///
 /// # Arguments
 ///
 /// * `entries` - The entries of [`check_configuration`].
@@ -953,6 +969,34 @@ pub fn has_a_problem(entries: &[Entry]) -> bool {
 /// # Errors
 ///
 /// Returns an error if the entries cannot be serialized as JSON.
-pub fn report(_entries: &[Entry], _format: OutputFormat) -> Result<Report> {
-    Ok(Report::of_document(String::new()))
+pub fn report(entries: &[Entry], format: OutputFormat) -> Result<Report> {
+    let document = match format {
+        OutputFormat::Json => render_output(entries, format)?,
+        OutputFormat::Table => {
+            let entries: Vec<String> = entries.iter().map(text_of).collect();
+            entries.join("\n\n")
+        }
+    };
+
+    Ok(Report::of_document(document))
+}
+
+/// The text of one entry: the result and the check, and then one line for each
+/// part that the entry has.
+fn text_of(entry: &Entry) -> String {
+    let mut lines = vec![format!("[{}] {}", entry.result.word(), entry.check.name())];
+    lines.extend(
+        entry
+            .source
+            .iter()
+            .map(|source| format!("  source: {source}")),
+    );
+    lines.extend(entry.fact.iter().map(|fact| format!("  {fact}")));
+    lines.extend(
+        entry
+            .next_step
+            .iter()
+            .map(|next_step| format!("  Next step: {next_step}")),
+    );
+    lines.join("\n")
 }
