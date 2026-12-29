@@ -1181,8 +1181,11 @@ fn a_range_with_a_reset_ends_at_the_default_blink_rate() {
 }
 
 #[test]
-fn a_filter_with_no_blink_rate_keeps_the_private_sequence() {
-    let events = vec![out(0.0, "\x1b]7990;blink-rate=5\x07a\x1b]7990\x07b")];
+fn a_filter_keeps_each_private_field_that_its_options_do_not_set() {
+    let events = vec![out(
+        0.0,
+        "\x1b]7990;blink-rate=5;effect=glow\x07a\x1b]7990\x07b",
+    )];
 
     let got = run(events.clone(), json!({ "shape": "bar" }), FilterRegion::All).unwrap();
 
