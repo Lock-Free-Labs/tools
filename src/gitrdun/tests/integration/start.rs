@@ -703,7 +703,7 @@ fn a_utc_time_with_digits_that_the_local_clocks_skip_is_read() {
         "start::a_utc_time_with_digits_that_the_local_clocks_skip_is_read",
         || {
             let now = local(2026, 12, 20, 17, 39);
-            let texts = ["2026-03-08T02:30:00Z", "2026-03-08 04:30+02:00"];
+            let texts = ["2026-03-08T02:30:00Z", "2026-03-08T04:30:00+02:00"];
             let evening = local(2026, 3, 7, 21, 30);
             assert_start(&texts, now, evening);
             assert_end(&texts, now, evening);

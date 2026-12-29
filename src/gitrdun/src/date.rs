@@ -274,12 +274,15 @@ fn read_date(text: &str, now: DateTime<Local>) -> Option<(DateTime<Local>, DateT
         _ => {}
     }
 
-    let at = parse_date_string(&text, now, Dialect::Uk).ok()?;
+    // The clocks of UTC skip no time, thus `interim` reads the digits as they are.
+    let digits = parse_date_string(&text, now.naive_local().and_utc(), Dialect::Uk).ok()?;
     match text.split_once([':', '.']) {
-        None => start_of_day(at.date_naive()).map(one),
-        // An offset from UTC names one instant.
-        Some((_, clock)) if clock.contains(['+', '-', 'z']) => Some(one(at)),
-        Some(_) => instants_of(at.naive_local()),
+        None => start_of_day(digits.date_naive()).map(one),
+        // An offset names one instant, and `digits` is that instant.
+        Some((_, clock)) if clock.contains(['+', '-', 'z']) => {
+            Some(one(digits.with_timezone(&Local)))
+        }
+        Some(_) => instants_of(digits.naive_utc()),
     }
 }
 
