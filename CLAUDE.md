@@ -178,6 +178,101 @@ Benefits of the channel-based shutdown:
 - `zth` - the progress bar of the scan (custom template with dynamic width)
 - `wu` - the width that wraps its table (`TerminalWidth`)
 
+## Sparklines
+
+Every tool in this repository that draws a series of numbers as a row of the
+block glyphs `▁` to `▇` **must** take the glyphs and the scale from the
+`sparkline` library crate at `src/sparkline/`. A second glyph table fails the
+guard.
+
+### Why
+
+`seescc`, `krt` and `faulte` each held a glyph table and a scale, and the scales
+did not agree. `seescc` rounded to the nearest of 7 glyphs, `krt` used 7 equal
+shares, and `faulte` used 8 equal shares. Thus the same series gave a different
+picture in each tool. The eighth glyph of `faulte` was `█`, which fills its whole
+cell and touches the row above it. Issue #924 moved the three into one crate.
+
+### The Two Scales
+
+| Function | The scale goes | Use it for |
+| --- | --- | --- |
+| `Scale::window(values)` | from the smallest to the largest value | the shape of a trend |
+| `Scale::from_zero(values)` | from 0 to the largest value | a rate or a level, where half the peak must look like half the peak |
+
+Both scales have 7 equal shares, one for each glyph:
+
+- The largest value draws `▇`.
+- A scale with no range draws `▁` for each value, thus a quiet series does not
+  look loud. For `from_zero`, one value above 0 is a range, and it draws `▇`.
+- A value that is not finite draws `▁`, and it does not change the scale. Give
+  `f64::NAN` for a missing value, and then put the mark of the tool at that place.
+
+### Usage
+
+Take the crate with `sparkline.workspace = true`:
+
+```rust
+use sparkline::{bars, Scale};
+
+let row: String = bars(&values, &Scale::window(&values)).into_iter().collect();
+```
+
+- `scale.glyph(value)` gives one glyph.
+- `scale.part(value)` gives the position from 0 to 1, for a picture that has no
+  glyphs. `krt` draws the image of `--graphics` with it.
+- `sparkline::GLYPHS` is the table. A test reads it, and it does not write the
+  glyphs again.
+
+The colors, the marks for a missing value, and the step that puts a series into
+columns stay in the tool.
+
+### The Guard
+
+`repo_guards::sparkline_wall` parses each file that cargo compiles, except the
+files of `src/sparkline/`. A glyph is U+2581 (`▁`) to U+2588 (`█`). The guard
+refuses three forms:
+
+1. **An array with 3 or more `char` literals that are glyphs**, also in test
+   code.
+2. **A `const` or a `static` that holds a string literal with 3 or more different
+   glyphs**, also in test code.
+3. **Each other string literal with 3 or more different glyphs, in product
+   code.**
+
+Test code is an item with `#[cfg(test)]`, a file that such an item declares, and a
+file in a `tests` directory. Thus a test can compare a row with a string, but it
+must hold the string in a function or a `let`, and not in a constant. The
+progress characters of `termbar` pass, because `█` is their only glyph of the
+range.
+
+A file that does not parse is a refusal and not a clean report. The guard has no
+list of exemptions.
+
+### What the Guard Does Not Prove
+
+- A table with a different shape: the arms of a `match`, an array of strings that
+  each hold one glyph, or a table of a dependency, such as
+  `ratatui::symbols::bar`.
+- Glyphs that code calculates, for example `char::from_u32(0x2581 + level)`.
+- A scale with no glyph table.
+- A constant in the body of a macro call in test code, when that body is not a
+  list of items.
+
+### Guards Enforcing This
+
+- `repo_guards::sparkline_wall` (`src/repo-guards/src/sparkline_wall.rs`) — no
+  file that cargo compiles holds a glyph table outside the crate `sparkline`.
+  `src/repo-guards/tests/integration/sparkline_wall.rs` holds one fixture for each
+  form, and one test that audits this workspace.
+
+### Tools Currently Using sparkline
+
+- `faulte` - the timeline of `faulte tui`, from zero
+- `krt` - the `Recent` column of the table and of the live view, and the image of
+  `--graphics`, on the scale of the window
+- `seescc` - the sparkline of each metric, on the scale of the window
+
 ## Colored Output in Tests
 
 Every test that asserts on text a tool painted with the `colored` crate **must**
