@@ -320,11 +320,12 @@ mod tests {
     }
 
     #[test]
-    fn a_name_on_a_host_with_no_nvme_disk_gives_no_command() {
+    fn a_name_on_a_host_with_no_nvme_disk_gives_the_command_that_lists_each_disk() {
         assert_eq!(
             message(&[], &["nvme0"]),
             "this host has no NVMe disk `nvme0`\n\nNo NVMe disk exists, and seessd shows only \
-             NVMe disks."
+             NVMe disks.\n\nTo see each disk of this host, run this command:\n\n    \
+             lsblk --nodeps -o NAME,TRAN,MODEL"
         );
     }
 
