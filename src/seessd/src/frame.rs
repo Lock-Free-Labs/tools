@@ -580,6 +580,16 @@ mod tests {
         std::path::Path::new("/x").join(blockdev::testing::path_of("nvme0n1", "stat"))
     }
 
+    /// A SMART fault whose text is longer than one line of 80 columns.
+    fn refused_command() -> Fault {
+        Fault::Command {
+            device: "/dev/nvme0".into(),
+            source: std::io::Error::other(
+                "the controller refused the command with the NVMe status 0x4002",
+            ),
+        }
+    }
+
     /// The lines of `text`.
     fn lines(text: &str) -> Vec<&str> {
         text.lines().collect()
@@ -970,12 +980,7 @@ mod tests {
     /// The status of the disk is at the end of the text, thus a cut loses it.
     #[test]
     fn the_banner_breaks_a_long_error_between_words_and_each_line_is_red() {
-        let view = View::of(&[busy()]).after_a_smart_fault(|| Fault::Command {
-            device: "/dev/nvme0".into(),
-            source: std::io::Error::other(
-                "the controller refused the command with the NVMe status 0x4002",
-            ),
-        });
+        let view = View::of(&[busy()]).after_a_smart_fault(refused_command);
         let banner = [
             "nvme0: cannot read the log page of /dev/nvme0: the controller refused the",
             "  command with the NVMe status 0x4002. Run: sudo dmesg",
@@ -1092,6 +1097,43 @@ mod tests {
         assert!(error.starts_with("nvme0: cannot read "), "{error}");
         assert!(title.starts_with("nvme0  Samsung"), "{title}");
         assert!(read.starts_with("  read "), "{read}");
+    }
+
+    /// The empty lines go away first. The banner then keeps each line that fits above
+    /// the first block and the count of the hidden disks.
+    #[test]
+    fn a_low_terminal_keeps_each_line_of_the_banner_that_fits() {
+        let first = [
+            "nvme0: cannot read the log page of /dev/nvme0: the controller refused the",
+            "  command with the NVMe status 0x4002. Run: sudo dmesg",
+        ];
+        let second = [
+            "nvme1: cannot read the log page of /dev/nvme0: the controller refused the",
+            "  command with the NVMe status 0x4002. Run: sudo dmesg",
+        ];
+
+        let view = View::of(&[busy()]).after_a_smart_fault(refused_command);
+        let tall = view.glyphs(LIVE, 80, TALL);
+        // The two lines of the banner and the empty line are before the block.
+        let block: Vec<&str> = tall.lines().skip(3).collect();
+        assert_eq!(block.len(), 5, "{tall}");
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, 7)),
+            [&first[..], &block].concat()
+        );
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, 6)),
+            [&first[..1], &block].concat()
+        );
+
+        let view = View::of(&[busy(), quiet()]).after_a_smart_fault(refused_command);
+        let tall = view.glyphs(LIVE, 80, TALL);
+        // The four lines of the banner and the empty line are before the first block.
+        let block: Vec<&str> = tall.lines().skip(5).take(5).collect();
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, 11)),
+            [&first[..], &second, &block, &["+1 more disk"]].concat()
+        );
     }
 
     #[test]
