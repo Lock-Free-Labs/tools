@@ -1,9 +1,9 @@
 //! Which Rust of a crate only a test build compiles.
 //!
 //! Three guards ask this question: [`crate::wait_bounds`],
-//! [`crate::sparkline_wall`] and [`crate::meminfo_wall`]. An item is test code when its `cfg` needs `test`.
-//! A file is test code when such an item declares it, for example
-//! `#[cfg(test)] mod tests;`, or when a file of that kind declares it.
+//! [`crate::sparkline_wall`] and [`crate::meminfo_wall`]. An item is test code when
+//! its `cfg` needs `test`. A file is test code when such an item declares it, for
+//! example `#[cfg(test)] mod tests;`, or when a file of that kind declares it.
 //!
 //! A module that a feature also compiles, as `any(test, feature = "testing")`
 //! does, is product code.
