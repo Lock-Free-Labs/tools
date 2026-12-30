@@ -975,7 +975,8 @@ painter.paint(&mut io::stdout(), &frame)?;
   `Forward::Send(event)` or `Forward::SendAndStop(event)` for each event of
   crossterm. The tool keeps its own type of event. **Call it before the first
   frame.** It registers the signal of a resize before it returns, thus a resize
-  after the call is never lost.
+  after the call is never lost. No call waits for the terminal on the thread of
+  the caller.
 - `is_quit_key` is true for a press of `q`, `Esc` or Ctrl-C, and never for a
   release. `gsw` does not use it, because the meaning of its keys changes with
   its mode.
@@ -1660,6 +1661,8 @@ the workspace lint set:
 A site that registers a different signal states its exemption with
 `#[expect(clippy::disallowed_methods, reason = "...")]`:
 
+- `liveframe` - SIGWINCH, for a resize that comes before `crossterm` has its
+  handler
 - `termbar` - SIGWINCH, which reports a new size of the terminal
 - `wb` - SIGTSTP and SIGCONT, which suspend and continue a run, and SIGQUIT.
   `wb` registers SIGQUIT also when its parent set it to ignore, because

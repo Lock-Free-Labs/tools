@@ -10,6 +10,7 @@
 //! the crate `termwindow`.
 
 use std::io::{self, Write};
+use std::ops::ControlFlow;
 use std::sync::mpsc::Sender;
 use std::thread;
 use std::time::Duration;
@@ -18,6 +19,10 @@ use crossterm::cursor::MoveTo;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::queue;
 use crossterm::terminal::{Clear, ClearType};
+
+use crate::terminal::EarlyResize;
+
+mod terminal;
 
 /// Tells if a tool prints one frame or shows a live frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,20 +127,38 @@ pub enum Forward<E> {
 /// Starts a thread that reads the events of the terminal, and that sends to `tx`
 /// what `forward` gives.
 ///
-/// The process handles the signal of a resize when this function returns. Call the
-/// function before the tool reads the size of the terminal for its first frame. Then
-/// each later resize gives an event.
+/// Call the function before the tool reads the size of the terminal for its first
+/// frame. Then each later resize gives an event.
+///
+/// No call of this function waits for the terminal on the thread of the caller.
+/// Thus typed-ahead bytes that give no event do not delay the first frame.
 ///
 /// The thread stops as [`forward_events`] does.
 pub fn spawn_event_reader<E: Send + 'static>(
     tx: Sender<E>,
     forward: impl Fn(Event) -> Forward<E> + Send + 'static,
 ) {
-    // The first look at the terminal registers the signal, and a signal with no handler
-    // is lost. An event that is there already stays for the thread. If the look fails,
-    // the first read of the thread fails too, and that ends the loop of the tool.
+    let early = EarlyResize::register();
+    thread::spawn(move || read_events(early, &tx, forward));
+}
+
+/// The work of the thread of [`spawn_event_reader`]. `early` saw each resize from
+/// the call of that function.
+fn read_events<E>(early: EarlyResize, tx: &Sender<E>, forward: impl Fn(Event) -> Forward<E>) {
+    // The first look at the terminal registers the handler of `crossterm` for a
+    // resize. It can block on bytes that give no event. If it fails, the first read
+    // fails too, and that ends the loop of the tool.
     let _ = crossterm::event::poll(Duration::ZERO);
-    thread::spawn(move || forward_events(crossterm::event::read, &tx, forward));
+    if early.unregister_and_take() {
+        // The resize came before that handler, thus `crossterm` does not report it. A
+        // resize that both handlers saw gives two events, which does no harm.
+        if let Some((columns, rows)) = termsize::controlling_size() {
+            if forward_one(Event::Resize(columns, rows), tx, &forward).is_break() {
+                return;
+            }
+        }
+    }
+    forward_events(crossterm::event::read, tx, forward);
 }
 
 /// Reads events from `source` on this thread, and sends to `tx` what `forward`
@@ -150,14 +173,27 @@ pub fn forward_events<E>(
     forward: impl Fn(Event) -> Forward<E>,
 ) {
     while let Ok(event) = source() {
-        let (event, is_last) = match forward(event) {
-            Forward::Skip => continue,
-            Forward::Send(event) => (event, false),
-            Forward::SendAndStop(event) => (event, true),
-        };
-        if tx.send(event).is_err() || is_last {
+        if forward_one(event, tx, &forward).is_break() {
             return;
         }
+    }
+}
+
+/// Sends to `tx` what `forward` gives for `event`, and tells if the reader goes on.
+fn forward_one<E>(
+    event: Event,
+    tx: &Sender<E>,
+    forward: &impl Fn(Event) -> Forward<E>,
+) -> ControlFlow<()> {
+    let (event, is_last) = match forward(event) {
+        Forward::Skip => return ControlFlow::Continue(()),
+        Forward::Send(event) => (event, false),
+        Forward::SendAndStop(event) => (event, true),
+    };
+    if tx.send(event).is_err() || is_last {
+        ControlFlow::Break(())
+    } else {
+        ControlFlow::Continue(())
     }
 }
 
@@ -533,6 +569,38 @@ mod tests {
             "tests::typed_ahead_bytes_with_no_event_do_not_stop_the_caller",
             |child| {
                 child.env(CHILD_MARKER, "1");
+            },
+        );
+        if let Err(report) = outcome {
+            panic!("{report}");
+        }
+    }
+
+    /// A resize can come after the call and before `crossterm` has its handler. The
+    /// reader must report it. `crossterm` takes the size from `/dev/tty`, thus the
+    /// child half needs a controlling terminal.
+    #[cfg(unix)]
+    #[test]
+    fn a_resize_before_the_handler_of_crossterm_is_not_lost() {
+        use gitscratch::testing::pty::Pty;
+        use gitscratch::testing::{child_ran, run_child_half};
+
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            let _keyboard = Keyboard::open();
+            let early = EarlyResize::register();
+            signal_hook::low_level::raise(signal_hook::consts::SIGWINCH).expect("the signal");
+            let (tx, rx) = mpsc::channel();
+            thread::spawn(move || read_events(early, &tx, columns_of));
+            assert_eq!(rx.recv_timeout(testwait::EVENT_BOUND), Ok(80));
+            child_ran();
+            return;
+        }
+        let terminal = Pty::open(80);
+        let outcome = run_child_half(
+            "tests::a_resize_before_the_handler_of_crossterm_is_not_lost",
+            |child| {
+                child.env(CHILD_MARKER, "1");
+                terminal.give_as_controlling_terminal(child);
             },
         );
         if let Err(report) = outcome {

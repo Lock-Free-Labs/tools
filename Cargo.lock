@@ -7575,6 +7575,8 @@ dependencies = [
  "gitscratch",
  "libc",
  "rustix 1.1.6",
+ "signal-hook 0.3.18",
+ "termsize",
  "testwait",
 ]
 

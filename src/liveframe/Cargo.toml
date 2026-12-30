@@ -7,6 +7,11 @@ license = "MIT"
 
 [dependencies]
 crossterm.workspace = true
+termsize.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+# The flag for a resize that comes before crossterm has its handler.
+signal-hook.workspace = true
 
 [dev-dependencies]
 testwait.workspace = true
