@@ -9,11 +9,20 @@ use blockdev::Transferred;
 use crate::poll::{Counters, Disk, Reader};
 use crate::smart::{DataUnits, Health};
 
-/// The disks with the names and the models `disks`, in this order.
+/// The disks with the names and the models `disks`, in this order. Each disk has one
+/// block device.
 pub fn disks(disks: &[(&str, &str)]) -> Vec<Disk> {
+    disks_without_block_device(disks, &[])
+}
+
+/// The disks of [`disks`], but each disk that `without` names has no block device.
+pub fn disks_without_block_device(disks: &[(&str, &str)], without: &[&str]) -> Vec<Disk> {
     let tree = Tree::new();
     for (name, model) in disks {
         tree.write(&format!("sys/class/nvme/{name}/model"), model);
+        if !without.contains(name) {
+            tree.disk(&format!("{name}n1"), 0, 0);
+        }
     }
     let names: Vec<String> = disks.iter().map(|(name, _)| (*name).to_owned()).collect();
     let reader = Reader::open(tree.root(), &names).expect("a reader");

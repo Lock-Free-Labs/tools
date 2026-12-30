@@ -330,7 +330,7 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     use super::*;
-    use crate::fixture::{counters, disks, health, unreadable};
+    use crate::fixture::{counters, disks, disks_without_block_device, health, unreadable};
     use crate::poll::{Counters, Poll};
     use crate::smart::{Fault, Health};
 
@@ -365,6 +365,8 @@ mod tests {
         smart: fn() -> Result<Health, Fault>,
         /// The MiB that the disk read and wrote in each second.
         mebibytes: Vec<(u64, u64)>,
+        /// The disk has a block device. A disk with none has no counter.
+        block_device: bool,
     }
 
     /// A history, and the time at which its frame is drawn.
@@ -382,14 +384,19 @@ mod tests {
             let names: Vec<_> = loads.iter().map(|load| (load.name, load.model)).collect();
             let seconds = loads.first().expect("a disk").mebibytes.len();
             let window = Duration::from_secs(seconds as u64);
-            let first: Vec<Counters> = loads.iter().map(|_| counters(start, 0, 0)).collect();
+            let first: Vec<Counters> = loads.iter().map(|load| load.counters(start, 0)).collect();
+            let without: Vec<_> = loads
+                .iter()
+                .filter(|load| !load.block_device)
+                .map(|load| load.name)
+                .collect();
             let mut polls = (1..=seconds).map(|second| {
                 let at = start + Duration::from_secs(second as u64);
                 loads.iter().map(|load| load.poll(at, second)).collect()
             });
             let second = polls.next().expect("a second reading");
-            let mut history =
-                History::new(window, &disks(&names), first, second).expect("a history");
+            let disks = disks_without_block_device(&names, &without);
+            let mut history = History::new(window, &disks, first, second).expect("a history");
             polls.for_each(|poll| history.record(poll));
             Self {
                 history,
@@ -428,13 +435,24 @@ mod tests {
     impl Load {
         /// The reading at the second `second`, which is at the time `at`.
         fn poll(&self, at: Instant, second: usize) -> Poll {
+            Poll {
+                counters: Ok(self.counters(at, second)),
+                health: (self.smart)(),
+            }
+        }
+
+        /// The counters after `second` seconds, at the time `at`.
+        fn counters(&self, at: Instant, second: usize) -> Counters {
+            if !self.block_device {
+                return Counters {
+                    at,
+                    namespaces: Vec::new(),
+                };
+            }
             let sum = |bytes: fn(&(u64, u64)) -> u64| {
                 self.mebibytes.iter().take(second).map(bytes).sum::<u64>() * MIB
             };
-            Poll {
-                counters: Ok(counters(at, sum(|moved| moved.0), sum(|moved| moved.1))),
-                health: (self.smart)(),
-            }
+            counters(at, sum(|moved| moved.0), sum(|moved| moved.1))
         }
     }
 
@@ -451,6 +469,7 @@ mod tests {
             model: "Samsung SSD 990 PRO 4TB",
             smart: || Ok(health(43, 3, 188_751_535, 204_796_126)),
             mebibytes,
+            block_device: true,
         }
     }
 
@@ -461,6 +480,7 @@ mod tests {
             model: "T-FORCE TM8FGQ004T",
             smart: || Ok(health(50, 0, 75_259_328, 60_750_708)),
             mebibytes: vec![(0, 0); 34],
+            block_device: true,
         }
     }
 
@@ -470,6 +490,15 @@ mod tests {
             name,
             model: "A third disk",
             smart: || Err(Fault::NeedsRoot),
+            ..quiet()
+        }
+    }
+
+    /// The disk `nvme3`, whose controller has no block device.
+    fn without_block_device() -> Load {
+        Load {
+            name: "nvme3",
+            block_device: false,
             ..quiet()
         }
     }
@@ -515,6 +544,54 @@ mod tests {
             lines(&glyphs),
             [&quiet_block()[..], &[""], &busy_block()].concat()
         );
+    }
+
+    /// Such a disk has no counter, thus a rate of 0 is not true. The other disk does not
+    /// change.
+    #[test]
+    fn a_disk_with_no_block_device_says_so_in_the_place_of_its_rates() {
+        let view = View::of(&[busy(), without_block_device()]);
+        let [_, read, written, ..] = quiet_block();
+        let block = [
+            "nvme3  T-FORCE TM8FGQ004T   50 °C   spare 100 % (threshold 10 %)   used 0 %",
+            read,
+            written,
+            "  No rates: the disk has no block device. Run: sudo dmesg",
+        ];
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, TALL)),
+            [&busy_block()[..], &[""], &block].concat()
+        );
+    }
+
+    /// A person copies the command, thus it stays in one piece.
+    #[test]
+    fn the_text_of_no_block_device_breaks_only_outside_the_command() {
+        let view = View::of(&[without_block_device()]);
+        for style in [LIVE, ONE_SHOT] {
+            let text = |width| {
+                let glyphs = view.glyphs(style, width, TALL);
+                glyphs
+                    .lines()
+                    .skip_while(|line| !line.starts_with("  No rates"))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                text(50),
+                [
+                    "  No rates: the disk has no block device.",
+                    "  Run: sudo dmesg"
+                ]
+            );
+            assert_eq!(
+                text(40),
+                [
+                    "  No rates: the disk has no block",
+                    "  device. Run: sudo dmesg"
+                ]
+            );
+        }
     }
 
     /// The command names each disk of the screen, because each of them needs root.
@@ -804,6 +881,7 @@ mod tests {
         let views = [
             View::of(&[busy(), quiet(), without_root("nvme2")]),
             View::of(&[busy(), quiet()]).after_a_failure(),
+            View::of(&[without_block_device(), busy()]),
         ];
         for view in views {
             for (width, height) in (0..130).flat_map(|width| [(width, TALL), (width, width / 5)]) {

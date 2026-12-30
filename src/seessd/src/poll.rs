@@ -60,6 +60,14 @@ pub struct Disk {
     namespaces: Vec<String>,
 }
 
+impl Disk {
+    /// Tells if the disk has a block device. A disk with none has no counter, thus its
+    /// readings have no rate.
+    pub fn has_block_device(&self) -> bool {
+        true
+    }
+}
+
 /// The counters of one disk at one time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Counters {
@@ -434,6 +442,20 @@ mod tests {
         assert_eq!(counters.at, start + Duration::from_secs(2));
         assert_eq!(counters.namespaces, [units(7, 8)]);
         assert!(second.health.is_err());
+    }
+
+    /// A controller with no namespace has only its entry in the class directory. Its
+    /// reading has no counter and no error.
+    #[test]
+    fn a_controller_with_no_namespace_is_a_disk_with_no_block_device() {
+        let tree = host();
+        controller(&tree, "nvme2", "Third\n");
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        let devices: Vec<bool> = reader.disks().iter().map(Disk::has_block_device).collect();
+        assert_eq!(devices, [true, true, false]);
+        let counters = reader.counters(Instant::now).expect("counters");
+        let third = counters.last().expect("three disks");
+        assert_eq!(third.namespaces, []);
     }
 
     /// The text of the error of a reader of `names` on the host `tree`.
