@@ -59,7 +59,7 @@ pub struct TooShort {
 
 /// A count of data units that has no count of bytes.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error("{0} data units are too many: the count of the bytes does not fit in 128 bits")]
+#[error("{0} data units are too many for a count of bytes")]
 pub struct TooLarge(u128);
 
 /// The reason why a disk gives no SMART values.

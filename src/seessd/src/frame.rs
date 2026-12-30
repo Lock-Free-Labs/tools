@@ -17,8 +17,49 @@
 
 use std::time::{Duration, Instant};
 
-use crate::history::History;
-use crate::units::Units;
+use blockdev::Transferred;
+use colored::Colorize;
+use sparkline::Scale;
+use textfit::{pad_right, truncate_to_budget};
+use unicode_width::UnicodeWidthStr;
+
+use crate::disks::{self, Controller};
+use crate::history::{DiskHistory, History};
+use crate::smart::{DataUnits, Fault, Health};
+use crate::units::{exact, Units};
+
+/// The space before each line of a disk but its title.
+const INDENT: &str = "  ";
+
+/// The space between two parts of a title, and before a scaled total.
+const GAP: &str = "   ";
+
+/// The columns of the longer label of a total.
+const TOTAL_LABEL_WIDTH: usize = 7;
+
+/// The columns of a usual scaled total, `105.37 TiB`.
+const TOTAL_WIDTH: usize = 10;
+
+/// The columns of the longer label of a rate.
+const RATE_LABEL_WIDTH: usize = 5;
+
+/// The columns of the widest rate, `1023.9 MiB/s`, and the space before it.
+const RATE_WIDTH: usize = 14;
+
+/// The columns of the widest count of bytes, `1023.99 GiB`, and the space before it.
+const BYTES_WIDTH: usize = 12;
+
+/// The text between the bytes and the time that they cover.
+const IN: &str = " in ";
+
+/// The columns of the widest time that `durations::elapsed` writes, `12m 03s`.
+const ELAPSED_WIDTH: usize = 7;
+
+/// The smallest count of columns of a sparkline. A shorter one shows no shape.
+const MIN_SPARKLINE_WIDTH: usize = 8;
+
+/// The glyph of a column with no reading.
+const NO_READING: char = ' ';
 
 /// The form of a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,8 +87,242 @@ pub struct Size {
 /// line has no newline, because a newline there moves the screen of a full terminal.
 /// [`fit`] gives the blocks that a low terminal loses.
 pub fn frame(history: &History, now: Instant, style: Style, size: Size) -> String {
-    let _ = (history, now, style, size, Duration::ZERO);
-    String::new()
+    let banner = history
+        .disks()
+        .iter()
+        .flat_map(DiskHistory::errors)
+        .map(|error| truncate_to_budget(&error, size.width).red().to_string())
+        .collect();
+    let names: Vec<Controller> = history
+        .disks()
+        .iter()
+        .map(|disk| disk.disk().controller)
+        .collect();
+    let blocks: Vec<Vec<String>> = history
+        .disks()
+        .iter()
+        .map(|disk| block(disk, &names, now, style, size.width))
+        .collect();
+    fit(banner, &blocks, size).join("\n")
+}
+
+/// The lines of a frame in a terminal of the size `size`: the errors, and then the
+/// blocks with an empty line between two of them.
+///
+/// A low terminal loses whole blocks from the bottom, and one line gives their count.
+/// The first block always stays. If it does not fit, then the empty lines and all but
+/// the first error go away, and the block loses its last lines.
+fn fit(mut banner: Vec<String>, blocks: &[Vec<String>], size: Size) -> Vec<String> {
+    let more = |hidden: usize| {
+        let noun = if hidden == 1 { "disk" } else { "disks" };
+        (hidden > 0).then(|| truncate_to_budget(&format!("+{hidden} more {noun}"), size.width))
+    };
+    for shown in (1..=blocks.len()).rev() {
+        let mut parts: Vec<Vec<String>> = Vec::new();
+        parts.extend((!banner.is_empty()).then(|| banner.clone()));
+        parts.extend(blocks.iter().take(shown).cloned());
+        parts.extend(more(blocks.len() - shown).map(|line| vec![line]));
+        let lines = parts.join(&String::new());
+        if lines.len() <= size.height {
+            return lines;
+        }
+    }
+    let hidden = more(blocks.len().saturating_sub(1)).filter(|_| size.height > 1);
+    banner.truncate(1);
+    let mut lines = banner;
+    lines.extend(blocks.first().into_iter().flatten().cloned());
+    lines.truncate(size.height - usize::from(hidden.is_some()));
+    lines.extend(hidden);
+    lines
+}
+
+/// The lines of one disk: its summary, and then its rates.
+///
+/// `disks` holds each disk of the frame, for the command that starts `seessd` as root.
+fn block(
+    disk: &DiskHistory,
+    disks: &[Controller],
+    now: Instant,
+    style: Style,
+    width: usize,
+) -> Vec<String> {
+    let title = format!("{}  {}", disk.disk().controller, disk.disk().model);
+    let mut lines = match disk.smart() {
+        Ok(health) => summary(title, health, style.units, width),
+        Err(fault) => without_smart(title, fault, disks, width),
+    };
+    lines.extend(rates(disk, now, style, width));
+    lines
+        .iter()
+        .map(|line| truncate_to_budget(line, width))
+        .collect()
+}
+
+/// The title with the values of `health`, and the two totals.
+fn summary(title: String, health: &Health, units: Units, width: usize) -> Vec<String> {
+    let parts = [
+        format!("{} °C", health.temperature),
+        format!(
+            "spare {} % (threshold {} %)",
+            health.spare, health.spare_threshold
+        ),
+        format!("used {} %", health.used),
+    ];
+    let mut lines = flow(title, &parts, GAP, width);
+    lines.extend(totals(health, units));
+    lines
+}
+
+/// The title with the reason why the disk gives no SMART values.
+///
+/// The reason starts on a line of its own when it does not fit after the title. A person
+/// copies the command for root, thus a line break is never inside it.
+fn without_smart(title: String, fault: &Fault, disks: &[Controller], width: usize) -> Vec<String> {
+    let parts: Vec<String> = match fault {
+        Fault::NeedsRoot => vec![
+            format!("{fault}."),
+            format!(
+                "Run: sudo \"$(command -v seessd)\" {}",
+                disks::names(disks, " ")
+            ),
+        ],
+        Fault::Open { .. } | Fault::Command { .. } | Fault::Page { .. } => {
+            format!("No SMART data: {fault}")
+                .split(' ')
+                .map(str::to_owned)
+                .collect()
+        }
+    };
+    let whole = format!("{title}{GAP}{}", parts.join(" "));
+    if whole.width() <= width {
+        return vec![whole];
+    }
+    let mut lines = vec![title];
+    if let Some((first, others)) = parts.split_first() {
+        lines.extend(flow(format!("{INDENT}{first}"), others, " ", width));
+    }
+    lines
+}
+
+/// `start` and `parts` with `separator` between them. A part that does not fit in
+/// `width` starts a new line.
+fn flow(start: String, parts: &[String], separator: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = start;
+    for part in parts {
+        let longer = format!("{line}{separator}{part}");
+        if longer.width() <= width {
+            line = longer;
+        } else {
+            lines.push(line);
+            line = format!("{INDENT}{part}");
+        }
+    }
+    lines.push(line);
+    lines
+}
+
+/// The exact and the scaled total of the reads and of the writes. A total that has no
+/// count of bytes shows its error.
+fn totals(health: &Health, units: Units) -> Vec<String> {
+    let rows = [("read", health.read), ("written", health.written)]
+        .map(|(label, total)| (label, texts_of(total, units)));
+    let widest = |text: fn(&(String, String)) -> &str| {
+        let texts = rows.iter().filter_map(|(_, texts)| texts.as_ref().ok());
+        texts.map(|texts| text(texts).width()).max()
+    };
+    let exact_width = widest(|(exact, _)| exact).unwrap_or_default();
+    let scaled_width = widest(|(_, scaled)| scaled)
+        .unwrap_or_default()
+        .max(TOTAL_WIDTH);
+    rows.iter()
+        .map(|(label, texts)| {
+            let label = pad_right(label, TOTAL_LABEL_WIDTH);
+            match texts {
+                Ok((exact, scaled)) => {
+                    format!("{INDENT}{label}  {exact:>exact_width$}{GAP}{scaled:>scaled_width$}")
+                }
+                Err(error) => format!("{INDENT}{label}  {error}"),
+            }
+        })
+        .collect()
+}
+
+/// The exact and the scaled text of `total`, or the text of its error.
+fn texts_of(total: DataUnits, units: Units) -> Result<(String, String), String> {
+    let bytes = total.bytes().map_err(|error| error.to_string())?;
+    Ok((exact(bytes), units.size(bytes)))
+}
+
+/// The row of the writes and the row of the reads: the sparkline, the rate of now, and
+/// the bytes of the window.
+///
+/// The two sparklines have one scale, thus their heights compare. The scale starts at 0,
+/// because half of a rate must look like half of it. A terminal with no space for a
+/// sparkline gets only the numbers.
+fn rates(disk: &DiskHistory, now: Instant, style: Style, width: usize) -> [String; 2] {
+    let covered = covered(disk);
+    let time_width = durations::write(disk.window()).width().max(ELAPSED_WIDTH);
+    let label_width = INDENT.width() + RATE_LABEL_WIDTH + INDENT.width();
+    let numbers_width = RATE_WIDTH + BYTES_WIDTH + IN.width() + time_width;
+    let peaks = width
+        .checked_sub(label_width + numbers_width)
+        .filter(|count| style.sparklines && *count >= MIN_SPARKLINE_WIDTH)
+        .map(|count| disk.peaks(now, count));
+    let written = row_values(peaks.as_deref(), |peak| peak.written);
+    let read = row_values(peaks.as_deref(), |peak| peak.read);
+    let scale = Scale::from_zero(&[&written[..], &read[..]].concat());
+
+    let (rate, bytes) = (disk.rate(), disk.bytes());
+    [
+        ("write", written, rate.written, bytes.written),
+        ("read", read, rate.read, bytes.read),
+    ]
+    .map(|(label, values, rate, bytes)| {
+        let label = pad_right(label, RATE_LABEL_WIDTH);
+        let chart = if peaks.is_some() {
+            format!("{INDENT}{}", sparkline(&values, &scale))
+        } else {
+            String::new()
+        };
+        let rate = style.units.rate(rate);
+        let bytes = style.units.size(u128::from(bytes));
+        format!("{INDENT}{label}{chart}{rate:>RATE_WIDTH$}{bytes:>BYTES_WIDTH$}{IN}{covered}")
+    })
+}
+
+/// The time that the bytes of `disk` cover. It is exact for the whole window, and for a
+/// time below 1 second.
+fn covered(disk: &DiskHistory) -> String {
+    let covered = disk.covered();
+    if covered >= disk.window() || covered < Duration::from_secs(1) {
+        durations::write(covered)
+    } else {
+        durations::elapsed(covered)
+    }
+}
+
+/// One value for each column of `peaks`, or [`f64::NAN`] for a column with no reading.
+fn row_values(peaks: Option<&[Option<Transferred>]>, value: fn(&Transferred) -> u64) -> Vec<f64> {
+    peaks
+        .unwrap_or_default()
+        .iter()
+        .map(|peak| peak.as_ref().map_or(f64::NAN, |peak| value(peak) as f64))
+        .collect()
+}
+
+/// One glyph for each of `values`.
+fn sparkline(values: &[f64], scale: &Scale) -> String {
+    values
+        .iter()
+        .map(|value| {
+            if value.is_nan() {
+                NO_READING
+            } else {
+                scale.glyph(*value)
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -130,7 +405,7 @@ mod tests {
                 .iter()
                 .map(|_| Poll {
                     counters: Err(unreadable()),
-                    health: Ok(health(99, 99, 0, 0)),
+                    health: Ok(health(43, 9, 0, 0)),
                 })
                 .collect();
             self.history.record(polls);

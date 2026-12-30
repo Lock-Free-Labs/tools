@@ -149,6 +149,11 @@ impl DiskHistory {
         self.samples.iter().map(|sample| sample.bytes).sum()
     }
 
+    /// The length of the history.
+    pub fn window(&self) -> Duration {
+        self.window
+    }
+
     /// The time that [`bytes`](Self::bytes) covers: the window, or the time since the
     /// start of a run that is shorter.
     pub fn covered(&self) -> Duration {
