@@ -263,7 +263,7 @@ fn fitted(
         lines.push(format!("{MORE_MARK}{}", counted(first, ROW)));
     }
     let top = lines.len();
-    lines.extend(body[first..end].iter().cloned());
+    lines.extend(body.iter().take(end).skip(first).cloned());
     if end < body.len() {
         lines.push(format!("{MORE_MARK}{}", counted(body.len() - end, ROW)));
     }

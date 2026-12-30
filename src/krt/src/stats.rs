@@ -340,7 +340,7 @@ impl TtlRow {
                 return None;
             }
         };
-        Some(&mut self.addresses[index].1)
+        self.addresses.get_mut(index).map(|(_, stats)| stats)
     }
 
     /// The TTL of the row.

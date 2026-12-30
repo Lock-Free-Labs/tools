@@ -351,18 +351,22 @@ fn bytes_as_f64(bytes: u64) -> f64 {
 /// exports nothing and there is no library of it to take a dependency on. Do
 /// not go looking for one.
 fn render_size(bytes: u64) -> String {
+    let [whole, larger @ ..] = SIZE_UNITS;
     let mut size = bytes_as_f64(bytes);
     if size < BYTES_PER_UNIT {
         // A whole number of bytes, and no decimal place: the bytes are the
         // measure, not a rounding of a larger unit.
-        return format!("{bytes} {}", SIZE_UNITS[0]);
+        return format!("{bytes} {whole}");
     }
-    let mut unit = 0;
-    while size >= ROUNDS_UP_TO_A_WHOLE_UNIT && unit < SIZE_UNITS.len() - 1 {
+    let mut unit = whole;
+    for next in larger {
+        if size < ROUNDS_UP_TO_A_WHOLE_UNIT {
+            break;
+        }
         size /= BYTES_PER_UNIT;
-        unit += 1;
+        unit = next;
     }
-    format!("{size:.SIZE_DECIMALS$} {}", SIZE_UNITS[unit])
+    format!("{size:.SIZE_DECIMALS$} {unit}")
 }
 
 /// The number of terminal columns that the text occupies.
@@ -950,7 +954,7 @@ impl Field {
             Self::Counts { sent } => {
                 counts_text(&row.percent, row.mark, sent.then_some(row.sent.as_str()))
             }
-            Self::Time(index) => row.times[index].clone(),
+            Self::Time(index) => row.times.get(index).cloned().unwrap_or_default(),
             Self::Recent => return row.recent.cell(alignment),
         };
         cell(text, alignment)

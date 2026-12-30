@@ -244,7 +244,11 @@ impl<W: Write, C: Clock> Indicator<W, C> {
 
     /// The glyph of the spinner at the turn that the hunt stands on.
     fn spinner(&self) -> char {
-        SPINNER[self.frame % SPINNER.len()]
+        let [first, ..] = SPINNER;
+        SPINNER
+            .get(self.frame % SPINNER.len())
+            .copied()
+            .unwrap_or(first)
     }
 
     /// The bar of the hunt, in `width` columns.
@@ -256,9 +260,11 @@ impl<W: Write, C: Clock> Indicator<W, C> {
         let cells = width * EIGHTHS;
         let filled = self.filled(cells);
         let mut bar: String = std::iter::repeat_n(BAR_FULL, filled / EIGHTHS).collect();
-        if !filled.is_multiple_of(EIGHTHS) {
-            bar.push(BAR_PARTS[filled % EIGHTHS - 1]);
-        }
+        // A cell with no eighth in it draws no part.
+        let part = (filled % EIGHTHS)
+            .checked_sub(1)
+            .and_then(|place| BAR_PARTS.get(place));
+        bar.extend(part);
         while ui::display_width(&bar) < width {
             bar.push(BAR_EMPTY);
         }
@@ -328,7 +334,9 @@ impl<W: Write, C: Clock> Indicator<W, C> {
             if ui::display_width(&join(&fields)) <= width {
                 break;
             }
-            fields[dropped] = None;
+            if let Some(field) = fields.get_mut(dropped) {
+                *field = None;
+            }
         }
         join(&fields)
     }

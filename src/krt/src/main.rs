@@ -2017,11 +2017,12 @@ struct SystemProbes<'a> {
     config: &'a ResolvedConfig,
     /// The privilege mode that the platform gave.
     privilege: record::Privilege,
-    /// The thread of the tracer that ran last in each lane.
+    /// The thread of the tracer that ran last in each lane, by the place of the
+    /// lane.
     ///
     /// A lane whose first destination the hunt has not started yet holds no
     /// such thread.
-    running: Vec<Option<trace::TracerThread>>,
+    running: BTreeMap<usize, trace::TracerThread>,
 }
 
 impl SystemProbes<'_> {
@@ -2054,21 +2055,6 @@ impl SystemProbes<'_> {
     }
 }
 
-impl SystemProbes<'_> {
-    /// The thread of the tracer that ran last in this lane.
-    ///
-    /// A lane past the end of the list holds no thread, and the list grows to
-    /// reach it. The hunt builds the list at the size of its pool, so the growth
-    /// is the guard behind that size and never the normal case.
-    fn thread_of(&mut self, lane: trace::Lane) -> &mut Option<trace::TracerThread> {
-        let place = lane.place();
-        if self.running.len() <= place {
-            self.running.resize_with(place + 1, || None);
-        }
-        &mut self.running[place]
-    }
-}
-
 impl hunt::Probes for SystemProbes<'_> {
     fn start(
         &mut self,
@@ -2079,12 +2065,12 @@ impl hunt::Probes for SystemProbes<'_> {
         // The tracer that ran last in this lane stops first. Two tracers of one
         // lane carry one probe identifier and one source port, so the second
         // one would read the answers of the first.
-        if let Some(running) = self.thread_of(lane).take() {
+        if let Some(running) = self.running.remove(&lane.place()) {
             running.wait();
         }
         let (rounds, running) =
             trace::spawn(&self.config_of(target, run, lane)).map_err(|error| error.to_string())?;
-        *self.thread_of(lane) = Some(running);
+        self.running.insert(lane.place(), running);
         Ok(rounds)
     }
 }
@@ -2146,7 +2132,7 @@ fn hunt(config: &ResolvedConfig, plan: &HuntConfig) -> Result<hunt::Summary, Hun
     let mut probes = SystemProbes {
         config,
         privilege,
-        running: (0..plan.concurrency.get()).map(|_| None).collect(),
+        running: BTreeMap::new(),
     };
     let facts = hunt::Facts {
         id: HuntId::at(Utc::now()),
@@ -2457,7 +2443,7 @@ mod tests {
     use chrono::{DateTime, Utc};
     use clap::error::{ContextKind, ContextValue, ErrorKind};
     use clap::{CommandFactory, Parser, ValueEnum};
-    use std::collections::HashSet;
+    use std::collections::{BTreeMap, HashSet};
     use std::fs::OpenOptions;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
     use std::path::Path;
@@ -4194,7 +4180,7 @@ resolved configuration:
         let probes = SystemProbes {
             config: &config,
             privilege: Privilege::Unprivileged,
-            running: Vec::new(),
+            running: BTreeMap::new(),
         };
         let traced = probes.config_of(
             A_HUNT_DESTINATION,

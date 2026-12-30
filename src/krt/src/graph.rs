@@ -160,7 +160,10 @@ pub(crate) fn plot(history: &[Sample], width: u32, height: u32) -> RgbaImage {
     let clear = clear_rows(height);
     let bars = height - clear;
     for column in 0..width {
-        match history[sample_index(column, columns, count)] {
+        let Some(sample) = history.get(sample_index(column, columns, count)) else {
+            continue;
+        };
+        match *sample {
             Sample::Lost => {
                 for row in (clear..height).step_by(DOT_STEP) {
                     image.put_pixel(column, row, LOST);
