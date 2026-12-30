@@ -1874,7 +1874,7 @@ fn osc_104_resets_each_color_of_its_list_or_the_whole_palette() {
     ] {
         let mut state = set.clone();
         state.process_output(reset).unwrap();
-        let mut expected = set.dynamic_palette.clone();
+        let mut expected = set.dynamic_palette;
         for &index in indices {
             expected[index] = new.dynamic_palette[index];
         }
