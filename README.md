@@ -103,7 +103,7 @@ A shared Rust library that draws a series of numbers as one row of block glyphs.
 
 The guard `repo_guards::sparkline_wall` refuses a second glyph table in this workspace.
 
-Used by `dca`, `faulte`, `krt`, and `seescc`.
+Used by `dca`, `faulte`, `krt`, `seescc`, and `seessd`.
 
 ### liveframe
 A shared Rust library for a tool that shows a text frame and draws it again. It gives:
@@ -114,7 +114,7 @@ A shared Rust library for a tool that shows a text frame and draws it again. It 
 
 The guard `repo_guards::liveframe_wall` refuses a second copy of the paint in this workspace.
 
-Used by `dca`, `gsw`, and `seescc`.
+Used by `dca`, `gsw`, `seescc`, and `seessd`.
 
 ### durations
 A shared Rust library that reads a duration from the text of a flag or of a setting, writes it back, and writes an
@@ -127,7 +127,8 @@ elapsed time for a person. It gives:
 
 The guard `repo_guards::duration_wall` refuses a second parser and a second writer in this workspace.
 
-Used by `cctop`, `cwt`, `dca`, `diskhog`, `faulte`, `glance`, `ha`, `krt`, `occ`, `portcul`, `seescc`, and `spv`.
+Used by `cctop`, `cwt`, `dca`, `diskhog`, `faulte`, `glance`, `ha`, `krt`, `occ`, `portcul`, `seescc`, `seessd`,
+and `spv`.
 
 ### meminfo
 A shared Rust library that reads one memory value of a Linux host from the text of `/proc/meminfo`. It gives:
@@ -140,6 +141,21 @@ The guard `repo_guards::meminfo_wall` refuses a second parser of the file in thi
 
 Used by `dca`, `drun`, `glance`, and `repo-guards`.
 
+### blockdev
+A shared Rust library that reads the counters of the block devices of a Linux host from `/sys/block`. It gives:
+- `Reader`, which takes the root directory, thus a test gives it a tree in a temporary directory
+- `Reader::transferred`, which gives the bytes that a device read and wrote, and `Reader::in_flight`, which gives its
+  requests in flight
+- `Reader::physical_disks`, which leaves out each device with no hardware, and which knows an NVMe multipath disk
+- `Transferred::since` and `per_second`, which give the bytes and the rate between two readings. A counter that
+  decreases gives 0
+- `nvme_controller`, which gives the controller of an NVMe namespace
+- One error, whose message names the file and the fault
+
+The guard `repo_guards::blockdev_wall` refuses a second reader of this directory in this workspace.
+
+Used by `dca`, `repo-guards`, and `seessd`.
+
 ### timeseries
 A shared Rust library that keeps the samples of a time window for a live view, and puts them into the columns of a
 picture. It gives:
@@ -147,9 +163,10 @@ picture. It gives:
 - `History::push_merged`, which merges close samples, thus a long window holds a limited count
 - Columns on a grid that an epoch anchors, thus a sample stays in its column from one frame to the next
 - `History::columns`, which gives each sample of a column, and `History::bucket_last`, which gives only the last one
+- `History::iter`, which gives each sample of the window, for example for a sum
 - No clock of its own: the caller gives each instant, thus a test needs no sleep
 
-Used by `dca` and `seescc`.
+Used by `dca`, `seescc`, and `seessd`.
 
 ### termvideo
 A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
@@ -244,6 +261,7 @@ The guest side of a plugin of `nle`: the crate that the author of a plugin uses.
 - [runat](src/runat/README.md) — TUI to run a command at a specified time with a live countdown.
 - [safeboard](src/safeboard/README.md) — Monitors the clipboard for dangerous/invisible Unicode used in copy-paste attacks.
 - [seescc](src/seescc/README.md) — Self-refreshing viewer for sccache statistics, with sparklines, one-shot JSON, and `cache_evictions`, an estimate for local caches in the live view.
+- [seessd](src/seessd/README.md) — See SSD: a live view of the SMART values and of the write rate of 1 to 3 NVMe disks on Linux.
 - [sf](src/sf/README.md) — Size of Files — total size of files in directories, with optional suffix/prefix/substring filters.
 - [sidecar](src/sidecar/README.md) — Makes, clones, and links the private data repositories (sidecars) of a host repository.
 - [sirn](src/sirn/README.md) — Serve It Right Now — a zero-config HTTP file server; serves files or the current directory on a git-derived port.

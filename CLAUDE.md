@@ -274,6 +274,7 @@ list of exemptions.
 - `krt` - the `Recent` column of the table and of the live view, and the image of
   `--graphics`, on the scale of the window
 - `seescc` - the sparkline of each metric, on the scale of the window
+- `seessd` - the two charts of each disk, from zero, on one scale
 
 ## Colored Output in Tests
 
@@ -373,6 +374,8 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `rr` - the help test of the options that it shares with `nodenuke` and
   `cdknuke`, and the dry-run test
 - `seescc` - the test of the clock in the header of the one-shot frame
+- `seessd` - the frames and the usage errors of the unit tests, and the end-to-end
+  tests that read the errors and the version of the binary
 - `swt` - the end-to-end helpers that read stdout and stderr of the binary
 - `vpn-tunnel` - the end-to-end helper that reads stdout and stderr of the
   binary and of the generated scripts
@@ -443,6 +446,7 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
 - `popstop` - the state directory in the stop command that a refusal prints
 - `repo-guards` - the version line that the tests put into the fake `cargo-kani`,
   and the name of the machine in the fake `uname`
+- `seessd` - the path in the `cat` or `ls` command that an error prints
 - `sidecar` - the fixture root that the tests put into the fake `gh` and the
   fake `ssh`, and the path of that `ssh` in `GIT_SSH_COMMAND`
 - `swt` - the path of a `.swt-check` override, and the command lines it prints
@@ -924,6 +928,7 @@ nothing is reported, so a stale entry fails too. The list holds eight entries:
 - `portcul` - the table of the processes, through the ratatui session
 - `runat` - the countdown view, through the ratatui session, with mouse capture
 - `seescc` - the watch view
+- `seessd` - the live view
 
 ## Live Frames
 
@@ -1042,6 +1047,8 @@ is reported, so a stale entry fails too. The list holds two entries:
   reader
 - `gsw` - the mode, the paint of the watch view, and the event reader
 - `seescc` - the mode, the paint of the watch view, the quit keys, and the event
+  reader
+- `seessd` - the mode, the paint of the live view, the quit keys, and the event
   reader
 
 ## System Clipboard
@@ -1395,6 +1402,8 @@ units moves to `durations::elapsed`.
 - `occ` - the `OPEN FOR` column of the table
 - `portcul` - `--refresh`, in seconds
 - `seescc` - `poll_interval` and `window`, and the window in the footer
+- `seessd` - `--interval` and `--window`, and the time that the bytes of each chart
+  cover
 - `spv` - the time since the start of a process, in the card
 
 ## Memory Values of Linux
@@ -1462,6 +1471,69 @@ report. The guard has no list of exemptions.
 - `drun` - the memory of each host, from the text that the probe container prints
 - `glance` - the free percentage of a Linux host
 - `repo-guards` - the names of the keys, for the guard
+
+## Block Devices of Linux
+
+Every tool in this repository that reads a file below `/sys/block` **must** read it
+through the `blockdev` library crate at `src/blockdev/`. A second reader fails the
+guard.
+
+### Why
+
+`dca` had a private reader of the counters of each device, and `seessd` needed the
+same values (issue #1093). Two copies drift apart. For example, only one of them knows
+that a multipath disk has its counters in its paths.
+
+### Usage
+
+Take the crate with `blockdev.workspace = true`:
+
+```rust
+let reader = blockdev::Reader::new(Path::new("/"));
+let earlier = reader.transferred("nvme0n1")?;
+// Wait, and measure the time.
+let moved = reader.transferred("nvme0n1")?.since(earlier);
+let rate = blockdev::per_second(moved.written, elapsed);
+```
+
+- **`transferred` gives bytes.** The unit of the kernel is 512 bytes, also for a disk
+  with sectors of 4,096 bytes.
+- **`since` gives 0 for a counter that decreased.** If a tool sums some devices, it
+  calls `since` for each device first, and it sums second.
+- **`physical_disks` gives each device with a `device` link.** Thus it leaves out a
+  `loop`, a `dm`, and a `zram` device, and it gives the paths of a multipath disk.
+- **`nvme_controller` gives the number of the controller** in the name of an NVMe
+  namespace.
+- **The error names the file and the fault.** The tool adds its next step.
+- **If a tool needs a different file of a device, add its parser to the crate.**
+- **A test makes its tree with `blockdev::testing::Tree`** (feature `testing`, as a
+  dev-dependency), and it gives the root of that tree to `Reader::new`. Write
+  `blockdev::PATH` for the directory, because the guard also reads tests and comments.
+
+### The Guard
+
+`repo_guards::blockdev_wall` reads each Rust file that cargo compiles, except the files
+of `src/blockdev/`. It refuses each line that holds the text `sys/block`, also in a
+comment and in test code. A text match is the correct tool here, because the rule is
+about text. The guard has no list of exemptions.
+
+### What the Guard Does Not Prove
+
+- A path that code joins from parts, or a path with an escape in its literal.
+- A different source of the same counters, for example `/proc/diskstats`.
+
+### Guards Enforcing This
+
+- `repo_guards::blockdev_wall` (`src/repo-guards/src/blockdev_wall.rs`) — no Rust file
+  outside the crate `blockdev` names the directory.
+  `src/repo-guards/tests/integration/blockdev_wall.rs` holds one fixture for each form,
+  and one test that audits this workspace.
+
+### Tools Currently Using blockdev
+
+- `dca` - the counters and the requests in flight of each device
+- `repo-guards` - the path of the directory, for the guard
+- `seessd` - the bytes that each NVMe disk read and wrote, for its charts
 
 ## Video Frames
 
@@ -1987,6 +2059,7 @@ Each crate but `repo-guards` takes `testwait` as a dev-dependency.
 - `repo-guards` - the value of `testwait::EVENT_BOUND`, for the guard
 - `runlimit`
 - `seescc`
+- `seessd`
 - `sirn`
 - `stopsignals`
 - `subito`
