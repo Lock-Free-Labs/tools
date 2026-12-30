@@ -281,9 +281,15 @@
     text-decoration-color: currentcolor;
     opacity: var(--cursor-level);
 }
-/* A thin line hides too little of the character to show a copy of it. */
-#terminal[data-cursor-fill="filled"][data-cursor-shape="standard"][data-cursor-size="thin"]:not([data-cursor-style="block"]) .xterm-cursor::after {
+/* A thin line has no room for an outline, thus the two fills draw the same line. It hides
+   too little of the character to show a copy of it. */
+#terminal[data-cursor-shape="standard"][data-cursor-size="thin"]:not([data-cursor-style="block"]) .xterm-cursor::before {
+    border: none;
+    box-shadow: var(--cursor-halo);
+}
+#terminal[data-cursor-shape="standard"][data-cursor-size="thin"]:not([data-cursor-style="block"]) .xterm-cursor::after {
     content: '';
+    border: none;
     background-color: var(--cursor-color);
     opacity: calc(var(--cursor-level) * var(--cursor-opacity));
 }
