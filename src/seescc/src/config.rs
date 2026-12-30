@@ -957,8 +957,8 @@ metrics = [ { key = "cache_writes" }, { key = "cache_hits", label = "Hits!", spa
     }
 
     #[test]
-    fn catalog_has_fifteen_unique_keys() {
-        assert_eq!(MetricKey::ALL.len(), 15);
+    fn catalog_has_sixteen_unique_keys() {
+        assert_eq!(MetricKey::ALL.len(), 16);
 
         let mut seen: Vec<&'static str> = MetricKey::ALL
             .iter()
@@ -968,6 +968,30 @@ metrics = [ { key = "cache_writes" }, { key = "cache_hits", label = "Hits!", spa
         let unique = seen.len();
         seen.dedup();
         assert_eq!(seen.len(), unique, "duplicate as_config_key in catalog");
+    }
+
+    #[test]
+    fn cache_evictions_is_a_count_with_a_label() {
+        let key = MetricKey::parse("cache_evictions").expect("`cache_evictions` is a known key");
+        assert_eq!(key.default_label(), "Cache evictions");
+        assert_eq!(key.kind(), MetricKind::Count);
+    }
+
+    /// The default view keeps its five rows. A person removes one comment mark to
+    /// get the row of the evictions.
+    #[test]
+    fn the_default_file_holds_the_row_of_the_evictions_as_a_comment() {
+        const COMMENTED_ROW: &str = r#"# { key = "cache_evictions""#;
+        assert_eq!(DEFAULT_CONFIG_TOML.matches(COMMENTED_ROW).count(), 1);
+        assert_eq!(Config::default().metrics.len(), 5);
+
+        let edited = DEFAULT_CONFIG_TOML.replace(COMMENTED_ROW, r#"{ key = "cache_evictions""#);
+        let config = Config::from_toml(&edited).expect("the row is correct TOML");
+        assert_eq!(config.metrics.len(), 6);
+        let row = config.metrics.last().expect("six rows");
+        assert_eq!(row.key.as_config_key(), "cache_evictions");
+        assert_eq!(row.label, row.key.default_label());
+        assert!(row.spark, "the row shows a trend");
     }
 
     #[test]

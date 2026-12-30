@@ -94,6 +94,66 @@ fn write_fixture_stub(dir: &Path) {
     );
 }
 
+/// The cache directory that [`FIXTURE`] names.
+const FIXTURE_CACHE: &str = "/Users/example/sccache";
+
+/// A config with one row, which is the count of the evictions.
+const EVICTIONS_CONFIG: &str = r#"metrics = [ { key = "cache_evictions", spark = true } ]"#;
+
+/// Makes a cache directory in `dir` that holds two entries, and installs a
+/// `sccache` stub that names it. Also writes [`EVICTIONS_CONFIG`], and gives the
+/// path of that file.
+fn write_local_cache_stub(dir: &Path) -> String {
+    let cache = dir.join("cache");
+    for entry in ["0/a/0a11", "f/0/1/f012"] {
+        let path = cache.join(entry);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("make the entry directory");
+        fs::write(path, "entry").expect("write the entry");
+    }
+    let reply = FIXTURE.replace(FIXTURE_CACHE, &cache.display().to_string());
+    assert_ne!(reply, FIXTURE, "the fixture must name {FIXTURE_CACHE}");
+    fs::write(dir.join("fixture.json"), reply).expect("write fixture");
+    write_stub(dir, "#!/bin/sh\ncat \"$(dirname \"$0\")/fixture.json\"\n");
+
+    let config = dir.join("evictions.toml");
+    fs::write(&config, EVICTIONS_CONFIG).expect("write config");
+    config.display().to_string()
+}
+
+/// One poll cannot give a count of evictions, also when the cache directory is
+/// there. Thus one-shot mode shows no value, and it never shows `0`.
+#[test]
+fn one_shot_mode_has_no_value_for_cache_evictions() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let iso = tempfile::tempdir().expect("iso tempdir");
+    let config = write_local_cache_stub(dir.path());
+    let run = |args: &[&str]| {
+        let mut all = vec!["--config", &config];
+        all.extend(args);
+        let out = run_seescc_iso(&path_with_stub(dir.path()), iso.path(), &all);
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8(out.stdout).expect("the output is UTF-8")
+    };
+
+    for args in [&[][..], &["--one-shot"][..]] {
+        let table = run(args);
+        assert_eq!(
+            table.lines().last(),
+            Some(" Cache evictions  -"),
+            "{args:?}: {table}"
+        );
+    }
+    assert_eq!(
+        run(&["--format", "json"]),
+        "{\"cache_evictions\":null}\n",
+        "a script must see that no value exists"
+    );
+}
+
 #[test]
 fn happy_path_shows_rust_only_metrics() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -276,6 +336,10 @@ fn write_default_config_roundtrip() {
     assert!(
         written.contains(r#"languages = ["Rust"]"#),
         "written config must contain the default languages line: {written}"
+    );
+    assert!(
+        written.contains(r#"# { key = "cache_evictions""#),
+        "the written config must name the row that is off by default: {written}"
     );
 
     // Without --force, a second write must refuse and say so.
