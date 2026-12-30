@@ -450,6 +450,22 @@ mod tests {
             self
         }
 
+        /// The same view after a reading whose SMART values failed for each disk with
+        /// `fault`. Its counters are good.
+        fn after_a_smart_fault(mut self, fault: fn() -> Fault) -> Self {
+            let polls = self
+                .history
+                .disks()
+                .iter()
+                .map(|_| Poll {
+                    counters: Ok(counters(self.now, 0, 0)),
+                    health: Err(fault()),
+                })
+                .collect();
+            self.history.record(polls);
+            self
+        }
+
         /// The frame without its colors.
         fn glyphs(&self, style: Style, width: usize, height: usize) -> String {
             testcolor::strip_ansi(&self.painted(style, width, height))
@@ -859,6 +875,30 @@ mod tests {
             painted.starts_with(&format!("{RED}nvme0: cannot read ")),
             "{painted:?}"
         );
+    }
+
+    /// The status of the disk is at the end of the text, thus a cut loses it.
+    #[test]
+    fn the_banner_breaks_a_long_error_between_words_and_each_line_is_red() {
+        let view = View::of(&[busy()]).after_a_smart_fault(|| Fault::Command {
+            device: "/dev/nvme0".into(),
+            source: std::io::Error::other(
+                "the controller refused the command with the NVMe status 0x4002",
+            ),
+        });
+        let banner = [
+            "nvme0: cannot read the log page of /dev/nvme0: the controller refused the",
+            "  command with the NVMe status 0x4002",
+        ];
+        let glyphs = view.glyphs(LIVE, 80, TALL);
+        assert_eq!(
+            lines(&glyphs).get(..3),
+            Some(&[banner[0], banner[1], ""][..])
+        );
+        let painted = view.painted(LIVE, 80, TALL);
+        for (line, glyphs) in painted.lines().zip(banner) {
+            assert!(line.starts_with(&format!("{RED}{glyphs}")), "{line:?}");
+        }
     }
 
     /// A low terminal loses whole blocks from the bottom, and one line gives their count.
