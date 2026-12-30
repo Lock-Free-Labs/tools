@@ -183,6 +183,29 @@ fn last_activity_rules() {
     );
 }
 
+/// A file system can hold an mtime that the calendar of a time crate does not hold. chf
+/// must show such a transcript, and its index must stay readable.
+#[test]
+fn an_mtime_outside_the_calendar_gives_the_nearest_end_of_it() {
+    let far = Duration::from_secs(1 << 60);
+    let last_activity = |mtime| {
+        let session = extract(
+            SessionId::parse(UUID).unwrap(),
+            PathBuf::from("/x/session.jsonl"),
+            b"",
+            mtime,
+        );
+        let index = serde_json::to_string(&session).unwrap();
+        let again: Session = serde_json::from_str(&index).unwrap();
+        assert_eq!(again, session);
+        session.last_activity
+    };
+    let after = last_activity(SystemTime::UNIX_EPOCH + far);
+    let before = last_activity(SystemTime::UNIX_EPOCH - far);
+    let normal = last_activity(mtime());
+    assert!(before < normal && normal < after, "{before} {normal} {after}");
+}
+
 /// The index of chf keeps this text. chf reads the index again on the next run, and
 /// an older chf can read it too, thus the text must not change.
 #[test]
