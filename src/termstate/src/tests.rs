@@ -933,11 +933,11 @@ fn the_grid_invariant_refuses_a_state_that_breaks_one_of_its_rules() {
             state.height = 0;
             state.grid.clear();
         }),
-        ("a missing row", |state| drop(state.grid.pop())),
+        ("a missing row", |state| state.grid.truncate(2)),
         ("one more row", |state| {
             state.grid.push(state.grid[0].clone())
         }),
-        ("a short row", |state| drop(state.grid[1].pop())),
+        ("a short row", |state| state.grid[1].truncate(3)),
         ("a long row", |state| state.grid[1].push(Cell::default())),
         ("the cursor after the last column", |state| {
             state.cursor_x = state.width;
