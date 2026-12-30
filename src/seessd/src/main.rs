@@ -364,7 +364,6 @@ mod tests {
     use std::sync::{Arc, Mutex, PoisonError};
 
     use blockdev::testing::Tree;
-    use blockdev::Transferred;
 
     use super::*;
     use crate::fixture;
@@ -637,13 +636,7 @@ mod tests {
                 .iter()
                 .map(|disk| disk.bytes())
                 .collect::<Vec<_>>(),
-            [
-                Transferred::default(),
-                Transferred {
-                    read: 2048 * 512,
-                    written: 4096 * 512
-                }
-            ]
+            [fixture::moved(0, 0), fixture::moved(2048 * 512, 4096 * 512)]
         );
 
         let polls = poll();
