@@ -425,6 +425,14 @@ mod tests {
             }
         }
 
+        /// The table that `portcul <ports>` shows for `listeners`.
+        fn on_ports(ports: &str, listeners: Vec<ListeningProcess>) -> Self {
+            let mut keyboard = Self::with_list(listeners);
+            let ports = ports.parse().expect("a port or a range");
+            keyboard.state = keyboard.state.on_ports(Some(ports));
+            keyboard
+        }
+
         /// Presses `code` with the modifiers that crossterm gives for it on
         /// Unix: Shift for an uppercase letter, and none for each other key.
         fn press(&mut self, code: KeyCode) -> ControlFlow<()> {
@@ -906,6 +914,95 @@ mod tests {
         assert!(!screen.contains(NO_MATCH), "{screen}");
     }
 
+    #[test]
+    fn test_the_table_shows_only_the_ports_of_the_command_line() {
+        for (ports, shown) in [
+            ("80", vec![80]),
+            ("3000-5432", vec![3000, 5432]),
+            ("81-2999", vec![]),
+            ("0-65535", ALL_PORTS.to_vec()),
+        ] {
+            let mut keyboard = Keyboard::on_ports(ports, four_processes());
+            assert_eq!(keyboard.shown_ports(), shown, "{ports}");
+            assert_eq!(keyboard.selected_port(), shown.first().copied(), "{ports}");
+        }
+    }
+
+    #[test]
+    fn test_a_refresh_keeps_the_ports_of_the_command_line() {
+        let mut keyboard = Keyboard::on_ports("3000-3999", vec![process(10, "nginx", 80)]);
+        assert_eq!(keyboard.shown_ports(), []);
+        keyboard.listeners = four_processes();
+        keyboard.type_text("r");
+        assert_eq!(keyboard.shown_ports(), [3000]);
+        assert_eq!(keyboard.selected_port(), Some(3000));
+    }
+
+    #[test]
+    fn test_a_filter_and_esc_keep_the_ports_of_the_command_line() {
+        let mut keyboard = Keyboard::on_ports("80-5432", four_processes());
+        keyboard.type_text("/node");
+        assert_eq!(keyboard.shown_ports(), [3000]);
+        assert!(keyboard.press(KeyCode::Esc).is_continue());
+        assert_eq!(keyboard.shown_ports(), [80, 3000, 5432]);
+        assert!(keyboard.press(KeyCode::Esc).is_break());
+    }
+
+    #[test]
+    fn test_a_kill_with_ports_stops_the_row_that_the_table_shows() {
+        // With the ports, the second row is the third process of the list.
+        let mut keyboard = Keyboard::on_ports("3000-5432", four_processes());
+        keyboard.type_text("jdy");
+        let selected = Pid::try_from(30_u32).unwrap();
+        assert_eq!(keyboard.sent(), [(selected, KillSignal::Term)]);
+        assert_eq!(keyboard.shown_ports(), [3000, 5432], "the ports stay");
+    }
+
+    #[test]
+    fn test_the_title_shows_the_ports_of_the_command_line() {
+        assert_eq!(
+            Keyboard::on_ports("8080-8080", four_processes()).title(),
+            "Ports: 8080"
+        );
+        let mut keyboard = Keyboard::on_ports("3000-5432", four_processes());
+        assert_eq!(keyboard.title(), "Ports: 3000-5432");
+        keyboard.type_text("/node");
+        assert_eq!(keyboard.title(), "Ports: 3000-5432 - filter: node");
+    }
+
+    #[test]
+    fn test_a_long_filter_after_the_ports_shows_its_end_and_the_cursor() {
+        let mut keyboard = Keyboard::on_ports("10000-65535", four_processes());
+        keyboard.type_text(&format!("/{}z", "日本語".repeat(40)));
+        for columns in 1..=COLUMNS {
+            let screen = keyboard.draw(columns);
+            let cursor = screen.cursor_position();
+            assert!(cursor.x < columns, "{columns}: {cursor} is off the screen");
+            if columns >= 40 {
+                let before = screen.buffer()[(cursor.x - 1, 0)].symbol();
+                assert_eq!(before, "z", "{columns} columns");
+            }
+        }
+        assert!(keyboard
+            .title()
+            .starts_with("Ports: 10000-65535 - filter: "));
+    }
+
+    #[test]
+    fn test_an_empty_table_names_the_ports_of_the_command_line() {
+        for (ports, message) in [
+            ("9000", "No processes found on port 9000"),
+            ("9000-9999", "No processes found on ports 9000-9999"),
+        ] {
+            let mut keyboard = Keyboard::on_ports(ports, four_processes());
+            assert!(keyboard.screen().iter().any(|line| line == message));
+            // No text can match a table with no process, thus the filter is not
+            // the cause.
+            keyboard.type_text("/node");
+            assert!(keyboard.screen().iter().any(|line| line == message));
+        }
+    }
+
     /// Each key that opens the usual kill dialog.
     const KILL_KEYS: [KeyCode; 3] = [KeyCode::Char('d'), KeyCode::Enter, KeyCode::Delete];
 
@@ -1107,6 +1204,21 @@ mod tests {
     fn test_list_gives_the_correct_form_of_a_range_that_starts_at_its_end() {
         let message = refusal(&["list", "9001-9000"]);
         assert!(message.contains("`9000-9001`"), "{message}");
+    }
+
+    /// `portcul` refuses ports before a subcommand, thus the usage must not show
+    /// the two together.
+    #[test]
+    fn test_the_usage_shows_the_ports_and_the_subcommands_apart() {
+        let usage = Cli::command().render_usage().to_string();
+        let lines: Vec<&str> = usage.lines().map(str::trim).collect();
+        assert_eq!(
+            lines,
+            [
+                "Usage: portcul [OPTIONS] [PORTS]",
+                "portcul [OPTIONS] <COMMAND>"
+            ]
+        );
     }
 
     #[test]

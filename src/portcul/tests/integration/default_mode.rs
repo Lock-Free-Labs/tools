@@ -13,6 +13,9 @@ use crate::support::{assert_has_row, portcul, ports_of, stdout_of, tcp_listener,
 /// A word of the help line. Only the interactive table draws it.
 const HELP_WORD: &str = "navigate";
 
+/// The start of the title of a table that shows only the ports of the command line.
+const PORTS_TITLE: &str = "Ports:";
+
 /// The key that exits the interactive table.
 const QUIT_KEY: &[u8] = b"q";
 
@@ -94,6 +97,28 @@ fn an_option_before_a_subcommand_is_accepted() {
 
 #[test]
 fn a_terminal_gets_the_interactive_table() {
+    let shown = table_on_a_terminal(&[]);
+    assert!(!shown.contains(PORTS_TITLE), "{shown:?}");
+}
+
+#[test]
+fn a_terminal_gets_the_interactive_table_of_the_ports_of_the_command_line() {
+    let (_listener, port) = tcp_listener();
+    let shown = table_on_a_terminal(&[&port]);
+    assert!(shown.contains(PORTS_TITLE), "{shown:?}");
+    assert!(shown.contains(&port), "{shown:?}");
+}
+
+/// Runs `portcul` with `arguments` on a pseudo-terminal until it shows the
+/// interactive table, and then exits it with [`QUIT_KEY`]. Gives each byte that
+/// `portcul` wrote, as text.
+///
+/// # Panics
+///
+/// Panics when `portcul` shows no interactive table, or when the key does not exit
+/// it.
+#[track_caller]
+fn table_on_a_terminal(arguments: &[&str]) -> String {
     let terminal = native_pty_system()
         .openpty(PtySize {
             rows: 24,
@@ -111,6 +136,7 @@ fn a_terminal_gets_the_interactive_table() {
     {
         command.env_remove(name);
     }
+    command.args(arguments);
     command.env("TERM", "xterm-256color");
     let mut child = terminal
         .slave
@@ -140,10 +166,11 @@ fn a_terminal_gets_the_interactive_table() {
     }
     let status = child.wait().expect("portcul ends");
 
-    let shown = String::from_utf8_lossy(&shown);
+    let shown = String::from_utf8_lossy(&shown).into_owned();
     assert_eq!(first, End::Found, "no interactive table: {shown:?}");
     assert_eq!(last, End::Closed, "`q` must exit the table: {shown:?}");
     assert!(status.success(), "{status:?}: {shown:?}");
+    shown
 }
 
 /// Why [`read_until`] stopped.

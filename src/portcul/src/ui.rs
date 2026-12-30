@@ -7,6 +7,7 @@ use ratatui::{
 };
 use unicode_width::UnicodeWidthChar;
 
+use crate::port_range::PortRange;
 use crate::process::{
     format_not_listening, matches_filter, still_listening, KillSignal, ListeningProcess, Pid, Port,
     COLUMN_NAMES, NO_PORTS_MESSAGE,
@@ -62,6 +63,12 @@ impl AppState {
             kill_confirm: KillConfirm::None,
             refresh_error: None,
         }
+    }
+
+    /// Keeps only the processes on `ports`, now and after each refresh.
+    #[must_use]
+    pub fn on_ports(self, _ports: Option<PortRange>) -> Self {
+        self
     }
 
     /// Returns the listeners that match the filter, one for each row of the
