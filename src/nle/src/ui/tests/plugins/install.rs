@@ -93,9 +93,6 @@ impl Window {
     async fn accept_plugin(&mut self) {
         let [install, _] = self.offer_buttons();
         self.click(install);
-        let page = self.html();
-        assert!(page.contains(INSTALL_RUNS), "{page}");
-        assert!(self.button_is_disabled(APPLY_LIMITS), "{page}");
         self.gone(INSTALL_RUNS).await;
         self.plugins_loaded().await;
     }
@@ -404,17 +401,23 @@ async fn a_plugin_that_does_not_load_keeps_the_old_copy() {
 /// folders that the install renames.
 #[tokio::test]
 async fn an_install_waits_for_the_end_of_a_load() {
+    static GATE: Gate = Gate::new();
     let server = grid_server("1.0.0").await;
     let home = Home::new(&[("dilation", SPAN_FORM)]);
-    let mut window = home.open_with(&server);
+    let store = PluginStore::new(Some(home.plugins()), Some(home.settings()), || GATE.host())
+        .with_downloader(server.downloader());
+    let mut window = Window::open(&Fakes::new().plugins(store));
     window.plugins_loaded().await;
     window.download_plugin(&server.url(MANIFEST)).await;
     let [install, _] = window.offer_buttons();
+    let held = GATE.hold_next();
     window.apply_limits(["1024", "20", "300"]);
+    window.holds_a_load(&GATE).await;
     assert!(window.html().contains(LOADING), "{}", window.html());
     assert!(window.button_is_disabled(INSTALL_PLUGIN));
     window.click(install);
     assert!(!window.html().contains(INSTALL_RUNS), "during a load");
+    drop(held);
     window.plugins_loaded().await;
     assert!(!window.button_is_disabled(INSTALL_PLUGIN));
     window.click(install);
@@ -508,16 +511,31 @@ async fn a_system_with_no_data_directory_downloads_nothing() {
     window.assert_no_offer();
 }
 
+/// The gate holds the install until the test read the page. An install can end before
+/// the first render after the click, and its page then never shows that it runs.
 #[tokio::test]
 async fn a_panic_during_an_install_leaves_no_folder_and_the_form_works_again() {
+    static GATE: Gate = Gate::new();
     let server = grid_server("1.0.0").await;
     let home = Home::new(&[]);
-    let store = PluginStore::new(Some(home.plugins()), None, || panic!("the host panics"))
-        .with_downloader(server.downloader());
+    let store = PluginStore::new(Some(home.plugins()), None, || {
+        GATE.host().expect("the host of the tests");
+        panic!("the host panics")
+    })
+    .with_downloader(server.downloader());
     let mut window = Window::open(&Fakes::new().plugins(store));
     window.plugins_loaded().await;
     window.download_plugin(&server.url(MANIFEST)).await;
-    window.accept_plugin().await;
+    let [install, _] = window.offer_buttons();
+    let held = GATE.hold_next();
+    window.click(install);
+    window.holds_a_load(&GATE).await;
+    let page = window.html();
+    assert!(page.contains(INSTALL_RUNS), "{page}");
+    assert!(window.button_is_disabled(APPLY_LIMITS), "{page}");
+    drop(held);
+    window.gone(INSTALL_RUNS).await;
+    window.plugins_loaded().await;
     let banner = window.banner();
     assert!(banner.starts_with(INSTALL_FAILED), "{banner}");
     assert!(banner.contains("a bug in the editor"), "{banner}");
