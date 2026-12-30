@@ -5,7 +5,7 @@ use ignore::{WalkBuilder, WalkState};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256, Sha512};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -196,25 +196,20 @@ impl Excluded {
 }
 
 fn hash_file(path: &Path) -> Result<String> {
-    let mut file =
+    let file =
         File::open(path).with_context(|| format!("Failed to open file: {}", path.display()))?;
+    let mut reader = BufReader::new(file);
 
     let mut hasher = Sha512::new();
-    let mut buffer = [0; 8192];
 
     loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
+        let data = reader.fill_buf()?;
+        if data.is_empty() {
             break;
         }
-        let read = buffer.get(..n).with_context(|| {
-            format!(
-                "A read of {} reported {n} bytes for a buffer of {} bytes",
-                path.display(),
-                buffer.len()
-            )
-        })?;
-        hasher.update(read);
+        hasher.update(data);
+        let read = data.len();
+        reader.consume(read);
     }
 
     Ok(format!("{:x}", hasher.finalize()))

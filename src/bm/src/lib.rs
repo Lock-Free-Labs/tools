@@ -466,26 +466,22 @@ pub fn copy_file(
     destination: &Path,
     mut on_progress: impl FnMut(u64),
 ) -> std::io::Result<u64> {
-    use std::io::{Read, Write};
+    use std::io::{BufRead, BufReader, Write};
 
     const CHUNK: usize = 64 * 1024;
 
-    let mut reader = std::fs::File::open(source)?;
+    let mut reader = BufReader::with_capacity(CHUNK, std::fs::File::open(source)?);
     let mut writer = std::fs::File::create(destination)?;
-    let mut buffer = vec![0_u8; CHUNK];
     let mut total = 0_u64;
 
     loop {
-        let read = reader.read(&mut buffer)?;
-        if read == 0 {
+        let data = reader.fill_buf()?;
+        if data.is_empty() {
             break;
         }
-        let Some(data) = buffer.get(..read) else {
-            return Err(std::io::Error::other(format!(
-                "a read reported {read} bytes for a buffer of {CHUNK} bytes"
-            )));
-        };
         writer.write_all(data)?;
+        let read = data.len();
+        reader.consume(read);
         total += read as u64;
         on_progress(total);
     }

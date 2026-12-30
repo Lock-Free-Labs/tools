@@ -2715,7 +2715,7 @@ Use the first of these forms that fits:
    | --- | --- |
    | `fields[1]` behind a check of the length | a slice pattern (`let [_, second, ..] = fields.as_slice() else { … }`), or `nth(1)` on the iterator |
    | `&command[1..]` | `split_first` |
-   | `&buffer[..count]` behind a read | `buffer.get(..count)` |
+   | `&buffer[..count]` behind a read | `fill_buf` and `consume` of a `BufReader` for a `File`, and `buffer.get(..count)` for a different reader |
    | `&line[..place]` and `&line[place + 1..]` | `split_once` for text, and `split_at_checked` for a slice |
    | `rows[index]` in a loop over `index` | `iter().enumerate()`, `zip`, `windows`, or `as_chunks` |
    | `layout.split(area)[0]` of ratatui | `let [table, footer] = layout.areas(area)` |
@@ -2734,10 +2734,10 @@ Use the first of these forms that fits:
    )]
    ```
 
-- **Handle the `None`.** `unwrap_or_default` is wrong where an empty value gives a
-  wrong result with no message. For example, a read can report more bytes than the
-  buffer holds only when the reader is defective. A tool that copies or hashes these
-  bytes gives an error, as `bm` and `dirhash` do. A live view stops its loop.
+- **Handle the `None`.** `unwrap_or_default` is wrong where an empty value gives
+  a wrong result with no message. For example, a read can report more bytes than
+  the buffer holds only when the reader is defective. A tool that copies or
+  hashes these bytes gives an error, as `prcp` does. A live view stops its loop.
 - **If a real input reaches the panic, the site is a defect.** Write the failing
   test first, and then fix the site.
 
