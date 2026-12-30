@@ -147,6 +147,18 @@ impl ReadsRfc3339<jiff::Timestamp> for jiff::tz::TimeZone {
     }
 }
 
+/// Gives the zone of the system, as [`jiff::tz::TimeZone::system`] does.
+#[must_use]
+pub fn system_zone() -> jiff::tz::TimeZone {
+    zone_or_machine(jiff::tz::TimeZone::try_system())
+}
+
+/// Gives `zone`, the answer of [`jiff::tz::TimeZone::try_system`], or the unknown
+/// zone, which shows each time as UTC.
+fn zone_or_machine(zone: Result<jiff::tz::TimeZone, jiff::Error>) -> jiff::tz::TimeZone {
+    zone.unwrap_or_else(|_| jiff::tz::TimeZone::unknown())
+}
+
 /// Gives the clock of `at` in `zone`, for example `3:45 PM`.
 #[must_use]
 pub fn clock<Zone>(at: &impl At<Zone>, zone: &Zone) -> String {
@@ -483,6 +495,18 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_tz_value_that_names_no_zone_gives_the_zone_of_the_machine() {
+        let zone =
+            |tz: Option<&[u8]>| zone_or_machine(jiff::tz::TimeZone::try_system_with_tz_env(tz));
+        assert_eq!(
+            zone(Some(b"JST-9")).to_offset(jiff::Timestamp::UNIX_EPOCH),
+            jiff::tz::offset(9)
+        );
+        assert_eq!(zone(Some(b"")), jiff::tz::TimeZone::UTC);
+        assert_eq!(zone(Some(b"America/New_Yrok")), zone(None));
     }
 
     #[test]
