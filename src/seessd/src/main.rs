@@ -229,13 +229,12 @@ fn print_error(text: impl Display) {
     let _ = writeln!(io::stderr(), "{text}");
 }
 
-/// Writes `frame` and a line end to standard output.
+/// Writes `frame` and a line end to `out`, which is standard output.
 ///
 /// A reader that closed the pipe, for example `seessd | head -1`, took what it wanted,
 /// thus a closed pipe is a success. `println!` panics on it.
-fn write_output(frame: &str) -> ExitCode {
-    let mut stdout = io::stdout().lock();
-    match writeln!(stdout, "{frame}").and_then(|()| stdout.flush()) {
+fn write_output(mut out: impl Write, frame: &str) -> ExitCode {
+    match writeln!(out, "{frame}").and_then(|()| out.flush()) {
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
             print_error(format_args!(
                 "seessd: cannot write the frame to standard output: {error}\n\nMake sure that the \
@@ -273,7 +272,8 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
         Mode::OneShot => {
             let history = start(cli.interval, cli.interval)?;
             let width = termsize::stdout_columns().map_or(usize::MAX, usize::from);
-            Ok(write_output(&one_frame(&history, units, width)))
+            let frame = one_frame(&history, units, width);
+            Ok(write_output(io::stdout().lock(), &frame))
         }
     }
 }
@@ -496,6 +496,15 @@ mod tests {
         let narrow = one_frame(&history, Units::Iec, 80);
         let reason = "\n  SMART data needs root. Run: sudo \"$(command -v seessd)\" nvme1 nvme0\n";
         assert!(narrow.contains(reason), "{narrow}");
+    }
+
+    /// An empty slice takes no byte.
+    #[test]
+    fn a_closed_pipe_is_a_success_and_an_output_with_no_space_is_a_failure() {
+        let (reader, closed) = io::pipe().expect("a pipe");
+        drop(reader);
+        assert_eq!(write_output(closed, "a frame"), ExitCode::SUCCESS);
+        assert_eq!(write_output(&mut [][..], "a frame"), ExitCode::FAILURE);
     }
 
     #[test]
