@@ -789,6 +789,39 @@ fn a_character_has_its_text_color_below_a_light_cursor_of_a_different_color() {
 }
 
 #[test]
+fn a_character_in_the_background_color_of_its_cell_stays_below_the_cursor() {
+    // A 'g' in the cell of the cursor, with the background color as its text color.
+    let Rgb([red, green, blue]) = BACKGROUND;
+    let hidden = format!("\x1b[38;2;{red};{green};{blue}mg\x1b[2;3H");
+    // A full block reaches out of its cell, thus the blocks around the cursor put
+    // pixels into the cell of the cursor.
+    let neighbor = '\u{2588}';
+    let off = format!("{hidden}\x1b[?25l");
+    let (blocks, blanks) = (
+        frame_at(&off, neighbor, 0.0, FPS),
+        frame_at(&off, ' ', 0.0, FPS),
+    );
+    let reached: Vec<(u32, u32)> = blocks
+        .enumerate_pixels()
+        .filter(|(x, y, pixel)| is_in(cell(), *x, *y) && *pixel != blanks.get_pixel(*x, *y))
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    assert!(!reached.is_empty(), "no block reaches into the cell");
+    for opacity in [0.5, 1.0] {
+        let look = format!("{hidden}{BLOCK}|opacity={opacity}");
+        let frame = frame_at(&look, neighbor, 0.0, FPS);
+        let expected = frame_at(&look, ' ', 0.0, FPS);
+        for (x, y) in &reached {
+            assert_eq!(
+                frame.get_pixel(*x, *y),
+                expected.get_pixel(*x, *y),
+                "{look:?}: at {x}, {y}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_smooth_blink_changes_the_color_of_the_character_one_time_in_each_fade() {
     let (x, y) = parts(SHAPES[0]).glyph[0];
     for color in ["", DEFAULT_COLOR] {
