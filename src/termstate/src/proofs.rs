@@ -294,8 +294,8 @@ parser_harness!(
     /// Harness 1: one CSI sequence with two parameters of 0 to 2 digits each and
     /// each final byte, from each state that obeys the invariant.
     ///
-    /// Two digits give each value up to 99, and each value above [`SIDE`] takes the
-    /// same path as 99.
+    /// Two digits give each value up to 99, thus also values above the size of the
+    /// grid.
     one_csi_sequence_keeps_the_grid,
     any_state,
     "\x1b[\u{e002}",
