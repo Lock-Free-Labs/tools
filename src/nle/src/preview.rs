@@ -7,6 +7,7 @@ use termstate::{TerminalState, TerminalTheme};
 
 use crate::types::{EventType, Recording, Seconds};
 
+pub mod cursor;
 pub mod playback;
 pub mod screen;
 
