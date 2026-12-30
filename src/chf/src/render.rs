@@ -294,7 +294,10 @@ where
         .take(usize::from(area.height));
     for (y, (index, hit)) in (0_u16..).zip(rows) {
         let selected = index == app.selected();
-        let text = row_text(app.session(hit.session), selected, ctx, width);
+        let Some(session) = app.session(hit.session) else {
+            continue;
+        };
+        let text = row_text(session, selected, ctx, width);
         let style = if selected {
             Style::default()
                 .add_modifier(Modifier::BOLD)
@@ -438,10 +441,12 @@ where
     let Some(hit) = app.selected_hit() else {
         return 0;
     };
+    let Some(session) = app.session(hit.session) else {
+        return 0;
+    };
     if area.width == 0 || area.height == 0 {
         return 0;
     }
-    let session = app.session(hit.session);
     let width = usize::from(area.width);
     let branch = session.git_branch.as_deref().unwrap_or(NO_BRANCH);
     let directory = display_directory(session, ctx.home);
@@ -515,7 +520,9 @@ fn draw_separator(frame: &mut Frame, body: &Body) {
 
 /// The lines of the question about a compacted session.
 fn ask_lines(app: &App, session_index: usize, choice: Version) -> Vec<String> {
-    let session = app.session(session_index);
+    let Some(session) = app.session(session_index) else {
+        return Vec::new();
+    };
     let facts = &session.compaction;
     let count = match facts.compactions {
         0 => ASK_COUNT_ZERO.to_string(),

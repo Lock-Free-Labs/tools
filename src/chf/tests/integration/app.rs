@@ -105,7 +105,12 @@ fn searches(effects: &[Effect]) -> Vec<&chf::search::Job> {
 }
 
 fn id_of(app: &App, row: usize) -> String {
-    app.session(app.hits()[row].session).id.as_str().to_string()
+    let session = app.session(app.hits()[row].session);
+    session
+        .expect("a hit holds a catalog index")
+        .id
+        .as_str()
+        .to_string()
 }
 
 fn ids(app: &App) -> Vec<String> {
@@ -713,8 +718,9 @@ fn a_repeat_event_acts() {
 #[test]
 fn the_catalog_session_is_readable_by_index() {
     let app = loaded();
-    assert_eq!(app.session(1).id.as_str(), ID_B);
-    let _: &Arc<Session> = app.session(0);
+    let second: Option<&Arc<Session>> = app.session(1);
+    assert_eq!(second.map(|session| session.id.as_str()), Some(ID_B));
+    assert_eq!(app.session(app.sessions_len()), None);
 }
 
 #[test]
