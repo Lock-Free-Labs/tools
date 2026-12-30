@@ -2,7 +2,8 @@
 //!
 //! The reader of Linux reads each file and gives its text to these functions.
 //! These functions read no file, so this module compiles on each platform, and
-//! its tests also run on macOS.
+//! its tests also run on macOS. The crate `meminfo` holds the path and the parse
+//! of `/proc/meminfo`.
 //!
 //! | Value | Source |
 //! | --- | --- |
@@ -18,6 +19,8 @@
 use std::fmt;
 use std::num::NonZeroU32;
 
+use meminfo::Key;
+
 use crate::cpu::Ticks;
 use crate::host::HostName;
 use crate::load::Load;
@@ -27,9 +30,6 @@ use crate::sample::Reading;
 /// The file that holds the CPU tick counters, with one line for each logical CPU
 /// that is online.
 pub const STAT_PATH: &str = "/proc/stat";
-
-/// The file that holds the size of the memory and the memory that is available.
-pub const MEMINFO_PATH: &str = "/proc/meminfo";
 
 /// The file that holds the load averages of the last 1, 5, and 15 minutes.
 pub const LOADAVG_PATH: &str = "/proc/loadavg";
@@ -72,6 +72,15 @@ impl fmt::Display for ParseError {
 }
 
 impl std::error::Error for ParseError {}
+
+impl From<meminfo::ParseError> for ParseError {
+    fn from(error: meminfo::ParseError) -> ParseError {
+        ParseError {
+            file: meminfo::PATH,
+            reason: error.to_string(),
+        }
+    }
+}
 
 /// The first word of the line of `/proc/stat` that holds the sum of all CPUs.
 const CPU_LABEL: &str = "cpu";
@@ -147,36 +156,8 @@ pub fn ticks(stat: &str) -> Result<Ticks, ParseError> {
     })
 }
 
-/// The name of the line of `/proc/meminfo` that holds the size of the memory.
-const TOTAL_KEY: &str = "MemTotal";
-
-/// The name of the line of `/proc/meminfo` that holds the memory that new
-/// work can get without a swap. Linux 3.14 and later give it.
-const AVAILABLE_KEY: &str = "MemAvailable";
-
 /// The largest percentage.
 const PERCENT_MAX: u8 = 100;
-
-/// The value of the line `key:` of `/proc/meminfo`, in kB.
-fn meminfo_value(meminfo: &str, key: &str) -> Result<u64, ParseError> {
-    let error = |reason: String| ParseError {
-        file: MEMINFO_PATH,
-        reason,
-    };
-    let rest = meminfo
-        .lines()
-        .find_map(|line| {
-            line.split_once(':')
-                .and_then(|(name, rest)| (name == key).then_some(rest))
-        })
-        .ok_or_else(|| error(format!("the file has no line {key}")))?;
-    let word = rest.split_ascii_whitespace().next().unwrap_or_default();
-    word.parse().map_err(|_| {
-        error(format!(
-            "the line {key} holds \"{word}\", which is not a size"
-        ))
-    })
-}
 
 /// The percentage of the memory that is available, from `/proc/meminfo`.
 ///
@@ -188,12 +169,12 @@ fn meminfo_value(meminfo: &str, key: &str) -> Result<u64, ParseError> {
 /// Gives a [`ParseError`] if the text has no `MemTotal` or no `MemAvailable`
 /// line, if a value is not a count, or if `MemTotal` is 0.
 pub fn free_percent(meminfo: &str) -> Result<i32, ParseError> {
-    let total = meminfo_value(meminfo, TOTAL_KEY)?;
-    let available = meminfo_value(meminfo, AVAILABLE_KEY)?;
+    let total = meminfo::kib(meminfo, Key::MemTotal)?;
+    let available = meminfo::kib(meminfo, Key::MemAvailable)?;
     if total == 0 {
         return Err(ParseError {
-            file: MEMINFO_PATH,
-            reason: format!("the line {TOTAL_KEY} holds 0"),
+            file: meminfo::PATH,
+            reason: format!("the line {} holds 0", Key::MemTotal),
         });
     }
     // In 128 bits, the product of a 64-bit size and 100 cannot overflow.
@@ -510,7 +491,7 @@ btime 1700000000
         ];
         for text in texts {
             let error = free_percent(&text).expect_err(&text);
-            assert_eq!(error.file(), MEMINFO_PATH, "{text:?}");
+            assert_eq!(error.file(), meminfo::PATH, "{text:?}");
         }
     }
 
@@ -742,7 +723,10 @@ btime 1700000000
             LOADAVG,
             Some(&pressure),
         );
-        assert_eq!(bad_meminfo.map_err(|error| error.file()), Err(MEMINFO_PATH));
+        assert_eq!(
+            bad_meminfo.map_err(|error| error.file()),
+            Err(meminfo::PATH)
+        );
         let bad_loadavg = reading(IDLE_EARLIER, MEMINFO_11_IN_USE, "", Some(&pressure));
         assert_eq!(bad_loadavg.map_err(|error| error.file()), Err(LOADAVG_PATH));
         let bad_pressure = reading(IDLE_EARLIER, MEMINFO_11_IN_USE, LOADAVG, Some(""));

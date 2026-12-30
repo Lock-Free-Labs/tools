@@ -17,6 +17,8 @@
 use std::io::Write;
 use std::time::Duration;
 
+use meminfo::Key;
+
 use crate::config::Config;
 use crate::host::{self, Answer, ContextName, HostFailure};
 use crate::table;
@@ -161,7 +163,10 @@ where
 
 /// The shell script that the probe container runs.
 fn probe_script() -> String {
-    format!("cat /proc/meminfo; echo {SECTION_MARK}; cat /proc/loadavg; echo {SECTION_MARK}; nproc")
+    format!(
+        "cat {}; echo {SECTION_MARK}; cat /proc/loadavg; echo {SECTION_MARK}; nproc",
+        meminfo::PATH
+    )
 }
 
 impl Load {
@@ -182,11 +187,15 @@ impl Load {
         let [meminfo, loadavg, nproc] = sections.as_slice() else {
             return Err(format!("the probe printed {} parts, not 3", sections.len()));
         };
-        let memory_total_kib = meminfo_kib(meminfo, "MemTotal")?;
+        let meminfo = meminfo.join("\n");
+        let memory_kib = |key| {
+            meminfo::kib(&meminfo, key).map_err(|error| format!("{}: {error}", meminfo::PATH))
+        };
+        let memory_total_kib = memory_kib(Key::MemTotal)?;
         if memory_total_kib == 0 {
-            return Err("MemTotal is 0".to_owned());
+            return Err(format!("{} is 0", Key::MemTotal));
         }
-        let memory_available_kib = meminfo_kib(meminfo, "MemAvailable")?;
+        let memory_available_kib = memory_kib(Key::MemAvailable)?;
         let load_text = first_word(loadavg).ok_or("the load average is missing")?;
         let one_minute_average: f64 = load_text
             .parse()
@@ -263,22 +272,6 @@ impl Load {
 )]
 fn float(value: u64) -> f64 {
     value as f64
-}
-
-/// The value in KiB of the `key` line of `/proc/meminfo`, as in
-/// `MemTotal:       16318592 kB`.
-fn meminfo_kib(lines: &[&str], key: &str) -> Result<u64, String> {
-    let rest = lines
-        .iter()
-        .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
-        .ok_or_else(|| format!("{key} is missing"))?;
-    let value = rest
-        .split_whitespace()
-        .next()
-        .ok_or_else(|| format!("{key} has no value"))?;
-    value
-        .parse()
-        .map_err(|_| format!("{key} \"{value}\" is not a number"))
 }
 
 /// The first word of the first line in `lines` that is not empty.
