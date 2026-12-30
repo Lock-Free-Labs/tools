@@ -1886,6 +1886,13 @@ pub(crate) fn run(
     };
     let _session = altscreen::Session::enter(altscreen::Options::default())?;
 
+    // The reader starts before the first walk reads the size of the terminal.
+    // A resize during that walk then waits in the channel for the loop.
+    let (tx, rx) = mpsc::channel();
+    liveframe::spawn_event_reader(tx.clone(), |event| {
+        forward_input(event).map_or(Forward::Skip, Forward::Send)
+    });
+
     // Seed the cache with one git walk and paint the first frame at offset 0,
     // byte-identical to a one-shot render of the same state. That frame's
     // freshest age seeds the decay-timer cadence.
@@ -1935,11 +1942,6 @@ pub(crate) fn run(
         collected_at,
         dims,
     };
-
-    let (tx, rx) = mpsc::channel();
-    liveframe::spawn_event_reader(tx.clone(), |event| {
-        forward_input(event).map_or(Forward::Skip, Forward::Send)
-    });
 
     // The push thread reports back on the loop's own channel, so its outcome
     // re-enters the loop exactly like a filesystem event — applied between
