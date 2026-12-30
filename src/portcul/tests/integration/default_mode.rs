@@ -8,7 +8,9 @@ use std::time::Instant;
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 
-use crate::support::{assert_has_row, portcul, ports_of, stdout_of, tcp_listener, two_tcp_ports};
+use crate::support::{
+    assert_has_row, portcul, ports_of, stdout_of, tcp_listener, two_tcp_ports, LOOPBACK,
+};
 
 /// A word of the help line. Only the interactive table draws it.
 const HELP_WORD: &str = "navigate";
@@ -107,6 +109,9 @@ fn a_terminal_gets_the_interactive_table_of_the_ports_of_the_command_line() {
     let shown = table_on_a_terminal(&[&port]);
     assert!(shown.contains(PORTS_TITLE), "{shown:?}");
     assert!(shown.contains(&port), "{shown:?}");
+    // The title and the message of an empty table hold the port too. Only the row of
+    // the listener holds its address.
+    assert!(shown.contains(LOOPBACK), "{shown:?}");
 }
 
 /// Runs `portcul` with `arguments` on a pseudo-terminal until it shows the
