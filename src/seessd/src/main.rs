@@ -446,6 +446,32 @@ mod tests {
         }
     }
 
+    /// The rows of the spans have the labels of the two totals, thus an entry for a total
+    /// does not describe them. The help also says that `--window` does not change them.
+    #[test]
+    fn the_help_describes_the_spans_and_the_length_of_the_charts() {
+        let names = history::SPANS.map(durations::write);
+        let [first, ..] = &names;
+        for label in ["written", "read"] {
+            let entry = format!("  {label} {first} ");
+            let has_entry = BLOCK_HELP.lines().any(|line| line.starts_with(&entry));
+            assert!(has_entry, "no entry {entry:?} in {BLOCK_HELP}");
+        }
+        assert!(BLOCK_HELP.contains('≥'), "{BLOCK_HELP}");
+
+        let command = Cli::command();
+        let window = command
+            .get_arguments()
+            .find(|flag| flag.get_id() == "window");
+        let window = window.and_then(clap::Arg::get_help).expect("a help text");
+        let [first, second, third, last] = &names;
+        let spans = format!("{first}, {second}, {third}, and {last}");
+        for text in [BLOCK_HELP, &window.to_string()] {
+            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(text.contains(&spans), "no {spans:?} in {text}");
+        }
+    }
+
     #[test]
     fn the_defaults_are_each_disk_and_one_second_and_the_iec_units() {
         let cli = cli(&[]).expect("a command line");
