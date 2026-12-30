@@ -101,15 +101,22 @@ fn run_gsw_args(dir: &Path, extra: &[&str]) -> String {
 const FIXTURE_EMAIL: &str = "test@example.com";
 
 fn setup_repo() -> TempDir {
+    let dir = setup_repo_with_no_commit();
+    let p = dir.path();
+    fs::write(p.join("a.txt"), "initial\n").unwrap();
+    run_git(p, &["add", "a.txt"]);
+    run_git(p, &["commit", "-q", "-m", "initial"]);
+    dir
+}
+
+/// A new repository that holds no commit.
+fn setup_repo_with_no_commit() -> TempDir {
     let dir = tempfile::tempdir().expect("tempdir");
     let p = dir.path();
     run_git(p, &["init", "-q", "-b", "main"]);
     run_git(p, &["config", "user.email", FIXTURE_EMAIL]);
     run_git(p, &["config", "user.name", "Test"]);
     run_git(p, &["config", "commit.gpgsign", "false"]);
-    fs::write(p.join("a.txt"), "initial\n").unwrap();
-    run_git(p, &["add", "a.txt"]);
-    run_git(p, &["commit", "-q", "-m", "initial"]);
     dir
 }
 
@@ -1787,6 +1794,25 @@ mod pull_indicator {
     }
 }
 
+/// Give `command`, which starts on a pseudo-terminal, the environment of a test
+/// with `home` as its home directory.
+#[cfg(unix)]
+fn terminal_environment(command: &mut portable_pty::CommandBuilder, home: &Path) {
+    for name in childenv::inherited_git_variables(childenv::InheritedGitEnvironment::ShedEverything)
+    {
+        command.env_remove(name);
+    }
+    for name in ["COLUMNS", "LINES"] {
+        command.env_remove(name);
+    }
+    command.env("HOME", home);
+    command.env("XDG_CONFIG_HOME", home);
+    command.env("GIT_CONFIG_NOSYSTEM", "1");
+    command.env("GIT_CONFIG_GLOBAL", "/dev/null");
+    command.env("SHELL", "/bin/sh");
+    command.env("TERM", "xterm-256color");
+}
+
 /// A resize of the terminal while `gsw` does the first walk, on a
 /// pseudo-terminal.
 ///
@@ -1803,7 +1829,7 @@ mod resize_during_the_first_walk {
 
     use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
 
-    use super::{commit_dated, run_git, setup_repo};
+    use super::{commit_dated, run_git, setup_repo, terminal_environment};
 
     /// The columns of the terminal at the start, and after the resize.
     const WIDE: u16 = 120;
@@ -1879,25 +1905,12 @@ mod resize_during_the_first_walk {
                 .expect("the pseudo-terminal opens");
             #[expect(
                 clippy::disallowed_methods,
-                reason = "portable-pty has no entrance in childenv, so the loop below applies its rule by name"
+                reason = "portable-pty has no entrance in childenv, so terminal_environment applies its rule by name"
             )]
             let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_gsw"));
-            for name in
-                childenv::inherited_git_variables(childenv::InheritedGitEnvironment::ShedEverything)
-            {
-                command.env_remove(name);
-            }
-            for name in ["COLUMNS", "LINES"] {
-                command.env_remove(name);
-            }
+            terminal_environment(&mut command, home);
             command.args(["--no-pr", "--refresh-interval", "3600"]);
             command.cwd(repo);
-            command.env("HOME", home);
-            command.env("XDG_CONFIG_HOME", home);
-            command.env("GIT_CONFIG_NOSYSTEM", "1");
-            command.env("GIT_CONFIG_GLOBAL", "/dev/null");
-            command.env("SHELL", "/bin/sh");
-            command.env("TERM", "xterm-256color");
             let child = pair.slave.spawn_command(command).expect("gsw starts");
             drop(pair.slave);
             let mut reader = pair.master.try_clone_reader().expect("a reader");
@@ -2033,5 +2046,127 @@ mod resize_during_the_first_walk {
         }
         let status = run.child.wait().expect("the status of gsw");
         assert!(status.success(), "{status:?}");
+    }
+}
+
+/// The close of the terminal of a watch, on a pseudo-terminal.
+#[cfg(unix)]
+mod closed_terminal {
+    use std::io::Read;
+    use std::sync::mpsc::channel;
+    use std::time::{Duration, Instant};
+
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+
+    use super::{commit_dated, setup_repo_with_no_commit, terminal_environment};
+
+    /// The subject of the only commit.
+    const SUBJECT: &str = "an old commit";
+
+    /// The code that clears the screen before each frame.
+    const CLEAR: &str = "\x1b[2J";
+
+    /// The pause between two looks at the status of `gsw`.
+    const POLL_INTERVAL: Duration = Duration::from_millis(20);
+
+    /// A run of `gsw`. The drop ends it.
+    struct Run(Box<dyn portable_pty::Child + Send + Sync>);
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            if let Ok(None) = self.0.try_wait() {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+    }
+
+    /// Tells if `output` holds a complete frame with the row of the commit.
+    fn shows_the_commit(output: &[u8]) -> bool {
+        String::from_utf8_lossy(output)
+            .split(CLEAR)
+            .skip(1)
+            .any(|frame| {
+                testcolor::strip_ansi(frame)
+                    .lines()
+                    .map(str::trim_end)
+                    .any(|line| line.contains(SUBJECT) && line.ends_with("mo"))
+            })
+    }
+
+    #[test]
+    fn a_closed_terminal_ends_the_watch_when_the_hangup_is_ignored() {
+        // An old commit and no timed refresh, thus nothing makes `gsw` paint.
+        let dir = setup_repo_with_no_commit();
+        let repo = dir.path();
+        std::fs::write(repo.join("a.txt"), "initial\n").expect("write the file");
+        super::run_git(repo, &["add", "a.txt"]);
+        commit_dated(repo, SUBJECT, "2011-03-04T05:06:07");
+        let home = tempfile::tempdir().expect("tempdir");
+
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("the pseudo-terminal opens");
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "portable-pty has no entrance in childenv, so terminal_environment applies its rule by name"
+        )]
+        let mut command = CommandBuilder::new("/bin/sh");
+        terminal_environment(&mut command, home.path());
+        command.args([
+            "-c",
+            "trap '' HUP; exec \"$0\" \"$@\"",
+            env!("CARGO_BIN_EXE_gsw"),
+            "--no-pr",
+            "--refresh-interval",
+            "0",
+        ]);
+        command.cwd(repo);
+        let mut run = Run(pair.slave.spawn_command(command).expect("gsw starts"));
+        drop(pair.slave);
+
+        // The thread owns the terminal, thus its drops close the terminal.
+        let master = pair.master;
+        let mut reader = master.try_clone_reader().expect("a reader");
+        let (closed, at_close) = channel();
+        std::thread::spawn(move || {
+            let mut shown = Vec::new();
+            let mut chunk = [0_u8; 4096];
+            while !shows_the_commit(&shown) {
+                let Ok(read @ 1..) = reader.read(&mut chunk) else {
+                    break;
+                };
+                shown.extend(chunk.iter().take(read));
+            }
+            drop(reader);
+            drop(master);
+            let _ = closed.send(shown);
+        });
+        let shown = at_close
+            .recv_timeout(testwait::EVENT_BOUND)
+            .expect("gsw shows its first frame");
+        assert!(
+            shows_the_commit(&shown),
+            "no frame with the commit in {:?}",
+            String::from_utf8_lossy(&shown),
+        );
+
+        let deadline = Instant::now() + testwait::EVENT_BOUND;
+        let status = loop {
+            if let Some(status) = run.0.try_wait().expect("the status of gsw") {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "gsw did not end after its terminal closed",
+            );
+            std::thread::sleep(POLL_INTERVAL);
+        };
+        assert_eq!(status.exit_code(), 0, "{status:?}");
     }
 }
