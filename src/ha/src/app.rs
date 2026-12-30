@@ -87,7 +87,7 @@ pub struct App<'a, O: Opener, A: ActionSender, Tz: TimeZone> {
     actions: &'a A,
     worker: &'a Worker,
     now: &'a dyn Fn() -> DateTime<Utc>,
-    tz: Tz,
+    tz: &'a dyn Fn() -> Tz,
     /// The set of the last `Command::WatchJobs` that the app sent. It is
     /// empty at the start.
     watched: BTreeSet<(RepoName, RunId)>,
@@ -164,7 +164,7 @@ where
             actions,
             worker,
             now,
-            tz: tz(),
+            tz,
             watched: BTreeSet::new(),
             recent: Vec::new(),
             confirm: None,
@@ -194,6 +194,7 @@ where
             self.sync_watch();
             self.sync_recent();
             let now = (self.now)();
+            let tz = (self.tz)();
             let billing = self
                 .billing
                 .as_ref()
@@ -205,7 +206,7 @@ where
                         &mut self.board,
                         &self.status,
                         now,
-                        &self.tz,
+                        &tz,
                         self.confirm.as_ref(),
                         billing.as_ref(),
                     );
