@@ -6,7 +6,7 @@
 
 When programs write faster than a disk can take the data, the kernel keeps the data in RAM as dirty pages. When this backlog gets to a limit, each program that writes must wait. `atop` shows the dirty memory, but not the limits or a time. `btop` and `iostat` show the rate of each disk, but not the data that waits. `dca` does the calculation: (`Dirty` + `Writeback`) ÷ the write rate.
 
-`dca` reads only files: `/proc/meminfo`, `/proc/vmstat`, and the files `stat` and `inflight` of each device in `/sys/block`. It needs no root, and it starts no other program.
+`dca` reads only files: `/proc/meminfo`, `/proc/vmstat`, and the files `stat`, `inflight`, and `hidden` of each device in `/sys/block`. It needs no root, and it starts no other program.
 
 ## Usage
 
@@ -106,9 +106,11 @@ Read the trend together with the time to drain. If the programs write as fast as
 
 ## The devices
 
-By default, `dca` reads each entry of `/sys/block` that has a `device` link, which is each physical disk. The devices `loop`, `dm`, `md`, `zram`, and `ram` have no such link. A write to a `dm` device also arrives at its disk, thus a sum over both counts that write two times.
+By default, `dca` reads each entry of `/sys/block` that has a `device` link and that the kernel does not hide, which is each physical disk. The devices `loop`, `dm`, `md`, `zram`, and `ram` have no such link. A write to a `dm` device also arrives at its disk, thus a sum over both counts that write two times.
 
-`--device` takes each entry of `/sys/block`, also one with no `device` link. If you pick a `dm` device, do not also pick its disk.
+With NVMe multipath, the kernel shows one device for the disk (`nvme0n1`) and one hidden device for each path to it (`nvme0c0n1`). A write counts on the two devices. The file `/sys/block/<dev>/hidden` tells the two apart.
+
+`--device` takes each entry of `/sys/block`, also one with no `device` link or a hidden one. If you pick a `dm` device, do not also pick its disk. If you pick a path, do not also pick its disk.
 
 ## The exit status
 

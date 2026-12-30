@@ -9,14 +9,18 @@ use crate::support::{dca, plain};
 /// The shortest interval, thus the tests wait only a short time.
 const SHORT: [&str; 2] = ["--interval", "250ms"];
 
-/// Each entry of `/sys/block` of this host, sorted, and if it has a `device` link.
+/// Each entry of `/sys/block` of this host, sorted, and if it is a physical disk:
+/// it has a `device` link, and its file `hidden` does not hold 1. A missing file
+/// means that the device is not hidden.
 fn devices_of_this_host() -> Vec<(String, bool)> {
     let mut devices: Vec<(String, bool)> = fs::read_dir("/sys/block")
         .expect("the list of the devices")
         .map(|entry| {
             let entry = entry.expect("a device");
             let name = entry.file_name().to_string_lossy().into_owned();
-            (name, entry.path().join("device").exists())
+            let hidden = fs::read_to_string(entry.path().join("hidden"))
+                .is_ok_and(|flag| flag.trim() == "1");
+            (name, entry.path().join("device").exists() && !hidden)
         })
         .collect();
     devices.sort();

@@ -23,6 +23,10 @@ const BLOCK: &str = "sys/block";
 /// `md`, `zram`, and `ram` have no such link.
 const HARDWARE_LINK: &str = "device";
 
+/// The file of a device that tells if the kernel hides it. With NVMe multipath,
+/// each path to a disk is a hidden device.
+const HIDDEN_FILE: &str = "hidden";
+
 /// The program that shows the content of a file.
 const SHOW_FILE: &str = "cat";
 
@@ -104,8 +108,8 @@ pub enum Error {
     /// The person picked no device, and no device is a physical disk. A report has a
     /// write rate of 0 then, which is false.
     #[error(
-        "no entry of {} has a `{HARDWARE_LINK}` link, thus dca finds no physical disk\n\nName each \
-         device with `--device <NAME>`. These devices exist: {}",
+        "no visible entry of {} has a `{HARDWARE_LINK}` link, thus dca finds no physical \
+         disk\n\nName each device with `--device <NAME>`. These devices exist: {}",
         directory.display(),
         listed(entries)
     )]
@@ -147,12 +151,14 @@ impl Reader {
     ///
     /// The reader reads the devices `picked`, each one time. If `picked` is empty,
     /// the reader reads each physical disk: each entry of `/sys/block` with a
-    /// `device` link. A write to a `dm` device also arrives at its disk, thus a sum
-    /// over both counts that write two times.
+    /// `device` link that the kernel does not hide. A write to a `dm` device also
+    /// arrives at its disk, thus a sum over both counts that write two times. The
+    /// same is true for a hidden device and its disk.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Read`] when the list of the devices cannot be read,
+    /// Returns [`Error::Read`] when the list of the devices or a file `hidden`
+    /// cannot be read, [`Error::Parse`] when a file `hidden` does not parse,
     /// [`Error::UnknownDevice`] when a name of `picked` is not in the list, and
     /// [`Error::NoDisk`] when `picked` is empty and the host has no physical disk.
     pub fn open(root: &Path, page_size: u64, picked: &[String]) -> Result<Self, Error> {
@@ -175,7 +181,8 @@ impl Reader {
         }
         if picked.is_empty() {
             for name in &entries {
-                if has_hardware(&directory.join(name))? {
+                let path = directory.join(name);
+                if has_hardware(&path)? && !is_hidden(&path)? {
                     devices.push(name.clone());
                 }
             }
@@ -240,15 +247,19 @@ impl Reader {
         path: &Path,
         parser: impl FnOnce(&str) -> Result<T, Fault>,
     ) -> Result<T, Error> {
-        let path = self.root.join(path);
-        match fs::read_to_string(&path) {
-            Ok(text) => parser(&text).map_err(|fault| Error::Parse { path, fault }),
-            Err(source) => Err(Error::Read {
-                path,
-                program: SHOW_FILE,
-                source,
-            }),
-        }
+        parse_file(self.root.join(path), parser)
+    }
+}
+
+/// Gives the text of the file at `path` to `parser`.
+fn parse_file<T>(path: PathBuf, parser: impl FnOnce(&str) -> Result<T, Fault>) -> Result<T, Error> {
+    match fs::read_to_string(&path) {
+        Ok(text) => parser(&text).map_err(|fault| Error::Parse { path, fault }),
+        Err(source) => Err(Error::Read {
+            path,
+            program: SHOW_FILE,
+            source,
+        }),
     }
 }
 
@@ -278,6 +289,15 @@ fn has_hardware(directory: &Path) -> Result<bool, Error> {
             program: SHOW_DIRECTORY,
             source,
         }),
+    }
+}
+
+/// Tells if the kernel hides the device in `directory`. An old kernel has no file
+/// for this, and it hides no device.
+fn is_hidden(directory: &Path) -> Result<bool, Error> {
+    match parse_file(directory.join(HIDDEN_FILE), sources::hidden) {
+        Err(Error::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => Ok(false),
+        result => result,
     }
 }
 
