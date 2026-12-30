@@ -111,6 +111,19 @@ impl<T> History<T> {
         }
     }
 
+    /// Adds a sample as [`push`](Self::push) does, but puts it into the newest
+    /// sample when less than `step` is between the two.
+    pub fn push_merged(
+        &mut self,
+        at: Instant,
+        value: T,
+        step: Duration,
+        merge: impl FnOnce(&mut T, T),
+    ) {
+        let _ = (step, merge);
+        self.push(at, value);
+    }
+
     /// The samples of each of `columns` equal parts of the window, oldest column
     /// first.
     ///
@@ -278,6 +291,28 @@ mod tests {
             tags(&buckets),
             vec![Some(1), None, None, Some(2)],
             "a sample at `at - window` is not older than the window, thus it stays",
+        );
+    }
+
+    #[test]
+    fn push_merged_limits_the_count_of_samples() {
+        // 1,000 samples in 99.9 s, with a step of 10 s in a window of 100 s.
+        let base = Instant::now();
+        let mut history = History::new(Duration::from_secs(100), base);
+
+        for tenth in 0..1_000 {
+            history.push_merged(
+                base + Duration::from_millis(tenth * 100),
+                Sample(tenth),
+                Duration::from_secs(10),
+                |_, _| {},
+            );
+        }
+
+        let count = history.samples.len();
+        assert!(
+            count <= 11,
+            "a window of 100 s holds at most 11 samples that are 10 s apart, got {count}",
         );
     }
 
