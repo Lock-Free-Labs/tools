@@ -74,6 +74,8 @@ struct Run {
     chunks: Option<Receiver<Vec<u8>>>,
     /// The thread that reads the terminal. `None` after [`Run::close_terminal`].
     reader: Option<JoinHandle<()>>,
+    /// Closed at the end of that thread.
+    reader_end: Receiver<()>,
     /// The instant at which a run that did not end fails its test.
     deadline: Instant,
     /// The output that [`Run::wait_for`] did not take.
@@ -120,9 +122,11 @@ impl Run {
         drop(pair.slave);
         let mut reader = pair.master.try_clone_reader().expect("a reader");
         let (sender, chunks) = channel();
+        let (at_end, reader_end) = channel::<()>();
         // After the drop of the receiver, the thread reads to the end of one more
         // frame, and then it ends.
         let reader = std::thread::spawn(move || {
+            let _dropped_at_the_end = at_end;
             let mut chunk = [0_u8; 4096];
             let mut last_frame = Vec::new();
             while let Ok(read @ 1..) = reader.read(&mut chunk) {
@@ -141,6 +145,7 @@ impl Run {
             keys: None,
             chunks: Some(chunks),
             reader: Some(reader),
+            reader_end,
             deadline: Instant::now() + RUN_LIMIT,
             shown: Vec::new(),
         }
@@ -214,6 +219,10 @@ impl Run {
         // size gives it one more frame.
         drop(self.chunks.take());
         self.resize(60);
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if let Err(RecvTimeoutError::Timeout) = self.reader_end.recv_timeout(left) {
+            self.fail("no frame after the last resize");
+        }
         let reader = self.reader.take().expect("the terminal is open");
         reader.join().expect("the thread that reads the terminal");
         drop(self.terminal.take());
