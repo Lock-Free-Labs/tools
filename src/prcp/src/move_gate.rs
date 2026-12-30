@@ -97,7 +97,7 @@ mod destination;
 use crate::final_stop::Removal;
 use crate::landing::Action;
 use crate::node_identity::NodeIdentity;
-use crate::plan::{CopyPlan, EntryKind, OperandKind, PlanEntry, TreeSnapshot};
+use crate::plan::{CopyPlan, EntryKind, Operand, OperandKind, PlanEntry, TreeSnapshot};
 use anyhow::Context;
 use destination::{DestinationNode, DestinationTree, TreeChange};
 use std::collections::BTreeMap;
@@ -352,6 +352,12 @@ impl<'a> RunLedger<'a> {
         }
     }
 
+    /// Return the record of an entry. An index outside the plan has no record,
+    /// and an entry with no record keeps the originals of a move.
+    fn record_of(&self, entry: usize) -> Option<Record> {
+        self.records.get(entry).copied().flatten()
+    }
+
     /// Store a record. An index outside the plan is ignored.
     fn set(&mut self, entry: usize, record: Record) {
         if let Some(slot) = self.records.get_mut(entry) {
@@ -384,7 +390,7 @@ impl<'a> RunLedger<'a> {
         let mut last = BTreeMap::new();
         for (index, entry) in self.plan.entries().iter().enumerate() {
             if matches!(
-                self.records[index],
+                self.record_of(index),
                 Some(Record::File { .. } | Record::Symlink { .. })
             ) {
                 last.insert(entry.destination.as_path(), index);
@@ -409,7 +415,7 @@ impl<'a> RunLedger<'a> {
         for (index, entry) in self.entries_of(operand) {
             let replaced_by = last_writers
                 .get(entry.destination.as_path())
-                .filter(|last| **last != index && self.records[index].is_some())
+                .filter(|last| **last != index && self.record_of(index).is_some())
                 .and_then(|last| self.plan.entries().get(*last));
             if let Some(later) = replaced_by {
                 if self.action == Action::Move {
@@ -418,7 +424,7 @@ impl<'a> RunLedger<'a> {
                 }
                 continue;
             }
-            match self.records[index] {
+            match self.record_of(index) {
                 // A copy reported the failure when it occurred. A move keeps the originals.
                 None if self.action == Action::Copy => {}
                 None => findings.note(&entry.source, Problem::NotCopied),
@@ -960,29 +966,25 @@ pub(crate) fn refuse_overlapping_operands(plan: &CopyPlan) -> anyhow::Result<()>
         .iter()
         .map(|operand| operand_location(&operand.source))
         .collect::<anyhow::Result<Vec<_>>>()?;
-    let mut by_location: BTreeMap<&Path, usize> = BTreeMap::new();
-    for (index, location) in locations.iter().enumerate() {
-        by_location.entry(location.as_path()).or_insert(index);
+    // The first operand at each location, with its index.
+    let mut by_location: BTreeMap<&Path, (usize, &Operand)> = BTreeMap::new();
+    for (index, (location, operand)) in locations.iter().zip(operands).enumerate() {
+        by_location
+            .entry(location.as_path())
+            .or_insert((index, operand));
     }
-    for (index, location) in locations.iter().enumerate() {
-        let operand = &operands[index];
-        if let Some(&first) = by_location.get(location.as_path()) {
-            if first != index {
-                anyhow::bail!(
-                    "{}",
-                    same_source_message(&operands[first].source, &operand.source)
-                );
+    for (index, (location, operand)) in locations.iter().zip(operands).enumerate() {
+        if let Some(&(first_index, first)) = by_location.get(location.as_path()) {
+            if first_index != index {
+                anyhow::bail!("{}", same_source_message(&first.source, &operand.source));
             }
         }
         for ancestor in location.ancestors().skip(1) {
-            let Some(&outer) = by_location.get(ancestor) else {
+            let Some((_, outer)) = by_location.get(ancestor) else {
                 continue;
             };
-            if operands[outer].kind == OperandKind::Directory {
-                anyhow::bail!(
-                    "{}",
-                    inside_message(&operand.source, &operands[outer].source)
-                );
+            if outer.kind == OperandKind::Directory {
+                anyhow::bail!("{}", inside_message(&operand.source, &outer.source));
             }
         }
     }
