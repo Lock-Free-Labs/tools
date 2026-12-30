@@ -17,6 +17,7 @@ use termwindow::{effective_terminal_width, should_force_colors};
 
 mod aggregate;
 mod config;
+mod evictions;
 mod history;
 mod render;
 mod sparkline;
