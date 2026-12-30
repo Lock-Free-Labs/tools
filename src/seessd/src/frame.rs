@@ -28,7 +28,6 @@
 //! Thus each column covers the same time in each row, and it stays in place from one
 //! frame to the next.
 
-use std::iter;
 use std::time::{Duration, Instant};
 
 use colored::Colorize;
@@ -195,16 +194,17 @@ impl Layout {
 struct Block {
     /// The lines that stay when the terminal is low.
     lines: Vec<String>,
-    /// The rows of the spans and of the requests in flight, which come after the other
-    /// lines. A low terminal loses them before it loses a disk.
-    requests: Vec<String>,
+    /// The parts below these lines: the rows of the spans, and then those of the requests
+    /// in flight. A low terminal loses the last part first, and it loses each part before
+    /// it loses a disk.
+    parts: [Vec<String>; 2],
 }
 
 impl Block {
-    /// The lines of the disk, with or without the rows of the requests in flight.
-    fn lines(&self, with_requests: bool) -> Vec<String> {
-        let requests = self.requests.iter().filter(|_| with_requests);
-        self.lines.iter().chain(requests).cloned().collect()
+    /// The lines of the disk with the first `count` of its parts.
+    fn lines(&self, count: usize) -> Vec<String> {
+        let parts = self.parts.iter().take(count).flatten();
+        self.lines.iter().chain(parts).cloned().collect()
     }
 }
 
@@ -269,11 +269,11 @@ fn banner_lines(
 /// The lines of a frame in a terminal of the size `size`: the errors, the block of the
 /// host, and the blocks of the disks, with an empty line between two of them.
 ///
-/// A low terminal first loses the requests in flight of each disk. Then it loses whole
-/// disks from the bottom, and one line gives their count. If the first disk does not fit,
-/// then the empty lines go away. The banner keeps the lines that fit above the host and
-/// that disk, and at least its first line. An error can thus lose its end. The disk then
-/// loses its last lines.
+/// A low terminal first loses the requests in flight of each disk, and then the spans of
+/// each disk. Then it loses whole disks from the bottom, and one line gives their count. If
+/// the first disk does not fit, then the empty lines go away. The banner keeps the lines
+/// that fit above the host and that disk, and at least its first line. An error can thus
+/// lose its end. The disk then loses its last lines.
 ///
 /// Thus the first line of the banner, the host, and the count of the hidden disks stay
 /// before the first disk. If the terminal is too low for them too, it shows the first
@@ -283,13 +283,13 @@ fn fit(mut banner: Vec<String>, host: &[String], disks: &[Block], size: Size) ->
         let noun = if hidden == 1 { "disk" } else { "disks" };
         (hidden > 0).then(|| truncate_to_budget(&format!("+{hidden} more {noun}"), size.width))
     };
-    let with_requests = iter::once((disks.len(), true));
-    let without_requests = (1..=disks.len()).rev().map(|shown| (shown, false));
-    for (shown, requests) in with_requests.chain(without_requests) {
+    let with_parts = [2, 1].map(|parts| (disks.len(), parts));
+    let without_parts = (1..=disks.len()).rev().map(|shown| (shown, 0));
+    for (shown, count) in with_parts.into_iter().chain(without_parts) {
         let mut parts: Vec<Vec<String>> = Vec::new();
         parts.extend((!banner.is_empty()).then(|| banner.clone()));
         parts.push(host.to_vec());
-        parts.extend(disks.iter().take(shown).map(|disk| disk.lines(requests)));
+        parts.extend(disks.iter().take(shown).map(|disk| disk.lines(count)));
         parts.extend(more(disks.len() - shown).map(|line| vec![line]));
         let lines = parts.join(&String::new());
         if lines.len() <= size.height {
@@ -329,8 +329,9 @@ fn host(history: &History, layout: Layout) -> [String; 2] {
     })
 }
 
-/// The lines of one disk: its summary, its rates, and its requests in flight. A disk with
-/// no block device has a text in the place of its rates and of its requests.
+/// The lines of one disk: its summary, its rates, its spans, and its requests in flight. A
+/// disk with no block device has a text in the place of all but its summary, and
+/// [`Form::Once`] has no spans.
 ///
 /// `disks` holds each disk of the frame, for the command that starts `seessd` as root.
 fn block(disk: &DiskHistory, disks: &[Controller], layout: Layout) -> Block {
@@ -340,13 +341,14 @@ fn block(disk: &DiskHistory, disks: &[Controller], layout: Layout) -> Block {
         Ok(health) => summary(title, health, layout.style.units, width),
         Err(fault) => without_smart(title, fault, disks, width),
     };
-    let mut in_flight = Vec::new();
+    let mut parts = [Vec::new(), Vec::new()];
     if disk.disk().has_block_device() {
         lines.extend(rates(disk, layout));
-        if layout.style.form == Form::Live {
-            in_flight.extend(spans(disk, layout));
-        }
-        in_flight.extend(requests(disk, layout));
+        let spans = match layout.style.form {
+            Form::Live => spans(disk, layout),
+            Form::Once { .. } => Vec::new(),
+        };
+        parts = [spans, requests(disk, layout).into()];
     } else {
         lines.extend(indented(
             &with_command(NO_BLOCK_DEVICE, DRIVER_MESSAGES),
@@ -359,7 +361,7 @@ fn block(disk: &DiskHistory, disks: &[Controller], layout: Layout) -> Block {
     };
     Block {
         lines: cut(lines),
-        requests: cut(in_flight),
+        parts: parts.map(cut),
     }
 }
 
