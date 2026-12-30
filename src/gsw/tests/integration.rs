@@ -1809,8 +1809,8 @@ mod resize_during_the_first_walk {
     const WIDE: u16 = 120;
     const NARROW: u16 = 60;
 
-    /// The subject of the one commit that the frame shows. It fits in the wide
-    /// terminal, and not in the narrow one.
+    /// The subject of the newest commit. It fits in the wide terminal, and not in
+    /// the narrow one.
     const SUBJECT_HEAD: &str = "a commit subject";
     const SUBJECT_END: &str = "the-last-word-of-the-subject";
     const SUBJECT_MIDDLE: &str = "that needs a wide terminal and ends in";
