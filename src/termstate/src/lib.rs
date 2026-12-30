@@ -1267,7 +1267,18 @@ impl TerminalState {
     /// the two saved cursors and the margins are inside the grid.
     #[cfg(any(test, kani))]
     fn grid_invariant(&self) -> bool {
-        false
+        self.width >= 1
+            && self.height >= 1
+            && self.grid.len() == self.height
+            && self.grid.iter().all(|row| row.len() == self.width)
+            && self.cursor_x < self.width
+            && self.cursor_y < self.height
+            && self.scroll_top <= self.scroll_bottom
+            && self.scroll_bottom < self.height
+            && self
+                .saved
+                .iter()
+                .all(|saved| saved.x < self.width && saved.y < self.height)
     }
 
     /// Returns the cursor position as `(column, row)`, counted from zero.
