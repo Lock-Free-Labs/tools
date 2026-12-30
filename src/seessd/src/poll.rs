@@ -50,7 +50,7 @@ pub struct Counters {
     /// The time of the reading.
     pub at: Instant,
     /// The bytes that each namespace moved since the start of the host.
-    namespaces: Vec<Transferred>,
+    pub namespaces: Vec<Transferred>,
 }
 
 /// The data that one disk moved between two readings, or in some such times.
@@ -86,8 +86,20 @@ impl Traffic {
     /// The difference comes first and the sum comes second. Thus a namespace whose
     /// counter decreased counts as 0, and it takes nothing from a different namespace.
     pub fn between(earlier: &Counters, later: &Counters) -> Self {
-        let _ = (earlier, later);
-        Self::default()
+        let bytes: Transferred = earlier
+            .namespaces
+            .iter()
+            .zip(&later.namespaces)
+            .map(|(earlier, later)| later.since(*earlier))
+            .sum();
+        let time = later.at.saturating_duration_since(earlier.at);
+        Self {
+            bytes,
+            rate: Transferred {
+                read: blockdev::per_second(bytes.read, time),
+                written: blockdev::per_second(bytes.written, time),
+            },
+        }
     }
 }
 
@@ -100,11 +112,25 @@ impl Reader {
     /// Returns an [`Error`] when `picked` is not correct, when the host has no disk, and
     /// when a directory cannot be read.
     pub fn open(root: &Path, picked: &[String]) -> Result<Self, Error> {
-        let _ = picked;
-        Ok(Self {
-            block: blockdev::Reader::new(root),
-            disks: Vec::new(),
-        })
+        let existing = disks::existing(root).map_err(|source| Error::Controllers {
+            directory: disks::directory(root),
+            source,
+        })?;
+        let selected = disks::select(&existing, picked)?;
+        if selected.is_empty() {
+            return Err(Error::NoDisk);
+        }
+        let block = blockdev::Reader::new(root);
+        let devices = block.physical_disks()?;
+        let disks = selected
+            .into_iter()
+            .map(|controller| Disk {
+                controller,
+                model: controller.model(root),
+                namespaces: controller.namespaces(&devices),
+            })
+            .collect();
+        Ok(Self { block, disks })
     }
 
     /// The picked disks, in the order of the command line.
@@ -137,10 +163,16 @@ impl Reader {
         mut clock: impl FnMut() -> Instant,
         mut health: impl FnMut(Controller) -> Result<Health, smart::Fault>,
     ) -> Vec<Poll> {
-        self.disks
+        let counters: Vec<_> = self
+            .disks
             .iter()
-            .map(|disk| Poll {
-                counters: self.counters_of(disk, clock()),
+            .map(|disk| self.counters_of(disk, clock()))
+            .collect();
+        counters
+            .into_iter()
+            .zip(&self.disks)
+            .map(|(counters, disk)| Poll {
+                counters,
                 health: health(disk.controller),
             })
             .collect()
@@ -148,11 +180,12 @@ impl Reader {
 
     /// The counters of `disk` at the time `at`.
     fn counters_of(&self, disk: &Disk, at: Instant) -> Result<Counters, blockdev::Error> {
-        let _ = (disk, &self.block);
-        Ok(Counters {
-            at,
-            namespaces: Vec::new(),
-        })
+        let namespaces = disk
+            .namespaces
+            .iter()
+            .map(|name| self.block.transferred(name))
+            .collect::<Result<_, _>>()?;
+        Ok(Counters { at, namespaces })
     }
 }
 

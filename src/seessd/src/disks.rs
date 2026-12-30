@@ -108,7 +108,7 @@ impl Controller {
 
     /// The model name of this controller, from sysfs below `root`.
     pub fn model(self, root: &Path) -> String {
-        let file = root.join(CLASS).join(self.to_string()).join(MODEL);
+        let file = directory(root).join(self.to_string()).join(MODEL);
         let text = fs::read_to_string(file).unwrap_or_default();
         match text.trim() {
             "" => UNKNOWN_MODEL.to_owned(),
@@ -126,6 +126,11 @@ impl Controller {
     }
 }
 
+/// The directory of the controllers of the host with the root directory `root`.
+pub fn directory(root: &Path) -> PathBuf {
+    root.join(CLASS)
+}
+
 /// Each controller of the host with the root directory `root`, in the order of their
 /// numbers. A host with no NVMe driver has none.
 ///
@@ -133,7 +138,7 @@ impl Controller {
 ///
 /// Returns the error of the system when the list cannot be read.
 pub fn existing(root: &Path) -> io::Result<Vec<Controller>> {
-    let entries = match fs::read_dir(root.join(CLASS)) {
+    let entries = match fs::read_dir(directory(root)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),

@@ -11451,6 +11451,7 @@ dependencies = [
  "num-format",
  "serde_json",
  "thiserror 2.0.21",
+ "timeseries",
 ]
 
 [[package]]

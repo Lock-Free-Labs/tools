@@ -16,6 +16,7 @@ buildinfo.workspace = true
 clap.workspace = true
 num-format.workspace = true
 thiserror.workspace = true
+timeseries.workspace = true
 
 [dev-dependencies]
 blockdev = { workspace = true, features = ["testing"] }

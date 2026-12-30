@@ -109,7 +109,14 @@ pub fn read<D>(
     command: impl FnOnce(&D) -> io::Result<Vec<u8>>,
 ) -> Result<Health, Fault> {
     let device = device.to_owned();
-    match open(&device).and_then(|file| command(&file)) {
+    let file = match open(&device) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            return Err(Fault::NeedsRoot);
+        }
+        Err(source) => return Err(Fault::Open { device, source }),
+    };
+    match command(&file) {
         Ok(log) => Health::parse(&log).map_err(|source| Fault::Page { device, source }),
         Err(source) => Err(Fault::Command { device, source }),
     }
@@ -214,19 +221,19 @@ mod tests {
     fn each_other_failure_gives_the_error_of_the_system() {
         assert_eq!(
             fault(system_error(2), Ok(Vec::new())),
-            "No SMART data: cannot open /dev/nvme0: No such file or directory (os error 2)"
+            "cannot open /dev/nvme0: No such file or directory (os error 2)"
         );
         assert_eq!(
             fault(Ok(()), system_error(5)),
-            "No SMART data: cannot read the log page of /dev/nvme0: Input/output error (os error 5)"
+            "cannot read the log page of /dev/nvme0: Input/output error (os error 5)"
         );
         assert_eq!(
             fault(Ok(()), system_error(13)),
-            "No SMART data: cannot read the log page of /dev/nvme0: Permission denied (os error 13)"
+            "cannot read the log page of /dev/nvme0: Permission denied (os error 13)"
         );
         assert_eq!(
             fault(Ok(()), Ok(vec![0; 511])),
-            "No SMART data: cannot use the log page of /dev/nvme0: the reply has 511 bytes, and \
+            "cannot use the log page of /dev/nvme0: the reply has 511 bytes, and \
              the SMART log page has 512"
         );
     }
