@@ -1112,8 +1112,8 @@ metrics = [
         assert_eq!(bars(&full), 1, "{full}");
 
         // The server starts again, and some writes find free space.
-        let now = round(&mut state, 2, 5, 40);
-        let now = now.max(round(&mut state, 3, 9, 44));
+        round(&mut state, 2, 5, 40);
+        let now = round(&mut state, 3, 9, 44);
         let restarted = row(&state, now);
         assert!(restarted.contains("  0  "), "{restarted}");
         assert_eq!(bars(&restarted), 1, "a false eviction: {restarted}");
