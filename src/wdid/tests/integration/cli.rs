@@ -485,6 +485,33 @@ fn a_since_date_that_is_not_a_date_gives_exit_two() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
 }
 
+/// The JSON of a date with a year below 0 is not the JSON that `wdid` gave with
+/// `chrono`, thus such a date must not reach a report.
+#[test]
+fn a_since_date_before_the_year_zero_is_a_usage_error() {
+    let setup = Setup::new(&Atuin::Rows(&[row(1, "ls")]));
+    for command in [&["--json"][..], &["defs", "--json"][..]] {
+        let output = setup
+            .command()
+            .args(command)
+            .arg("--since=-0001-01-01")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{command:?}: {output:?}");
+        assert!(stdout(&output).is_empty(), "{command:?}: {output:?}");
+        let message = stderr(&output);
+        assert!(message.contains("--since"), "{command:?}: {message}");
+        assert!(message.contains(DATE_FORMAT), "{command:?}: {message}");
+    }
+}
+
+#[test]
+fn a_since_date_in_the_year_zero_is_a_date() {
+    let setup = Setup::new(&Atuin::Rows(&[row(1, "wdid-fixture-one a")]));
+    let document = json(&setup.run(&["--json", "--since=0000-01-01"]));
+    assert_eq!(document["since"], "0000-01-01");
+}
+
 #[test]
 fn unparsed_prints_the_rows_and_the_command_that_did_not_parse() {
     let rows = [
