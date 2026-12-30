@@ -169,8 +169,11 @@ pub struct InFlight {
 /// The requests of more than one device. A sum that does not fit in 64 bits gives the
 /// largest count.
 impl Sum for InFlight {
-    fn sum<I: Iterator<Item = Self>>(_devices: I) -> Self {
-        Self::default()
+    fn sum<I: Iterator<Item = Self>>(devices: I) -> Self {
+        devices.fold(Self::default(), |sum, device| Self {
+            reads: sum.reads.saturating_add(device.reads),
+            writes: sum.writes.saturating_add(device.writes),
+        })
     }
 }
 
