@@ -123,6 +123,22 @@ mod tests {
         assert_eq!(canonical_city("nope"), None);
     }
 
+    /// The count of the edits between two words, for each kind of edit, for an
+    /// empty word, and for a word whose characters take more than one byte.
+    #[test]
+    fn the_distance_counts_the_edits() {
+        assert_eq!(levenshtein("", ""), 0);
+        assert_eq!(levenshtein("", "abc"), 3);
+        assert_eq!(levenshtein("abc", ""), 3);
+        assert_eq!(levenshtein("abc", "abc"), 0);
+        assert_eq!(levenshtein("abc", "abd"), 1);
+        assert_eq!(levenshtein("abc", "abcd"), 1);
+        assert_eq!(levenshtein("bcd", "abcd"), 1);
+        assert_eq!(levenshtein("kitten", "sitting"), 3);
+        assert_eq!(levenshtein("saturday", "sunday"), 3);
+        assert_eq!(levenshtein("日本語", "日本"), 1);
+    }
+
     #[test]
     fn suggestions_for_typos() {
         let suggestions = suggest_cities("seacaucus");
