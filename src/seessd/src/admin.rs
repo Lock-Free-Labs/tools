@@ -26,6 +26,12 @@ const WORDS: u32 = PAGE_BYTES / 4;
 /// The namespace identifier for the values of the whole controller.
 const EACH_NAMESPACE: u32 = 0xffff_ffff;
 
+/// The type of each request to the NVMe driver.
+const REQUEST_TYPE: u8 = b'N';
+
+/// The number of the request for an admin command. `0x43` is an I/O command.
+const ADMIN_REQUEST: u8 = 0x41;
+
 /// `struct nvme_passthru_cmd` of `linux/nvme_ioctl.h`, which is also
 /// `struct nvme_admin_cmd`.
 #[repr(C)]
@@ -60,8 +66,8 @@ nix::ioctl_readwrite!(
         reason = "the ban is for the size of a terminal, and this request goes to a disk"
     )]
     nvme_admin_command,
-    b'N',
-    0x41,
+    REQUEST_TYPE,
+    ADMIN_REQUEST,
     AdminCommand
 );
 
@@ -125,7 +131,7 @@ mod tests {
     #[test]
     fn the_request_is_that_of_the_kernel() {
         assert_eq!(
-            nix::request_code_readwrite!(b'N', 0x41, size_of::<AdminCommand>()),
+            nix::request_code_readwrite!(REQUEST_TYPE, ADMIN_REQUEST, size_of::<AdminCommand>()),
             0xC048_4E41
         );
     }
