@@ -567,3 +567,27 @@ fn the_style_sheet_moves_and_blinks_the_cursor_with_the_times_of_the_video() {
         assert!(style.contains(&keyframes), "{keyframes}");
     }
 }
+
+#[test]
+fn a_hard_blink_never_shows_a_part_of_the_cursor() {
+    // CSS gives a timing function only to the values of its own keyframe, and not to
+    // those of a different keyframe for the same time.
+    let style = style_sheet();
+    let (_, blink) = style
+        .split_once("@keyframes cursor-blink-hard {")
+        .expect("the hard blink has keyframes");
+    let (blink, _) = blink.split_once("\n}").expect("the keyframes end");
+    let keyframes: Vec<(&str, &str)> = blink
+        .split('}')
+        .filter_map(|keyframe| keyframe.split_once('{'))
+        .map(|(times, values)| (times.trim(), values))
+        .collect();
+    for (time, level) in [("0%", 1), ("50%", 0)] {
+        let sets_the_level = keyframes.iter().any(|(times, values)| {
+            *times == time
+                && values.contains(&format!("--cursor-level: {level};"))
+                && values.contains("animation-timing-function: step-end;")
+        });
+        assert!(sets_the_level, "{time}: {blink}");
+    }
+}
