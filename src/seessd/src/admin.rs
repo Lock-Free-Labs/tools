@@ -16,6 +16,13 @@ const GET_LOG_PAGE: u8 = 0x02;
 /// The identifier of the SMART / Health Information log page.
 const SMART_LOG: u32 = 0x02;
 
+/// The bytes of the log page, in the type of the command.
+const PAGE_BYTES: u32 = 512;
+const _: () = assert!(PAGE_BYTES as usize == LOG_PAGE_LEN);
+
+/// The 32-bit words of the log page. The command holds this count minus 1.
+const WORDS: u32 = PAGE_BYTES / 4;
+
 /// The namespace identifier for the values of the whole controller.
 const EACH_NAMESPACE: u32 = 0xffff_ffff;
 
@@ -48,6 +55,10 @@ struct AdminCommand {
 
 nix::ioctl_readwrite!(
     /// `NVME_IOCTL_ADMIN_CMD` of `linux/nvme_ioctl.h`.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the ban is for the size of a terminal, and this request goes to a disk"
+    )]
     nvme_admin_command,
     b'N',
     0x41,
@@ -80,8 +91,14 @@ pub fn smart_log_page(device: &File) -> io::Result<[u8; LOG_PAGE_LEN]> {
 
 /// The command that puts the SMART log page into `page`.
 fn get_smart_log(page: &mut [u8; LOG_PAGE_LEN]) -> AdminCommand {
-    let _ = (GET_LOG_PAGE, SMART_LOG, EACH_NAMESPACE, page);
-    AdminCommand::default()
+    AdminCommand {
+        opcode: GET_LOG_PAGE,
+        nsid: EACH_NAMESPACE,
+        addr: page.as_mut_ptr() as u64,
+        data_len: PAGE_BYTES,
+        cdw10: (WORDS - 1) << 16 | SMART_LOG,
+        ..AdminCommand::default()
+    }
 }
 
 /// Refuses each NVMe status but 0, which is a success.
@@ -89,8 +106,12 @@ fn get_smart_log(page: &mut [u8; LOG_PAGE_LEN]) -> AdminCommand {
 /// The return value of the `ioctl` holds that status. It is above 0 when the controller
 /// refused the command, and the page then holds no data.
 fn accepted(status: i32) -> io::Result<()> {
-    let _ = status;
-    Ok(())
+    if status == 0 {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "the controller refused the command with the NVMe status {status:#x}"
+    )))
 }
 
 #[cfg(test)]
