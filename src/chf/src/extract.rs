@@ -3,8 +3,8 @@
 use std::path::PathBuf;
 use std::time::SystemTime;
 
-use chrono::{DateTime, Utc};
 use claude_transcript::{CompactionTally, Record, SessionId};
+use jiff::Timestamp;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 
@@ -60,6 +60,17 @@ fn message_content_text(message: &RawValue) -> Option<String> {
     }
 }
 
+/// The mtime of a file as a `Timestamp`. A file system can hold a time outside the
+/// calendar of `jiff`, which ends in the year 9999. Such a time gives the nearest end
+/// of the calendar.
+fn file_time(mtime: SystemTime) -> Timestamp {
+    Timestamp::try_from(mtime).unwrap_or(if mtime < SystemTime::UNIX_EPOCH {
+        Timestamp::MIN
+    } else {
+        Timestamp::MAX
+    })
+}
+
 /// Build a `Session` from the bytes of a transcript. This function reads no file.
 ///
 /// Lines that do not parse are skipped. A torn last line is such a line.
@@ -69,7 +80,7 @@ pub fn extract(id: SessionId, path: PathBuf, bytes: &[u8], mtime: SystemTime) ->
     let mut cwd: Option<String> = None;
     let mut git_branch: Option<String> = None;
     let mut ai_title: Option<String> = None;
-    let mut last_activity: Option<DateTime<Utc>> = None;
+    let mut last_activity: Option<Timestamp> = None;
     let mut text = String::new();
     let mut messages: Vec<MessageSpan> = Vec::new();
     let mut compaction_points: Vec<CompactionPoint> = Vec::new();
@@ -108,9 +119,9 @@ pub fn extract(id: SessionId, path: PathBuf, bytes: &[u8], mtime: SystemTime) ->
         }
         if let Some(time) = record
             .get::<String>("timestamp")
-            .and_then(|stamp| DateTime::parse_from_rfc3339(&stamp).ok())
+            .and_then(|stamp| stamp.parse().ok())
         {
-            last_activity = Some(time.with_timezone(&Utc));
+            last_activity = Some(time);
         }
         if record.get::<bool>("isMeta") == Some(true) || record.is_compact_summary() {
             continue;
@@ -145,7 +156,7 @@ pub fn extract(id: SessionId, path: PathBuf, bytes: &[u8], mtime: SystemTime) ->
         cwd,
         git_branch,
         ai_title,
-        last_activity: last_activity.unwrap_or_else(|| DateTime::<Utc>::from(mtime)),
+        last_activity: last_activity.unwrap_or_else(|| file_time(mtime)),
         compaction: tally.facts(),
         text,
         messages,

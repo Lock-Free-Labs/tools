@@ -431,7 +431,7 @@ fn an_index_that_chrono_wrote_stays_valid_and_keeps_its_times() {
             (
                 session.id.as_str(),
                 session.text.as_str(),
-                SystemTime::from(session.last_activity),
+                SystemTime::try_from(session.last_activity).unwrap(),
             )
         })
         .collect();

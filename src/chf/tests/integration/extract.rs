@@ -163,24 +163,18 @@ fn last_activity_rules() {
         line(&json!({"type": "system", "timestamp": "2031-01-01T00:00:00Z"}))
     );
     let s = run(&t);
-    assert_eq!(s.last_activity.to_rfc3339(), "2026-01-01T00:00:00+00:00");
+    assert_eq!(s.last_activity.to_string(), "2026-01-01T00:00:00Z");
     let s = run(&assistant(&json!("b")));
-    assert_eq!(s.last_activity.to_rfc3339(), "2026-01-01T00:00:01+00:00");
+    assert_eq!(s.last_activity.to_string(), "2026-01-01T00:00:01Z");
 
     let s = run(&line(
         &json!({"type": "system", "timestamp": "2031-01-01T00:00:00Z"}),
     ));
-    assert_eq!(
-        s.last_activity,
-        chrono::DateTime::<chrono::Utc>::from(mtime())
-    );
+    assert_eq!(SystemTime::try_from(s.last_activity).unwrap(), mtime());
     let s = run(&line(
         &json!({"type": "user", "timestamp": "garbage", "message": {"content": "a"}}),
     ));
-    assert_eq!(
-        s.last_activity,
-        chrono::DateTime::<chrono::Utc>::from(mtime())
-    );
+    assert_eq!(SystemTime::try_from(s.last_activity).unwrap(), mtime());
 }
 
 /// A file system can hold an mtime that the calendar of a time crate does not hold. chf
@@ -203,7 +197,10 @@ fn an_mtime_outside_the_calendar_gives_the_nearest_end_of_it() {
     let after = last_activity(SystemTime::UNIX_EPOCH + far);
     let before = last_activity(SystemTime::UNIX_EPOCH - far);
     let normal = last_activity(mtime());
-    assert!(before < normal && normal < after, "{before} {normal} {after}");
+    assert!(
+        before < normal && normal < after,
+        "{before} {normal} {after}"
+    );
 }
 
 /// The index of chf keeps this text. chf reads the index again on the next run, and

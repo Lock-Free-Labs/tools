@@ -17,6 +17,7 @@ use chf::render::{self, Context};
 use chf::search::Searcher;
 use clap::Parser;
 use claude_transcript::SessionId;
+use jiff::tz::TimeZone;
 
 /// The exit status of a run that fails.
 const EXIT_FAILURE: u8 = 1;
@@ -93,7 +94,7 @@ fn run_picker(home: &Path, events: &Receiver<IndexEvent>, searcher: &Searcher) -
         }
         let context = Context {
             home: Some(home),
-            tz: &chrono::Local,
+            tz: &TimeZone::system(),
         };
         match terminal.draw(|frame| {
             let drawn = render::draw(frame, &app, &context);

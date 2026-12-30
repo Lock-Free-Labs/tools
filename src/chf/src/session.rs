@@ -2,9 +2,9 @@
 
 use std::path::PathBuf;
 
-use chrono::{DateTime, Utc};
 use claude_transcript::{CompactionFacts, SessionId};
-use serde::{Deserialize, Serialize};
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize, Serializer};
 
 /// Who wrote a message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,6 +35,19 @@ pub struct CompactionPoint {
     pub pre_tokens: Option<u64>,
 }
 
+/// Write `time` into the index as RFC 3339 in UTC, with 0, 3, 6, or 9 digits of the
+/// second. Each version of chf wrote this text. `Timestamp` writes only the digits
+/// that it needs, for example `.5` in place of `.500`.
+fn write_index_time<S: Serializer>(time: &Timestamp, serializer: S) -> Result<S::Ok, S::Error> {
+    let digits = match time.subsec_nanosecond() {
+        0 => 0,
+        nanos if nanos % 1_000_000 == 0 => 3,
+        nanos if nanos % 1_000 == 0 => 6,
+        _ => 9,
+    };
+    serializer.collect_str(&format_args!("{time:.digits$}"))
+}
+
 /// Everything chf keeps about one session.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Session {
@@ -49,7 +62,8 @@ pub struct Session {
     /// The title from the last `ai-title` record.
     pub ai_title: Option<String>,
     /// The time of the last conversation record, else the file mtime.
-    pub last_activity: DateTime<Utc>,
+    #[serde(serialize_with = "write_index_time")]
+    pub last_activity: Timestamp,
     /// What the transcript says about its compactions.
     pub compaction: CompactionFacts,
     /// The text of each message, joined with `'\0'`.
