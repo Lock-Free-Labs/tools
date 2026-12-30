@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use clap::{CommandFactory, FromArgMatches, Parser};
 use ha::action::GhActionSender;
-use ha::app::{App, RunError, TerminalEvents};
+use ha::app::{zone_or_machine, App, RunError, TerminalEvents};
 use ha::billing::{accounts_of, BillingBoard};
 use ha::board::Board;
 use ha::browser::BrowserOpener;
@@ -149,7 +149,7 @@ fn run_view(settings: &Settings, rate: RateLimit, worker: &Worker) -> Result<(),
         &actions,
         worker,
         &Timestamp::now,
-        &TimeZone::system,
+        &|| zone_or_machine(TimeZone::try_system()),
         settings
             .billing
             .then(|| BillingBoard::new(accounts_of(&settings.targets))),
