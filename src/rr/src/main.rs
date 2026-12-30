@@ -66,16 +66,20 @@ fn calculate_target_size(dir: &Path) -> u64 {
 }
 
 fn format_size(size: u64) -> String {
-    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
+    /// The units above the byte, smallest first.
+    const LARGER_UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     let mut size = size as f64;
-    let mut unit_index = 0;
+    let mut unit = "B";
 
-    while size >= 1024.0 && unit_index < UNITS.len() - 1 {
+    for larger in LARGER_UNITS {
+        if size < 1024.0 {
+            break;
+        }
         size /= 1024.0;
-        unit_index += 1;
+        unit = larger;
     }
 
-    format!("{:.2} {}", size, UNITS[unit_index])
+    format!("{size:.2} {unit}")
 }
 
 fn main() {

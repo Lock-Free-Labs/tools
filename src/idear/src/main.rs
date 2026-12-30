@@ -105,11 +105,10 @@ fn main() -> Result<()> {
 fn is_idea_only_directory(dir_path: &Path) -> Result<bool> {
     let entries: Vec<_> = fs::read_dir(dir_path)?.collect::<Result<Vec<_>, _>>()?;
 
-    if entries.len() != 1 {
+    let [entry] = entries.as_slice() else {
         return Ok(false);
-    }
+    };
 
-    let entry = &entries[0];
     let file_name = entry.file_name();
     let file_type = entry.file_type()?;
 
@@ -131,16 +130,20 @@ fn calculate_dir_size(dir_path: &Path) -> Result<u64> {
 }
 
 fn format_size(size: u64) -> String {
-    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
+    /// The units above the byte, smallest first.
+    const LARGER_UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     let mut size = size as f64;
-    let mut unit_index = 0;
+    let mut unit = "B";
 
-    while size >= 1024.0 && unit_index < UNITS.len() - 1 {
+    for larger in LARGER_UNITS {
+        if size < 1024.0 {
+            break;
+        }
         size /= 1024.0;
-        unit_index += 1;
+        unit = larger;
     }
 
-    format!("{:.2} {}", size, UNITS[unit_index])
+    format!("{size:.2} {unit}")
 }
 
 fn confirm_deletion() -> Result<bool> {

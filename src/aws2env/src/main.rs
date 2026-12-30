@@ -65,15 +65,12 @@ fn parse_ini_file(content: &str) -> HashMap<String, HashMap<String, String>> {
             result
                 .entry(current_section.clone())
                 .or_insert_with(HashMap::new);
-        } else if line.contains('=') {
-            let parts: Vec<&str> = line.splitn(2, '=').collect();
-            if parts.len() == 2 && !current_section.is_empty() {
-                let key = parts[0].trim().to_string();
-                let value = parts[1].trim().to_string();
+        } else if let Some((key, value)) = line.split_once('=') {
+            if !current_section.is_empty() {
                 result
                     .entry(current_section.clone())
                     .or_insert_with(HashMap::new)
-                    .insert(key, value);
+                    .insert(key.trim().to_string(), value.trim().to_string());
             }
         }
     }
