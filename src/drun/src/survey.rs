@@ -193,7 +193,11 @@ impl Load {
         };
         let memory_total_kib = memory_kib(Key::MemTotal)?;
         if memory_total_kib == 0 {
-            return Err(format!("{} is 0", Key::MemTotal));
+            return Err(format!(
+                "{}: the line {} holds 0",
+                meminfo::PATH,
+                Key::MemTotal
+            ));
         }
         let memory_available_kib = memory_kib(Key::MemAvailable)?;
         let load_text = first_word(loadavg).ok_or("the load average is missing")?;
