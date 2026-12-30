@@ -25,9 +25,10 @@
 //!   stays.
 //!
 //! No standard escape sequence sets the other options. Each one goes into its
-//! field of the private OSC sequence of `termstate::cursor_settings`, which only
-//! the exporters of `beta` read. The filter drops each such field of the
-//! recording, and the other fields of that sequence stay:
+//! field of the private OSC sequence of `termstate::cursor_settings`. The video
+//! export, the web export, and the preview pane read that sequence, and a terminal
+//! ignores it. The filter drops each such field of the recording, and the other
+//! fields of that sequence stay:
 //!
 //! - `size`: `thin`, `half`, or `full`, the thickness of an underline or of a
 //!   bar. With another `shape`, the filter refuses it.
