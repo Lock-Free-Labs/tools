@@ -114,3 +114,36 @@ fn main() -> Result<()> {
     let transformer = HtmlTransformer;
     monitor_clipboard(transformer, DEFAULT_POLL_INTERVAL)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::pretty_print_html;
+
+    /// A nested element, a void element, a self-closing element, and text
+    /// between them.
+    #[test]
+    fn each_tag_starts_a_line_and_a_child_is_one_step_deeper() {
+        assert_eq!(
+            pretty_print_html("<div>\n  <p>Hello</p><br><img src=\"a\"/></div>"),
+            "<div>\n    <p>Hello\n    </p>\n    <br>\n    <img src=\"a\"/>\n</div>"
+        );
+    }
+
+    /// Text whose characters take more than one byte, inside and outside a tag.
+    #[test]
+    fn a_multibyte_character_stays_whole() {
+        assert_eq!(
+            pretty_print_html("<p title=\"café\">日本語 🎉</p>"),
+            "<p title=\"café\">日本語 🎉\n</p>"
+        );
+    }
+
+    /// Input with no text, and input that ends directly after `<` or inside a tag.
+    #[test]
+    fn an_input_that_ends_early_does_not_panic() {
+        assert_eq!(pretty_print_html(""), "");
+        assert_eq!(pretty_print_html("text <"), "text");
+        assert_eq!(pretty_print_html("text </"), "text");
+        assert_eq!(pretty_print_html("<p"), "");
+    }
+}

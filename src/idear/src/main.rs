@@ -152,3 +152,20 @@ fn confirm_deletion() -> Result<bool> {
 
     Ok(input.trim().eq_ignore_ascii_case("y") || input.trim().eq_ignore_ascii_case("yes"))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::format_size;
+
+    /// A size at each edge of a unit, and a size past the largest unit.
+    #[test]
+    fn a_size_uses_the_largest_unit_that_it_fills() {
+        assert_eq!(format_size(0), "0.00 B");
+        assert_eq!(format_size(1023), "1023.00 B");
+        assert_eq!(format_size(1024), "1.00 KB");
+        assert_eq!(format_size(1536), "1.50 KB");
+        assert_eq!(format_size(1024 * 1024), "1.00 MB");
+        assert_eq!(format_size(1024_u64.pow(4)), "1.00 TB");
+        assert_eq!(format_size(1024_u64.pow(5)), "1024.00 TB");
+    }
+}
