@@ -91,7 +91,8 @@ struct Counters {
 
 /// The evictions of one run of the server.
 struct Count {
-    /// The counters at the start of the count.
+    /// The counters that the calculation starts from. `forced_recaches` is from before
+    /// the first walk, and the others are from after it.
     counters: Counters,
     /// The entries at the start of the count.
     entries: u64,
