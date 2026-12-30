@@ -99,10 +99,6 @@ pub enum Fault {
         source: TooShort,
     },
     /// The command for the log page has no answer yet.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the live view does not make this fault yet")
-    )]
     #[error("the disk does not answer the command for its log page")]
     NoAnswer,
 }

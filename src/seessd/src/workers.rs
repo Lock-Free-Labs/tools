@@ -3,18 +3,22 @@
 //! A controller that hangs or resets answers no command until the time limit of the
 //! driver. Only the live view uses this module, because its loop also reads the keys and
 //! draws the charts.
+//!
+//! The thread of a disk waits for the driver, and the loop waits only [`PATIENCE`] for
+//! the thread.
 
 use std::io;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread;
 use std::time::Duration;
 
 use crate::disks::Controller;
 use crate::smart::{Fault, Health};
 
 /// The longest wait of one reading for the answer of one disk.
-#[cfg_attr(
-    test,
-    expect(dead_code, reason = "the live view does not use the value yet")
-)]
+///
+/// Each reading waits at most this time for each disk that does not answer. That is
+/// below the shortest interval of 250 ms.
 pub const PATIENCE: Duration = Duration::from_millis(200);
 
 /// What one read of a disk gives.
@@ -22,12 +26,27 @@ type Answer = Result<Health, Fault>;
 
 /// The readers of the SMART values of the disks.
 pub struct Workers {
-    /// The read of one disk.
-    read: Box<dyn Fn(Controller) -> Answer + Send>,
+    /// One worker for each disk.
+    workers: Vec<Worker>,
+}
+
+/// The thread of one disk, as the caller sees it.
+///
+/// The thread ends when this value goes away. A thread that waits for the driver ends
+/// after that wait.
+struct Worker {
+    /// The disk of the thread.
+    disk: Controller,
+    /// Each message asks the thread for one read.
+    requests: Sender<()>,
+    /// The results of the reads.
+    answers: Receiver<Answer>,
+    /// A request has no answer yet.
+    in_flight: bool,
 }
 
 impl Workers {
-    /// Makes the readers of `disks`, which get the values from `read`.
+    /// Starts one thread for each of `disks`, which gets the values from `read`.
     ///
     /// # Errors
     ///
@@ -36,20 +55,67 @@ impl Workers {
         disks: impl IntoIterator<Item = Controller>,
         read: impl Fn(Controller) -> Answer + Clone + Send + 'static,
     ) -> io::Result<Self> {
-        let _ = disks;
-        Ok(Self {
-            read: Box::new(read),
-        })
+        let workers = disks
+            .into_iter()
+            .map(|disk| Worker::start(disk, read.clone()))
+            .collect::<io::Result<_>>()?;
+        Ok(Self { workers })
     }
 
     /// The values of `disk`, after a wait of at most `patience`.
+    ///
+    /// A disk has at most one read at a time. Thus a later call takes the late answer of
+    /// an earlier read.
     ///
     /// # Errors
     ///
     /// Returns the fault of the read, or [`Fault::NoAnswer`] when no answer is there.
     pub fn ask(&mut self, disk: Controller, patience: Duration) -> Answer {
-        let _ = patience;
-        (self.read)(disk)
+        self.workers
+            .iter_mut()
+            .find(|worker| worker.disk == disk)
+            .map_or(Err(Fault::NoAnswer), |worker| worker.ask(patience))
+    }
+}
+
+impl Worker {
+    /// Starts the thread of `disk`.
+    fn start(
+        disk: Controller,
+        read: impl Fn(Controller) -> Answer + Send + 'static,
+    ) -> io::Result<Self> {
+        let (requests, asked) = mpsc::channel();
+        let (answer, answers) = mpsc::channel();
+        thread::Builder::new()
+            .name(format!("smart-{disk}"))
+            .spawn(move || {
+                for () in asked {
+                    if answer.send(read(disk)).is_err() {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            disk,
+            requests,
+            answers,
+            in_flight: false,
+        })
+    }
+
+    /// [`Workers::ask`] for the disk of this worker. A thread that is gone gives no
+    /// answer.
+    fn ask(&mut self, patience: Duration) -> Answer {
+        if !self.in_flight {
+            self.requests.send(()).map_err(|_| Fault::NoAnswer)?;
+            self.in_flight = true;
+        }
+        let answer = self
+            .answers
+            .recv_timeout(patience)
+            .map_err(|_| Fault::NoAnswer)?;
+        self.in_flight = false;
+        answer
     }
 }
 

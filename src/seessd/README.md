@@ -77,6 +77,7 @@ Only root can read the SMART values. Without root, the rates continue, and each 
 | `SMART data needs root. Run: …` | Run the command that the text gives. |
 | `No SMART data: cannot open /dev/nvme0: …. Run: ls -l '/dev/nvme0'` | The device file did not open. The command shows if it exists. |
 | `No SMART data: cannot read the log page of /dev/nvme0: …. Run: sudo dmesg` | The driver or the disk refused the command. Before `Run:`, the text gives the error of the system or the NVMe status. The command shows the messages of the driver. |
+| `No SMART data: the disk does not answer the command for its log page. Run: sudo dmesg` | The live view waits 200 ms for each disk. The charts, the keys, and the other disks continue. The command stays in the driver until the time limit of the driver, which is 60 s by default. After `q`, the shell can wait for the end of that command, because the kernel cannot end a process in it. The command shows the messages of the driver. |
 | `No rates: the disk has no block device. Run: sudo dmesg` | The disk has no namespace, thus `seessd` reads no counter of it. The driver can remove the device after a fault, and `sudo dmesg` shows its messages. After you make a namespace, start `seessd` again, because it finds the namespaces one time. |
 | A red line above the disks, with `Run: …` | The newest reading of the disk failed, and its last good values stay. Run the command that the text gives. The next good reading removes the line. If the disk went away and came back, start `seessd` again. If the command works and the line stays, report the problem with the output of the command and of `uname -r`. |
 | `… data units are too many for a count of bytes` | The disk gives a count that is not possible. No fix is known. |
@@ -91,6 +92,6 @@ An error of the first two readings ends `seessd` with the exit status 1. A SMART
 | the model | `/sys/class/nvme/nvme<N>/model` |
 | the rates and the bytes | the fields 3 and 7 of `/sys/block/<device>/stat`, for each namespace of the disk |
 
-`seessd` reads the log page and the counters at each interval. It finds the disks, their models, and their namespaces one time, at its start.
+`seessd` reads the log page and the counters at each interval. A disk that does not answer gets no second command before its answer. It finds the disks, their models, and their namespaces one time, at its start.
 
 `seessd` shows only NVMe disks, and only on Linux. On each other platform, it prints one line and stops with the exit status 1. [`dca`](../dca/README.md) shows the data that waits in RAM for the disks.

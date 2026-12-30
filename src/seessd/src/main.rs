@@ -26,10 +26,6 @@ mod live;
 mod poll;
 mod smart;
 mod units;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "the live view does not use the module yet")
-)]
 mod workers;
 
 use std::fmt::Display;
@@ -52,6 +48,7 @@ use crate::history::History;
 use crate::poll::Reader;
 use crate::smart::Health;
 use crate::units::Units;
+use crate::workers::{Workers, PATIENCE};
 
 /// The root directory of a host.
 const ROOT: &str = "/";
@@ -151,6 +148,12 @@ enum Failure {
     /// The live view cannot read the keys of the terminal.
     #[error("seessd: {0}")]
     Keys(io::Error),
+    /// A thread that reads the SMART values does not start.
+    #[error(
+        "seessd: cannot start the thread that reads the SMART values: {0}\n\nTo get one frame, \
+         run `seessd --one-shot`, which needs no such thread."
+    )]
+    Thread(io::Error),
 }
 
 /// Refuses an interval below [`MIN_INTERVAL`].
@@ -263,10 +266,6 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
         return Err(Failure::NotLinux);
     }
     let reader = Reader::open(Path::new(ROOT), &cli.disks)?;
-    let start = |wait| {
-        let wait = || thread::sleep(wait);
-        first_history(&reader, window, Instant::now, wait, health)
-    };
     let units = cli.units;
     match mode {
         Mode::Live => {
@@ -274,12 +273,23 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
                 units,
                 sparklines: true,
             };
-            let history = start(MIN_INTERVAL)?;
-            let poll = || reader.poll(Instant::now, health);
+            // A disk that hangs must not stop the keys and the other disks.
+            let disks = reader.disks().iter().map(|disk| disk.controller);
+            let mut workers = Workers::start(disks, health).map_err(Failure::Thread)?;
+            let history = first_history(
+                &reader,
+                window,
+                Instant::now,
+                || thread::sleep(MIN_INTERVAL),
+                |disk| workers.ask(disk, PATIENCE),
+            )?;
+            let poll = || reader.poll(Instant::now, |disk| workers.ask(disk, PATIENCE));
             live::show(history, cli.interval, style, poll).map(|()| ExitCode::SUCCESS)
         }
         Mode::OneShot => {
-            let history = start(cli.interval)?;
+            // One frame has no keys and no chart, thus it waits for each disk.
+            let wait = || thread::sleep(cli.interval);
+            let history = first_history(&reader, window, Instant::now, wait, health)?;
             let width = termsize::stdout_columns().map_or(usize::MAX, usize::from);
             let frame = one_frame(&history, units, width);
             Ok(write_output(io::stdout().lock(), &frame))
