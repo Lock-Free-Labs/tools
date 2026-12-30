@@ -91,6 +91,9 @@ struct Entry {
     worktree: Worktree,
 }
 
+/// One worktree that a search reads, with its index into the family's entries.
+type Candidate<'a> = (usize, &'a Entry);
+
 /// Every worktree of every repository in the family, in display order.
 pub struct Family {
     /// The parent repository's worktrees first, then each child repository's.
@@ -236,9 +239,7 @@ impl Family {
         if let Some(anchor) = groups.first_mut() {
             anchor.rank = rank::ANCHOR;
         }
-        if let Some(index) = current {
-            groups[entries[index].group].rank = rank::HOME;
-        }
+        rank_home(&mut groups, &entries, current);
 
         let grouped = groups.len() > 1;
 
@@ -261,9 +262,17 @@ impl Family {
         &self.warnings
     }
 
-    /// The path of the worktree at `index`.
-    pub fn path(&self, index: usize) -> &Path {
-        &self.entries[index].worktree.path
+    /// The path of the worktree at `index`, or `None` when the family holds no
+    /// such worktree.
+    pub fn path(&self, index: usize) -> Option<&Path> {
+        self.entries
+            .get(index)
+            .map(|entry| entry.worktree.path.as_path())
+    }
+
+    /// The repository that owns `entry`.
+    fn group_of(&self, entry: &Entry) -> Option<&Group> {
+        self.groups.get(entry.group)
     }
 
     /// The worktree after the current one, wrapping around the whole family.
@@ -307,16 +316,21 @@ impl Family {
     ///
     /// [`own_main_worktree`]: Family::own_main_worktree
     pub fn main_worktree(&self, cwd: &Path) -> MainTarget {
-        let Some(index) = self.own_main_worktree() else {
+        let own = self
+            .own_main_worktree()
+            .and_then(|index| Some((index, self.entries.get(index)?)));
+        let Some((index, entry)) = own else {
             return MainTarget::NoMainBranch;
         };
 
-        let main = self.entries[index].worktree.path.clone();
+        let main = entry.worktree.path.clone();
         if Some(index) != self.current || !paths_equal(&canonical(cwd), &canonical(&main)) {
             return MainTarget::Worktree(main);
         }
 
-        let home = self.groups[self.entries[index].group].dir.clone();
+        let home = self
+            .group_of(entry)
+            .map_or_else(|| main.clone(), |group| group.dir.clone());
         climb(&home).map_or(MainTarget::AtTheTop(home), MainTarget::Worktree)
     }
 
@@ -361,20 +375,28 @@ impl Family {
     /// In a family the name is prefixed with the repository's own name, which
     /// answers for that repository alone — see [`qualify_shared_names`] — so
     /// every name a message prints selects the worktree it was printed for.
-    pub fn label(&self, index: usize) -> String {
-        let entry = &self.entries[index];
+    ///
+    /// The answer is `None` when the family holds no such worktree.
+    pub fn label(&self, index: usize) -> Option<String> {
+        self.entries.get(index).map(|entry| self.label_of(entry))
+    }
+
+    /// The name that [`label`](Self::label) gives to `entry`.
+    fn label_of(&self, entry: &Entry) -> String {
         let dir = entry.worktree.dir_name().unwrap_or("<unknown>");
         let branch = entry.worktree.display_branch();
-        if self.grouped {
-            format!("{}:{dir} [{branch}]", self.groups[entry.group].name)
-        } else {
-            format!("{dir} [{branch}]")
+        match self.group_of(entry) {
+            Some(group) if self.grouped => format!("{}:{dir} [{branch}]", group.name),
+            _ => format!("{dir} [{branch}]"),
         }
     }
 
     /// Every worktree, named the way `label` names them.
     pub fn labels(&self) -> Vec<String> {
-        (0..self.entries.len()).map(|i| self.label(i)).collect()
+        self.entries
+            .iter()
+            .map(|entry| self.label_of(entry))
+            .collect()
     }
 
     /// Finds a worktree by name (directory name, branch name, or branch substring).
@@ -411,8 +433,13 @@ impl Family {
             return self.find_in_repo(repo, rest);
         }
 
-        let pool: Vec<usize> = (0..self.entries.len()).collect();
+        let pool: Vec<Candidate> = self.candidates().collect();
         self.search(&pool, name)
+    }
+
+    /// Every worktree of the family, as a search reads it.
+    fn candidates(&self) -> impl Iterator<Item = Candidate<'_>> {
+        self.entries.iter().enumerate()
     }
 
     /// Finds `name` inside the repository the prefix names.
@@ -439,13 +466,14 @@ impl Family {
             return decide(
                 groups
                     .iter()
-                    .filter_map(|&group| self.groups[group].main)
+                    .filter_map(|&group| self.groups.get(group)?.main)
                     .collect(),
             );
         }
 
-        let pool: Vec<usize> = (0..self.entries.len())
-            .filter(|&index| groups.contains(&self.entries[index].group))
+        let pool: Vec<Candidate> = self
+            .candidates()
+            .filter(|(_, entry)| groups.contains(&entry.group))
             .collect();
         self.search(&pool, name)
     }
@@ -479,7 +507,7 @@ impl Family {
     }
 
     /// Searches `pool` for `name`, nearest repository first.
-    fn search(&self, pool: &[usize], name: &str) -> WorktreeMatch {
+    fn search(&self, pool: &[Candidate], name: &str) -> WorktreeMatch {
         for tier in rank::HOME..=rank::OTHER {
             let near = self.tier(pool, tier);
 
@@ -488,8 +516,8 @@ impl Family {
             // one of them silently is how a user lands somewhere they did not ask for.
             let by_directory: Vec<usize> = near
                 .iter()
-                .copied()
-                .filter(|&i| self.entries[i].worktree.dir_name() == Some(name))
+                .filter(|(_, entry)| entry.worktree.dir_name() == Some(name))
+                .map(|&(index, _)| index)
                 .collect();
             if !by_directory.is_empty() {
                 return decide(by_directory);
@@ -497,8 +525,8 @@ impl Family {
 
             let by_branch: Vec<usize> = near
                 .iter()
-                .copied()
-                .filter(|&i| self.entries[i].worktree.branch.as_deref() == Some(name))
+                .filter(|(_, entry)| entry.worktree.branch.as_deref() == Some(name))
+                .map(|&(index, _)| index)
                 .collect();
             if !by_branch.is_empty() {
                 return decide(by_branch);
@@ -513,13 +541,14 @@ impl Family {
             let matches: Vec<usize> = self
                 .tier(pool, tier)
                 .into_iter()
-                .filter(|&i| {
-                    self.entries[i]
+                .filter(|(_, entry)| {
+                    entry
                         .worktree
                         .branch
                         .as_ref()
                         .is_some_and(|branch| branch.to_lowercase().contains(&wanted))
                 })
+                .map(|(index, _)| index)
                 .collect();
 
             if !matches.is_empty() {
@@ -531,10 +560,10 @@ impl Family {
     }
 
     /// The entries of `pool` that belong to a repository of the given rank.
-    fn tier(&self, pool: &[usize], rank: u8) -> Vec<usize> {
+    fn tier<'a>(&self, pool: &[Candidate<'a>], rank: u8) -> Vec<Candidate<'a>> {
         pool.iter()
             .copied()
-            .filter(|&index| self.groups[self.entries[index].group].rank == rank)
+            .filter(|(_, entry)| self.group_of(entry).is_some_and(|group| group.rank == rank))
             .collect()
     }
 
@@ -640,7 +669,9 @@ impl Family {
                 if heading.is_some() {
                     out.push('\n');
                 }
-                let _ = writeln!(out, "{}", self.groups[entry.group].name.as_str().bold());
+                if let Some(group) = self.group_of(entry) {
+                    let _ = writeln!(out, "{}", group.name.as_str().bold());
+                }
                 heading = Some(entry.group);
             }
 
@@ -818,9 +849,9 @@ fn qualify_shared_names(groups: &mut [Group], base: &Path) {
 /// Turns the matches found in one tier into an answer. More than one match is
 /// reported rather than resolved: only the user knows which one they meant.
 fn decide(matches: Vec<usize>) -> WorktreeMatch {
-    match matches.len() {
-        0 => WorktreeMatch::None,
-        1 => WorktreeMatch::Single(matches[0]),
+    match matches.as_slice() {
+        [] => WorktreeMatch::None,
+        &[only] => WorktreeMatch::Single(only),
         _ => WorktreeMatch::Multiple(matches),
     }
 }
@@ -868,7 +899,14 @@ impl Roll {
         }
 
         let group = self.groups.len();
-        let first = self.entries.len();
+        // The main worktree is not among the entries of a bare repository with
+        // linked worktrees. Such a repository is listed without a HEAD, so it
+        // contributes worktrees without contributing its own.
+        let main = repo
+            .all
+            .iter()
+            .position(|worktree| paths_equal(&worktree.path, &repo.main))
+            .map(|index| self.entries.len() + index);
         self.groups.push(Group {
             name: repo
                 .main
@@ -878,10 +916,7 @@ impl Roll {
                 .to_string(),
             dir: repo.main.clone(),
             rank: rank::OTHER,
-            // Filled in below if the main worktree is among the entries. A bare
-            // repository with linked worktrees is listed without a HEAD, so it
-            // contributes worktrees without contributing its own.
-            main: None,
+            main,
         });
 
         for worktree in &repo.all {
@@ -890,18 +925,22 @@ impl Roll {
                 worktree: worktree.clone(),
             });
         }
-
-        if let Some(index) = self.entries[first..]
-            .iter()
-            .position(|entry| paths_equal(&entry.worktree.path, &repo.main))
-        {
-            self.groups[group].main = Some(first + index);
-        }
     }
 
     /// Records a repository that the scan reached but the family left out.
     fn skip(&mut self, dir: &Path, reason: &str) {
         self.warnings.push(format!("{}: {reason}", dir.display()));
+    }
+}
+
+/// Gives the rank [`rank::HOME`] to the repository that owns the entry at
+/// `current`, which is the repository the user stands in.
+fn rank_home(groups: &mut [Group], entries: &[Entry], current: Option<usize>) {
+    let home = current
+        .and_then(|index| entries.get(index))
+        .and_then(|entry| groups.get_mut(entry.group));
+    if let Some(home) = home {
+        home.rank = rank::HOME;
     }
 }
 
@@ -1004,9 +1043,7 @@ mod tests {
         if let Some(anchor) = groups.first_mut() {
             anchor.rank = rank::ANCHOR;
         }
-        if let Some(index) = current {
-            groups[entries[index].group].rank = rank::HOME;
-        }
+        rank_home(&mut groups, &entries, current);
 
         Family {
             entries,
@@ -1483,10 +1520,10 @@ mod tests {
     #[test]
     fn label_names_the_repository_only_when_there_is_more_than_one() {
         let one = family(vec![("solo", "/repo-wt/x", "feature")], false, None);
-        assert_eq!(one.label(0), "x [feature]");
+        assert_eq!(one.label(0).as_deref(), Some("x [feature]"));
 
         let two = family(vec![("child", "/p/c-wt/x", "feature")], true, None);
-        assert_eq!(two.label(0), "child:x [feature]");
+        assert_eq!(two.label(0).as_deref(), Some("child:x [feature]"));
     }
 
     #[test]
