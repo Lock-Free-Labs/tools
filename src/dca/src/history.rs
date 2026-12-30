@@ -18,10 +18,12 @@ const RATE_SPAN: Duration = Duration::from_secs(5);
 
 /// The samples that a window holds, approximately. Each frame visits each sample
 /// for the columns and for each row, and `dca` runs on hosts with little free
-/// memory. Thus a long window must not keep each reading.
+/// memory. Thus a long window must not keep each reading. 4096 is much more than
+/// the columns of a wide terminal. The default window of 15m with the shortest
+/// interval of 250ms stays below it.
 const MOST_SAMPLES: u32 = 4096;
 
-/// The values of one reading that the rows draw.
+/// The values that the rows draw, of one reading or of some close readings.
 #[derive(Debug)]
 struct Sample {
     /// The dirty bytes.
@@ -68,6 +70,11 @@ impl Sample {
                 .collect(),
         }
     }
+
+    /// Takes the values of `later`, a reading that is close to this one.
+    fn merge(&mut self, later: Sample) {
+        *self = later;
+    }
 }
 
 /// The history of one run of the live view.
@@ -79,7 +86,8 @@ pub struct History {
     start: Timed,
     /// The readings after `start`, oldest first.
     recent: VecDeque<Timed>,
-    /// The values of each reading of the window.
+    /// The values of the readings of the window. Readings that are less than the
+    /// window / [`MOST_SAMPLES`] apart share one sample.
     samples: timeseries::History<Sample>,
     /// The estimate at the newest reading that did not fail.
     newest: Estimate,
@@ -129,7 +137,12 @@ impl History {
             self.start = next;
         }
         self.newest = Estimate::between_timed(&self.start, &reading);
-        self.samples.push(at, Sample::of(&self.newest));
+        self.samples.push_merged(
+            at,
+            Sample::of(&self.newest),
+            self.window / MOST_SAMPLES,
+            Sample::merge,
+        );
         self.recent.push_back(reading);
         self.error = None;
     }
