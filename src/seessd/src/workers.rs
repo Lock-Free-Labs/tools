@@ -184,27 +184,46 @@ mod tests {
         workers: Workers,
         /// The disk that waits.
         stuck: Controller,
-        /// The disk that answers at once.
+        /// The second disk. It answers at once, unless it hangs too.
         healthy: Controller,
         /// Ends one read of the stuck disk, which then gives this temperature.
         release: Sender<i32>,
+        /// Keeps the reads of a second disk that hangs in their wait.
+        _release_second: Sender<i32>,
         /// One message for each read of the stuck disk that started.
         started: Receiver<()>,
         /// One message for each read of the stuck disk that ended.
         ended: Receiver<()>,
     }
 
+    /// What the second disk of [`Hung`] does.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Second {
+        /// It answers at once.
+        Answers,
+        /// Each of its reads waits for the test, as the reads of the first disk do.
+        Hangs,
+    }
+
     /// Makes [`Hung`].
-    fn hung() -> Hung {
+    fn hung(second: Second) -> Hung {
         let [stuck, healthy] = two_disks();
+        // One channel for each disk, thus no stuck read waits for the other one.
         let (release, released) = mpsc::channel();
+        let (release_second, released_second) = mpsc::channel();
         let released = Arc::new(Mutex::new(released));
+        let released_second = Arc::new(Mutex::new(released_second));
         let (start, started) = mpsc::channel();
         let (end, ended) = mpsc::channel();
         let workers = Workers::start([stuck, healthy], move |disk| {
-            if disk != stuck {
+            if disk != stuck && second == Second::Answers {
                 return Ok(values(HEALTHY));
             }
+            let released = if disk == stuck {
+                &released
+            } else {
+                &released_second
+            };
             // The test can end before these sends.
             let _ = start.send(());
             // The limit ends a test whose `ask` runs this read on its own thread.
@@ -219,6 +238,7 @@ mod tests {
             stuck,
             healthy,
             release,
+            _release_second: release_second,
             started,
             ended,
         }
@@ -241,7 +261,7 @@ mod tests {
     /// delay a different disk.
     #[test]
     fn a_disk_that_does_not_answer_gets_one_read_and_delays_no_other_disk() {
-        let mut hung = hung();
+        let mut hung = hung(Second::Answers);
         for _ in 0..2 {
             let answer = hung.workers.ask(Instant::now, Duration::ZERO)(hung.stuck);
             assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
@@ -262,13 +282,46 @@ mod tests {
 
     #[test]
     fn the_read_after_a_late_answer_is_a_new_one() {
-        let mut hung = hung();
+        let mut hung = hung(Second::Answers);
         let answer = hung.workers.ask(Instant::now, Duration::ZERO)(hung.stuck);
         assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
         for temperature in [1, 2] {
             hung.release.send(temperature).expect("an open channel");
             let health = hung.workers.ask(Instant::now, testwait::EVENT_BOUND)(hung.stuck);
             assert_eq!(health.expect("values"), values(temperature));
+        }
+    }
+
+    #[test]
+    fn a_request_of_an_earlier_reading_gets_no_second_wait() {
+        let mut hung = hung(Second::Answers);
+        let first = hung.workers.ask(Instant::now, Duration::ZERO)(hung.stuck);
+        assert!(matches!(first, Err(Fault::NoAnswer)), "{first:?}");
+        let patience = testwait::EVENT_BOUND.saturating_mul(2);
+        let second = hung.workers.ask(Instant::now, patience)(hung.stuck);
+        assert!(matches!(second, Err(Fault::NoAnswer)), "{second:?}");
+        assert_eq!(hung.ended.try_recv(), Err(TryRecvError::Empty));
+    }
+
+    #[test]
+    fn all_disks_of_one_reading_share_one_wait() {
+        let mut hung = hung(Second::Hangs);
+        let patience = testwait::EVENT_BOUND.saturating_mul(2);
+        // The clock of the test: the whole patience passes after the requests.
+        let start = Instant::now();
+        let mut looks = 0;
+        let clock = move || {
+            looks += 1;
+            if looks == 1 {
+                start
+            } else {
+                start + patience
+            }
+        };
+        let mut reading = hung.workers.ask(clock, patience);
+        for disk in [hung.stuck, hung.healthy] {
+            let answer = reading(disk);
+            assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
         }
     }
 
@@ -301,7 +354,7 @@ mod tests {
             tree.disk(&format!("{name}n1"), 0, 0);
         }
         let reader = Reader::open(tree.root(), &[]).expect("a reader");
-        let mut hung = hung();
+        let mut hung = hung(Second::Answers);
         let polls = reader.poll(Instant::now, |disk| {
             let patience = if disk == hung.stuck {
                 Duration::ZERO
