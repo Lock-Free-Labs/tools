@@ -11,6 +11,7 @@
 //! If standard output is not a terminal, prints the same processes as a plain
 //! table and exits, as `portcul list` does.
 
+use std::ffi::OsStr;
 use std::io::{self, IsTerminal, Write};
 use std::ops::ControlFlow;
 use std::time::Duration;
@@ -68,6 +69,21 @@ struct Cli {
 }
 
 impl Cli {
+    /// Reads a command line. The first item of `arguments` is the name of the
+    /// program.
+    ///
+    /// This is the one entrance for a command line, thus the tests read the same
+    /// messages as a person.
+    ///
+    /// # Errors
+    ///
+    /// Returns the usage error that the person sees, or the help or version text.
+    fn read(arguments: &[impl AsRef<OsStr>]) -> Result<Self, clap::Error> {
+        let cli = Self::try_parse_from(arguments.iter().map(AsRef::as_ref))?;
+        cli.refuse_ports_before_a_subcommand()?;
+        Ok(cli)
+    }
+
     /// Makes sure that no ports come before a subcommand.
     ///
     /// A subcommand does not read these ports. If it ignores them, `list`
@@ -119,10 +135,8 @@ enum Command {
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
-    if let Err(error) = cli.refuse_ports_before_a_subcommand() {
-        error.exit();
-    }
+    let arguments = std::env::args_os().collect::<Vec<_>>();
+    let cli = Cli::read(&arguments).unwrap_or_else(|error| error.exit());
 
     match cli.command {
         Some(Command::Kill { port, yes }) => cmd_kill(port, yes),
@@ -1168,7 +1182,7 @@ mod tests {
 
     /// The message for a command line that `portcul` refuses.
     fn refusal(arguments: &[&str]) -> String {
-        match Cli::try_parse_from([&["portcul"], arguments].concat()) {
+        match Cli::read(&[&["portcul"], arguments].concat()) {
             Ok(_) => panic!("{arguments:?} must be refused"),
             Err(error) => error.to_string(),
         }
@@ -1206,8 +1220,45 @@ mod tests {
 
     #[test]
     fn test_list_gives_the_correct_form_of_a_range_that_starts_at_its_end() {
-        let message = refusal(&["list", "9001-9000"]);
-        assert!(message.contains("`9000-9001`"), "{message}");
+        for arguments in [&["list", "9001-9000"][..], &["9001-9000"]] {
+            let message = refusal(arguments);
+            assert!(message.contains("`9000-9001`"), "{message}");
+        }
+    }
+
+    #[test]
+    fn test_a_mistyped_word_gets_a_message_with_the_word_and_the_subcommands() {
+        let cases: [(&[&str], &str); 7] = [
+            (&["lst"], "lst"),
+            (&["kil", "8080"], "kil"),
+            (&["kil", "8080", "--yes"], "kil"),
+            (&["kil", "--help"], "kil"),
+            (&["--refresh", "1", "kil", "8080"], "kil"),
+            (&["lst", "list"], "lst"),
+            (&["3000-"], "3000-"),
+        ];
+        for (arguments, word) in cases {
+            let message = refusal(arguments);
+            let word = format!("`{word}`");
+            for part in [&word, "`kill`", "`list`", "`8080`", "`3000-3999`"] {
+                assert!(
+                    message.contains(part),
+                    "{arguments:?} needs {part}: {message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_a_correct_first_word_keeps_the_error_of_clap() {
+        for (arguments, wrong) in [(["8080", "4000"], "'4000'"), (["kill", "http"], "'http'")] {
+            let message = refusal(&arguments);
+            assert!(message.contains(wrong), "{arguments:?}: {message}");
+            assert!(
+                !message.contains("is not a subcommand"),
+                "{arguments:?}: {message}"
+            );
+        }
     }
 
     /// `portcul` refuses ports before a subcommand, thus the usage must not show
