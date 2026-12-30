@@ -152,8 +152,8 @@ pub fn text(estimate: &Estimate) -> String {
         .collect()
 }
 
-/// The name of a state, in both reports.
-fn state_name(state: State) -> &'static str {
+/// The name of a state, in both reports and in the live view.
+pub fn state_name(state: State) -> &'static str {
     match state {
         State::Clear => "clear",
         State::Draining(_) => "draining",
@@ -162,8 +162,8 @@ fn state_name(state: State) -> &'static str {
     }
 }
 
-/// The name of a trend, in both reports.
-fn trend_name(trend: Trend) -> &'static str {
+/// The name of a trend, in both reports and in the live view.
+pub fn trend_name(trend: Trend) -> &'static str {
     match trend {
         Trend::Falling(_) => "falling",
         Trend::Steady => "steady",
@@ -198,12 +198,12 @@ fn seconds(time: Duration) -> f64 {
     clippy::cast_precision_loss,
     reason = "the text has one decimal, thus the lost digits do not show"
 )]
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     human_bytes(bytes as f64)
 }
 
 /// A rate for a person, for example `138 MiB/s`.
-fn rate(bytes_per_second: u64) -> String {
+pub fn rate(bytes_per_second: u64) -> String {
     format!("{}/s", size(bytes_per_second))
 }
 

@@ -2,10 +2,63 @@
 //!
 //! [`frame`] is a pure function: the history, the time, and the size of the terminal
 //! come from the caller.
+//!
+//! ```text
+//! dca · draining                             1:32:23 PM
+//!
+//!  Dirty             512 MiB  (sparkline)
+//!  Writeback          10 MiB  (sparkline)
+//!  Time to drain          3s  (sparkline)  trend 2s
+//!  nvme0n1 reads           0  (sparkline)
+//!  nvme0n1 writes         16  (sparkline)
+//!
+//!  write 138 MiB/s · read 0 B/s · limits 2 GiB and 8 GiB · ...
+//! ```
+//!
+//! Each sparkline has the same width, and the width does not change with a value.
+//! Thus each column covers the same time in each row, and it stays in place from one
+//! frame to the next.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::history::History;
+use colored::Colorize;
+use sparkline::Scale;
+use textfit::{pad_right, truncate_to_budget};
+use unicode_width::UnicodeWidthStr;
+
+use crate::estimate::{Estimate, State, Trend, Writers};
+use crate::history::{Cell, Columns, History};
+use crate::report::{rate, size, state_name, trend_name};
+
+/// The labels of the rows that each host has.
+const DIRTY: &str = "Dirty";
+const WRITEBACK: &str = "Writeback";
+const TIME_TO_DRAIN: &str = "Time to drain";
+
+/// The text between two parts of the header or of the footer.
+const SEPARATOR: &str = " · ";
+
+/// The text between the value, the sparkline, and the trend of a row.
+const GAP: &str = "  ";
+
+/// The columns of the widest value that is usual, `1023.9 MiB`.
+const VALUE_WIDTH: usize = 10;
+
+/// The columns of the widest trend: `trend growing`, and also `trend 23h 59m`.
+const NOTE_WIDTH: usize = 13;
+
+/// The smallest count of columns of a sparkline. A shorter one shows no shape.
+const MIN_SPARKLINE_WIDTH: usize = 8;
+
+/// The rows of the frame for one device: its reads and its writes.
+const ROWS_PER_DEVICE: usize = 2;
+
+/// The glyph of a column with no reading.
+const NO_READING: char = ' ';
+
+/// The glyph of a column in which the disk had to write, but did not. It is not a
+/// bar, as the mark of a lost probe in `krt`.
+const STALLED: char = '╳';
 
 /// The size of the area that a frame can use, in cells of the terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,16 +71,313 @@ pub struct Size {
 
 /// The frame of `history` at `now`, with the local time `clock` at the right edge of
 /// its header.
-pub fn frame(_history: &History, _now: Instant, _clock: &str, _size: Size) -> String {
-    String::new()
+///
+/// No line is wider than the terminal, and the frame is not higher than it. The
+/// last line has no newline, because a newline there moves the screen of a full
+/// terminal. [`fit`] gives the rows that a low terminal loses.
+pub fn frame(history: &History, now: Instant, clock: &str, size: Size) -> String {
+    let Size { width, height } = size;
+    let estimate = history.newest();
+    let mut rows = rows(history, now, width).into_iter();
+    let parts = Parts {
+        header: header(estimate, clock, width),
+        banner: history
+            .error()
+            .map(|error| banner(error, width))
+            .unwrap_or_default(),
+        host: rows.by_ref().take(3).collect(),
+        devices: rows.collect(),
+        footer: footer(estimate, history.window(), width),
+    };
+    fit(parts, height).join("\n")
+}
+
+/// The parts of a frame, each one as its lines.
+struct Parts {
+    /// The state and the local time.
+    header: String,
+    /// The error of the last reading, or no line.
+    banner: Vec<String>,
+    /// The rows of the whole host.
+    host: Vec<String>,
+    /// The rows of the devices, [`ROWS_PER_DEVICE`] for each one.
+    devices: Vec<String>,
+    /// The rates, the limits, and the window.
+    footer: Vec<String>,
+}
+
+/// The lines of a frame in a terminal with `height` rows.
+///
+/// A low terminal loses the rows of the last devices first, and one line gives their
+/// count. If no row stays for that line, the footer, the empty lines, and all but the
+/// first line of the banner go away too. Below that, the terminal shows the first
+/// lines.
+fn fit(parts: Parts, height: usize) -> Vec<String> {
+    let Parts {
+        header,
+        mut banner,
+        host,
+        devices,
+        footer,
+    } = parts;
+    let empty_lines = if banner.is_empty() { 2 } else { 3 };
+    let without_devices = 1 + banner.len() + host.len() + footer.len() + empty_lines;
+
+    let mut lines = vec![header];
+    let mut bottom = Vec::new();
+    if height > without_devices {
+        lines.push(String::new());
+        if !banner.is_empty() {
+            banner.push(String::new());
+        }
+        bottom.push(String::new());
+        bottom.extend(footer);
+    } else {
+        banner.truncate(1);
+    }
+    lines.extend(banner);
+    lines.extend(host);
+    let room = height.saturating_sub(lines.len() + bottom.len());
+    lines.extend(device_lines(devices, room));
+    lines.extend(bottom);
+    lines.truncate(height);
+    lines
+}
+
+/// The rows of the devices that fit in `room` lines, and the count of the others.
+fn device_lines(mut rows: Vec<String>, room: usize) -> Vec<String> {
+    if rows.len() <= room {
+        return rows;
+    }
+    let shown = room.saturating_sub(1) / ROWS_PER_DEVICE;
+    let hidden = rows.len() / ROWS_PER_DEVICE - shown;
+    rows.truncate(shown * ROWS_PER_DEVICE);
+    let noun = if hidden == 1 { "device" } else { "devices" };
+    rows.push(format!(" +{hidden} more {noun}"));
+    rows
+}
+
+/// The state on the left, and `clock` on the right. When writers wait, a red text
+/// after the state says so. A narrow terminal loses the clock first.
+fn header(estimate: &Estimate, clock: &str, width: usize) -> String {
+    let warning = match estimate.writers {
+        Writers::Run => None,
+        Writers::Paused(None) => Some("writers wait".to_owned()),
+        Writers::Paused(Some(time)) => Some(format!(
+            "writers wait{SEPARATOR}{} until writes resume",
+            durations::elapsed(time)
+        )),
+    };
+    let state = format!("dca{SEPARATOR}{}", state_name(estimate.state));
+    let mut plain = truncate_to_budget(&state, width);
+    let mut painted = plain.clone();
+    if let Some(warning) = warning {
+        let warning = truncate_to_budget(
+            &warning,
+            width.saturating_sub(plain.width() + SEPARATOR.width()),
+        );
+        if !warning.is_empty() {
+            painted = format!("{plain}{SEPARATOR}{}", warning.red());
+            plain = format!("{plain}{SEPARATOR}{warning}");
+        }
+    }
+    let used = plain.width() + clock.width();
+    if used + GAP.width() <= width {
+        painted.push_str(&" ".repeat(width - used));
+        painted.push_str(clock);
+    }
+    painted
+}
+
+/// The lines of `error` that hold text, in red.
+fn banner(error: &str, width: usize) -> Vec<String> {
+    error
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            truncate_to_budget(&format!(" {line}"), width)
+                .red()
+                .to_string()
+        })
+        .collect()
+}
+
+/// The rates, the limits, and the length of the window. A narrow terminal gets them
+/// on more than one line, thus it loses none of them.
+fn footer(estimate: &Estimate, window: Duration, width: usize) -> Vec<String> {
+    let limits = estimate.limits;
+    let parts = [
+        format!("write {}", rate(estimate.write_rate)),
+        format!("read {}", rate(estimate.read_rate)),
+        format!(
+            "limits {} and {}",
+            size(limits.background),
+            size(limits.hard)
+        ),
+        format!("writers wait above {}", size(limits.freerun_ceiling)),
+        durations::write(window),
+    ];
+    let mut lines: Vec<String> = Vec::new();
+    for part in parts {
+        let longer = lines
+            .last()
+            .map(|line| format!("{line}{SEPARATOR}{part}"))
+            .filter(|line| line.width() <= width);
+        if let Some(longer) = longer {
+            lines.pop();
+            lines.push(longer);
+        } else {
+            lines.push(format!(" {part}"));
+        }
+    }
+    lines
+        .iter()
+        .map(|line| truncate_to_budget(line, width))
+        .collect()
+}
+
+/// The label, the value of now, and the trend of one row.
+struct Row {
+    label: String,
+    value: String,
+    note: String,
+}
+
+impl Row {
+    /// A row with no trend.
+    fn new(label: impl Into<String>, value: String) -> Self {
+        Self {
+            label: label.into(),
+            value,
+            note: String::new(),
+        }
+    }
+}
+
+/// The three rows of the host, and then the rows of each device.
+fn rows(history: &History, now: Instant, width: usize) -> Vec<String> {
+    let estimate = history.newest();
+    let mut rows = vec![
+        Row::new(DIRTY, size(estimate.dirty)),
+        Row::new(WRITEBACK, size(estimate.writeback)),
+        Row {
+            note: format!("trend {}", trend(estimate.trend)),
+            ..Row::new(TIME_TO_DRAIN, time_to_drain(estimate.state))
+        },
+    ];
+    for device in &estimate.devices {
+        let name = &device.name;
+        rows.push(Row::new(
+            format!("{name} reads"),
+            device.reads_in_flight.to_string(),
+        ));
+        rows.push(Row::new(
+            format!("{name} writes"),
+            device.writes_in_flight.to_string(),
+        ));
+    }
+
+    let widest = |text: fn(&Row) -> &str| rows.iter().map(|row| text(row).width()).max();
+    let label_width = widest(|row| &row.label).unwrap_or_default();
+    let value_width = widest(|row| &row.value)
+        .unwrap_or_default()
+        .max(VALUE_WIDTH);
+    // The two single columns are the space before the label and the space after it.
+    let numbers_width = 1 + label_width + 1 + value_width;
+    let sparkline_width = width
+        .checked_sub(numbers_width + GAP.width() + GAP.width() + NOTE_WIDTH)
+        .filter(|width| *width >= MIN_SPARKLINE_WIDTH);
+    let cells = sparkline_width.map(|count| {
+        let columns = history.columns(now, count);
+        cells_of_each_row(&columns, estimate.devices.len())
+    });
+
+    let mut pictures = cells.unwrap_or_default().into_iter();
+    rows.iter()
+        .map(|row| {
+            let label = pad_right(&row.label, label_width);
+            let numbers = format!(" {label} {:>value_width$}", row.value);
+            let note = if row.note.is_empty() {
+                String::new()
+            } else {
+                format!("{GAP}{}", row.note)
+            };
+            match pictures.next() {
+                Some(cells) => format!("{numbers}{GAP}{}{note}", sparkline(&cells)),
+                None => truncate_to_budget(&format!("{numbers}{note}"), width),
+            }
+        })
+        .collect()
+}
+
+/// The cells of each row, in the order of [`rows`].
+fn cells_of_each_row(columns: &Columns<'_>, devices: usize) -> Vec<Vec<Cell>> {
+    let mut cells = vec![
+        columns.dirty(),
+        columns.writeback(),
+        columns.time_to_drain(),
+    ];
+    for index in 0..devices {
+        cells.push(columns.reads(index));
+        cells.push(columns.writes(index));
+    }
+    cells
+}
+
+/// The time to drain of now. A backlog that does not drain has none.
+fn time_to_drain(state: State) -> String {
+    match state {
+        State::Clear => durations::elapsed(Duration::ZERO),
+        State::Draining(time) => durations::elapsed(time),
+        State::Held | State::Stalled => "none".to_owned(),
+    }
+}
+
+/// The time to drain at the trend, or the name of a trend that has no such time.
+fn trend(trend: Trend) -> String {
+    match trend {
+        Trend::Falling(time) => durations::elapsed(time),
+        Trend::Steady | Trend::Growing => trend_name(trend).to_owned(),
+    }
+}
+
+/// The sparkline of `cells`, with one glyph for each cell.
+///
+/// The scale starts at 0. A scale from the smallest value makes a steady backlog
+/// with small changes look like large changes.
+fn sparkline(cells: &[Cell]) -> String {
+    let values: Vec<f64> = cells
+        .iter()
+        .map(|cell| match cell {
+            Cell::Level(value) | Cell::AboveCeiling(value) => *value,
+            Cell::Empty | Cell::Stalled => f64::NAN,
+        })
+        .collect();
+    let scale = Scale::from_zero(&values);
+    let is_red = |cell: &Cell| matches!(cell, Cell::AboveCeiling(_));
+    cells
+        .chunk_by(|left, right| is_red(left) == is_red(right))
+        .map(|run| {
+            let glyphs: String = run
+                .iter()
+                .map(|cell| match cell {
+                    Cell::Empty => NO_READING,
+                    Cell::Stalled => STALLED,
+                    Cell::Level(value) | Cell::AboveCeiling(value) => scale.glyph(*value),
+                })
+                .collect();
+            if run.iter().any(is_red) {
+                glyphs.red().to_string()
+            } else {
+                glyphs
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use unicode_width::UnicodeWidthStr;
-
     use super::*;
     use crate::reader::{self, Device, Reading};
     use crate::sources::{InFlight, Thresholds, Transferred};
@@ -340,14 +690,15 @@ dca · stalled · writers wait              1:32:23 PM
         let good = draining().glyphs(80, TALL);
         let view = draining().with_error();
         let failed = view.glyphs(80, TALL);
-        let banner = "\
- cannot read /sys/block/sda/stat: the disk went away
- Make sure that /proc and /sys are mounted, and that this command works:
- cat /sys/block/sda/stat
- If a disk went away during the run, run dca again.
-";
+        let banner = [
+            " cannot read /sys/block/sda/stat: the disk went away",
+            " Make sure that /proc and /sys are mounted, and that this command works:",
+            " cat '/sys/block/sda/stat'",
+            " If a disk went away during the run, run dca again.",
+        ]
+        .join("\n");
         let (header, rows) = good.split_once("\n\n").expect("a header");
-        assert_eq!(failed, format!("{header}\n\n{banner}\n{rows}"));
+        assert_eq!(failed, format!("{header}\n\n{banner}\n\n{rows}"));
 
         let painted = view.painted(80, TALL);
         let red = red(&painted);
