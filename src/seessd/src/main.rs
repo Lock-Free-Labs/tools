@@ -565,11 +565,15 @@ mod tests {
                 "  written  1,024,000,000,000 B   953.67 GiB",
                 "  write   256.0 MiB/s  512.00 MiB in 2s",
                 "  read    512.0 KiB/s    1.00 MiB in 2s",
+                "  writes in flight  157",
+                "  reads in flight     3",
                 "",
                 "nvme0  A model   SMART data needs root. Run: sudo \"$(command -v seessd)\" nvme1 \
                  nvme0",
                 "  write         0 B/s         0 B in 2s",
                 "  read          0 B/s         0 B in 2s",
+                "  writes in flight  157",
+                "  reads in flight     3",
             ]
         );
         let narrow = one_frame(&history, Duration::from_secs(1), Units::Iec, 80);

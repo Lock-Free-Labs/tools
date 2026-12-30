@@ -499,6 +499,7 @@ fn sparkline(values: &[f64], scale: &Scale) -> String {
 
 #[cfg(test)]
 mod tests {
+    use blockdev::InFlight;
     use unicode_width::UnicodeWidthStr;
 
     use super::*;
@@ -543,6 +544,8 @@ mod tests {
         mebibytes: Vec<(u64, u64)>,
         /// The disk has a block device. A disk with none has no counter.
         block_device: bool,
+        /// The requests in flight at each second, from 1.
+        in_flight: fn(usize) -> Option<InFlight>,
     }
 
     /// A history, and the time at which its frame is drawn.
@@ -610,7 +613,7 @@ mod tests {
                 .iter()
                 .map(|_| Poll {
                     counters: Err(unreadable()),
-                    in_flight: None,
+                    in_flight: Some(InFlight::default()),
                     health: Ok(health(43, 9, 0, 0)),
                 })
                 .collect();
@@ -631,7 +634,7 @@ mod tests {
                 .iter()
                 .map(|_| Poll {
                     counters: Ok(counters(self.now, 0, 0)),
-                    in_flight: None,
+                    in_flight: Some(InFlight::default()),
                     health: Err(fault()),
                 })
                 .collect();
@@ -674,7 +677,7 @@ mod tests {
         fn poll(&self, at: Instant, second: usize) -> Poll {
             Poll {
                 counters: Ok(self.counters(at, second)),
-                in_flight: None,
+                in_flight: (self.in_flight)(second).filter(|_| self.block_device),
                 health: (self.smart)(),
             }
         }
@@ -708,6 +711,13 @@ mod tests {
             smart: || Ok(health(43, 3, 188_751_535, 204_796_126)),
             mebibytes,
             block_device: true,
+            in_flight: |second| {
+                let writes = [1, 10, 20, 30, 40, 50, 60, 80];
+                Some(InFlight {
+                    reads: u64::from(second == 10),
+                    writes: writes.get((second - 1) / 4).copied().unwrap_or(76),
+                })
+            },
         }
     }
 
@@ -719,6 +729,7 @@ mod tests {
             smart: || Ok(health(50, 0, 75_259_328, 60_750_708)),
             mebibytes: vec![(0, 0); 34],
             block_device: true,
+            in_flight: |_| Some(InFlight::default()),
         }
     }
 
@@ -770,24 +781,28 @@ mod tests {
     }
 
     /// The block of [`busy`] at the width 80.
-    fn busy_block() -> [&'static str; 5] {
+    fn busy_block() -> [&'static str; 7] {
         [
             "nvme0  Samsung SSD 990 PRO 4TB   43 °C   spare 100 % (threshold 10 %)   used 3 %",
             "  read      96,640,785,920,000 B    87.89 TiB",
             "  written  104,855,616,512,000 B    95.36 TiB",
             "  write  ▁▁▁▁▂▂▂▂▃▃▃▃▄▄▄▄▅▅▅▅▆▆▆▆▇▇▇▇▇▇▇▇▄▄   312.0 MiB/s   12.91 GiB in 34s",
             "  read   ▁▁▁▁▁▁▁▁▁▂▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁     3.0 MiB/s  249.00 MiB in 34s",
+            "  writes in flight  ▁▁▁▁▁▁▁▁▂▂▂▂▃▃▃▃▄▄▄▄▅▅▅▅▆▆▆▆▇▇▇▇▇▇   76",
+            "  reads in flight   ▁▁▁▁▁▁▁▁▁▇▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    0",
         ]
     }
 
     /// The block of [`quiet`] at the width 80.
-    fn quiet_block() -> [&'static str; 5] {
+    fn quiet_block() -> [&'static str; 7] {
         [
             "nvme1  T-FORCE TM8FGQ004T   50 °C   spare 100 % (threshold 10 %)   used 0 %",
             "  read     38,532,775,936,000 B    35.04 TiB",
             "  written  31,104,362,496,000 B    28.28 TiB",
             "  write  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁         0 B/s         0 B in 34s",
             "  read   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁         0 B/s         0 B in 34s",
+            "  writes in flight  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    0",
+            "  reads in flight   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    0",
         ]
     }
 
@@ -918,6 +933,61 @@ mod tests {
         );
     }
 
+    /// The other disk keeps its values.
+    #[test]
+    fn a_disk_that_does_not_give_its_requests_in_flight_shows_that_they_are_absent() {
+        let view = View::of(&[
+            Load {
+                in_flight: |second| Some(InFlight::default()).filter(|_| second < 34),
+                ..quiet()
+            },
+            busy(),
+        ]);
+        let bars = "▁".repeat(33);
+        let absent = ["writes in flight ", "reads in flight  "]
+            .map(|label| format!("  {label} {bars}   n/a"));
+        let block = [&quiet_block()[..5], &[&absent[0], &absent[1]]].concat();
+        assert_eq!(
+            lines(&view.disks(LIVE, 80, TALL)),
+            [&block[..], &[""], &busy_block()].concat()
+        );
+        assert!(view
+            .glyphs(ONE_SHOT, 80, TALL)
+            .contains("\n  writes in flight  n/a\n  reads in flight   n/a\n"));
+    }
+
+    /// The value is after the sparkline, and the two values have one right edge.
+    #[test]
+    fn a_count_of_requests_with_many_digits_moves_no_column() {
+        let requests = |in_flight| {
+            let view = View::of(&[Load {
+                in_flight,
+                ..quiet()
+            }]);
+            let glyphs = view.disks(LIVE, 80, TALL);
+            lines(&glyphs)[5..].join("\n")
+        };
+        let bars = "▇".repeat(34);
+        let lowest = "▁".repeat(34);
+        assert_eq!(
+            requests(|_| Some(InFlight {
+                reads: 0,
+                writes: 65_535,
+            })),
+            format!("  writes in flight  {bars}  65535\n  reads in flight   {lowest}      0")
+        );
+        assert_eq!(
+            requests(|_| Some(InFlight {
+                reads: u64::MAX,
+                writes: 1,
+            })),
+            format!(
+                "  writes in flight  {bars}                     1\n  reads in flight   {bars}  \
+                 18446744073709551615"
+            )
+        );
+    }
+
     /// A person copies the command, thus it stays in one piece.
     #[test]
     fn the_text_of_no_block_device_breaks_only_outside_the_command() {
@@ -952,12 +1022,14 @@ mod tests {
     #[test]
     fn three_disks_stack_and_a_disk_that_needs_root_says_so() {
         let view = View::of(&[busy(), without_root("nvme7"), quiet()]);
-        let [_, _, _, write, read] = quiet_block();
+        let [_, _, _, write, read, writes, reads] = quiet_block();
         let needs_root = [
             "nvme7  A third disk",
             "  SMART data needs root. Run: sudo \"$(command -v seessd)\" nvme0 nvme7 nvme1",
             write,
             read,
+            writes,
+            reads,
         ];
         assert_eq!(
             lines(&view.disks(LIVE, 80, TALL)),
@@ -973,7 +1045,7 @@ mod tests {
         let title = |width| {
             let glyphs = view.disks(ONE_SHOT, width, TALL);
             let mut title: Vec<String> = glyphs.lines().map(str::to_owned).collect();
-            title.truncate(title.len() - 2);
+            title.truncate(title.len() - 4);
             title
         };
         assert_eq!(
@@ -1011,7 +1083,7 @@ mod tests {
             },
             ..quiet()
         }]);
-        let [_, _, _, write, read] = quiet_block();
+        let [_, _, _, write, read, writes, reads] = quiet_block();
         assert_eq!(
             lines(&view.disks(LIVE, 80, TALL)),
             [
@@ -1020,6 +1092,8 @@ mod tests {
                 "  error 5). Run: sudo dmesg",
                 write,
                 read,
+                writes,
+                reads,
             ]
         );
     }
@@ -1035,7 +1109,7 @@ mod tests {
             },
             ..quiet()
         }]);
-        let [_, _, _, write, read] = quiet_block();
+        let [_, _, _, write, read, writes, reads] = quiet_block();
         assert_eq!(
             lines(&view.disks(LIVE, 80, TALL)),
             [
@@ -1044,6 +1118,8 @@ mod tests {
                 "  Run: ls -l '/dev/nvme1'",
                 write,
                 read,
+                writes,
+                reads,
             ]
         );
     }
@@ -1054,7 +1130,7 @@ mod tests {
             smart: || Err(Fault::NoAnswer { late: None }),
             ..quiet()
         }]);
-        let [_, _, _, write, read] = quiet_block();
+        let [_, _, _, write, read, writes, reads] = quiet_block();
         assert_eq!(
             lines(&view.disks(LIVE, 80, TALL)),
             [
@@ -1063,6 +1139,8 @@ mod tests {
                 "  Run: sudo dmesg",
                 write,
                 read,
+                writes,
+                reads,
             ]
         );
     }
@@ -1123,6 +1201,8 @@ mod tests {
                 written,
                 "  write   312.0 MiB/s   12.91 GiB in 34s",
                 "  read      3.0 MiB/s  249.00 MiB in 34s",
+                "  writes in flight   76",
+                "  reads in flight     0",
             ]
         );
     }
@@ -1133,15 +1213,17 @@ mod tests {
         let charts = |width| {
             let glyphs = view.disks(LIVE, width, TALL);
             let mut charts: Vec<String> = glyphs.lines().map(str::to_owned).collect();
-            charts.split_off(charts.len() - 2)
+            charts.split_off(charts.len() - 4)
         };
         let columns = |line: &String| line.chars().filter(|glyph| is_bar(*glyph)).count();
-        assert_eq!(charts(54).iter().map(columns).collect::<Vec<_>>(), [8, 8]);
+        assert_eq!(charts(54).iter().map(columns).collect::<Vec<_>>(), [8; 4]);
         assert_eq!(
             charts(53),
             [
                 "  write   312.0 MiB/s   12.91 GiB in 34s",
-                "  read      3.0 MiB/s  249.00 MiB in 34s"
+                "  read      3.0 MiB/s  249.00 MiB in 34s",
+                "  writes in flight   76",
+                "  reads in flight     0",
             ]
         );
     }
@@ -1193,8 +1275,8 @@ mod tests {
         };
         let style = Style { form, ..LIVE };
         let text = frame(&history.expect("a history"), at, style, size);
-        let (_, time) = text.rsplit_once(" in ").expect("a time");
-        time.to_owned()
+        let (_, time) = text.rsplit_once(" B in ").expect("a time");
+        time.lines().next().expect("a line").to_owned()
     }
 
     /// Until the run is as long as the window, the bytes cover only the time of the run.
@@ -1242,8 +1324,10 @@ mod tests {
         let history = History::new(window, &disks, earlier, reading(vec![quiet().poll(now, 0)]));
         let history = history.expect("a history");
         let text = View { history, now }.disks(LIVE, 56, TALL);
-        assert!(text.ends_with(" 0 B in 1500001ms"), "{text}");
-        assert_eq!(lines(&text).pop().map(UnicodeWidthStr::width), Some(56));
+        let mut rates = lines(&text);
+        rates.retain(|line| line.ends_with(" 0 B in 1500001ms"));
+        let widths: Vec<usize> = rates.iter().map(|line| line.width()).collect();
+        assert_eq!(widths, [56, 56], "{text}");
     }
 
     /// An empty column has no reading, and a column with the lowest glyph has one.
@@ -1252,10 +1336,13 @@ mod tests {
         let mut view = View::of(&[quiet()]);
         view.now += Duration::from_secs(10);
         let glyphs = view.disks(LIVE, 80, TALL);
-        let row = lines(&glyphs).pop().expect("a row");
         assert_eq!(
-            row,
-            "  read   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                   0 B/s         0 B in 34s"
+            lines(&glyphs)[4..],
+            [
+                "  read   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                   0 B/s         0 B in 34s",
+                "  writes in flight  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁              0",
+                "  reads in flight   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁              0",
+            ]
         );
     }
 
@@ -1357,20 +1444,36 @@ mod tests {
         );
     }
 
-    /// A low terminal loses whole blocks from the bottom, and one line gives their count.
+    /// The host and each disk stay, and no line gives the count of the rows that go away.
+    #[test]
+    fn a_low_terminal_loses_the_requests_in_flight_of_each_disk_first() {
+        let view = View::of(&[busy(), quiet(), without_root("nvme2")]);
+        let is_of_requests = |line: &&str| line.contains(" in flight ");
+        let all = view.glyphs(LIVE, 80, 25);
+        let mut rows = lines(&all);
+        assert_eq!(rows.len(), 25, "{all}");
+        assert_eq!(rows.iter().filter(|line| is_of_requests(line)).count(), 6);
+        rows.retain(|line| !is_of_requests(line));
+        for height in [24, 19] {
+            assert_eq!(lines(&view.glyphs(LIVE, 80, height)), rows, "{height}");
+        }
+    }
+
+    /// A low terminal then loses whole disks from the bottom, and one line gives their
+    /// count. The rows of the requests in flight do not come back.
     #[test]
     fn a_low_terminal_loses_whole_disks_from_the_bottom() {
         let view = View::of(&[busy(), quiet(), without_root("nvme2")]);
-        let (first, second) = (busy_block(), quiet_block());
+        let (first, second) = (&busy_block()[..5], &quiet_block()[..5]);
         let all = view.disks(LIVE, 80, 19);
         assert_eq!(lines(&all).len(), 16);
         assert!(!all.contains("more disk"), "{all}");
 
-        let two = [&first[..], &[""], &second, &["", "+1 more disk"]].concat();
+        let two = [first, &[""], second, &["", "+1 more disk"]].concat();
         for height in [16, 18] {
             assert_eq!(lines(&view.disks(LIVE, 80, height)), two, "{height}");
         }
-        let one = [&first[..], &["", "+2 more disks"]].concat();
+        let one = [first, &["", "+2 more disks"]].concat();
         for height in [10, 15] {
             assert_eq!(lines(&view.disks(LIVE, 80, height)), one, "{height}");
         }
@@ -1381,7 +1484,7 @@ mod tests {
     #[test]
     fn a_terminal_lower_than_one_disk_shows_the_start_of_the_first_disk() {
         let view = View::of(&[busy(), quiet()]);
-        let [title, read, written, write, bottom] = busy_block();
+        let [title, read, written, write, bottom, ..] = busy_block();
         let [dirty, writeback] = host_rows();
         let block = [title, read, written, write, bottom];
         for (height, rows) in [(8, 5), (5, 2), (4, 1)] {
@@ -1443,8 +1546,8 @@ mod tests {
         let view = View::of(&[busy()]).after_a_smart_fault(refused_command);
         let tall = view.disks(LIVE, 80, TALL);
         // The two lines of the banner and the empty line are before the block.
-        let block: Vec<&str> = tall.lines().skip(3).collect();
-        assert_eq!(block.len(), 5, "{tall}");
+        let block: Vec<&str> = tall.lines().skip(3).take(5).collect();
+        assert_eq!(tall.lines().count(), 3 + 7, "{tall}");
         assert_eq!(
             lines(&view.disks(LIVE, 80, 9)),
             [&first[..], &block].concat()
@@ -1504,7 +1607,7 @@ mod tests {
             let widest = glyphs.lines().map(UnicodeWidthStr::width).max();
             (counts, widest)
         };
-        assert_eq!(width_with(0).0.len(), 2);
+        assert_eq!(width_with(0).0.len(), 4);
         for mebibytes in [1, 1023, 1024 * 1023 + 1023, 1 << 32] {
             assert_eq!(width_with(mebibytes), width_with(0), "{mebibytes}");
         }

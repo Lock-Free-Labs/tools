@@ -418,7 +418,8 @@ mod tests {
 
     /// The view reads the size of its terminal for each frame, and it reads neither
     /// `COLUMNS` nor `LINES`. The child is this test again. Its terminal first has one
-    /// row less than the two disks need, and then exactly the rows that they need.
+    /// row less than the two disks need with no row of the requests in flight, and then
+    /// exactly the rows that they need with these rows.
     #[test]
     fn the_view_has_the_size_of_its_terminal() {
         if std::env::var_os(SIZE_CHILD_MARKER).is_some() {
@@ -429,7 +430,8 @@ mod tests {
                 height: usize::MAX,
             };
             let rows = frame(&history, Instant::now(), STYLE, size).lines().count();
-            set_rows(rows - 1);
+            let of_requests = 2 * history.disks().len();
+            set_rows(rows - of_requests - 1);
             let mut readings = 0;
             let poll = || {
                 readings += 1;
@@ -469,9 +471,11 @@ mod tests {
         assert!(low.contains("nvme0  A model"), "{low}");
         assert!(low.contains("+1 more disk"), "{low}");
         assert!(!low.contains("nvme1"), "{low}");
+        assert!(!low.contains("in flight"), "{low}");
         assert!(tall.contains("nvme0  A model"), "{tall}");
         assert!(tall.contains("nvme1  A model"), "{tall}");
         assert!(!tall.contains("more disk"), "{tall}");
+        assert_eq!(tall.matches("reads in flight").count(), 2, "{tall}");
         for frame in &painted {
             let widest = frame.lines().map(UnicodeWidthStr::width).max();
             assert_eq!(widest, Some(FRAME_WIDTH), "{frame}");
