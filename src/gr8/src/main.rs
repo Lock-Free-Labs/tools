@@ -169,11 +169,18 @@ fn format_reset_time(epoch: i64, zone: &TimeZone) -> String {
     }
 }
 
+/// Gives the seconds from the present time to the Unix timestamp `epoch`, or a
+/// negative count when `epoch` is past. `epoch` comes from the reply of GitHub,
+/// thus the count stops at the limits of `i64`.
+fn seconds_until(epoch: i64) -> i64 {
+    epoch.saturating_sub(Timestamp::now().as_second())
+}
+
 /// Calculates the time remaining until the reset timestamp and formats it as a human-readable string
 /// Returns None if the reset time is in the past or invalid
 /// Returns format like "1h 23m 45s" for times with hours, "5m 30s" for shorter durations
 fn format_time_until_reset(epoch: i64) -> Option<String> {
-    format_duration_seconds(epoch - Timestamp::now().as_second())
+    format_duration_seconds(seconds_until(epoch))
 }
 
 /// Formats a duration in seconds as a human-readable string
@@ -208,8 +215,7 @@ const MIN_ELAPSED_FOR_RATE: i64 = 60;
 /// Returns None if not enough time has elapsed to calculate a meaningful rate,
 /// or if the rate limit data is invalid (e.g., reset time in the past).
 fn calculate_rate_per_minute(rate_limit: &RateLimit) -> Option<f64> {
-    let now = Timestamp::now().as_second();
-    let time_until_reset = rate_limit.reset - now;
+    let time_until_reset = seconds_until(rate_limit.reset);
 
     // If reset time is in the past or at the edge, can't calculate meaningful rate
     if time_until_reset <= 0 {
@@ -272,8 +278,7 @@ fn predict_exhaustion(rate_limit: &RateLimit) -> ExhaustionPrediction {
     let time_to_exhaust_seconds =
         (time_to_exhaust_minutes * 60.0).clamp(0.0, i64::MAX as f64) as i64;
 
-    let now = Timestamp::now().as_second();
-    let time_until_reset = rate_limit.reset - now;
+    let time_until_reset = seconds_until(rate_limit.reset);
 
     if time_to_exhaust_seconds < time_until_reset {
         ExhaustionPrediction::WillExhaust(time_to_exhaust_seconds)
