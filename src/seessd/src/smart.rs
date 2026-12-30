@@ -69,7 +69,7 @@ pub enum Fault {
     #[error("SMART data needs root")]
     NeedsRoot,
     /// The device file does not open for a different reason.
-    #[error("No SMART data: cannot open {}: {source}", device.display())]
+    #[error("cannot open {}: {source}", device.display())]
     Open {
         /// The device file.
         device: PathBuf,
@@ -77,7 +77,7 @@ pub enum Fault {
         source: io::Error,
     },
     /// The command for the log page failed.
-    #[error("No SMART data: cannot read the log page of {}: {source}", device.display())]
+    #[error("cannot read the log page of {}: {source}", device.display())]
     Command {
         /// The device file.
         device: PathBuf,
@@ -85,7 +85,7 @@ pub enum Fault {
         source: io::Error,
     },
     /// The reply is not a complete log page.
-    #[error("No SMART data: cannot use the log page of {}: {source}", device.display())]
+    #[error("cannot use the log page of {}: {source}", device.display())]
     Page {
         /// The device file.
         device: PathBuf,

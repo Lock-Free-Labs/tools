@@ -101,6 +101,15 @@ impl Traffic {
             },
         }
     }
+
+    /// Takes the traffic of `later`, a time that comes after this one.
+    ///
+    /// The bytes sum. The rates keep the largest value, thus a merge hides no peak.
+    pub fn merge(&mut self, later: Self) {
+        self.bytes = [self.bytes, later.bytes].into_iter().sum();
+        self.rate.read = self.rate.read.max(later.rate.read);
+        self.rate.written = self.rate.written.max(later.rate.written);
+    }
 }
 
 impl Reader {

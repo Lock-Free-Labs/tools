@@ -71,12 +71,15 @@ impl History {
             .zip(later)
             .map(|((disk, earlier), later)| {
                 let last = later.counters?;
+                let traffic = Traffic::between(&earlier, &last);
+                let mut samples = timeseries::History::new(window, last.at);
+                samples.push(last.at, traffic);
                 Ok(DiskHistory {
                     disk: disk.clone(),
                     window,
                     start: earlier.at,
-                    rate: Transferred::default(),
-                    samples: timeseries::History::new(window, last.at),
+                    rate: traffic.rate,
+                    samples,
                     last,
                     error: None,
                     smart: Smart {
@@ -108,7 +111,22 @@ impl History {
 impl DiskHistory {
     /// Takes one reading of the disk.
     fn record(&mut self, poll: Poll) {
-        let _ = (poll, MOST_SAMPLES);
+        self.error = match poll.counters {
+            Ok(counters) => {
+                let traffic = Traffic::between(&self.last, &counters);
+                self.rate = traffic.rate;
+                self.samples.push_merged(
+                    counters.at,
+                    traffic,
+                    self.window / MOST_SAMPLES,
+                    Traffic::merge,
+                );
+                self.last = counters;
+                None
+            }
+            Err(error) => Some(error),
+        };
+        self.smart.record(poll.health);
     }
 
     /// The disk.
@@ -134,20 +152,48 @@ impl DiskHistory {
     /// The time that [`bytes`](Self::bytes) covers: the window, or the time since the
     /// start of a run that is shorter.
     pub fn covered(&self) -> Duration {
-        self.window
+        let run = self.last.at.saturating_duration_since(self.start);
+        run.min(self.window)
     }
 
     /// The largest rates of each of `count` columns of the window at `now`, or `None`
     /// for a column with no reading.
     pub fn peaks(&self, now: Instant, count: usize) -> Vec<Option<Transferred>> {
-        let _ = now;
-        vec![None; count]
+        self.samples
+            .columns(now, count)
+            .iter()
+            .map(|column| {
+                let peaks = column.iter().copied().reduce(|mut held, later| {
+                    held.merge(later);
+                    held
+                });
+                peaks.map(|traffic| traffic.rate)
+            })
+            .collect()
     }
 
     /// The errors of the newest reading. The values on the screen are then older.
     pub fn errors(&self) -> Vec<String> {
-        let _ = (&self.error, &self.smart.fault, &self.last, self.start);
-        Vec::new()
+        let counters = self.error.as_ref().map(ToString::to_string);
+        let smart = self.smart.fault.as_ref().map(ToString::to_string);
+        counters
+            .into_iter()
+            .chain(smart)
+            .map(|error| format!("{}: {error}", self.disk.controller))
+            .collect()
+    }
+}
+
+impl Smart {
+    /// Takes one reading of the values.
+    fn record(&mut self, health: Result<Health, Fault>) {
+        self.fault = match health {
+            Err(fault) if self.shown.is_ok() => Some(fault),
+            newest => {
+                self.shown = newest;
+                None
+            }
+        };
     }
 }
 
