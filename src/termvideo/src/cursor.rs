@@ -40,8 +40,9 @@ pub struct Cursor {
     pub look: CursorLook,
     /// The cell of the cursor.
     pub(super) cell: Cell,
-    /// The text color of the cell.
-    pub(super) text: (u8, u8, u8),
+    /// Tells if the character of the cell keeps its text color, thus the cursor goes
+    /// below the text.
+    pub(super) keeps_text_color: bool,
 }
 
 /// How a cursor paints its shape.
@@ -96,27 +97,29 @@ impl Cursor {
         let cell = terminal.get_grid().get(row)?.get(column)?;
         let (text, background) = terminal.resolve_cell_colors(cell);
         let color = look.color.unwrap_or(text);
+        let (paint, keeps_text_color) =
+            Paint::of(look, cell.ch, [text, background], (color, opacity));
         Some(Self {
             column,
             row,
             color,
             opacity,
-            paint: Paint::of(look, cell.ch, [text, background], (color, opacity)),
+            paint,
             motion: Motion::at(
                 look.settings.animation,
                 (since_output / ANIMATION_TIME).rem_euclid(1.0),
             ),
             look,
             cell: cell.clone(),
-            text,
+            keeps_text_color,
         })
     }
 }
 
 impl Paint {
-    /// The paint of a cursor with `look` on a cell that shows `character`. `text` and
-    /// `background` are the colors of the cell. `color` and `opacity` are those of the
-    /// cursor.
+    /// The paint of a cursor with `look` on a cell that shows `character`, and whether
+    /// that character keeps its text color. `text` and `background` are the colors of the
+    /// cell. `color` and `opacity` are those of the cursor.
     ///
     /// The character has the background color of the cell. But below a light cursor it
     /// keeps its text color, when that color has more contrast to the ground.
@@ -125,19 +128,19 @@ impl Paint {
         character: char,
         [text, background]: [(u8, u8, u8); 2],
         (color, opacity): ((u8, u8, u8), f64),
-    ) -> Self {
+    ) -> (Self, bool) {
         let settings = &look.settings;
         let is_thin_line = settings.shape == CustomShape::Standard
             && look.shape != CursorShape::Block
             && settings.size == Size::Thin;
         if is_thin_line {
-            return Self::Color;
+            return (Self::Color, false);
         }
         if settings.fill == Fill::Outline {
-            return Self::Outline;
+            return (Self::Outline, false);
         }
         if matches!(character, ' ' | '\0') {
-            return Self::Color;
+            return (Self::Color, false);
         }
         let (red, green, blue) = background;
         let color = with_opacity(color, opacity);
@@ -145,10 +148,8 @@ impl Paint {
         let ground = (red, green, blue);
         let keeps_text_color = opacity < TEXT_COLOR_OPACITY
             && color_similarity(text, ground) > color_similarity(background, ground);
-        Self::Cell {
-            character: if keeps_text_color { text } else { background },
-            ground,
-        }
+        let character = if keeps_text_color { text } else { background };
+        (Self::Cell { character, ground }, keeps_text_color)
     }
 }
 

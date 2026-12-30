@@ -55,7 +55,7 @@ impl Cursor {
                 });
             }
         }
-        if self.keeps_text_color() {
+        if self.keeps_text_color {
             self.cover_cell(image, layout, &ink);
         }
     }
@@ -71,7 +71,7 @@ impl Cursor {
         layout: &FrameLayout,
         fonts: &mut FontManager,
     ) {
-        if self.keeps_text_color() {
+        if self.keeps_text_color {
             return;
         }
         let ink = self.ink(layout);
@@ -87,12 +87,6 @@ impl Cursor {
             let color = with_opacity((*red, *green, *blue), 1.0);
             blend_pixel(image, place, color, part);
         }
-    }
-
-    /// Tells if the character of the cell keeps its text color, thus the cursor goes
-    /// below the text.
-    fn keeps_text_color(&self) -> bool {
-        matches!(self.paint, Paint::Cell { character, .. } if character == self.text)
     }
 
     /// Mixes the color of the cursor into the pixels of `ink`, with the opacity of
