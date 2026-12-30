@@ -25,10 +25,10 @@ use crate::evictions::{count_entries, EvictionCounter, WALK_INTERVAL};
 ///
 /// Unlike `gsw` (which is filesystem-event driven), seescc's loop is
 /// **timer-driven**: sccache exposes nothing to subscribe to, so a fresh poll is
-/// triggered by a `recv_timeout` *timeout*, not by an event. The channel carries
-/// only the things a poll can't produce on its own. A terminal resize and a user quit
-/// come from the reader thread of the terminal, and the end of a walk comes from the
-/// thread of that walk.
+/// triggered by a `recv_timeout` *timeout*, or by the end of a walk. The channel
+/// carries only the things a poll can't produce on its own. A terminal resize and a
+/// user quit come from the reader thread of the terminal, and the end of a walk comes
+/// from the thread of that walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Event {
     /// The terminal was resized. The previously-painted bytes are now laid out
@@ -191,7 +191,7 @@ impl WatchState {
 ///
 /// seescc's loop is **timer-driven** (sccache has no events to subscribe to), so
 /// the structure differs from `gsw`'s fs-event loop in two ways: a poll is
-/// triggered by a `recv_timeout` *timeout* rather than an event, and the channel
+/// triggered by a `recv_timeout` *timeout* or by the end of a walk, and the channel
 /// only ever carries an [`Event`] of this module. Three closures keep
 /// the loop unit-testable with no TTY, no real sccache, and no real time:
 ///
@@ -274,11 +274,11 @@ where
 
 /// Run one poll → apply → render → paint cycle.
 ///
-/// The immediate first frame and each timeout-driven tick share this one code
-/// path, so they can never drift apart. The `painter` skips the paint of a frame
-/// that did not change. A failed poll is absorbed by [`WatchState::apply_poll`]
-/// into a non-fatal banner, so this returns `Err` only when `paint` itself fails —
-/// never for a poll error.
+/// The immediate first frame, each timeout-driven tick, and the end of each walk
+/// share this one code path, so they can never drift apart. The `painter` skips the
+/// paint of a frame that did not change. A failed poll is absorbed by
+/// [`WatchState::apply_poll`] into a non-fatal banner, so this returns `Err` only
+/// when `paint` itself fails — never for a poll error.
 fn poll_once<P, R, Pa>(
     state: &mut WatchState,
     painter: &mut Painter,
