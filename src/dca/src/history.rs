@@ -365,6 +365,119 @@ mod tests {
         );
     }
 
+    /// The only column of the history of `readings` in [`LONG_WINDOW`], where all
+    /// of them go into one sample.
+    fn merged_row(
+        readings: &[(f64, Reading)],
+        row: impl Fn(&Columns<'_>) -> Vec<Cell>,
+    ) -> Vec<Cell> {
+        let start = Instant::now();
+        let history = history_of(LONG_WINDOW, start, readings);
+        let now = after(start, 30.0);
+        assert_eq!(sample_count(&history, now), 1, "the readings must merge");
+        row(&history.columns(now, 1))
+    }
+
+    /// A reading before the first sample, and then the two readings `first` and
+    /// `second`, which merge.
+    fn pair(first: Reading, second: Reading) -> [(f64, Reading); 3] {
+        [(-1.0, reading(0, 0)), (0.0, first), (10.0, second)]
+    }
+
+    #[test]
+    fn a_merge_keeps_the_largest_dirty_and_writeback_bytes_and_the_ceiling() {
+        let mut high = reading(21, 0);
+        high.writeback = 9 * UNIT;
+        let low = reading(1, 0);
+        for readings in [pair(high.clone(), low.clone()), pair(low, high)] {
+            assert_eq!(
+                merged_row(&readings, |columns| columns.dirty()),
+                [Cell::AboveCeiling(bytes(21))]
+            );
+            assert_eq!(
+                merged_row(&readings, |columns| columns.writeback()),
+                [level(9)]
+            );
+        }
+    }
+
+    /// A second device can come between two readings, thus one of the two readings
+    /// of a merge can have no count for it.
+    #[test]
+    fn a_merge_keeps_the_most_requests_in_flight_of_each_device() {
+        let mut high = reading(1, 0);
+        high.devices = vec![device("sda", 0, 7, 2), device("sdb", 0, 3, 4)];
+        let mut low = reading(1, 0);
+        low.devices = vec![device("sda", 0, 1, 9)];
+        for readings in [pair(high.clone(), low.clone()), pair(low, high)] {
+            for (index, reads, writes) in [(0, 7.0, 9.0), (1, 3.0, 4.0)] {
+                let row = merged_row(&readings, |columns| columns.reads(index));
+                assert_eq!(row, [Cell::Level(reads)], "reads of device {index}");
+                let row = merged_row(&readings, |columns| columns.writes(index));
+                assert_eq!(row, [Cell::Level(writes)], "writes of device {index}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_merge_keeps_the_longest_time_to_drain() {
+        // 8 units, at 1 unit in 1 s and then at 4 units in 1 s: 8 s and then 2 s.
+        let long_first = [
+            (-1.0, reading(8, 0)),
+            (0.0, reading(8, 1)),
+            (10.0, reading(8, 41)),
+        ];
+        let long_last = [
+            (-1.0, reading(8, 0)),
+            (0.0, reading(8, 4)),
+            (10.0, reading(8, 14)),
+        ];
+        // A clear backlog after the longest time counts as 0 s.
+        let clear_last = [
+            (-1.0, reading(8, 0)),
+            (0.0, reading(8, 1)),
+            (10.0, reading(0, 41)),
+        ];
+        for readings in [long_first, long_last, clear_last] {
+            assert_eq!(
+                merged_row(&readings, |columns| columns.time_to_drain()),
+                [Cell::Level(8.0)]
+            );
+        }
+    }
+
+    #[test]
+    fn a_merge_keeps_a_stall() {
+        let stall_first = [
+            (-1.0, reading(11, 0)),
+            (0.0, reading(11, 0)),
+            (10.0, reading(11, 40)),
+        ];
+        let stall_last = [
+            (-1.0, reading(11, 0)),
+            (0.0, reading(11, 4)),
+            (10.0, reading(11, 4)),
+        ];
+        for readings in [stall_first, stall_last] {
+            assert_eq!(
+                merged_row(&readings, |columns| columns.time_to_drain()),
+                [Cell::Stalled]
+            );
+        }
+    }
+
+    /// The default window with the shortest interval: 250 ms is more than the
+    /// window / [`MOST_SAMPLES`].
+    #[test]
+    fn the_default_window_keeps_each_reading_of_the_shortest_interval() {
+        let start = Instant::now();
+        let readings: Vec<(f64, Reading)> = (0_u32..100)
+            .map(|index| (f64::from(index) * 0.25, reading(1, 0)))
+            .collect();
+        let history = history_of(Duration::from_secs(15 * 60), start, &readings);
+        assert_eq!(sample_count(&history, after(start, 25.0)), 99);
+    }
+
     #[test]
     fn a_column_shows_the_largest_value_of_its_readings() {
         let start = Instant::now();
