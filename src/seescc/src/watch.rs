@@ -10,6 +10,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -17,16 +18,17 @@ use crossterm::event::Event as CtEvent;
 use liveframe::{is_quit_key, Forward, Painter};
 use termwindow::effective_terminal_width;
 
-use crate::evictions::EvictionCounter;
+use crate::config::MetricKey;
+use crate::evictions::{count_entries, EvictionCounter, WALK_INTERVAL};
 
 /// An external event the watch loop reacts to between polls.
 ///
 /// Unlike `gsw` (which is filesystem-event driven), seescc's loop is
 /// **timer-driven**: sccache exposes nothing to subscribe to, so a fresh poll is
-/// triggered by a `recv_timeout` *timeout*, not by an event. The only events
-/// carried on the channel are the two things a poll can't produce on its own — a
-/// terminal resize and a user quit — both originating from the keyboard /
-/// resize reader thread wired in by a later slice.
+/// triggered by a `recv_timeout` *timeout*, not by an event. The channel carries
+/// only the things a poll can't produce on its own. A terminal resize and a user quit
+/// come from the reader thread of the terminal, and the end of a walk comes from the
+/// thread of that walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Event {
     /// The terminal was resized. The previously-painted bytes are now laid out
@@ -190,7 +192,7 @@ impl WatchState {
 /// seescc's loop is **timer-driven** (sccache has no events to subscribe to), so
 /// the structure differs from `gsw`'s fs-event loop in two ways: a poll is
 /// triggered by a `recv_timeout` *timeout* rather than an event, and the channel
-/// only ever carries [`Event::Resize`] / [`Event::Quit`]. Three closures keep
+/// only ever carries an [`Event`] of this module. Three closures keep
 /// the loop unit-testable with no TTY, no real sccache, and no real time:
 ///
 /// - `poll` fetches fresh stats (production: shell out to sccache); its outcome
@@ -216,6 +218,10 @@ impl WatchState {
 ///   (no poll — the numbers haven't changed) and paints **unconditionally**,
 ///   even when the bytes match the frame on the screen, because that layout is
 ///   stale after the resize and suppression would wrongly skip the redraw.
+/// - **End of a walk ⇒ poll.** [`Event::WalkEnded`] gives the count of the cache
+///   entries to the state and then does the work of a tick. The new count is thus on
+///   the screen at once, also with a long `poll_interval`, and the counters of that
+///   poll are as close to the walk as possible.
 /// - **Quit / disconnect ⇒ clean return.** [`Event::Quit`] returns `Ok(())`
 ///   with no further work; a disconnected channel (every sender dropped) is
 ///   likewise a clean shutdown.
@@ -255,7 +261,11 @@ where
                 painter.force_next();
                 paint(painter, &render(state))?;
             }
-            Ok(Event::WalkEnded(_)) => {}
+            // The poll after a walk uses its result.
+            Ok(Event::WalkEnded(entries)) => {
+                state.finish_walk(entries);
+                poll_once(state, painter, &mut poll, &mut render, &mut paint)?;
+            }
             // Quit, or every sender gone: clean shutdown.
             Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -468,14 +478,15 @@ pub(crate) fn run(
     let _session = altscreen::Session::enter(altscreen::Options::default())?;
 
     let (tx, rx) = mpsc::channel();
-    liveframe::spawn_event_reader(tx, forward_input);
+    liveframe::spawn_event_reader(tx.clone(), forward_until_the_end(tx.clone()));
 
     // Anchor the sparkline slice grid once, here at watch startup, so every frame
     // buckets against the same grid and completed columns never shift under the
     // user. `Instant::now()` is captured a single time and threaded into the
     // history ring via `WatchState::new`.
     let epoch = Instant::now();
-    let mut state = WatchState::new(config.window, epoch);
+    let mut state =
+        WatchState::new(config.window, epoch).with_evictions(eviction_counter(config, tx));
     let mut painter = Painter::new();
     event_loop(
         &rx,
@@ -517,25 +528,61 @@ fn eviction_counter(
     config: &crate::config::Config,
     events: Sender<Event>,
 ) -> Option<EvictionCounter> {
-    let _ = (config, events);
-    None
+    let has_row = config
+        .metrics
+        .iter()
+        .any(|spec| spec.key == MetricKey::CacheEvictions);
+    has_row.then(|| {
+        EvictionCounter::new(WALK_INTERVAL, move |directory| {
+            start_walk(directory, &events, count_entries);
+        })
+    })
 }
 
 /// Runs `count` on `directory` in a thread of its own, and sends the result to
-/// `events`.
+/// `events` as an [`Event::WalkEnded`].
+///
+/// The function returns at once, thus a slow disk stops no poll and no paint. The
+/// event always comes, also when the count fails or when the thread does not start.
 fn start_walk(
     directory: PathBuf,
     events: &Sender<Event>,
     count: impl FnOnce(&Path) -> io::Result<u64> + Send + 'static,
 ) {
-    let _ = (directory, events, count);
+    let result = events.clone();
+    let walk = thread::Builder::new()
+        .name("seescc-walk".to_string())
+        .spawn(move || {
+            // The send fails when the loop ended, and then no one needs the count.
+            let _ = result.send(Event::WalkEnded(count(&directory).ok()));
+        });
+    if walk.is_err() {
+        let _ = events.send(Event::WalkEnded(None));
+    }
+}
+
+/// Sends [`Event::Quit`] when it is dropped.
+struct QuitOnDrop(Sender<Event>);
+
+impl Drop for QuitOnDrop {
+    fn drop(&mut self) {
+        // The send fails when the loop ended already.
+        let _ = self.0.send(Event::Quit);
+    }
 }
 
 /// [`forward_input`] for the reader thread, which also ends the loop when that thread
 /// ends.
+///
+/// The thread ends when the terminal is gone. It drops this function then, and the
+/// drop sends [`Event::Quit`]. The loop cannot see a closed channel in its place,
+/// because the counter of the evictions holds a sender for the whole run.
 fn forward_until_the_end(events: Sender<Event>) -> impl Fn(CtEvent) -> Forward<Event> + Send {
-    let _ = events;
-    forward_input
+    let end = QuitOnDrop(events);
+    move |event| {
+        let _held_until_the_end = &end;
+        forward_input(event)
+    }
 }
 
 /// What the reader thread sends to the watch loop for one terminal event.
@@ -1012,10 +1059,8 @@ metrics = [
 
     /// A state with a counter of evictions that starts no real walk.
     fn state_with_evictions(epoch: Instant) -> WatchState {
-        WatchState::new(TEST_WINDOW, epoch).with_evictions(Some(EvictionCounter::new(
-            crate::evictions::WALK_INTERVAL,
-            |_directory| {},
-        )))
+        WatchState::new(TEST_WINDOW, epoch)
+            .with_evictions(Some(EvictionCounter::new(WALK_INTERVAL, |_directory| {})))
     }
 
     /// The glyphs of the sparkline in `line`.
@@ -1038,7 +1083,7 @@ metrics = [
                 .to_string()
         };
         // One poll starts the walk, and the next poll takes its result.
-        let mut round = |state: &mut WatchState, step: u32, writes: u64, entries: u64| {
+        let round = |state: &mut WatchState, step: u32, writes: u64, entries: u64| {
             let at = base + POLL_STEP * step;
             state.apply_poll(Ok(written(writes, LOCATION)), at);
             state.finish_walk(Some(entries));
@@ -1534,7 +1579,7 @@ metrics = [
         let (tx, rx) = mpsc::channel();
         let walker = tx.clone();
         let counter = EvictionCounter::new(Duration::ZERO, move |directory| {
-            start_walk(directory, &walker, crate::evictions::count_entries);
+            start_walk(directory, &walker, count_entries);
         });
         let mut state = WatchState::new(TEST_WINDOW, Instant::now()).with_evictions(Some(counter));
         let location = format!("Local disk: {:?}", cache.path());
