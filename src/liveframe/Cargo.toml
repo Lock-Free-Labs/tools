@@ -1,0 +1,12 @@
+[package]
+name = "liveframe"
+version = "0.1.0"
+edition.workspace = true
+description = "A text frame that draws itself again in a terminal: the mode, the paint, the quit keys, and the reader of the events"
+license = "MIT"
+
+[dependencies]
+crossterm.workspace = true
+
+[lints]
+workspace = true

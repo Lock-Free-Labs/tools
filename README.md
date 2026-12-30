@@ -105,6 +105,17 @@ The guard `repo_guards::sparkline_wall` refuses a second glyph table in this wor
 
 Used by `faulte`, `krt`, and `seescc`.
 
+### liveframe
+A shared Rust library for a tool that shows a text frame and draws it again. It gives:
+- `decide_mode()`, which decides between one frame and a live view
+- `Painter`, which paints a frame in place of the last one, and which skips a frame that did not change
+- `is_quit_key()`, which knows a press of `q`, `Esc` or Ctrl-C
+- `spawn_event_reader()`, a thread that sends the keys and the resizes to the loop of the tool
+
+The guard `repo_guards::liveframe_wall` refuses a second copy of the paint in this workspace.
+
+Used by `gsw` and `seescc`.
+
 ### durations
 A shared Rust library that reads a duration from the text of a flag or of a setting, writes it back, and writes an
 elapsed time for a person. It gives:

@@ -13,6 +13,7 @@ use crate::render::{
     plan_section_caps, render, render_with_offset, LogEntry, RefreshStatus, RenderOptions, Snapshot,
 };
 use crate::snapshot::build_snapshot;
+use liveframe::{decide_mode, Mode};
 use termwindow::should_force_colors;
 
 mod age;
@@ -421,14 +422,15 @@ fn main() -> Result<()> {
         refresh_interval: refresh_interval(cli.refresh_interval),
     };
 
+    // A pipe, a file, and a stale `viddy gsw` wrapper get one frame.
     match decide_mode(cli.one_shot, stdout_is_tty) {
-        watch::Mode::OneShot => {
+        Mode::OneShot => {
             // Preserve the viddy-aware env sizing and the trailing newline of
             // the historical one-shot output exactly.
             let tty_size = termsize::stdout_size().map(|(w, h)| (usize::from(w), usize::from(h)));
             let lines_env: Option<usize> = std::env::var("LINES").ok().and_then(|s| s.parse().ok());
             let dims = watch::resolve_dimensions(
-                watch::Mode::OneShot,
+                Mode::OneShot,
                 &watch::SizeInputs {
                     tty_width: tty_size.map(|(w, _)| w),
                     tty_height: tty_size.map(|(_, h)| h),
@@ -446,7 +448,7 @@ fn main() -> Result<()> {
         }
         // Hand the handle over: watch mode owns the repository from here and
         // re-opens it on every refresh.
-        watch::Mode::Watch => watch::run(
+        Mode::Live => watch::run(
             handle,
             &cfg,
             cli.pull_settings(
@@ -454,20 +456,6 @@ fn main() -> Result<()> {
                 std::env::var(pull::GH_HOST_VARIABLE).ok(),
             ),
         ),
-    }
-}
-
-/// Which rendering mode to run in once a working-tree repo is in hand.
-///
-/// Watch mode is the default, but it only makes sense when there is a live
-/// terminal to take over: `--one-shot` and any non-TTY stdout (a pipe, a file,
-/// a stale `viddy gsw` wrapper) fall back to a single render. The not-a-repo
-/// case is handled earlier and never reaches here.
-fn decide_mode(force_one_shot: bool, stdout_is_tty: bool) -> watch::Mode {
-    if force_one_shot || !stdout_is_tty {
-        watch::Mode::OneShot
-    } else {
-        watch::Mode::Watch
     }
 }
 
@@ -2172,13 +2160,13 @@ mod tests {
     fn decide_mode_truth_table() {
         // Watch mode only when nothing forces a single render: no --one-shot
         // and a real TTY to take over.
-        assert_eq!(decide_mode(false, true), watch::Mode::Watch);
+        assert_eq!(decide_mode(false, true), Mode::Live);
         // --one-shot always wins, even on a TTY.
-        assert_eq!(decide_mode(true, true), watch::Mode::OneShot);
+        assert_eq!(decide_mode(true, true), Mode::OneShot);
         // Non-TTY (piped/captured) always falls back to one-shot, regardless
         // of the flag — this keeps `gsw | …` and stale `viddy gsw` working.
-        assert_eq!(decide_mode(false, false), watch::Mode::OneShot);
-        assert_eq!(decide_mode(true, false), watch::Mode::OneShot);
+        assert_eq!(decide_mode(false, false), Mode::OneShot);
+        assert_eq!(decide_mode(true, false), Mode::OneShot);
     }
 
     #[test]

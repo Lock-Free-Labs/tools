@@ -20,6 +20,7 @@ gitscratch.workspace = true
 ghrest.workspace = true
 gix.workspace = true
 ignore.workspace = true
+liveframe.workspace = true
 notify.workspace = true
 proctree.workspace = true
 proven.workspace = true

@@ -1,0 +1,413 @@
+//! The shared parts of a tool that shows a text frame and draws it again.
+//!
+//! Such a tool prints one frame into a pipe, and it owns the screen on a
+//! terminal. On the terminal, it paints its frame again when the frame changes,
+//! and it reads the keys and the resizes. This crate holds the parts that do not
+//! depend on the content of the frame.
+//!
+//! The tool keeps its own loop, its own timers, and its own events. It enters the
+//! screen through the crate `altscreen`, and it takes the size of its frame from
+//! the crate `termwindow`.
+
+use std::io::{self, Write};
+use std::sync::mpsc::Sender;
+use std::thread;
+
+use crossterm::cursor::MoveTo;
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::queue;
+use crossterm::terminal::{Clear, ClearType};
+
+/// Tells if a tool prints one frame or shows a live frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Print one frame, and end.
+    OneShot,
+    /// Own the screen, and paint the frame again until the user quits.
+    Live,
+}
+
+/// Gives the mode of a run.
+///
+/// The mode is [`Mode::OneShot`] when `force_one_shot` is true, or when standard
+/// output is not a terminal. A pipe, a file, and a wrapper such as `viddy(1)` have
+/// no screen that the tool can own.
+#[must_use]
+pub fn decide_mode(force_one_shot: bool, stdout_is_tty: bool) -> Mode {
+    if force_one_shot || !stdout_is_tty {
+        Mode::OneShot
+    } else {
+        Mode::Live
+    }
+}
+
+/// Paints a text frame on a screen that the tool owns.
+///
+/// The painter keeps the frame that is on the screen, thus a tool can give it each
+/// frame, also a frame that did not change.
+#[derive(Debug, Default)]
+pub struct Painter {
+    /// The frame on the screen, or `None` when nothing says what the screen
+    /// shows: before the first paint, after [`Painter::force_next`], and after a
+    /// paint that failed.
+    displayed: Option<String>,
+}
+
+impl Painter {
+    /// Gives a painter that knows no frame, thus its first paint always paints.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Paints `frame` on `out` in place of the frame that is there, and tells if
+    /// it painted. A frame that is on the screen already is not painted again.
+    ///
+    /// The paint moves the cursor home and clears the whole screen first, thus a
+    /// short frame leaves no text of a taller one. Raw mode moves a bare `\n` down
+    /// and not back to the first column, thus each `\n` goes out as `\r\n`.
+    ///
+    /// # Errors
+    ///
+    /// Gives the error of `out`. The next call then paints, also an equal frame,
+    /// because the screen can hold a part of this one.
+    pub fn paint(&mut self, out: &mut impl Write, frame: &str) -> io::Result<bool> {
+        if self.displayed.as_deref() == Some(frame) {
+            return Ok(false);
+        }
+        self.displayed = None;
+        queue!(out, MoveTo(0, 0), Clear(ClearType::All))?;
+        out.write_all(frame.replace('\n', "\r\n").as_bytes())?;
+        out.flush()?;
+        self.displayed = Some(frame.to_owned());
+        Ok(true)
+    }
+
+    /// Makes the next [`paint`](Self::paint) paint, also when its frame is equal to
+    /// the frame on the screen. Call it after a resize, because the terminal then
+    /// moved the text that was there.
+    pub fn force_next(&mut self) {
+        self.displayed = None;
+    }
+}
+
+/// Tells if `event` is a press of `q`, `Esc` or Ctrl-C.
+///
+/// Some terminals also report the release of a key. A release is never a quit.
+#[must_use]
+pub fn is_quit_key(event: &KeyEvent) -> bool {
+    if event.kind == KeyEventKind::Release {
+        return false;
+    }
+    match event.code {
+        KeyCode::Char('q') | KeyCode::Esc => true,
+        KeyCode::Char('c') => event.modifiers.contains(KeyModifiers::CONTROL),
+        _ => false,
+    }
+}
+
+/// What the reader does with one event of the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Forward<E> {
+    /// Read the next event.
+    Skip,
+    /// Send this event to the loop of the tool, and read the next one.
+    Send(E),
+    /// Send this event, and read no more. The keys that come after it stay for the
+    /// program that owns the terminal next.
+    SendAndStop(E),
+}
+
+/// Starts a thread that reads the events of the terminal, and that sends to `tx`
+/// what `forward` gives.
+///
+/// The thread stops as [`forward_events`] does.
+pub fn spawn_event_reader<E: Send + 'static>(
+    tx: Sender<E>,
+    forward: impl Fn(Event) -> Forward<E> + Send + 'static,
+) {
+    thread::spawn(move || forward_events(crossterm::event::read, &tx, forward));
+}
+
+/// Reads events from `source` on this thread, and sends to `tx` what `forward`
+/// gives.
+///
+/// The function returns after a [`Forward::SendAndStop`], when a send fails because
+/// the loop of the tool ended, or when `source` gives an error because the terminal
+/// is gone. A test gives a `source` of its own, thus it needs no terminal.
+pub fn forward_events<E>(
+    mut source: impl FnMut() -> io::Result<Event>,
+    tx: &Sender<E>,
+    forward: impl Fn(Event) -> Forward<E>,
+) {
+    while let Ok(event) = source() {
+        let (event, is_last) = match forward(event) {
+            Forward::Skip => continue,
+            Forward::Send(event) => (event, false),
+            Forward::SendAndStop(event) => (event, true),
+        };
+        if tx.send(event).is_err() || is_last {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    /// The bytes that move the cursor home and clear the screen.
+    const HOME_AND_CLEAR: &str = "\x1b[1;1H\x1b[2J";
+
+    /// A screen that keeps each byte, counts each flush, and can refuse a write.
+    #[derive(Default)]
+    struct Screen {
+        bytes: Vec<u8>,
+        flushes: usize,
+        broken: bool,
+    }
+
+    impl Screen {
+        /// Gives the bytes since the last call.
+        fn take(&mut self) -> String {
+            String::from_utf8(std::mem::take(&mut self.bytes)).expect("the bytes are text")
+        }
+    }
+
+    impl Write for Screen {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.broken {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_paint_goes_home_clears_and_writes_each_line_from_the_first_column() {
+        let mut screen = Screen::default();
+        let painted = Painter::new()
+            .paint(&mut screen, "one\ntwo\n")
+            .expect("paint");
+
+        assert!(painted, "the first frame must be painted");
+        assert_eq!(screen.take(), format!("{HOME_AND_CLEAR}one\r\ntwo\r\n"));
+        assert!(
+            screen.flushes > 0,
+            "a frame in a buffer is not on the screen"
+        );
+    }
+
+    #[test]
+    fn the_first_paint_paints_an_empty_frame() {
+        let mut screen = Screen::default();
+        let painted = Painter::new().paint(&mut screen, "").expect("paint");
+
+        assert!(painted, "the text of the shell can be on the screen");
+        assert_eq!(screen.take(), HOME_AND_CLEAR);
+    }
+
+    #[test]
+    fn a_frame_that_did_not_change_writes_no_byte() {
+        let mut screen = Screen::default();
+        let mut painter = Painter::new();
+        painter.paint(&mut screen, "frame").expect("paint");
+        screen.take();
+
+        assert!(!painter.paint(&mut screen, "frame").expect("paint"));
+        assert_eq!(screen.take(), "");
+    }
+
+    #[test]
+    fn a_frame_that_changed_is_painted() {
+        let mut screen = Screen::default();
+        let mut painter = Painter::new();
+        painter.paint(&mut screen, "old").expect("paint");
+        screen.take();
+
+        assert!(painter.paint(&mut screen, "new").expect("paint"));
+        assert_eq!(screen.take(), format!("{HOME_AND_CLEAR}new"));
+        assert!(
+            painter.paint(&mut screen, "old").expect("paint"),
+            "the painter compares with the last frame, and not with an earlier one",
+        );
+    }
+
+    #[test]
+    fn force_next_paints_an_equal_frame_one_time() {
+        let mut screen = Screen::default();
+        let mut painter = Painter::new();
+        painter.paint(&mut screen, "frame").expect("paint");
+        screen.take();
+
+        painter.force_next();
+        assert!(painter.paint(&mut screen, "frame").expect("paint"));
+        assert_eq!(screen.take(), format!("{HOME_AND_CLEAR}frame"));
+        assert!(
+            !painter.paint(&mut screen, "frame").expect("paint"),
+            "force_next is for one paint",
+        );
+    }
+
+    #[test]
+    fn a_paint_that_failed_makes_the_next_one_paint() {
+        let mut screen = Screen::default();
+        let mut painter = Painter::new();
+        painter.paint(&mut screen, "frame").expect("paint");
+        screen.take();
+
+        screen.broken = true;
+        painter
+            .paint(&mut screen, "other")
+            .expect_err("the screen refuses the write");
+        screen.broken = false;
+
+        assert!(
+            painter.paint(&mut screen, "frame").expect("paint"),
+            "the screen can hold a part of the frame that failed",
+        );
+    }
+
+    #[test]
+    fn only_a_terminal_with_no_one_shot_flag_gets_a_live_frame() {
+        let table = [
+            // force_one_shot, stdout_is_tty, the mode
+            (false, true, Mode::Live),
+            (true, true, Mode::OneShot),
+            (false, false, Mode::OneShot),
+            (true, false, Mode::OneShot),
+        ];
+        for (force_one_shot, stdout_is_tty, mode) in table {
+            assert_eq!(
+                decide_mode(force_one_shot, stdout_is_tty),
+                mode,
+                "force_one_shot={force_one_shot}, stdout_is_tty={stdout_is_tty}",
+            );
+        }
+    }
+
+    /// A key with a modifier and a kind.
+    fn key(code: KeyCode, modifiers: KeyModifiers, kind: KeyEventKind) -> KeyEvent {
+        KeyEvent::new_with_kind(code, modifiers, kind)
+    }
+
+    #[test]
+    fn a_press_of_q_esc_or_ctrl_c_is_a_quit() {
+        for (code, modifiers) in [
+            (KeyCode::Char('q'), KeyModifiers::NONE),
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Char('c'), KeyModifiers::CONTROL),
+            (
+                KeyCode::Char('c'),
+                KeyModifiers::CONTROL.union(KeyModifiers::SHIFT),
+            ),
+        ] {
+            assert!(
+                is_quit_key(&key(code, modifiers, KeyEventKind::Press)),
+                "{code:?} with {modifiers:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn a_release_is_never_a_quit() {
+        for (code, modifiers) in [
+            (KeyCode::Char('q'), KeyModifiers::NONE),
+            (KeyCode::Esc, KeyModifiers::NONE),
+            (KeyCode::Char('c'), KeyModifiers::CONTROL),
+        ] {
+            assert!(
+                !is_quit_key(&key(code, modifiers, KeyEventKind::Release)),
+                "{code:?} with {modifiers:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn each_other_key_is_not_a_quit() {
+        for (code, modifiers) in [
+            (KeyCode::Char('c'), KeyModifiers::NONE),
+            (KeyCode::Char('c'), KeyModifiers::ALT),
+            (KeyCode::Char('x'), KeyModifiers::NONE),
+            (KeyCode::Char('d'), KeyModifiers::CONTROL),
+            (KeyCode::Enter, KeyModifiers::NONE),
+        ] {
+            assert!(
+                !is_quit_key(&key(code, modifiers, KeyEventKind::Press)),
+                "{code:?} with {modifiers:?}",
+            );
+        }
+    }
+
+    /// The columns of a resize that the reader skips.
+    const SKIP: u16 = 1;
+
+    /// The columns of a resize that ends the reader.
+    const STOP: u16 = 2;
+
+    /// Gives the columns of a resize to the loop, by the rule of the two constants.
+    fn columns_of(event: Event) -> Forward<u16> {
+        match event {
+            Event::Resize(SKIP, _) => Forward::Skip,
+            Event::Resize(STOP, _) => Forward::SendAndStop(STOP),
+            Event::Resize(columns, _) => Forward::Send(columns),
+            _ => Forward::Skip,
+        }
+    }
+
+    /// Runs the reader on one resize for each of `columns`, and then on an error.
+    /// Gives how many events the reader did not read.
+    fn unread_after(columns: &[u16], tx: &Sender<u16>) -> usize {
+        let mut events: VecDeque<Event> = columns
+            .iter()
+            .map(|columns| Event::Resize(*columns, 24))
+            .collect();
+        forward_events(
+            || {
+                events
+                    .pop_front()
+                    .ok_or_else(|| io::ErrorKind::BrokenPipe.into())
+            },
+            tx,
+            columns_of,
+        );
+        events.len()
+    }
+
+    #[test]
+    fn the_reader_sends_each_event_but_a_skipped_one_until_a_read_fails() {
+        let (tx, rx) = mpsc::channel();
+
+        assert_eq!(unread_after(&[80, SKIP, 90], &tx), 0);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [80, 90]);
+    }
+
+    #[test]
+    fn the_reader_reads_nothing_after_send_and_stop() {
+        let (tx, rx) = mpsc::channel();
+
+        assert_eq!(unread_after(&[80, STOP, 90], &tx), 1);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [80, STOP]);
+    }
+
+    #[test]
+    fn the_reader_stops_when_the_loop_is_gone() {
+        let (tx, rx) = mpsc::channel();
+        drop(rx);
+
+        assert_eq!(
+            unread_after(&[SKIP, 80, 90], &tx),
+            1,
+            "the first send that fails is the last read",
+        );
+    }
+}
