@@ -16,6 +16,11 @@ use crate::sources::InFlight;
 /// noise.
 const RATE_SPAN: Duration = Duration::from_secs(5);
 
+/// The samples that a window holds, approximately. Each frame visits each sample
+/// for the columns and for each row, and `dca` runs on hosts with little free
+/// memory. Thus a long window must not keep each reading.
+const MOST_SAMPLES: u32 = 4096;
+
 /// The values of one reading that the rows draw.
 #[derive(Debug)]
 struct Sample {
@@ -286,15 +291,20 @@ mod tests {
         start + Duration::from_secs_f64(second + 1.0)
     }
 
+    /// The history of `readings` with a window of [`WINDOW`].
+    fn history(start: Instant, readings: &[(f64, Reading)]) -> History {
+        history_of(WINDOW, start, readings)
+    }
+
     /// The history of `readings`, each one with its second. The grid of the columns
     /// starts at the second of the second reading.
-    fn history(start: Instant, readings: &[(f64, Reading)]) -> History {
+    fn history_of(window: Duration, start: Instant, readings: &[(f64, Reading)]) -> History {
         let mut timed = readings
             .iter()
             .map(|(second, reading)| (after(start, *second), reading.clone()));
         let first = timed.next().expect("a first reading");
         let second = timed.next().expect("a second reading");
-        let mut history = History::new(WINDOW, first, second);
+        let mut history = History::new(window, first, second);
         for (at, reading) in timed {
             history.record(at, Ok(reading));
         }
@@ -313,6 +323,33 @@ mod tests {
     )]
     fn bytes(units: u64) -> f64 {
         (units * UNIT) as f64
+    }
+
+    /// A window so long that each reading of a test goes into one sample.
+    const LONG_WINDOW: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+    /// The samples that `history` shows in one column at `now`.
+    fn sample_count(history: &History, now: Instant) -> usize {
+        history
+            .columns(now, 1)
+            .0
+            .iter()
+            .map(|column| column.iter().count())
+            .sum()
+    }
+
+    #[test]
+    fn a_long_window_keeps_a_limited_count_of_samples() {
+        let start = Instant::now();
+        let readings: Vec<(f64, Reading)> = (0_u32..10_000)
+            .map(|index| (f64::from(index) * 0.25, reading(1, 0)))
+            .collect();
+        let history = history_of(LONG_WINDOW, start, &readings);
+        let count = sample_count(&history, after(start, 2_500.0));
+        assert!(
+            (1..=4_097).contains(&count),
+            "a window keeps at most about {MOST_SAMPLES} samples, got {count}"
+        );
     }
 
     #[test]
