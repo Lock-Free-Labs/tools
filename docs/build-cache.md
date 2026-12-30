@@ -65,7 +65,7 @@ Tim approves each exception. Remove an entry in the commit that removes its patt
 
 - **Pattern:** `cargo kani` compiles each dependency again, with the compiler of Kani and in `target/kani`. It gives each of these compilations the flag `-Ztrim-diagnostic-paths=no`. `mbx` does not know that flag, thus it does not keep the result.
 - **Reason:** a proof reads the code of each dependency, thus Kani compiles them all with its own compiler. The flag is in the program `kani-driver`, and `cargo kani` has no option that removes it.
-- **Cost:** 644 compilations run again in each new worktree, and 254 are hits. The first full Kani run in a worktree takes 96 s and writes 2.1 GB. The next one takes 28 s, and the proofs of `termstate` add about 200 s of CPU time ([the measurement](#the-kani-proofs)).
+- **Cost:** 644 compilations run again in each new worktree, and 254 are hits. The first full Kani run in a worktree takes 96 s and writes 2.1 GB. The next one takes 28 s, and the proofs of `termstate` add about 210 s of CPU time in user mode ([the measurement](#the-kani-proofs)).
 - **Limit:** only `scripts/rust-checks.sh --full` runs the proofs, thus `.husky/pre-push` and CI. A push of an issue-fleet step does not. `target/kani` is separate, thus no other build compiles again because of Kani.
 - **Decision:** issue #733 (decision D-733-3), 2026-12-28, Tim.
 - **Guard entry:** none. `KANI_CRATES` in `scripts/rust-checks.sh` holds the crates.
@@ -212,7 +212,7 @@ The 5 other calls ask the compiler for its version and its settings. `target/kan
 
 The 28 s are the time of the proofs. `find_pattern` of `hexfind` takes 22 s, `rgb_frame_bytes` of `ic` takes 6 s, and each other proof takes less than 3 s. The largest process used 1.4 GB of memory. The time on a Mac is in the log of the CI job `macos-latest`, on the line `cargo kani took N s`.
 
-Issue #963 added the 13 proofs of `termstate` on 2026-12-29. Two runs of `cargo kani -p termstate` on 99-ts, at a load average of 140, took 188 s and 244 s. They used 202 s and 214 s of CPU time in user mode, which the load changes less. The largest process used 2.0 GB of memory. `vte` is the only dependency that Kani did not compile before.
+Issue #963 added the 13 proofs of `termstate` on 2026-12-29. On 99-ts, at a load average of 145, `cargo kani -j --output-format terse -p termstate` took 276 s of wall time, thus less than the limit of 5 minutes. It used 213 s of CPU time in user mode and 167 s in system mode. Two runs with `-j 5`, at a load average of 140, took 188 s and 244 s. The proofs run at the same time, thus the sum of their wall times is larger: 713 s with `-j`. The largest process used 2.0 GB of memory. `vte` is the only dependency that Kani did not compile before.
 
 ### The Verus proofs
 
