@@ -19,7 +19,10 @@ const MODEL: &str = "model";
 /// The start of the name of a controller.
 const NAME: &str = "nvme";
 
-/// The directory of the device files.
+/// The directory of the device files, relative to the root.
+const DEVICE_FILES: &str = "dev";
+
+/// The start of the path of a device file, as a person writes it.
 const DEV: &str = "/dev/";
 
 /// The most disks of one screen.
@@ -80,31 +83,46 @@ impl fmt::Display for Controller {
 impl Controller {
     /// The controller with the name `name`, or `None` for a name of a different form.
     fn of_name(name: &str) -> Option<Self> {
-        let _ = name;
-        None
+        let digits = name.strip_prefix(NAME)?;
+        let controller = Self(digits.parse().ok()?);
+        // The number of a kernel name has no sign and no leading zero.
+        (controller.to_string() == name).then_some(controller)
     }
 
     /// Tells if `text` names this controller: `nvme0`, `/dev/nvme0`, or the name of a
     /// namespace such as `nvme0n1`.
     fn has_name(self, text: &str) -> bool {
-        let _ = (text, DEV);
-        false
+        let name = text.strip_prefix(DEV).unwrap_or(text);
+        Self::of_name(name) == Some(self) || self.has_namespace(name)
+    }
+
+    /// Tells if `disk` is the name of a namespace of this controller.
+    fn has_namespace(self, disk: &str) -> bool {
+        blockdev::nvme_controller(disk) == Some(self.0)
     }
 
     /// The device file of this controller below `root`.
     pub fn device_file(self, root: &Path) -> PathBuf {
-        root.join(self.to_string())
+        root.join(DEVICE_FILES).join(self.to_string())
     }
 
     /// The model name of this controller, from sysfs below `root`.
     pub fn model(self, root: &Path) -> String {
-        let _ = (root, MODEL);
-        UNKNOWN_MODEL.to_owned()
+        let file = root.join(CLASS).join(self.to_string()).join(MODEL);
+        let text = fs::read_to_string(file).unwrap_or_default();
+        match text.trim() {
+            "" => UNKNOWN_MODEL.to_owned(),
+            model => model.to_owned(),
+        }
     }
 
     /// The namespaces of this controller, from `disks`, the physical disks of the host.
     pub fn namespaces(self, disks: &[String]) -> Vec<String> {
-        disks.to_vec()
+        disks
+            .iter()
+            .filter(|disk| self.has_namespace(disk))
+            .cloned()
+            .collect()
     }
 }
 
@@ -115,9 +133,17 @@ impl Controller {
 ///
 /// Returns the error of the system when the list cannot be read.
 pub fn existing(root: &Path) -> io::Result<Vec<Controller>> {
-    fs::read_dir(root.join(CLASS))?
-        .map(|entry| entry.map(|_| Controller(0)))
-        .collect()
+    let entries = match fs::read_dir(root.join(CLASS)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut controllers = Vec::new();
+    for entry in entries {
+        controllers.extend(entry?.file_name().to_str().and_then(Controller::of_name));
+    }
+    controllers.sort_unstable();
+    Ok(controllers)
 }
 
 /// The disks that `picked` names, each one time, in the order of `picked`. If `picked`
@@ -128,13 +154,47 @@ pub fn existing(root: &Path) -> io::Result<Vec<Controller>> {
 /// Returns an [`Error`] when a name is unknown, and when the result has more than 3
 /// disks.
 pub fn select(existing: &[Controller], picked: &[String]) -> Result<Vec<Controller>, Error> {
-    let _ = picked;
-    Ok(existing.to_vec())
+    if picked.is_empty() {
+        return if existing.len() > MOST {
+            Err(Error::TooManyExist {
+                existing: existing.to_vec(),
+            })
+        } else {
+            Ok(existing.to_vec())
+        };
+    }
+    let mut selected = Vec::new();
+    for name in picked {
+        let Some(&controller) = existing.iter().find(|disk| disk.has_name(name)) else {
+            return Err(Error::Unknown {
+                name: name.clone(),
+                existing: existing.to_vec(),
+            });
+        };
+        if !selected.contains(&controller) {
+            selected.push(controller);
+        }
+    }
+    if selected.len() > MOST {
+        return Err(Error::TooManyPicked {
+            picked: selected,
+            existing: existing.to_vec(),
+        });
+    }
+    Ok(selected)
 }
 
 /// The disks that exist, and a command that shows the first ones of `command`.
 fn advice(existing: &[Controller], command: &[Controller]) -> String {
-    format!("{existing:?} {command:?}")
+    if existing.is_empty() {
+        return "No NVMe disk exists, and seessd shows only NVMe disks.".to_owned();
+    }
+    let command = command.get(..MOST).unwrap_or(command);
+    format!(
+        "These disks exist: {}\nRun: seessd {}",
+        names(existing, ", "),
+        names(command, " ")
+    )
 }
 
 /// The names of `disks`, with `separator` between them.
