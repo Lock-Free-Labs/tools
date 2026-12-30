@@ -5,6 +5,7 @@
 #![deny(clippy::indexing_slicing)]
 
 mod smart;
+mod units;
 
 use buildinfo::version_string;
 use clap::Parser;
