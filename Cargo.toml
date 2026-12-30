@@ -427,3 +427,14 @@ string_slice = "warn"
 # run prints and a reader skips. The banned methods are listed in the
 # clippy.toml beside this manifest, which covers every member.
 disallowed_methods = "deny"
+
+# The options of each `cargo kani` command that starts at the root. They are here
+# and not in scripts/rust-checks.sh, so that a run by hand gives the same verdict.
+[workspace.metadata.kani.flags]
+# Kani also asks if each assertion can be reached, and it prints the answer. A
+# proof does not need the answer, and the proofs of termstate take longer with it.
+no-assertion-reach-checks = true
+
+[workspace.metadata.kani.unstable]
+# The proofs of termstate replace some functions with `#[kani::stub]`.
+stubbing = true

@@ -1265,6 +1265,8 @@ impl TerminalState {
     /// Tells if the state obeys the rule that each index of the emulator needs: the
     /// grid has `height` rows of `width` cells, both are at least 1, and the cursor,
     /// the two saved cursors and the margins are inside the grid.
+    ///
+    /// The Kani proofs of `proofs` show that `process_output` keeps this rule.
     #[cfg(any(test, kani))]
     fn grid_invariant(&self) -> bool {
         self.width >= 1
@@ -2627,6 +2629,9 @@ impl TerminalState {
         }
     }
 }
+
+#[cfg(kani)]
+mod proofs;
 
 #[cfg(test)]
 mod tests;
