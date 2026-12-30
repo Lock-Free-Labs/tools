@@ -4,6 +4,8 @@
 #![deny(unsafe_code, clippy::print_stdout, clippy::print_stderr)]
 #![deny(clippy::indexing_slicing)]
 
+#[cfg(target_os = "linux")]
+mod admin;
 mod disks;
 mod history;
 mod poll;

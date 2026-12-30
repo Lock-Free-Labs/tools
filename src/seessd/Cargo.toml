@@ -18,6 +18,10 @@ num-format.workspace = true
 thiserror.workspace = true
 timeseries.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# The ioctl for the SMART log page.
+nix.workspace = true
+
 [dev-dependencies]
 blockdev = { workspace = true, features = ["testing"] }
 serde_json.workspace = true

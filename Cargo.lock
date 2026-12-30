@@ -11448,6 +11448,7 @@ dependencies = [
  "blockdev",
  "buildinfo",
  "clap",
+ "nix 0.32.0",
  "num-format",
  "serde_json",
  "thiserror 2.0.21",
