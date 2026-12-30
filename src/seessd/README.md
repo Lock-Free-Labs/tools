@@ -72,7 +72,7 @@ The block `host` is above the disks. The kernel keeps written data in RAM, and `
 - **The height** goes from 0 to the largest value of the row in the window, in 7 equal parts. Thus a steady backlog of 1 GiB with changes of 1 MiB draws a flat line. The two rates of a disk have one scale, thus their heights compare. Each other row has its own scale, and so has each disk.
 - **The first frame** comes after two readings that are 250 ms apart, also when the interval is longer.
 - **On a narrow terminal**, the end of the title goes to the next line, and so do the spans that do not fit. The histories go away when fewer than 8 columns stay for them.
-- **On a low terminal**, the requests in flight of each disk go away first, and then the bytes of the spans of each disk. Then whole disks go away from the bottom, and a line such as `+2 more disks` gives their count. The block `host` stays.
+- **On a low terminal**, the requests in flight of each disk go away first, and then the bytes of the spans of each disk. Then whole disks go away from the bottom, and a line such as `+2 more disks` gives their count. The first line of the errors and the block `host` stay. A terminal that is too low for these lines shows the first ones of them.
 
 ## One frame
 
