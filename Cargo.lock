@@ -1928,6 +1928,8 @@ name = "clocktext"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
+ "jiff 1.1.1",
 ]
 
 [[package]]

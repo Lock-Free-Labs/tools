@@ -98,6 +98,18 @@ where
     }
 }
 
+impl At<jiff::tz::TimeZone> for jiff::Timestamp {
+    fn text(&self, _zone: &jiff::tz::TimeZone, _form: Form) -> String {
+        String::new()
+    }
+}
+
+impl At<jiff::tz::TimeZone> for jiff::ZonedDateTime {
+    fn text(&self, _zone: &jiff::tz::TimeZone, _form: Form) -> String {
+        String::new()
+    }
+}
+
 /// A time zone whose crate reads RFC 3339 text as an `Instant`.
 ///
 /// `Instant` tells the implementations apart. Without it, the implementation for
@@ -111,6 +123,12 @@ pub trait ReadsRfc3339<Instant> {
 impl<Zone: TimeZone> ReadsRfc3339<DateTime<FixedOffset>> for Zone {
     fn read(text: &str) -> Option<DateTime<FixedOffset>> {
         DateTime::parse_from_rfc3339(text).ok()
+    }
+}
+
+impl ReadsRfc3339<jiff::Timestamp> for jiff::tz::TimeZone {
+    fn read(_text: &str) -> Option<jiff::Timestamp> {
+        None
     }
 }
 
@@ -286,6 +304,132 @@ mod tests {
                 for text in texts(&instant, &zone) {
                     assert!(text.ends_with(" AM") || text.ends_with(" PM"), "{text:?}");
                 }
+            }
+        }
+    }
+
+    /// The zone of the clock changes in the tests, in the database of each crate.
+    const NEW_YORK: &str = "America/New_York";
+
+    /// [`NEW_YORK`] as a zone of chrono and as a zone of jiff.
+    fn new_york() -> (chrono_tz::Tz, jiff::tz::TimeZone) {
+        (
+            NEW_YORK.parse().expect("chrono-tz holds the zone"),
+            jiff::tz::TimeZone::get(NEW_YORK)
+                .expect("the time zone database of the system holds the zone: install tzdata"),
+        )
+    }
+
+    /// The zone `seconds` east of UTC, as a zone of chrono and as a zone of jiff.
+    fn fixed(seconds: i32) -> (FixedOffset, jiff::tz::TimeZone) {
+        let offset = jiff::tz::Offset::from_seconds(seconds).expect("the offset is valid");
+        (
+            FixedOffset::east_opt(seconds).expect("the offset is valid"),
+            jiff::tz::TimeZone::fixed(offset),
+        )
+    }
+
+    /// The four texts of the instant `second` seconds after the epoch, in `zones`.
+    /// Fails when a time of jiff gives a text that differs from the time of chrono.
+    fn same_texts<Tz>(second: i64, zones: &(Tz, jiff::tz::TimeZone)) -> [String; 4]
+    where
+        Tz: TimeZone,
+        Tz::Offset: Display,
+    {
+        let (chrono_zone, jiff_zone) = zones;
+        let expected = texts(
+            &DateTime::from_timestamp(second, 0).expect("chrono holds the instant"),
+            chrono_zone,
+        );
+        let instant = jiff::Timestamp::from_second(second).expect("jiff holds the instant");
+        assert_eq!(texts(&instant, jiff_zone), expected, "{instant}");
+        // The zone of the time itself does not reach the text.
+        let (_, tokyo) = fixed(9 * 3600);
+        let zoned = instant.to_zoned_datetime(tokyo);
+        assert_eq!(texts(&zoned, jiff_zone), expected, "{zoned}");
+        expected
+    }
+
+    #[test]
+    fn a_time_of_jiff_gives_the_text_of_chrono_in_a_fixed_zone() {
+        let start = at(0, 0, 0).timestamp();
+        for offset in [
+            0,
+            9 * 3600,
+            5 * 3600 + 1800,
+            -5 * 3600,
+            14 * 3600,
+            -12 * 3600,
+        ] {
+            let zones = fixed(offset);
+            // Each hour of a day, and a minute and a second of one digit.
+            for hour in 0..24 {
+                same_texts(start + hour * 3600 + 5 * 60 + 9, &zones);
+            }
+        }
+        assert_eq!(
+            same_texts(start, &fixed(-5 * 3600)),
+            [
+                "7:00 PM",
+                "7:00:00 PM",
+                "2026-12-02 7:00 PM",
+                "2026-12-02 7:00:00 PM"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_time_of_jiff_gives_the_text_of_chrono_on_each_side_of_a_clock_change() {
+        let zones = new_york();
+        for (utc, expected) in [
+            // The clocks go forward: 2:00 AM becomes 3:00 AM.
+            ("2026-03-08T06:59:59Z", "2026-03-08 1:59:59 AM"),
+            ("2026-03-08T07:00:00Z", "2026-03-08 3:00:00 AM"),
+            // The clocks go back: 2:00 AM becomes 1:00 AM.
+            ("2026-11-01T05:59:59Z", "2026-11-01 1:59:59 AM"),
+            ("2026-11-01T06:00:00Z", "2026-11-01 1:00:00 AM"),
+        ] {
+            let instant = DateTime::parse_from_rfc3339(utc).expect("the text is RFC 3339");
+            let [.., date_clock_seconds] = same_texts(instant.timestamp(), &zones);
+            assert_eq!(date_clock_seconds, expected, "{utc}");
+            for text in [
+                rfc3339_date_clock_seconds(utc, &zones.0),
+                rfc3339_date_clock_seconds(utc, &zones.1),
+            ] {
+                assert_eq!(text, expected, "{utc}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_zone_of_jiff_gives_the_rfc_3339_text_of_a_zone_of_chrono() {
+        let (chrono_zone, jiff_zone) = fixed(-4 * 3600);
+        for text in [
+            "2026-05-25T18:43:05Z",
+            "2026-05-25T18:43:05.109Z",
+            "2026-05-25T18:43:05.123456789Z",
+            "2026-05-25 18:43:05Z",
+            "2026-05-25T01:30:00+00:00",
+            "2026-05-25T18:43:05+09:00",
+            // None of these is an RFC 3339 time, thus each one stays unchanged.
+            "2026-05-25T18:43:05",
+            "2026-05-25",
+            "not-a-timestamp",
+            "",
+        ] {
+            assert_eq!(
+                rfc3339_date_clock_seconds(text, &jiff_zone),
+                rfc3339_date_clock_seconds(text, &chrono_zone),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_ends_of_the_calendar_of_jiff_give_the_text_of_chrono() {
+        for instant in [jiff::Timestamp::MIN, jiff::Timestamp::MAX] {
+            for offset in [14 * 3600, -12 * 3600] {
+                same_texts(instant.as_second(), &fixed(offset));
             }
         }
     }
