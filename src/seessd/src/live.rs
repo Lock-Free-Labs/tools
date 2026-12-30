@@ -130,6 +130,8 @@ mod tests {
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use gitscratch::testing::pty::Pty;
+    use rustix::termios::{tcsetwinsize, Winsize};
+    use unicode_width::UnicodeWidthStr;
 
     use super::*;
     use crate::fixture::{counters, disks, health, unreadable};
@@ -143,6 +145,27 @@ mod tests {
 
     /// The variable that marks the child of the test on a terminal.
     const CHILD_MARKER: &str = "SEESSD_LIVE_VIEW_CHILD";
+
+    /// The variable that marks the child of the test of the size of the terminal.
+    const SIZE_CHILD_MARKER: &str = "SEESSD_LIVE_VIEW_SIZE_CHILD";
+
+    /// The columns of each terminal of a test.
+    const TERMINAL_COLUMNS: u16 = 80;
+
+    /// The widest line of a frame on such a terminal: one column stays empty.
+    const FRAME_WIDTH: usize = TERMINAL_COLUMNS as usize - 1;
+
+    /// A model name that is wider than the terminal, thus its title shows the width
+    /// that the frame got.
+    const LONG_MODEL: &str =
+        "A model with a name that is much wider than the terminal of this test, \
+                              thus the frame cuts it";
+
+    /// The form of the view of each test on a terminal.
+    const STYLE: Style = Style {
+        units: Units::Iec,
+        sparklines: true,
+    };
 
     /// A reading of a disk that wrote `written` bytes since its start.
     fn poll(written: u64) -> Vec<Poll> {
@@ -324,22 +347,23 @@ mod tests {
         );
     }
 
+    /// Ends a child on a terminal that hangs, because its parent waits for the end
+    /// with no limit.
+    fn end_a_child_that_hangs() {
+        thread::spawn(|| {
+            thread::sleep(testwait::EVENT_BOUND);
+            std::process::exit(9);
+        });
+    }
+
     /// The whole view, with the keys of a real terminal and no real disk. The child is
     /// this test again.
     #[test]
     fn a_key_of_the_terminal_ends_the_view_after_its_first_frame() {
         if std::env::var_os(CHILD_MARKER).is_some() {
-            // The parent waits for the end of the child with no limit.
-            thread::spawn(|| {
-                thread::sleep(testwait::EVENT_BOUND);
-                std::process::exit(9);
-            });
-            let style = Style {
-                units: Units::Iec,
-                sparklines: true,
-            };
+            end_a_child_that_hangs();
             let poll = || unreachable!("no interval ended");
-            show(history(), NEVER, style, poll).expect("a view");
+            show(history(), NEVER, STYLE, poll).expect("a view");
             return;
         }
         let mut child = childenv::fixture_command(
@@ -352,12 +376,99 @@ mod tests {
                 "--nocapture",
             ])
             .env(CHILD_MARKER, "1");
-        let output = Pty::open(80).run_with_stdin_on_terminal(child, b"q");
+        let output = Pty::open(TERMINAL_COLUMNS).run_with_stdin_on_terminal(child, b"q");
         let text = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{:?}: {text}", output.status);
         let (_, screen) = text.split_once("\x1b[?1049").expect("the alternate screen");
         let (screen, _) = screen.split_once("\x1b[?1049l").expect("the end of it");
         assert!(screen.contains("nvme0  A model   41 °C"), "{screen}");
         assert!(screen.contains("1 B in "), "{screen}");
+    }
+
+    /// Good readings of the two disks of [`two_disks`].
+    fn two_polls(written: u64) -> Vec<Poll> {
+        [poll(written), poll(written)]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// A history of two disks, of which the first one has a long model name.
+    fn two_disks() -> History {
+        let disks = disks(&[("nvme0", LONG_MODEL), ("nvme1", "A model")]);
+        let earlier = vec![counters(Instant::now(), 0, 0); 2];
+        History::new(NEVER, &disks, earlier, two_polls(1)).expect("a history")
+    }
+
+    /// Gives the terminal of standard output `rows` rows.
+    fn set_rows(rows: usize) {
+        let size = Winsize {
+            ws_row: u16::try_from(rows).expect("a count of rows"),
+            ws_col: TERMINAL_COLUMNS,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        };
+        tcsetwinsize(io::stdout(), size).expect("a terminal that takes a size");
+    }
+
+    /// The view reads the size of its terminal for each frame, and it reads neither
+    /// `COLUMNS` nor `LINES`. The child is this test again. Its terminal first has one
+    /// row less than the two disks need, and then exactly the rows that they need.
+    #[test]
+    fn the_view_has_the_size_of_its_terminal() {
+        if std::env::var_os(SIZE_CHILD_MARKER).is_some() {
+            end_a_child_that_hangs();
+            let history = two_disks();
+            let size = Size {
+                width: FRAME_WIDTH,
+                height: usize::MAX,
+            };
+            let rows = frame(&history, Instant::now(), STYLE, size).lines().count();
+            set_rows(rows - 1);
+            let mut readings = 0;
+            let poll = || {
+                readings += 1;
+                // The frame of the first reading is on the terminal now.
+                if readings > 1 {
+                    std::process::exit(0);
+                }
+                set_rows(rows);
+                two_polls(2)
+            };
+            show(history, Duration::from_millis(1), STYLE, poll).expect("a view");
+            unreachable!("the second reading ends the child");
+        }
+        let mut child = childenv::fixture_command(
+            std::env::current_exe().expect("the path of this test binary"),
+        );
+        child
+            .args([
+                "live::tests::the_view_has_the_size_of_its_terminal",
+                "--exact",
+                "--nocapture",
+            ])
+            .env(SIZE_CHILD_MARKER, "1")
+            // A view that reads one of these gives a different frame.
+            .env("COLUMNS", "200")
+            .env("LINES", "100");
+        let output = Pty::open(TERMINAL_COLUMNS).run_with_stdout_on_terminal(child);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{:?}: {error}", output.status);
+        // The entry of the alternate screen also clears the screen, before any frame.
+        let mut painted = frames(&output.stdout);
+        painted.retain(|frame| !frame.is_empty());
+        let [low, .., tall] = painted.as_slice() else {
+            panic!("fewer than two frames: {painted:?}");
+        };
+        assert!(low.contains("nvme0  A model"), "{low}");
+        assert!(low.contains("+1 more disk"), "{low}");
+        assert!(!low.contains("nvme1"), "{low}");
+        assert!(tall.contains("nvme0  A model"), "{tall}");
+        assert!(tall.contains("nvme1  A model"), "{tall}");
+        assert!(!tall.contains("more disk"), "{tall}");
+        for frame in &painted {
+            let widest = frame.lines().map(UnicodeWidthStr::width).max();
+            assert_eq!(widest, Some(FRAME_WIDTH), "{frame}");
+        }
     }
 }

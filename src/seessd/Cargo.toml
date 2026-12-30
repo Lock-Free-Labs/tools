@@ -37,6 +37,7 @@ nix.workspace = true
 blockdev = { workspace = true, features = ["testing"] }
 childenv.workspace = true
 gitscratch = { workspace = true, features = ["testing"] }
+rustix = { workspace = true, features = ["termios"] }
 serde_json.workspace = true
 testcolor.workspace = true
 testwait.workspace = true

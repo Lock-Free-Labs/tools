@@ -11457,6 +11457,7 @@ dependencies = [
  "liveframe",
  "nix 0.32.0",
  "num-format",
+ "rustix 1.1.6",
  "serde_json",
  "shellquote",
  "sparkline",
