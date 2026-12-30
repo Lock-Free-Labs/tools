@@ -545,4 +545,103 @@ mod tests {
             ),
         ]);
     }
+
+    /// The next day has 23 or 25 hours, thus 24 hours later is a different clock time.
+    #[test]
+    fn a_past_clock_time_keeps_its_hour_on_the_evening_before_a_clock_change() {
+        assert_targets(&[
+            (
+                "2026-03-07T20:30:00-05:00",
+                "9:00",
+                "2026-03-08T09:00:00-04:00",
+            ),
+            (
+                "2026-03-07T22:00:00-05:00",
+                "9:00",
+                "2026-03-08T09:00:00-04:00",
+            ),
+            (
+                "2026-10-31T20:30:00-04:00",
+                "9:00",
+                "2026-11-01T09:00:00-05:00",
+            ),
+            (
+                "2026-10-31T22:00:00-04:00",
+                "9:00",
+                "2026-11-01T09:00:00-05:00",
+            ),
+        ]);
+    }
+
+    /// The step to the opposite half of the day is 12 hours of the clock, and so is
+    /// the distance that permits it.
+    #[test]
+    fn the_opposite_half_of_the_day_keeps_its_hour_across_a_clock_change() {
+        assert_targets(&[
+            (
+                "2026-03-08T00:10:00-05:00",
+                "13:30",
+                "2026-03-08T01:30:00-05:00",
+            ),
+            (
+                "2026-10-31T23:30:00-04:00",
+                "12:45",
+                "2026-11-01T00:45:00-04:00",
+            ),
+            (
+                "2026-11-01T00:10:00-04:00",
+                "12:45",
+                "2026-11-01T12:45:00-05:00",
+            ),
+            // 1:30 AM occurs two times, and the first one is the closest.
+            (
+                "2026-11-01T00:10:00-04:00",
+                "13:30",
+                "2026-11-01T01:30:00-04:00",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn an_opposite_half_of_the_day_that_the_clocks_skip_is_no_target() {
+        assert_targets(&[(
+            "2026-03-08T00:30:00-05:00",
+            "14:30",
+            "2026-03-08T14:30:00-04:00",
+        )]);
+    }
+
+    /// The clock time from the present time to the target, for a present time of
+    /// `hour`:10 on `date` in [`NEW_YORK`].
+    fn clock_distance(date: civil::Date, hour: i8, text: &str) -> SignedDuration {
+        let now = date
+            .at(hour, 10, 0, 0)
+            .in_tz(NEW_YORK)
+            .expect("the time zone database of the system holds the zone: install tzdata");
+        parse_time_string(text, &now)
+            .expect("the clock time has a target")
+            .datetime()
+            .duration_since(now.datetime())
+    }
+
+    #[test]
+    fn the_day_before_a_clock_change_gives_the_clock_times_of_each_other_day() {
+        /// The clocks of March 8 skip this time.
+        const SKIPPED: &str = "2:30";
+        let ordinary = civil::date(2026, 6, 15);
+        for before in [civil::date(2026, 3, 7), civil::date(2026, 10, 31)] {
+            for hour in 0..24 {
+                for text in (0..24).map(|typed| format!("{typed}:30")) {
+                    if text == SKIPPED && before.month() == 3 {
+                        continue;
+                    }
+                    assert_eq!(
+                        clock_distance(before, hour, &text),
+                        clock_distance(ordinary, hour, &text),
+                        "`runat {text}` at {hour}:10 on {before}"
+                    );
+                }
+            }
+        }
+    }
 }
