@@ -1375,6 +1375,71 @@ units moves to `durations::elapsed`.
 - `seescc` - `poll_interval` and `window`, and the window in the footer
 - `spv` - the time since the start of a process, in the card
 
+## Memory Values of Linux
+
+Every tool in this repository that reads a value of `/proc/meminfo` **must** read
+it through the `meminfo` library crate at `src/meminfo/`. A second parser fails
+the guard.
+
+### Why
+
+`drun` and `glance` each had a private parser of this file, and `dca` needed a
+third (issue #929). The messages of the two did not agree, and only `glance` named
+the file.
+
+### Usage
+
+Take the crate with `meminfo.workspace = true`:
+
+```rust
+use meminfo::Key;
+
+let text = std::fs::read_to_string(meminfo::PATH)?;
+let dirty = meminfo::kib(&text, Key::Dirty)?;
+```
+
+- **The tool reads the file**, and the crate takes its text. `drun` gets the text
+  from a container on a different host. Thus the crate compiles on each platform,
+  and a test gives it a string.
+- **The error names the line and not the file.** Put `meminfo::PATH` before it.
+- **If a tool needs a different line, add its `Key` to the crate.** The guard reads
+  the names from `Key::ALL`, thus it needs no change.
+
+### The Guard
+
+`repo_guards::meminfo_wall` parses each file that cargo compiles, except the files
+of `src/meminfo/` and its own file. It refuses three forms in product code:
+
+1. **A string literal that holds the word `meminfo`**, for example
+   `"/proc/meminfo"`, or the `"meminfo"` of a `join`. Write `meminfo::PATH`.
+2. **A string literal that is the name of a `Key`**, also with one `:` after it.
+3. **The identifier `Meminfo`**, which is the reader of the crate `procfs`.
+
+Test code passes, because a test writes the text of the file as sample data. A doc
+comment passes too. A literal such as `"Dirty"` with a different meaning fails, and
+a different text fixes it. A file that does not parse is a refusal and not a clean
+report. The guard has no list of exemptions.
+
+### What the Guard Does Not Prove
+
+- A name that `concat!` or other code joins from parts.
+- A parser that reads the file through `meminfo::PATH`, for a line that has no `Key`.
+- A different source of the same values. The crate `sysinfo` also reads the file on
+  Linux.
+
+### Guards Enforcing This
+
+- `repo_guards::meminfo_wall` (`src/repo-guards/src/meminfo_wall.rs`) — no product
+  code outside the crate `meminfo` names the file, a line of it, or the reader of
+  `procfs`. `src/repo-guards/tests/integration/meminfo_wall.rs` holds one fixture
+  for each form, and one test that audits this workspace.
+
+### Tools Currently Using meminfo
+
+- `drun` - the memory of each host, from the text that the probe container prints
+- `glance` - the free percentage of a Linux host
+- `repo-guards` - the names of the keys, for the guard
+
 ## Video Frames
 
 Every tool in this repository that makes a video of a terminal recording

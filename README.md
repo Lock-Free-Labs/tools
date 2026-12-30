@@ -129,6 +129,17 @@ The guard `repo_guards::duration_wall` refuses a second parser and a second writ
 
 Used by `cctop`, `cwt`, `diskhog`, `faulte`, `glance`, `ha`, `krt`, `occ`, `portcul`, `seescc`, and `spv`.
 
+### meminfo
+A shared Rust library that reads one memory value of a Linux host from the text of `/proc/meminfo`. It gives:
+- `kib()`, which gives the value of one line in kB
+- `Key`, which names each line that a tool can ask for
+- `PATH`, the path of the file, because the caller reads the file, for example in a container on a different host
+- One error, whose message names the line and the wrong value
+
+The guard `repo_guards::meminfo_wall` refuses a second parser of the file in this workspace.
+
+Used by `drun`, `glance`, and `repo-guards`.
+
 ### timeseries
 A shared Rust library that keeps the samples of a time window for a live view, and puts them into the columns of a
 picture. It gives:
