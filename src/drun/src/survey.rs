@@ -17,6 +17,8 @@
 use std::io::Write;
 use std::time::Duration;
 
+use meminfo::Key;
+
 use crate::config::Config;
 use crate::host::{self, Answer, ContextName, HostFailure};
 use crate::table;
@@ -161,7 +163,10 @@ where
 
 /// The shell script that the probe container runs.
 fn probe_script() -> String {
-    format!("cat /proc/meminfo; echo {SECTION_MARK}; cat /proc/loadavg; echo {SECTION_MARK}; nproc")
+    format!(
+        "cat {}; echo {SECTION_MARK}; cat /proc/loadavg; echo {SECTION_MARK}; nproc",
+        meminfo::PATH
+    )
 }
 
 impl Load {
@@ -182,11 +187,19 @@ impl Load {
         let [meminfo, loadavg, nproc] = sections.as_slice() else {
             return Err(format!("the probe printed {} parts, not 3", sections.len()));
         };
-        let memory_total_kib = meminfo_kib(meminfo, "MemTotal")?;
+        let meminfo = meminfo.join("\n");
+        let memory_kib = |key| {
+            meminfo::kib(&meminfo, key).map_err(|error| format!("{}: {error}", meminfo::PATH))
+        };
+        let memory_total_kib = memory_kib(Key::MemTotal)?;
         if memory_total_kib == 0 {
-            return Err("MemTotal is 0".to_owned());
+            return Err(format!(
+                "{}: the line {} holds 0",
+                meminfo::PATH,
+                Key::MemTotal
+            ));
         }
-        let memory_available_kib = meminfo_kib(meminfo, "MemAvailable")?;
+        let memory_available_kib = memory_kib(Key::MemAvailable)?;
         let load_text = first_word(loadavg).ok_or("the load average is missing")?;
         let one_minute_average: f64 = load_text
             .parse()
@@ -263,22 +276,6 @@ impl Load {
 )]
 fn float(value: u64) -> f64 {
     value as f64
-}
-
-/// The value in KiB of the `key` line of `/proc/meminfo`, as in
-/// `MemTotal:       16318592 kB`.
-fn meminfo_kib(lines: &[&str], key: &str) -> Result<u64, String> {
-    let rest = lines
-        .iter()
-        .find_map(|line| line.strip_prefix(key)?.strip_prefix(':'))
-        .ok_or_else(|| format!("{key} is missing"))?;
-    let value = rest
-        .split_whitespace()
-        .next()
-        .ok_or_else(|| format!("{key} has no value"))?;
-    value
-        .parse()
-        .map_err(|_| format!("{key} \"{value}\" is not a number"))
 }
 
 /// The first word of the first line in `lines` that is not empty.
@@ -401,7 +398,7 @@ SwapFree:        2097148 kB";
         let meminfo = "MemTotal:       16318592 kB\nMemFree:         1203364 kB";
         let error =
             Load::parse(&probe_output(meminfo, "0.52 0.58 0.59 1/389 12345", "4")).unwrap_err();
-        assert!(error.contains("MemAvailable"), "{error}");
+        assert_eq!(error, "/proc/meminfo: the file has no line MemAvailable");
     }
 
     #[test]
@@ -424,15 +421,23 @@ SwapFree:        2097148 kB";
 
     #[test]
     fn a_probe_output_with_a_wrong_memory_number_is_refused() {
-        for (meminfo, key) in [
-            ("MemTotal: 0 kB\nMemAvailable: 0 kB", "MemTotal"),
-            ("MemTotal: x kB\nMemAvailable: 100 kB", "MemTotal"),
-            ("MemTotal: 1000 kB\nMemAvailable: x kB", "MemAvailable"),
+        for (meminfo, fault) in [
+            (
+                "MemTotal: 0 kB\nMemAvailable: 0 kB",
+                "the line MemTotal holds 0",
+            ),
+            (
+                "MemTotal: x kB\nMemAvailable: 100 kB",
+                "the line MemTotal holds \"x\", which is not a size",
+            ),
+            (
+                "MemTotal: 1000 kB\nMemAvailable: x kB",
+                "the line MemAvailable holds \"x\", which is not a size",
+            ),
         ] {
-            let result = Load::parse(&probe_output(meminfo, "0.52 0.58 0.59 1/389 12345", "4"));
-            assert!(
-                result.as_ref().is_err_and(|error| error.contains(key)),
-                "{meminfo:?} must be refused for {key}: {result:?}"
+            assert_eq!(
+                Load::parse(&probe_output(meminfo, "0.52 0.58 0.59 1/389 12345", "4")),
+                Err(format!("/proc/meminfo: {fault}")),
             );
         }
     }

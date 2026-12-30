@@ -1,0 +1,9 @@
+[package]
+name = "meminfo"
+version = "0.1.0"
+edition.workspace = true
+description = "The one reader of the text of /proc/meminfo, which holds the memory values of a Linux host"
+license = "MIT"
+
+[lints]
+workspace = true

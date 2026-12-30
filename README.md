@@ -127,7 +127,18 @@ elapsed time for a person. It gives:
 
 The guard `repo_guards::duration_wall` refuses a second parser and a second writer in this workspace.
 
-Used by `cctop`, `cwt`, `diskhog`, `faulte`, `glance`, `ha`, `krt`, `occ`, `portcul`, `seescc`, and `spv`.
+Used by `cctop`, `cwt`, `dca`, `diskhog`, `faulte`, `glance`, `ha`, `krt`, `occ`, `portcul`, `seescc`, and `spv`.
+
+### meminfo
+A shared Rust library that reads one memory value of a Linux host from the text of `/proc/meminfo`. It gives:
+- `kib()`, which gives the value of one line in kB
+- `Key`, which names each line that a tool can ask for
+- `PATH`, the path of the file, because the caller reads the file, for example in a container on a different host
+- One error, whose message names the line and the wrong value
+
+The guard `repo_guards::meminfo_wall` refuses a second parser of the file in this workspace.
+
+Used by `dca`, `drun`, `glance`, and `repo-guards`.
 
 ### timeseries
 A shared Rust library that keeps the samples of a time window for a live view, and puts them into the columns of a
@@ -177,6 +188,7 @@ The guest side of a plugin of `nle`: the crate that the author of a plugin uses.
 - [clipboard-random](src/clipboard-random/README.md) — Generates random binary or Zalgo text data and copies it to the clipboard.
 - [crap](src/crap/README.md) — Claude, Resume Anywhere Please — resumes a Claude Code session from its original directory, or with `--here` forks it where you stand.
 - [cwt](src/cwt/README.md) — Change Worktree — navigate, cycle, or jump between the git worktrees of a repository and of the repositories inside it.
+- [dca](src/dca/README.md) — Draining Cache Analyzer — tells how much data waits in the RAM of a Linux host for its disks, and how long they need.
 - [dirc](src/dirc/README.md) — Copies the current directory to the clipboard, or emits a `cd` from a clipboard path.
 - [dirhash](src/dirhash/README.md) — SHA256 hash of a directory tree's contents to compare directories for equality.
 - [diskhog](src/diskhog/README.md) — Live terminal UI of per-process disk I/O on macOS (IOPS with sudo).

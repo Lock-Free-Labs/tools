@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 childenv.workspace = true
 glob.workspace = true
+# The guard of the memory values reads the names of the keys.
+meminfo.workspace = true
 # The module tree of each test target and of each binary, which the guard of the
 # test targets reads.
 modtree.workspace = true

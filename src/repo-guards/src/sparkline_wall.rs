@@ -69,9 +69,6 @@ use crate::workspace_lints;
 /// The directory of the one crate that holds the table.
 const OWNER: &str = "src/sparkline";
 
-/// The name of a directory whose files are test code.
-const TESTS: &str = "tests";
-
 /// The count of glyphs that makes a table.
 pub const MINIMUM: usize = 3;
 
@@ -211,9 +208,8 @@ pub fn audit(repo_root: &Path) -> Result<Report, SparklineWallError> {
             .collect::<Result<Vec<_>, GitEnvSweepError>>()?;
         let test_only = test_code::test_only_files(repo_root, &trees)?;
         for (path, tree) in &trees {
-            let in_tests = path.iter().any(|part| part == TESTS);
             let mut walk = Walk {
-                in_test: in_tests || test_only.contains(path),
+                in_test: test_only.contains(path),
                 ..Walk::default()
             };
             walk.visit_file(tree);
@@ -319,7 +315,9 @@ impl Walk {
 
 impl<'ast> Visit<'ast> for Walk {
     fn visit_item(&mut self, node: &'ast Item) {
-        self.item(attributes_of(node), |walk| visit::visit_item(walk, node));
+        self.item(test_code::attributes_of(node), |walk| {
+            visit::visit_item(walk, node)
+        });
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
@@ -383,26 +381,9 @@ fn is_glyph(character: char) -> bool {
 }
 
 /// Tells if the group after a `#` is the group of a doc comment.
-fn is_doc(group: &Group) -> bool {
+pub(crate) fn is_doc(group: &Group) -> bool {
     matches!(
         group.stream().into_iter().next(),
         Some(TokenTree::Ident(name)) if name == "doc"
     )
-}
-
-/// The attributes of `item`.
-fn attributes_of(item: &Item) -> &[Attribute] {
-    match item {
-        Item::Const(item) => &item.attrs,
-        Item::Enum(item) => &item.attrs,
-        Item::Fn(item) => &item.attrs,
-        Item::Impl(item) => &item.attrs,
-        Item::Macro(item) => &item.attrs,
-        Item::Mod(item) => &item.attrs,
-        Item::Static(item) => &item.attrs,
-        Item::Struct(item) => &item.attrs,
-        Item::Trait(item) => &item.attrs,
-        // No other item holds a literal.
-        _ => &[],
-    }
 }

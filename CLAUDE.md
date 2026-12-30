@@ -355,6 +355,7 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `crap` - the tests of the `--expand` notes
 - `cwt` - family render tests, and the end-to-end helpers that read the output
   of the binary
+- `dca` - the usage-error tests of the binary
 - `faulte` - the help and usage-error tests of the binary
 - `gitscratch` - render and paint tests of the halt diffs
 - `glance` - the usage-error tests of the binary
@@ -420,6 +421,7 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   prints for a person to paste
 - `crap` - the paths that the tests of the shell function put into the fake
   scripts
+- `dca` - the path in the `cat` or `ls` command that an error prints
 - `drun` - the fixture directory that the tests write into the fake docker
   script
 - `faulte` - the text and the PID file path that the stream tests put into
@@ -1363,6 +1365,7 @@ units moves to `durations::elapsed`.
 
 - `cctop` - the `TIME` column of the table
 - `cwt` - the time limits `CWT_PR_TIMEOUT` and `CWT_STATUS_TIMEOUT`, in seconds
+- `dca` - `--interval`, and each time of the text report
 - `diskhog` - `--refresh`, in seconds
 - `faulte` - each flag of a `Span`, which also reads a bare number as seconds, and
   each age, each idle time, and the length of the history
@@ -1374,6 +1377,72 @@ units moves to `durations::elapsed`.
 - `portcul` - `--refresh`, in seconds
 - `seescc` - `poll_interval` and `window`, and the window in the footer
 - `spv` - the time since the start of a process, in the card
+
+## Memory Values of Linux
+
+Every tool in this repository that reads a value of `/proc/meminfo` **must** read
+it through the `meminfo` library crate at `src/meminfo/`. A second parser fails
+the guard.
+
+### Why
+
+`drun` and `glance` each had a private parser of this file, and `dca` needed a
+third (issue #929). The messages of the two did not agree, and only `glance` named
+the file.
+
+### Usage
+
+Take the crate with `meminfo.workspace = true`:
+
+```rust
+use meminfo::Key;
+
+let text = std::fs::read_to_string(meminfo::PATH)?;
+let dirty = meminfo::kib(&text, Key::Dirty)?;
+```
+
+- **The tool reads the file**, and the crate takes its text. `drun` gets the text
+  from a container on a different host. Thus the crate compiles on each platform,
+  and a test gives it a string.
+- **The error names the line and not the file.** Put `meminfo::PATH` before it.
+- **If a tool needs a different line, add its `Key` to the crate.** The guard reads
+  the names from `Key::ALL`, thus it needs no change.
+
+### The Guard
+
+`repo_guards::meminfo_wall` parses each file that cargo compiles, except the files
+of `src/meminfo/` and its own file. It refuses three forms in product code:
+
+1. **A string literal that holds the word `meminfo`**, for example
+   `"/proc/meminfo"`, or the `"meminfo"` of a `join`. Write `meminfo::PATH`.
+2. **A string literal that is the name of a `Key`**, also with one `:` after it.
+3. **The identifier `Meminfo`**, which is the reader of the crate `procfs`.
+
+Test code passes, because a test writes the text of the file as sample data. A doc
+comment passes too. A literal such as `"Dirty"` with a different meaning fails, and
+a different text fixes it. A file that does not parse is a refusal and not a clean
+report. The guard has no list of exemptions.
+
+### What the Guard Does Not Prove
+
+- A name that `concat!` or other code joins from parts.
+- A parser that reads the file through `meminfo::PATH`, for a line that has no `Key`.
+- A different source of the same values. The crate `sysinfo` also reads the file on
+  Linux.
+
+### Guards Enforcing This
+
+- `repo_guards::meminfo_wall` (`src/repo-guards/src/meminfo_wall.rs`) — no product
+  code outside the crate `meminfo` names the file, a line of it, or the reader of
+  `procfs`. `src/repo-guards/tests/integration/meminfo_wall.rs` holds one fixture
+  for each form, and one test that audits this workspace.
+
+### Tools Currently Using meminfo
+
+- `dca` - the dirty and the writeback memory of the backlog
+- `drun` - the memory of each host, from the text that the probe container prints
+- `glance` - the free percentage of a Linux host
+- `repo-guards` - the names of the keys, for the guard
 
 ## Video Frames
 
@@ -1817,10 +1886,10 @@ of a count says nothing about the time. `QUIET * 2` passes.
 
 `repo_guards::wait_bounds` parses each file below `src/<crate>/tests` that cargo
 compiles, and the test code below `src/<crate>/src`: each item that only a test
-build compiles, such as a `#[cfg(test)]` module, and each file that such an item
-declares. The other items of the same file are product code, and a short time is
-correct there. The guard also reads the body of each macro call. It refuses a
-time below 60 s in three positions:
+build compiles, such as a `#[cfg(test)]` module, each file that such an item
+declares, and each file in a `tests` directory. The other items of the same file
+are product code, and a short time is correct there. The guard also reads the
+body of each macro call. It refuses a time below 60 s in three positions:
 
 - An argument of a call whose name has the word `wait`, `timeout` or `deadline`
   between its underscores, or of a helper of the tests that waits for that

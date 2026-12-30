@@ -2892,6 +2892,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "dca"
+version = "0.1.0"
+dependencies = [
+ "buildinfo",
+ "childenv",
+ "clap",
+ "durations",
+ "human_bytes",
+ "meminfo",
+ "procfs",
+ "serde",
+ "serde_json",
+ "shellquote",
+ "tempfile",
+ "testcolor",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "defmt"
 version = "0.3.101"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3651,6 +3670,7 @@ dependencies = [
  "buildinfo",
  "childenv",
  "gitscratch",
+ "meminfo",
  "names",
  "runlimit",
  "serde",
@@ -5687,6 +5707,7 @@ dependencies = [
  "durations",
  "gitscratch",
  "libc",
+ "meminfo",
  "objc2",
  "objc2-app-kit",
  "objc2-core-foundation",
@@ -7864,6 +7885,10 @@ checksum = "57804b2c9b69967f1536a56f86297e367a33b19e98852ed624b84551cdbc0d90"
 dependencies = [
  "rustix 1.1.6",
 ]
+
+[[package]]
+name = "meminfo"
+version = "0.1.0"
 
 [[package]]
 name = "memmap2"
@@ -10759,6 +10784,7 @@ dependencies = [
  "childenv",
  "gitscratch",
  "glob",
+ "meminfo",
  "modtree",
  "proc-macro2",
  "pulldown-cmark",

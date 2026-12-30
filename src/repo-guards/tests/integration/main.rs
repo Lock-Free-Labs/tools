@@ -27,6 +27,7 @@ mod kani_harnesses;
 mod library_users;
 mod liveframe_wall;
 mod manifest_dir_read;
+mod meminfo_wall;
 mod op_wall;
 mod pre_commit_hook;
 mod setsid_ban;

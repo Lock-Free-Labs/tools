@@ -292,9 +292,7 @@ mod linux {
 
     use super::ReadError;
     use crate::host::HostName;
-    use crate::procfs::{
-        self, HOSTNAME_PATH, LOADAVG_PATH, MEMINFO_PATH, PRESSURE_PATH, STAT_PATH,
-    };
+    use crate::procfs::{self, HOSTNAME_PATH, LOADAVG_PATH, PRESSURE_PATH, STAT_PATH};
     use crate::sample::Reading;
 
     /// A reader of the kernel values that `glance` shows.
@@ -337,7 +335,7 @@ mod linux {
         /// parse.
         pub fn read(&self) -> Result<Reading, ReadError> {
             let stat = read_text(STAT_PATH)?;
-            let meminfo = read_text(MEMINFO_PATH)?;
+            let meminfo = read_text(meminfo::PATH)?;
             let loadavg = read_text(LOADAVG_PATH)?;
             let pressure = pressure_text(fs::read_to_string(PRESSURE_PATH))?;
             Ok(procfs::reading(

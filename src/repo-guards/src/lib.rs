@@ -34,6 +34,7 @@ pub mod kani_harnesses;
 pub mod library_users;
 pub mod liveframe_wall;
 pub mod manifest_dir_read;
+pub mod meminfo_wall;
 pub mod op_wall;
 pub mod sparkline_wall;
 pub mod target_lints;
