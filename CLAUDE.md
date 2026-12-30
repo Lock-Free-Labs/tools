@@ -1886,10 +1886,10 @@ of a count says nothing about the time. `QUIET * 2` passes.
 
 `repo_guards::wait_bounds` parses each file below `src/<crate>/tests` that cargo
 compiles, and the test code below `src/<crate>/src`: each item that only a test
-build compiles, such as a `#[cfg(test)]` module, and each file that such an item
-declares. The other items of the same file are product code, and a short time is
-correct there. The guard also reads the body of each macro call. It refuses a
-time below 60 s in three positions:
+build compiles, such as a `#[cfg(test)]` module, each file that such an item
+declares, and each file in a `tests` directory. The other items of the same file
+are product code, and a short time is correct there. The guard also reads the
+body of each macro call. It refuses a time below 60 s in three positions:
 
 - An argument of a call whose name has the word `wait`, `timeout` or `deadline`
   between its underscores, or of a helper of the tests that waits for that

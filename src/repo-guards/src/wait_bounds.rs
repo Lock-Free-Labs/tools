@@ -69,9 +69,9 @@
 //!
 //! - Each file below `src/<crate>/tests`.
 //! - The test code below `src/<crate>/src`: each item that only a test build
-//!   compiles, for example a `#[cfg(test)] mod tests { … }`, and each file that
-//!   such an item declares. The other items of the same file are product code,
-//!   and a short time is correct there.
+//!   compiles, for example a `#[cfg(test)] mod tests { … }`, each file that such
+//!   an item declares, and each file in a `tests` directory. The other items of
+//!   the same file are product code, and a short time is correct there.
 //!
 //! It parses the body of each macro call too, because most waits are in an
 //! `assert!`. It refuses a file that does not parse, and it refuses a workspace
