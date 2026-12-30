@@ -2715,7 +2715,7 @@ Use the first of these forms that fits:
    | --- | --- |
    | `fields[1]` behind a check of the length | a slice pattern (`let [_, second, ..] = fields.as_slice() else { … }`), or `nth(1)` on the iterator |
    | `&command[1..]` | `split_first` |
-   | `&buffer[..count]` behind a read | `fill_buf` and `consume` of a `BufReader` for a `File`, and `buffer.get(..count)` for a different reader |
+   | `&buffer[..count]` behind a read | `buffer.get(..count)` with a handled `None`, or `fill_buf` and `consume` of a `BufReader`, which give no count to compare |
    | `&line[..place]` and `&line[place + 1..]` | `split_once` for text, and `split_at_checked` for a slice |
    | `rows[index]` in a loop over `index` | `iter().enumerate()`, `zip`, `windows`, or `as_chunks` |
    | `layout.split(area)[0]` of ratatui | `let [table, footer] = layout.areas(area)` |
