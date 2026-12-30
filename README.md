@@ -132,14 +132,14 @@ and `spv`.
 
 ### meminfo
 A shared Rust library that reads one memory value of a Linux host from the text of `/proc/meminfo`. It gives:
-- `kib()`, which gives the value of one line in kB
+- `kib()`, which gives the value of one line in kB, and `bytes()`, which gives it in bytes
 - `Key`, which names each line that a tool can ask for
 - `PATH`, the path of the file, because the caller reads the file, for example in a container on a different host
 - One error, whose message names the line and the wrong value
 
 The guard `repo_guards::meminfo_wall` refuses a second parser of the file in this workspace.
 
-Used by `dca`, `drun`, `glance`, and `repo-guards`.
+Used by `dca`, `drun`, `glance`, `repo-guards`, and `seessd`.
 
 ### blockdev
 A shared Rust library that reads the counters of the block devices of a Linux host from `/sys/block`. It gives:
@@ -261,7 +261,7 @@ The guest side of a plugin of `nle`: the crate that the author of a plugin uses.
 - [runat](src/runat/README.md) — TUI to run a command at a specified time with a live countdown.
 - [safeboard](src/safeboard/README.md) — Monitors the clipboard for dangerous/invisible Unicode used in copy-paste attacks.
 - [seescc](src/seescc/README.md) — Self-refreshing viewer for sccache statistics, with sparklines, one-shot JSON, and `cache_evictions`, an estimate for local caches in the live view.
-- [seessd](src/seessd/README.md) — See SSD: a live view of the SMART values and of the write rate of 1 to 3 NVMe disks on Linux.
+- [seessd](src/seessd/README.md) — See SSD: a live view of 1 to 3 NVMe disks (SMART values and rates) and of the write backlog of a Linux host.
 - [sf](src/sf/README.md) — Size of Files — total size of files in directories, with optional suffix/prefix/substring filters.
 - [sidecar](src/sidecar/README.md) — Makes, clones, and links the private data repositories (sidecars) of a host repository.
 - [sirn](src/sirn/README.md) — Serve It Right Now — a zero-config HTTP file server; serves files or the current directory on a git-derived port.

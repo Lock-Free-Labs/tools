@@ -274,7 +274,8 @@ list of exemptions.
 - `krt` - the `Recent` column of the table and of the live view, and the image of
   `--graphics`, on the scale of the window
 - `seescc` - the sparkline of each metric, on the scale of the window
-- `seessd` - the two charts of each disk, from zero, on one scale
+- `seessd` - the two charts of each disk, from zero, on one scale, and each row of the
+  backlog and of the requests in flight, from zero, on its own scale
 
 ## Colored Output in Tests
 
@@ -1429,6 +1430,8 @@ let text = std::fs::read_to_string(meminfo::PATH)?;
 let dirty = meminfo::kib(&text, Key::Dirty)?;
 ```
 
+`meminfo::bytes` gives the same value in bytes.
+
 - **The tool reads the file**, and the crate takes its text. `drun` gets the text
   from a container on a different host. Thus the crate compiles on each platform,
   and a test gives it a string.
@@ -1471,6 +1474,7 @@ report. The guard has no list of exemptions.
 - `drun` - the memory of each host, from the text that the probe container prints
 - `glance` - the free percentage of a Linux host
 - `repo-guards` - the names of the keys, for the guard
+- `seessd` - the dirty and the writeback memory of the host
 
 ## Block Devices of Linux
 
@@ -1533,7 +1537,8 @@ about text. The guard has no list of exemptions.
 
 - `dca` - the counters and the requests in flight of each device
 - `repo-guards` - the path of the directory, for the guard
-- `seessd` - the bytes that each NVMe disk read and wrote, for its charts
+- `seessd` - the bytes that each NVMe disk read and wrote, and its requests in flight, for
+  its charts
 
 ## Video Frames
 
