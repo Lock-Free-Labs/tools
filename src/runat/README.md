@@ -8,4 +8,6 @@
 - If a clock time is 13 hours away or more, today or tomorrow, `runat` takes the time 12 hours before it.
   For example, `runat 9:00` at 2:00 PM runs at 9:00 PM today, and `runat 15:00` at 1:00 AM runs at 3:00 AM
   today. To prevent this step, give the date too: `runat "2026-06-15 15:00"`.
+- On the day of a clock change, `runat` refuses a clock time that the change skips or repeats on that day,
+  also when that time is past. For the next day, give the date too: `runat "2026-03-09 2:30"`.
 - To install: `cargo install --git https://github.com/timmattison/tools runat`
