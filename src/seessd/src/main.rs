@@ -223,8 +223,9 @@ fn window_of(cli: &Cli, mode: Mode) -> Result<Duration, String> {
     Ok(window)
 }
 
-/// The history of the last `window` from two readings of `reader`. `clock` gives the time
-/// of each reading, `wait` waits between the two, and `health` gives the SMART values.
+/// The history from two readings of `reader`. Its charts have the length `window`. `clock`
+/// gives the time of each reading, `wait` waits between the two, and `health` gives the
+/// SMART values.
 fn first_history(
     reader: &Reader,
     window: Duration,
