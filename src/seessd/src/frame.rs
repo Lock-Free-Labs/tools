@@ -97,7 +97,7 @@ pub fn frame(history: &History, now: Instant, style: Style, size: Size) -> Strin
         .disks()
         .iter()
         .flat_map(DiskHistory::errors)
-        .map(|error| truncate_to_budget(&error, size.width).red().to_string())
+        .flat_map(|error| banner_lines(&error, size.width))
         .collect();
     let names: Vec<Controller> = history
         .disks()
@@ -112,12 +112,27 @@ pub fn frame(history: &History, now: Instant, style: Style, size: Size) -> Strin
     fit(banner, &blocks, size).join("\n")
 }
 
+/// The red lines of the banner for `error`. It breaks between words, because its end
+/// holds the cause. A word that is wider than the terminal loses its end.
+fn banner_lines(error: &str, width: usize) -> Vec<String> {
+    let words: Vec<String> = error.split(' ').map(str::to_owned).collect();
+    let lines = match words.split_first() {
+        Some((first, others)) => flow(first.clone(), others, " ", width),
+        None => Vec::new(),
+    };
+    lines
+        .iter()
+        .map(|line| truncate_to_budget(line, width).red().to_string())
+        .collect()
+}
+
 /// The lines of a frame in a terminal of the size `size`: the errors, and then the
 /// blocks with an empty line between two of them.
 ///
 /// A low terminal loses whole blocks from the bottom, and one line gives their count.
-/// The first block always stays. If it does not fit, then the empty lines and all but
-/// the first error go away, and the block loses its last lines.
+/// The first block always stays. If it does not fit, then the empty lines go away, and
+/// so do all lines of the banner but the first one. The first error can thus lose its
+/// end. The block then loses its last lines.
 fn fit(mut banner: Vec<String>, blocks: &[Vec<String>], size: Size) -> Vec<String> {
     let more = |hidden: usize| {
         let noun = if hidden == 1 { "disk" } else { "disks" };
