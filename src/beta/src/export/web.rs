@@ -1351,8 +1351,19 @@ class Terminal {
             },
             registerEscHandler(id, fn) { handlers[id.final] = fn; },
         };
-        // The real terminal keeps the visibility of its cursor here.
-        this._core = { coreService: { isCursorHidden: false } };
+        // The real terminal keeps the visibility of its cursor here, and it draws each row
+        // with `createRow`. That function makes no element for a cell of the width 0.
+        this.rowFactory = {
+            createRow(line, row, isCursorRow, style, inactiveStyle, cursorX, ...sizes) {
+                const columns = [...Array(line.length).keys()].filter((x) => line.getWidth(x) > 0);
+                const marked = columns.filter((x) => isCursorRow && x === cursorX);
+                return { row, style, inactiveStyle, marked, sizes };
+            },
+        };
+        this._core = {
+            coreService: { isCursorHidden: false },
+            _renderService: { _renderer: { value: { _rowFactory: this.rowFactory } } },
+        };
         // The data of each write that the parser did not read yet.
         this.queue = [];
         this.unread = '';

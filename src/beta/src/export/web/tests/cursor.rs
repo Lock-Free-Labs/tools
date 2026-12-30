@@ -501,6 +501,31 @@ fn a_screen_with_no_cursor_draws_none_under_node() {
     assert_eq!(lines, ["1"]);
 }
 
+#[test]
+fn the_second_cell_of_a_wide_character_shows_the_cursor_on_the_character_under_node() {
+    // The row holds a wide character and then a narrow one.
+    let lines = run_node(
+        &recording_with_outputs(&["a"]),
+        "const widths = [2, 0, 1];
+        const line = { length: widths.length, getWidth: (x) => widths[x] };
+        const drawn = (isCursorRow, cursorX) => JSON.stringify(
+            player.terminal.rowFactory.createRow(line, 7, isCursorRow, 'bar', 'none', cursorX, false, 8.4));
+        for (const cursorX of [0, 1, 2]) { console.log(drawn(true, cursorX)); }
+        console.log(drawn(false, 1));",
+    );
+    let drawn: Vec<Value> = lines
+        .iter()
+        .map(|line| serde_json::from_str(line).expect("a row"))
+        .collect();
+    let expected = [vec![0], vec![0], vec![2], vec![]].map(|marked: Vec<u32>| {
+        json!({
+            "row": 7, "style": "bar", "inactiveStyle": "none", "marked": marked,
+            "sizes": [false, 8.4],
+        })
+    });
+    assert_eq!(drawn, expected);
+}
+
 /// The style sheet of a page, with its end tag, which [`css_rule`] reads.
 fn style_sheet() -> String {
     let html = page(&recording_with_outputs(&["a"]), false);
