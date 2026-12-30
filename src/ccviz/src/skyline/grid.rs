@@ -249,6 +249,16 @@ mod tests {
     }
 
     #[test]
+    fn the_last_year_of_the_calendar_holds_each_of_its_days() {
+        let grid = full(9999);
+
+        // 1 January 9999 and 31 December 9999 are Fridays.
+        assert_eq!(grid.days().len(), 365);
+        assert_eq!(places(&grid).first(), Some(&(0, 4)));
+        assert_eq!(places(&grid).last(), Some(&(52, 4)));
+    }
+
+    #[test]
     fn a_day_with_no_value_and_a_day_of_a_different_year_have_no_column() {
         let totals = [
             ("2025-12-31", 900),

@@ -824,6 +824,13 @@ mod tests {
     }
 
     #[test]
+    fn the_time_axis_ends_with_the_last_month_of_the_calendar() {
+        // The last bucket is 9999-12-30, and no month is after December 9999.
+        assert_eq!(axis("9999-12-01", 1, 30), ["Dec 9999"]);
+        assert_eq!(axis("9999-10-10", 1, 82), ["Oct 9999", "Nov", "Dec"]);
+    }
+
+    #[test]
     fn the_time_axis_does_not_name_a_month_before_the_range() {
         // The range starts on a Thursday, and its first week starts in 2025.
         for (last_day, weeks, expected) in [

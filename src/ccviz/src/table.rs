@@ -898,6 +898,77 @@ mod tests {
         );
     }
 
+    /// The first day that `jiff` holds. It is a Monday.
+    const FIRST_DAY: &str = "-009999-01-01";
+    /// The last day that `jiff` holds. It is a Friday.
+    const LAST_DAY: &str = "9999-12-31";
+
+    #[test]
+    fn a_range_at_each_end_of_the_calendar_gives_the_table_of_its_days() {
+        // For each bucket: the first day of each bucket, and the values.
+        for (since, until, times, expected) in [
+            (
+                FIRST_DAY,
+                "-009999-01-08",
+                ["-009999-01-03T12:00:00Z", "-009999-01-08T12:00:00Z"],
+                [
+                    (Bucket::Day, vec![0, 0, 1, 0, 0, 0, 0, 1]),
+                    (Bucket::Week, vec![1, 1]),
+                ],
+            ),
+            (
+                "9999-12-26",
+                LAST_DAY,
+                ["9999-12-26T12:00:00Z", "9999-12-30T12:00:00Z"],
+                [
+                    (Bucket::Day, vec![1, 0, 0, 0, 1, 0]),
+                    (Bucket::Week, vec![1, 1]),
+                ],
+            ),
+        ] {
+            let entries = times.map(|time| user(time, "a"));
+            for (bucket, values) in expected {
+                let query = Query {
+                    bucket,
+                    since: Some(day(since)),
+                    until: Some(day(until)),
+                    ..BY_PROJECT
+                };
+
+                let table = aggregate(&entries, &query, &Utc).expect("a table");
+
+                assert_eq!(layers(&table), [("a", values.as_slice())]);
+                assert_eq!(table.days(), &(day(since)..=day(until)));
+                let start = match bucket {
+                    Bucket::Week if until == LAST_DAY => day("9999-12-20"),
+                    Bucket::Day | Bucket::Week => day(since),
+                };
+                assert_eq!(table.buckets().first(), Some(&start));
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_range_ends_on_the_days_of_the_entries_also_at_the_ends_of_the_calendar() {
+        for (times, days) in [
+            (
+                ["-009999-01-03T12:00:00Z", "-009999-01-04T12:00:00Z"],
+                ["-009999-01-03", "-009999-01-04"],
+            ),
+            (
+                ["9999-12-29T12:00:00Z", "9999-12-30T12:00:00Z"],
+                ["9999-12-29", "9999-12-30"],
+            ),
+        ] {
+            let entries = times.map(|time| user(time, "a"));
+
+            let table = aggregate(&entries, &BY_PROJECT, &Utc).expect("a table");
+
+            assert_eq!(table.buckets(), days.map(day));
+            assert_eq!(layers(&table), [("a", [1, 1].as_slice())]);
+        }
+    }
+
     #[test]
     fn a_daily_total_is_the_sum_of_all_projects_on_the_day_of_the_time_zone() {
         let new_york = FixedOffset::west_opt(5 * 3600).expect("an offset");

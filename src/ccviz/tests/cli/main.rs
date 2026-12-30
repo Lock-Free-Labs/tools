@@ -321,6 +321,39 @@ fn a_value_that_an_option_does_not_take_is_a_usage_error() {
 }
 
 #[test]
+fn a_date_at_an_end_of_the_calendar_causes_no_panic() {
+    let fixture = Fixture::new();
+    let too_many = |first: &str, last: &str, count: &str| {
+        format!("the range from {first} to {last} has {count} buckets")
+    };
+    let no_entry = || "Give a larger range with --since and --until".to_owned();
+
+    for (arguments, expected) in [
+        (
+            ["--since=0000-01-01", "--bucket=day"],
+            too_many("0000-01-01", "2026-12-24", "740340"),
+        ),
+        (
+            ["--until=9999-12-31", "--bucket=week"],
+            too_many("2026-12-22", "9999-12-31", "416013"),
+        ),
+        (
+            ["--since=0000-01-01", "--until=9999-12-31"],
+            too_many("0000-01-01", "9999-12-31", "3652425"),
+        ),
+        (["--since=9999-12-31", "--bucket=week"], no_entry()),
+        (["--until=0000-01-01", "--bucket=week"], no_entry()),
+    ] {
+        let output = run(&mut fixture.stream(&arguments));
+
+        assert_eq!(output.status.code(), Some(1), "{arguments:?}");
+        let message = message(&output);
+        assert!(message.contains(&expected), "{arguments:?}: {message}");
+        assert_no_file(&fixture.output());
+    }
+}
+
+#[test]
 fn a_projects_directory_that_does_not_exist_names_the_next_step() {
     let fixture = Fixture::new();
     let missing = fixture.dir.path().join("missing");

@@ -1236,6 +1236,37 @@ this platform needs raw socket privileges to send probes.
         assert_eq!(record.dur_ms, ROUND_DURATION_MS);
     }
 
+    /// The clock gives nanoseconds, and a record holds whole milliseconds. The
+    /// part below one millisecond drops, also when it is almost one.
+    #[test]
+    fn the_duration_of_a_round_drops_the_part_below_one_millisecond() {
+        let sent = "2026-08-18T12:34:56.789000001Z";
+        let probe = completed(
+            TARGET_TTL,
+            TARGET_ADDRESS,
+            clock(sent),
+            Duration::from_micros(TARGET_RTT_MICROS),
+        );
+        let record = record_of(&[probe], TARGET_TTL);
+        assert_eq!(record.ts, utc(sent));
+        assert_eq!(record.dur_ms, ROUND_DURATION_MS - 1);
+    }
+
+    /// A clock that a person or a time server sets back can put the first probe
+    /// after the end of its round.
+    #[test]
+    fn a_round_that_ends_before_its_first_probe_left_took_no_time() {
+        let probe = an_answer(TARGET_TTL, TARGET_ADDRESS, TARGET_RTT_MICROS);
+        let record = record_at(
+            &[probe],
+            TARGET_TTL,
+            CompletionReason::TargetFound,
+            utc("2026-08-18T12:34:55.000Z"),
+        );
+        assert_eq!(record.ts, utc(START));
+        assert_eq!(record.dur_ms, 0);
+    }
+
     #[test]
     fn a_round_of_no_probe_holds_the_moment_of_the_record_and_no_hop() {
         let record = a_silent_record(&[]);

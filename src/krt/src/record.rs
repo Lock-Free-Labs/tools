@@ -1128,7 +1128,7 @@ impl<W: Write> Writer<W> {
 #[cfg(test)]
 mod tests {
     use super::{
-        append_whole, Appendable, EndReason, EndRecord, Family, Hop, NameRecord, Privilege,
+        append_whole, Appendable, EndReason, EndRecord, Family, Hop, HuntId, NameRecord, Privilege,
         ReadError, Record, RecordFile, Recording, RoundRecord, Run, RunConfig, RunId, RunRecord,
         SourceKind, SourceLabel, Target, TtlRange, Writer, LOCK_WAIT, NEWLINE,
     };
@@ -2554,12 +2554,18 @@ mod tests {
     // mutation tests prove that the comparison can fail, because a guard that
     // matches anything is worse than no guard.
 
-    /// The path of the golden fixture. The read of the variable is at run time,
-    /// so that the compiled test does not name the checkout.
-    fn fixture_path() -> PathBuf {
+    /// The path of one file of the directory `fixtures`. The read of the
+    /// variable is at run time, so that the compiled test does not name the
+    /// checkout.
+    fn path_of_fixture(name: &str) -> PathBuf {
         let package = std::env::var_os("CARGO_MANIFEST_DIR")
             .expect("CARGO_MANIFEST_DIR is not set: run this test with `cargo test`");
-        Path::new(&package).join("fixtures/two-runs.jsonl")
+        Path::new(&package).join("fixtures").join(name)
+    }
+
+    /// The path of the golden fixture.
+    fn fixture_path() -> PathBuf {
+        path_of_fixture("two-runs.jsonl")
     }
 
     /// The number of lines that the golden fixture holds.
@@ -2906,5 +2912,110 @@ mod tests {
             Recording::read(copy.path()).is_err(),
             "a reader that takes the range {BACKWARD_TTL_RANGE} matches anything"
         );
+    }
+
+    // The trace of the version with `chrono`. That version wrote the file from
+    // `a_trace(&PRECISE_MOMENTS)`, and issue #1115 then moved `krt` to `jiff`.
+    // Each moment has a part below one millisecond, which a record drops and
+    // never rounds.
+
+    /// The moments of one trace, as the clock gave them: the start of the hunt,
+    /// the start of the run, the name, the round, and the end.
+    const PRECISE_MOMENTS: [&str; 5] = [
+        "2026-12-31T23:59:58.000999999Z",
+        "2026-12-31T23:59:58.123456789Z",
+        "2026-12-31T23:59:58.5Z",
+        "2026-12-31T23:59:59.000000001Z",
+        "2026-12-31T23:59:59.999999999Z",
+    ];
+
+    /// The same moments, as the file holds them.
+    const RECORDED_MOMENTS: [&str; 5] = [
+        "2026-12-31T23:59:58.000Z",
+        "2026-12-31T23:59:58.123Z",
+        "2026-12-31T23:59:58.500Z",
+        "2026-12-31T23:59:59.000Z",
+        "2026-12-31T23:59:59.999Z",
+    ];
+
+    /// The file that the version with `chrono` wrote.
+    fn chrono_trace_path() -> PathBuf {
+        path_of_fixture("chrono-trace.jsonl")
+    }
+
+    /// The records of one trace of a hunt at these moments.
+    fn a_trace(moments: &[&str; 5]) -> Vec<Record> {
+        let [hunt, start, named, probed, end] = moments.map(moment);
+        let run = RunId::at(start);
+        vec![
+            Record::Run(RunRecord {
+                run: run.clone(),
+                krt: KRT_DIRTY.to_owned(),
+                source: SourceLabel {
+                    addr: address(SECOND_SOURCE),
+                    kind: SourceKind::Local,
+                },
+                target: Target {
+                    arg: SECOND_TARGET.to_owned(),
+                    addr: address(SECOND_TARGET_ADDRESS),
+                    family: Family::Ipv4,
+                },
+                config: RunConfig {
+                    interval_ms: 500,
+                    protocol: Protocol::Udp,
+                    first_ttl: 1,
+                    max_ttl: 20,
+                    multipath: Multipath::Paris,
+                    privilege: Privilege::Privileged,
+                    dns: true,
+                },
+                host: MACHINE.to_owned(),
+                hunt: Some(HuntId::at(hunt)),
+                mine: None,
+            }),
+            Record::Name(NameRecord {
+                run: run.clone(),
+                ts: named,
+                addr: address(SECOND_FIRST_HOP),
+                host: JAPANESE_HOST.to_owned(),
+            }),
+            Record::Round(RoundRecord {
+                run: run.clone(),
+                seq: 1,
+                ts: probed,
+                dur_ms: 999,
+                ttl_range: TtlRange::new(1, 2).expect("the test range must hold"),
+                reached: true,
+                hops: vec![
+                    hop_at(1, SECOND_FIRST_HOP, 0.87, TIME_EXCEEDED),
+                    hop_at(2, SECOND_TARGET_ADDRESS, 12.5, ECHO_REPLY),
+                ],
+            }),
+            Record::End(EndRecord {
+                run,
+                ts: end,
+                rounds: 1,
+                reason: EndReason::Rounds,
+            }),
+        ]
+    }
+
+    #[test]
+    fn a_trace_has_the_bytes_that_the_version_with_chrono_wrote() {
+        let written: String = a_trace(&PRECISE_MOMENTS)
+            .iter()
+            .map(|record| line_of(record) + "\n")
+            .collect();
+
+        let fixture = fs::read_to_string(chrono_trace_path()).expect("the fixture must read");
+        assert_eq!(written, fixture);
+    }
+
+    #[test]
+    fn a_file_that_the_version_with_chrono_wrote_gives_its_records() {
+        let recording = Recording::read(&chrono_trace_path()).expect("the fixture must read");
+
+        assert_eq!(recording.records(), a_trace(&RECORDED_MOMENTS));
+        assert_eq!(recording.truncated(), None);
     }
 }
