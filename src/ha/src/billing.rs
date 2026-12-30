@@ -671,6 +671,7 @@ impl BillingBoard {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run::CALENDAR_ENDS;
 
     #[test]
     fn the_missing_scope_text_names_the_variable_or_the_login() {
@@ -820,6 +821,38 @@ mod tests {
         let windows = windows_of(&[item_at("2026-11-05T23:59:59Z", "actions", 3.0, 3.0)]);
         assert_eq!(windows.yesterday.billed, amount(3.0));
         assert_eq!(windows.today.billed, Usd::ZERO);
+    }
+
+    #[test]
+    fn a_day_at_each_end_of_the_calendar_has_its_windows() {
+        let [first, last] = CALENDAR_ENDS;
+        let one = |billed: f64| Amounts {
+            billed: amount(billed),
+            list_price: amount(billed),
+        };
+        let usage = DailyUsage::from_items(&[
+            item_at(first, "actions", 1.0, 1.0),
+            item_at(last, "actions", 2.0, 2.0),
+        ]);
+        for (today, windows) in [
+            ("-009999-01-01", [0.0, 0.0, 0.0, 0.0]),
+            ("-009999-01-02", [1.0, 0.0, 1.0, 1.0]),
+            ("-009999-01-03", [0.0, 1.0, 1.0, 1.0]),
+            ("9999-12-30", [2.0, 0.0, 2.0, 2.0]),
+            ("9999-12-31", [0.0, 2.0, 2.0, 2.0]),
+        ] {
+            let [today_sum, yesterday, last_7_days, last_30_days] = windows.map(one);
+            assert_eq!(
+                usage.windows(day(today)),
+                Windows {
+                    today: today_sum,
+                    yesterday,
+                    last_7_days,
+                    last_30_days,
+                },
+                "{today}"
+            );
+        }
     }
 
     #[test]

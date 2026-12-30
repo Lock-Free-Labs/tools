@@ -1714,7 +1714,7 @@ mod tests {
     use crate::cost::{Prices, Sku};
     use crate::money::Usd;
     use crate::queue::{EntryState, Outcome};
-    use crate::run::CommitSha;
+    use crate::run::{CommitSha, CALENDAR_ENDS};
     use crate::target::OwnerName;
     use chrono::{Duration as Span, TimeZone};
 
@@ -2266,6 +2266,51 @@ mod tests {
 
     /// A run that waits for more than 8 hours shows again, with the running
     /// marker, when one of its jobs starts.
+    #[test]
+    fn a_wait_at_each_end_of_the_calendar_hides_a_run_only_after_8_hours() {
+        let [first, last] = CALENDAR_ENDS.map(at);
+        let mut board = board();
+        let mut waiting = run(1, "a/x", RunState::Queued, 0, 0);
+        waiting.started_at = first;
+        board.replace(repo("a/x"), vec![waiting], last);
+        for (now, shown) in [
+            (first, "Run(1)"),
+            (first + Span::hours(8), "Run(1)"),
+            (first + Span::hours(8) + Span::seconds(1), "Empty(Active)"),
+            (last, "Empty(Active)"),
+        ] {
+            assert_eq!(shape(&board.rows(now))[1], shown, "at {now}");
+        }
+    }
+
+    #[test]
+    fn a_window_that_is_longer_than_the_calendar_shows_each_finished_row() {
+        let [first, last] = CALENDAR_ENDS.map(at);
+        let mut left = departure("a/x", 2, Outcome::Removed, 0);
+        left.enqueued_at = None;
+        left.left_at = first;
+        let mut ended = run(1, "a/x", RunState::Passed, 0, 0);
+        ended.started_at = first;
+        ended.updated_at = first;
+        let mut board = Board::new(Duration::MAX);
+        board.set_queues(&BTreeSet::from([repo("a/x")]));
+        board.set_queue(&repo("a/x"), Ok(Vec::new()), Ok(whole(vec![left])));
+        board.replace(repo("a/x"), vec![ended], last);
+        for now in [first, now(), last] {
+            assert_eq!(
+                shape(&board.rows(now))[4..],
+                [
+                    "Header(History,1,0,0,1)",
+                    "Departure(a/x#2)",
+                    "Header(Recent,1,1,0,0)",
+                    "Run(1)",
+                ],
+                "at {now}"
+            );
+            assert_eq!(board.history_reach(now), None, "at {now}");
+        }
+    }
+
     #[test]
     fn a_hidden_run_shows_again_with_the_running_marker_when_a_job_starts() {
         let mut board = board();
@@ -5607,9 +5652,7 @@ mod tests {
 
     /// Parses the RFC 3339 time `text`.
     fn at(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .expect("a valid time")
-            .with_timezone(&Utc)
+        text.parse().expect("a valid time")
     }
 
     /// The time now in the tests of the late run, 2026-11-04 at 18:00:00 UTC.

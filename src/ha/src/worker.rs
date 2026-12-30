@@ -1695,7 +1695,7 @@ mod tests {
     use crate::github::{EventList, RepoList, RunList, RunQuery, SourceError};
     use crate::job::Job;
     use crate::queue::{EntryState, EventKind, Outcome, PullNumber, QueueEntry, QueueEvent};
-    use crate::run::{RunId, RunState};
+    use crate::run::{RunId, RunState, CALENDAR_ENDS};
     use crate::suspect::{Item, Suspicion};
     use crate::target::Target;
 
@@ -2116,6 +2116,19 @@ mod tests {
         assert_eq!(
             next_delay(INTERVAL, Some(rate(10, reset)), now),
             (INTERVAL, Some(reset))
+        );
+    }
+
+    #[test]
+    fn a_low_rate_waits_from_one_end_of_the_calendar_to_the_other() {
+        let [first, last] = CALENDAR_ENDS.map(|text| text.parse().expect("a valid time"));
+        assert_eq!(
+            next_delay(INTERVAL, Some(rate(10, last)), first),
+            (Duration::from_secs(631_107_230_401), Some(last))
+        );
+        assert_eq!(
+            next_delay(INTERVAL, Some(rate(10, first)), last),
+            (INTERVAL, None)
         );
     }
 

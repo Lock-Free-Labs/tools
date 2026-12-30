@@ -10,6 +10,11 @@ use chrono::{DateTime, Utc};
 
 use crate::target::RepoName;
 
+/// The first and the last second of the calendar of `jiff`, for the tests of the
+/// ends of the calendar.
+#[cfg(test)]
+pub(crate) const CALENDAR_ENDS: [&str; 2] = ["-009999-01-02T01:59:59Z", "9999-12-30T22:00:00Z"];
+
 /// The time from one instant to a later one. A clock that runs behind makes
 /// a negative span, and that gives zero.
 #[must_use]

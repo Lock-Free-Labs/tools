@@ -1779,6 +1779,7 @@ mod tests {
     use super::test_answers::{ACCEPTED, CREATED};
     use super::*;
     use crate::billing::EnterpriseSlug;
+    use crate::run::CALENDAR_ENDS;
 
     /// A time limit that no stub that finishes comes near.
     const GENEROUS_LIMIT: Duration = testwait::EVENT_BOUND;
@@ -2354,6 +2355,43 @@ mod tests {
                 "api",
                 "-i",
                 "repos/timmattison/tools/actions/runs?per_page=100&page=1&created=%3E%3D2026-09-24T21:00:00Z"
+            ]]
+        );
+    }
+
+    /// The text of the hour for each length of a year. A year before the year 0 has
+    /// a sign and then four digits.
+    #[test]
+    fn the_hour_of_a_created_since_query_has_the_same_text_for_each_window() {
+        for (since, hour) in [
+            ("2026-12-30T12:00:00Z", "2026-12-30T12:00:00Z"),
+            ("2026-12-30T12:59:59.999999999Z", "2026-12-30T12:00:00Z"),
+            // A time before 1970 with a part of a second stays in its own hour.
+            ("1969-12-31T23:59:59.5Z", "1969-12-31T23:00:00Z"),
+            ("0987-06-05T04:03:02Z", "0987-06-05T04:00:00Z"),
+            ("0000-01-01T00:30:00Z", "0000-01-01T00:00:00Z"),
+            ("-000001-12-31T23:59:59Z", "-0001-12-31T23:00:00Z"),
+            ("-000999-01-01T00:00:01Z", "-0999-01-01T00:00:00Z"),
+            ("-001000-12-31T23:59:59Z", "-1000-12-31T23:00:00Z"),
+            (CALENDAR_ENDS[0], "-9999-01-02T01:00:00Z"),
+            (CALENDAR_ENDS[1], "9999-12-30T22:00:00Z"),
+        ] {
+            assert_eq!(hour_start(time(since)), hour, "{since}");
+        }
+    }
+
+    #[test]
+    fn the_smallest_time_of_the_calendar_keeps_its_created_filter() {
+        let stub = Stub::new("cat \"$dir/page1.out\"");
+        stub.file("page1.out", &ok_output(RUNS_JSON));
+        let query = RunQuery::CreatedSince(time(CALENDAR_ENDS[0]));
+        stub.source().runs_of(&repo("o/r"), query).expect("runs");
+        assert_eq!(
+            stub.requests(),
+            [[
+                "api",
+                "-i",
+                "repos/o/r/actions/runs?per_page=100&page=1&created=%3E%3D-9999-01-02T01:00:00Z"
             ]]
         );
     }

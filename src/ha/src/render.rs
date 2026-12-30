@@ -2155,14 +2155,12 @@ mod tests {
     use ratatui::Terminal;
 
     use crate::job::{Job, JobId, RunnerName};
-    use crate::run::{Run, RunId, RunState};
+    use crate::run::{Run, RunId, RunState, CALENDAR_ENDS};
     use crate::status::{Message, OwnerProblem, RateLimit};
     use crate::target::{OwnerName, RepoName};
 
     fn at(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .expect("the test time is valid")
-            .with_timezone(&Utc)
+        text.parse().expect("the test time is valid")
     }
 
     fn now() -> DateTime<Utc> {
@@ -8468,6 +8466,97 @@ mod tests {
         let row = row_holding(&text, "Old work");
         assert_eq!(started_cells(&text, row), "8:00:00 AM");
         assert_eq!(time_cells(&text, row), "");
+    }
+
+    /// A board with a row for each end of the calendar, and with a job and a
+    /// departure that have no time.
+    fn board_at_the_ends_of_the_calendar() -> Board {
+        let [first, last] = CALENDAR_ENDS;
+        let cargo = repo("rust-lang/cargo");
+        let mut board = Board::new(Duration::MAX);
+        board.set_queues(&BTreeSet::from([cargo.clone()]));
+        board.set_queue(
+            &cargo,
+            Ok(vec![
+                queue_entry(3, 1, EntryState::Queued, "c", "Joined first", first),
+                queue_entry(4, 2, EntryState::Queued, "d", "Joined last", last),
+            ]),
+            Ok(History {
+                departures: vec![
+                    departure(1, Outcome::Merged, "a", "Left first", None, first),
+                    departure(2, Outcome::Merged, "b", "Left last", Some(first), last),
+                ],
+                cut_at: None,
+            }),
+        );
+        let row = |id, title: &str, state, started, updated| {
+            run(id, "a/x", "CI", "main", title, state, started, updated)
+        };
+        board.replace(
+            repo("a/x"),
+            vec![
+                row(1, "Runs from first", RunState::Running, first, last),
+                row(2, "Runs from last", RunState::Running, last, last),
+                row(3, "Ended first", RunState::Passed, first, first),
+                row(4, "Ended last", RunState::Passed, first, last),
+            ],
+            at(last),
+        );
+        board.expand_all(at(last));
+        board.set_jobs(
+            RunId(1),
+            vec![
+                job(11, "job no time", RunState::Running, None, None),
+                job(12, "job waits", RunState::Queued, None, None),
+                job(13, "job whole", RunState::Passed, Some(first), Some(last)),
+                job(14, "job back", RunState::Passed, Some(last), Some(first)),
+            ],
+        );
+        board
+    }
+
+    #[test]
+    fn a_time_at_each_end_of_the_calendar_and_a_row_with_no_time_draw_in_each_zone() {
+        let [first, last] = CALENDAR_ENDS;
+        for now in [at(first), now(), at(last)] {
+            for (hours, started) in [
+                (14, "01-02 3:59 PM"),
+                (0, "01-02 1:59 AM"),
+                (-12, "01-01 1:59 PM"),
+            ] {
+                let zone = chrono::FixedOffset::east_opt(hours * 3_600).expect("a valid offset");
+                let mut board = board_at_the_ends_of_the_calendar();
+                let status = Status {
+                    last_refresh: Some(at(first)),
+                    ..Status::default()
+                };
+                let text = lines(&render_at_in(160, 40, &mut board, &status, now, &zone));
+                for title in [
+                    "Joined first",
+                    "Joined last",
+                    "Runs from first",
+                    "Runs from last",
+                    "Left first",
+                    "Left last",
+                    "Ended first",
+                    "Ended last",
+                    "job whole",
+                    "job back",
+                ] {
+                    row_holding(&text, title);
+                }
+                for title in ["job no time", "job waits"] {
+                    let row = row_holding(&text, title);
+                    assert_eq!(started_cells(&text, row), "", "{title} at {now}");
+                    assert_eq!(time_cells(&text, row), "", "{title} at {now}");
+                }
+                if now != at(first) {
+                    let row = row_holding(&text, "Runs from first");
+                    assert_eq!(started_cells(&text, row), started, "{hours} at {now}");
+                    assert_eq!(time_cells(&text, row), ">99d", "{hours} at {now}");
+                }
+            }
+        }
     }
 
     #[test]
