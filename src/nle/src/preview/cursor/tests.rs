@@ -229,3 +229,47 @@ fn a_bounce_moves_a_smaller_shape_from_the_bottom_of_the_cell_to_its_top() {
         assert_eq!(moved(&look, time), place, "{look:?} at {time} s");
     }
 }
+
+#[test]
+fn an_effect_is_a_shadow_around_the_shape() {
+    let place = "inset:0% 0% 0% 0%;border-radius:0";
+    let line = format!("border:{LINE} solid transparent");
+    // The light of CSS starts 0.05em from the edge, and its opacity is 0.8 there. It
+    // looks like the light of the video, which has the opacity 0.6 at the edge.
+    let glow = format!("0 0 0.15em 0.05em {CURSOR}");
+    let shadow = "0.0833em 0.0833em 0.1333em #000000";
+    for (fields, css) in [
+        (
+            "effect=glow",
+            format!("{place};box-shadow:{glow};opacity:0.8"),
+        ),
+        (
+            "effect=shadow",
+            format!("{place};box-shadow:{shadow};opacity:0.6"),
+        ),
+        // An outline is empty, thus its effect is also on its inner side.
+        (
+            "effect=glow;fill=outline",
+            format!("{place};{line};box-shadow:{glow}, inset {glow};opacity:0.8"),
+        ),
+        // The effect has the opacity of the cursor.
+        (
+            "effect=shadow;opacity=0.5",
+            format!("{place};box-shadow:{shadow};opacity:0.3"),
+        ),
+        // It moves with the shape.
+        (
+            "effect=shadow;animation=pulse",
+            format!("{place};box-shadow:{shadow};opacity:0.6"),
+        ),
+    ] {
+        for character in [' ', 'g'] {
+            let mark = mark_at(&format!("{BLOCK}|{fields}"), character, 0.0);
+            assert_eq!(mark.effect.as_deref(), Some(css.as_str()), "{fields:?}");
+        }
+    }
+    let moved = mark_at(&format!("{BLOCK}|effect=glow;animation=pulse"), 'g', 0.5);
+    let effect = moved.effect.expect("an effect");
+    assert!(effect.starts_with("inset:20% 20% 20% 20%;"), "{effect}");
+    assert_eq!(mark_at(BLOCK, 'g', 0.0).effect, None);
+}

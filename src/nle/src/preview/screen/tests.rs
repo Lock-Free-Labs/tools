@@ -148,6 +148,27 @@ fn the_screen_shows_the_cursor_of_the_time_after_the_output() {
     }
 }
 
+/// Whether each row of `screen` is near the effect of the cursor.
+fn near_effect(screen: &Screen) -> Vec<bool> {
+    screen.rows.iter().map(|row| row.near_effect).collect()
+}
+
+#[test]
+fn an_effect_can_go_over_the_row_of_the_cursor_and_the_two_rows_next_to_it() {
+    let on_row = |row: usize, effect: &str| {
+        let output = format!("\x1b[{row};1H\x1b]7990;effect={effect}\x07");
+        near_effect(&screen_of(&terminal(3, 5, &output)))
+    };
+    for effect in ["glow", "shadow"] {
+        assert_eq!(on_row(3, effect), [false, true, true, true, false]);
+        assert_eq!(on_row(1, effect), [true, true, false, false, false]);
+        assert_eq!(on_row(5, effect), [false, false, false, true, true]);
+    }
+    assert_eq!(on_row(3, "none"), [false; 5]);
+    let hidden = terminal(3, 1, "\x1b[?25l\x1b]7990;effect=glow\x07");
+    assert_eq!(near_effect(&screen_of(&hidden)), [false]);
+}
+
 #[test]
 fn the_preview_shows_a_blink_at_each_rate() {
     // At the largest rate, a video needs 20 frames each second.

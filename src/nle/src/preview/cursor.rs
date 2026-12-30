@@ -26,6 +26,9 @@ pub struct Mark {
     pub text: String,
     /// The CSS declarations of the shape, in a box that fills the cell.
     pub shape: String,
+    /// The CSS declarations of the glow or of the shadow, in the same box. It goes over
+    /// the background of each cell and below the text of each cell.
+    pub effect: Option<String>,
 }
 
 impl Mark {
@@ -65,6 +68,7 @@ impl Mark {
             offset,
             text,
             shape,
+            effect: None,
         }
     }
 }

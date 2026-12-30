@@ -88,6 +88,9 @@ pub struct Run {
 pub struct Row {
     /// The runs of the row, from left to right.
     pub runs: Vec<Run>,
+    /// Whether the effect of the cursor can go over this row. The UI then draws the
+    /// text of the row above the effect.
+    pub near_effect: bool,
 }
 
 /// The screen of a terminal, ready to draw.
@@ -123,6 +126,7 @@ impl Screen {
                     cells,
                     cursor.filter(|cursor| cursor.row == row_index),
                 ),
+                near_effect: false,
             })
             .collect();
         let theme = state.get_theme();
