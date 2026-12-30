@@ -723,7 +723,7 @@ mod tests {
             history
                 .disks()
                 .iter()
-                .map(|disk| disk.bytes())
+                .map(|disk| disk.since_start().bytes)
                 .collect::<Vec<_>>(),
             [fixture::moved(0, 0), fixture::moved(2048 * 512, 4096 * 512)]
         );

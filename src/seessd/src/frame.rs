@@ -10,11 +10,16 @@
 //! nvme0  Samsung SSD 990 PRO 4TB   41 °C   spare 100 % (threshold 10 %)   used 7 %
 //!   read      95,132,873,178,112 B    86.52 TiB
 //!   written  100,606,314,412,544 B    91.50 TiB
-//!   write  (sparkline)   312.4 MiB/s   41.20 GiB in 15m
-//!   read   (sparkline)     3.1 MiB/s  430.08 MiB in 15m
+//!   write  (sparkline)   312.4 MiB/s
+//!   read   (sparkline)     3.1 MiB/s
+//!   written  1m    18.24 GiB  5m    88.10 GiB  15m  ≥120.51 GiB  1h  ≥120.51 GiB
+//!   read     1m   180.00 MiB  5m   901.12 MiB  15m    ≥1.21 GiB  1h    ≥1.21 GiB
 //!   writes in flight  (sparkline)   76
 //!   reads in flight   (sparkline)    0
 //! ```
+//!
+//! The `≥` marks a span that is longer than the run. A [`Form::Once`] has no span, and it
+//! gives the bytes between its two readings after each rate.
 //!
 //! An error is a sentence with the fact, and then `Run:` with one command. It is above
 //! the disks, or in the block of its disk when the disk never gave the value.
@@ -33,7 +38,7 @@ use textfit::{pad_right, truncate_to_budget};
 use unicode_width::UnicodeWidthStr;
 
 use crate::disks::Controller;
-use crate::history::{DiskHistory, History, Level, Problem};
+use crate::history::{DiskHistory, History, Level, Problem, Span};
 use crate::poll;
 use crate::smart::{DataUnits, Fault, Health, DRIVER_MESSAGES};
 use crate::units::{exact, Units};
@@ -78,11 +83,12 @@ const REQUESTS_LABEL_WIDTH: usize = 16;
 /// The columns of a usual count of requests in flight, and of [`NOT_AVAILABLE`].
 const REQUESTS_WIDTH: usize = 3;
 
-/// The text between the bytes and the time that they cover.
-const IN: &str = " in ";
+/// The mark of the bytes of a span that is longer than the run.
+const AT_LEAST: &str = "≥";
 
-/// The columns of the widest time that `durations::elapsed` writes, `12m 03s`.
-const ELAPSED_WIDTH: usize = 7;
+/// The columns of the widest count of bytes of a span, `≥1023.99 GiB`, and the space
+/// before it.
+const SPAN_WIDTH: usize = BYTES_WIDTH + 1;
 
 /// One frame names its interval when the measured time differs from the interval by
 /// less than 1 part in this count, which is 1 %. A sleep always takes a little longer
@@ -110,8 +116,8 @@ pub struct Style {
 /// The kind of a frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
-    /// A frame of the live view. It has a sparkline for each rate, and the bytes of the
-    /// window.
+    /// A frame of the live view. It has a sparkline for each rate, and the bytes of each
+    /// span.
     Live,
     /// One frame that stays. It has no sparkline, because two readings are no history.
     /// Its bytes are those between the two readings.
@@ -146,17 +152,22 @@ struct Layout {
 }
 
 impl Layout {
-    /// The layout of a frame at `now` with a history of the length `window`.
+    /// The layout of a frame at `now`.
     ///
     /// A frame has no sparkline when it is [`Form::Once`], or when the terminal has no
-    /// space for one. The rows of the rates have the longest numbers, thus a sparkline
-    /// that fits there fits in each other row.
-    fn new(window: Duration, now: Instant, style: Style, width: usize) -> Self {
-        let time_width = durations::write(window).width().max(ELAPSED_WIDTH);
-        let label_width = INDENT.width() + RATE_LABEL_WIDTH + INDENT.width();
-        let numbers_width = RATE_WIDTH + BYTES_WIDTH + IN.width() + time_width;
+    /// space for one. The kind of row with the widest labels and numbers gives the width,
+    /// thus the sparkline fits in each row.
+    fn new(now: Instant, style: Style, width: usize) -> Self {
+        let gaps = 2 * INDENT.width();
+        let widest = [
+            HOST_WIDTH + HOST_LABEL_WIDTH + BYTES_WIDTH + INDENT.width(),
+            gaps + RATE_LABEL_WIDTH + RATE_WIDTH,
+            gaps + REQUESTS_LABEL_WIDTH + INDENT.width() + REQUESTS_WIDTH,
+        ]
+        .into_iter()
+        .max();
         let sparkline = width
-            .checked_sub(label_width + numbers_width)
+            .checked_sub(widest.unwrap_or_default())
             .filter(|count| style.form == Form::Live && *count >= MIN_SPARKLINE_WIDTH);
         Self {
             now,
@@ -184,8 +195,8 @@ impl Layout {
 struct Block {
     /// The lines that stay when the terminal is low.
     lines: Vec<String>,
-    /// The rows of the requests in flight, which come after the other lines. A low
-    /// terminal loses them before it loses a disk.
+    /// The rows of the spans and of the requests in flight, which come after the other
+    /// lines. A low terminal loses them before it loses a disk.
     requests: Vec<String>,
 }
 
@@ -220,7 +231,7 @@ pub fn frame(history: &History, now: Instant, style: Style, size: Size) -> Strin
         })
         .flat_map(|(controller, problem)| banner_lines(controller, problem, &names, size.width))
         .collect();
-    let layout = Layout::new(history.window(), now, style, size.width);
+    let layout = Layout::new(now, style, size.width);
     let disks: Vec<Block> = history
         .disks()
         .iter()
@@ -332,6 +343,9 @@ fn block(disk: &DiskHistory, disks: &[Controller], layout: Layout) -> Block {
     let mut in_flight = Vec::new();
     if disk.disk().has_block_device() {
         lines.extend(rates(disk, layout));
+        if layout.style.form == Form::Live {
+            in_flight.extend(spans(disk, layout));
+        }
         in_flight.extend(requests(disk, layout));
     } else {
         lines.extend(indented(
@@ -457,25 +471,24 @@ fn texts_of(total: DataUnits, units: Units) -> Result<(String, String), String> 
     Ok((exact(bytes), units.size(bytes)))
 }
 
-/// The row of the writes and the row of the reads: the sparkline, the rate of now, and
-/// the bytes of the window. [`Form::Once`] has no sparkline, and its bytes are those
-/// between the two readings.
+/// The row of the writes and the row of the reads: the sparkline and the rate of now.
+/// [`Form::Once`] has no sparkline, and the bytes between its two readings and their time
+/// come after the rate.
 ///
 /// The two sparklines have one scale, thus their heights compare. The scale starts at 0,
 /// because half of a rate must look like half of it. A terminal with no space for a
 /// sparkline gets only the numbers.
 fn rates(disk: &DiskHistory, layout: Layout) -> [String; 2] {
     let units = layout.style.units;
-    let covered = covered(disk, layout.style.form);
     let peaks = layout.sparkline.map(|count| disk.peaks(layout.now, count));
     let written = row_values(peaks.as_deref().unwrap_or_default(), |peak| peak.written);
     let read = row_values(peaks.as_deref().unwrap_or_default(), |peak| peak.read);
     let scale = Scale::from_zero(&[&written[..], &read[..]].concat());
 
-    let (rate, bytes) = (disk.rate(), disk.bytes());
+    let (rate, run) = (disk.rate(), disk.since_start());
     [
-        ("write", written, rate.written, bytes.written),
-        ("read", read, rate.read, bytes.read),
+        ("write", written, rate.written, run.bytes.written),
+        ("read", read, rate.read, run.bytes.read),
     ]
     .map(|(label, values, rate, bytes)| {
         let label = pad_right(label, RATE_LABEL_WIDTH);
@@ -485,14 +498,42 @@ fn rates(disk: &DiskHistory, layout: Layout) -> [String; 2] {
             String::new()
         };
         let rate = units.rate(rate);
-        let bytes = units.size(u128::from(bytes));
-        format!("{INDENT}{label}{chart}{rate:>RATE_WIDTH$}{bytes:>BYTES_WIDTH$}{IN}{covered}")
+        let bytes = match layout.style.form {
+            Form::Live => String::new(),
+            Form::Once { interval } => {
+                let bytes = units.size(u128::from(bytes));
+                let time = time_between(run.time, interval);
+                format!("{bytes:>BYTES_WIDTH$} in {time}")
+            }
+        };
+        format!("{INDENT}{label}{chart}{rate:>RATE_WIDTH$}{bytes}")
     })
+}
+
+/// The bytes that the disk wrote in each span, and the bytes that it read. A span that does
+/// not fit in the width starts a new line.
+///
+/// Each value has the same width, thus the columns of the two agree.
+fn spans(disk: &DiskHistory, layout: Layout) -> Vec<String> {
+    let spans = disk.spans();
+    let row = |label, bytes: fn(&Span) -> u64| {
+        let parts = spans.map(|span| {
+            let mark = if span.is_whole { "" } else { AT_LEAST };
+            let size = layout.style.units.size(u128::from(bytes(&span)));
+            let value = format!("{mark}{size}");
+            format!("{}{value:>SPAN_WIDTH$}", durations::write(span.length))
+        });
+        let label = pad_right(label, TOTAL_LABEL_WIDTH);
+        flow(format!("{INDENT}{label}"), &parts, INDENT, layout.width)
+    };
+    let written = row("written", |span| span.bytes.written);
+    let read = row("read", |span| span.bytes.read);
+    [written, read].concat()
 }
 
 /// The row of the writes in flight and the row of the reads in flight: the sparkline, and
 /// the count of now. The count is after the sparkline, thus a count with more digits moves
-/// no column.
+/// no column. The width of the sparkline leaves 8 columns for the count.
 fn requests(disk: &DiskHistory, layout: Layout) -> [String; 2] {
     let rows = [
         ("writes in flight", disk.writes_in_flight()),
@@ -512,24 +553,13 @@ fn requests(disk: &DiskHistory, layout: Layout) -> [String; 2] {
     })
 }
 
-/// The text of the time that the bytes of `disk` cover in a frame of the form `form`.
-///
-/// The text of [`Form::Live`] is exact for the whole window, and for a time below 1
-/// second. The text of [`Form::Once`] is the interval when the measured time is within
-/// [`INTERVAL_TOLERANCE_PARTS`] of it, and else the measured time.
-fn covered(disk: &DiskHistory, form: Form) -> String {
-    let covered = disk.covered();
-    match form {
-        Form::Once { interval }
-            if covered.abs_diff(interval) < interval / INTERVAL_TOLERANCE_PARTS =>
-        {
-            durations::write(interval)
-        }
-        Form::Once { .. } => durations::write(covered),
-        Form::Live if covered >= disk.window() || covered < Duration::from_secs(1) => {
-            durations::write(covered)
-        }
-        Form::Live => durations::elapsed(covered),
+/// The text of the time between the two readings of one frame: `interval` when the
+/// `measured` time is within [`INTERVAL_TOLERANCE_PARTS`] of it, and else the measured time.
+fn time_between(measured: Duration, interval: Duration) -> String {
+    if measured.abs_diff(interval) < interval / INTERVAL_TOLERANCE_PARTS {
+        durations::write(interval)
+    } else {
+        durations::write(measured)
     }
 }
 
@@ -869,7 +899,7 @@ mod tests {
             "  read   ▁▁▁▁▁▁▁▁▁▂▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁     3.0 MiB/s",
             "  written  1m    18.28 GiB  5m   129.06 GiB  15m  ≥177.89 GiB  1h  ≥177.89 GiB",
             "  read     1m   180.00 MiB  5m   900.00 MiB  15m    ≥2.90 GiB  1h    ≥2.90 GiB",
-            "  writes in flight  ▁▁▁▁▂▂▂▂▃▃▃▃▄▄▄▄▅▅▅▅▆▆▆▆▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇   76",
+            "  writes in flight  ▁▁▁▁▁▁▁▁▂▂▂▂▃▃▃▃▄▄▄▄▅▅▅▅▆▆▆▆▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇   76",
             "  reads in flight   ▁▁▁▁▁▁▁▁▁▇▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    0",
         ]
     }

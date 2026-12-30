@@ -189,10 +189,11 @@ mod tests {
         History::new(NEVER, &disks(&[("nvme0", "A model")]), earlier, poll(1)).expect("a history")
     }
 
-    /// A short frame: the bytes of the window, and the count of the errors.
+    /// A short frame: the bytes since the start, and the count of the errors.
     fn draw(history: &History, _now: Instant) -> String {
         let disk = history.disks().first().expect("one disk");
-        format!("{} {}", disk.bytes().written, disk.errors().len())
+        let written = disk.since_start().bytes.written;
+        format!("{written} {}", disk.errors().len())
     }
 
     /// The frames that `out` holds, in the order of the paints.
