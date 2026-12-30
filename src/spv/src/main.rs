@@ -499,7 +499,8 @@ fn get_all_process_info_via_sysctl() -> Option<HashMap<u32, SysctlProcessInfo>> 
 
         let mut map = HashMap::with_capacity(actual_size / SIZE);
 
-        for record in buffer.get(..actual_size)?.chunks_exact(SIZE) {
+        let (records, _) = buffer.get(..actual_size)?.as_chunks::<SIZE>();
+        for record in records {
             // Read pid at offset (i32, native endian)
             let Some(pid_bytes) = field_bytes(record, OFFSET_PID) else {
                 continue;
