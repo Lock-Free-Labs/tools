@@ -2,8 +2,8 @@
 
 - Tells how much data waits in the RAM of a Linux host for its disks, and how long the disks need to
   write it. On a terminal, it shows a [live view](#the-live-view) with the history of the backlog, of the
-  requests in flight, and of the time to drain. In a pipe, or with `--one-shot`, it takes two readings one
-  interval apart, prints one report as text or as JSON, and stops.
+  requests in flight, and of the time to drain. In a pipe, or with `--one-shot` or `--format json`, it
+  takes two readings one interval apart, prints one report as text or as JSON, and stops.
 - To install: `cargo install --git https://github.com/timmattison/tools dca`
 
 When programs write faster than a disk can take the data, the kernel keeps the data in RAM as dirty pages. When this backlog gets to a limit, each program that writes must wait. `atop` shows the dirty memory, but not the limits or a time. `btop` and `iostat` show the rate of each disk, but not the data that waits. `dca` does the calculation: (`Dirty` + `Writeback`) ÷ the write rate.
