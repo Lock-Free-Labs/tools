@@ -1,14 +1,26 @@
 //! The live view: the loop that takes the readings, and the terminal around it.
+//!
+//! The view exists only when standard output is a terminal. A pipe, and also a wrapper
+//! such as `viddy`, gets the report, which has no color. Thus the view reads the size
+//! of its terminal, and it does not read `COLUMNS`.
 
 use std::io::{self, Write};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, Instant};
 
+use chrono::Local;
 use crossterm::event::Event as TerminalEvent;
-use liveframe::Forward;
+use liveframe::{Forward, Painter};
 
+use crate::frame::{frame, Size};
 use crate::history::History;
-use crate::reader::{self, Reading};
+use crate::reader::{self, Reader, Reading};
+use crate::{Failure, MIN_INTERVAL};
+
+/// The columns that the view leaves empty at the right edge, in addition to the one
+/// column of `termwindow`.
+const WIDTH_OFFSET: usize = 0;
 
 /// What the terminal tells the loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,30 +31,107 @@ enum Event {
     Quit,
 }
 
+/// Shows the live view until the person quits. The view takes a reading each
+/// `interval`, and its rows cover the last `window`.
+///
+/// The first two readings come before the view, [`MIN_INTERVAL`] apart. Thus the
+/// first frame has a rate, also when the interval is long, and a host that gives no
+/// reading gets the same error as from the report.
+///
+/// # Errors
+///
+/// Returns [`Failure::Reader`] when one of the first two readings fails, and
+/// [`Failure::Terminal`] when the terminal takes no frame. A later reading that fails
+/// ends nothing. The frame shows its error.
+pub fn show(reader: &Reader, interval: Duration, window: Duration) -> Result<(), Failure> {
+    let (earlier, later) = reader.read_twice(Instant::now, || thread::sleep(MIN_INTERVAL))?;
+    let mut history = History::new(window, earlier, later);
+
+    let _session =
+        altscreen::Session::enter(altscreen::Options::default()).map_err(Failure::Terminal)?;
+    let (sender, events) = mpsc::channel();
+    liveframe::spawn_event_reader(sender, forward_input);
+    event_loop(
+        &events,
+        interval,
+        &mut history,
+        &mut io::stdout(),
+        Instant::now,
+        || reader.read(),
+        |history, now| {
+            let clock = clocktext::clock_seconds(&Local::now(), &Local);
+            frame(history, now, &clock, terminal_size())
+        },
+    )
+    .map_err(Failure::Terminal)
+}
+
+/// The size of the area that a frame can use on the terminal of standard output.
+fn terminal_size() -> Size {
+    let (columns, rows) = termsize::stdout_size().unzip();
+    Size {
+        width: termwindow::effective_terminal_width(
+            columns.map(usize::from),
+            None,
+            true,
+            WIDTH_OFFSET,
+        ),
+        height: termwindow::effective_terminal_height(rows.map(usize::from), None, true),
+    }
+}
+
 /// What the loop gets for one event of the terminal.
-fn forward_input(_event: TerminalEvent) -> Forward<Event> {
-    Forward::Skip
+///
+/// The thread that reads the events stops after a quit key. Thus the keys that come
+/// after it stay for the shell.
+fn forward_input(event: TerminalEvent) -> Forward<Event> {
+    match event {
+        TerminalEvent::Key(key) if liveframe::is_quit_key(&key) => {
+            Forward::SendAndStop(Event::Quit)
+        }
+        TerminalEvent::Resize(..) => Forward::Send(Event::Resize),
+        _ => Forward::Skip,
+    }
 }
 
 /// Draws the first frame, and then takes one reading each `interval` and draws the
-/// frame again, until the person quits.
+/// frame again, until the person quits or the terminal is gone.
+///
+/// The interval starts at the last reading, thus a resize does not delay the next
+/// one. `clock` gives the instant of each reading and of each frame.
+///
+/// # Errors
+///
+/// Returns the error of `out`.
 fn event_loop(
-    _events: &Receiver<Event>,
-    _interval: Duration,
-    _history: &mut History,
-    _out: &mut impl Write,
-    _clock: impl FnMut() -> Instant,
-    _read: impl FnMut() -> Result<Reading, reader::Error>,
-    _draw: impl FnMut(&History, Instant) -> String,
+    events: &Receiver<Event>,
+    interval: Duration,
+    history: &mut History,
+    out: &mut impl Write,
+    mut clock: impl FnMut() -> Instant,
+    mut read: impl FnMut() -> Result<Reading, reader::Error>,
+    mut draw: impl FnMut(&History, Instant) -> String,
 ) -> io::Result<()> {
-    Ok(())
+    let mut painter = Painter::new();
+    let mut last_reading = clock();
+    loop {
+        painter.paint(out, &draw(history, clock()))?;
+        let age = clock().saturating_duration_since(last_reading);
+        match events.recv_timeout(interval.saturating_sub(age)) {
+            Err(RecvTimeoutError::Timeout) => {
+                last_reading = clock();
+                history.record(last_reading, read());
+            }
+            // The terminal moved the text, thus an equal frame is wrong too.
+            Ok(Event::Resize) => painter.force_next(),
+            Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::sync::mpsc;
-    use std::thread;
 
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 

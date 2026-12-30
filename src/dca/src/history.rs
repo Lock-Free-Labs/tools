@@ -9,15 +9,12 @@ use std::time::{Duration, Instant};
 use timeseries::Column;
 
 use crate::estimate::{Estimate, State, Writers};
-use crate::reader::{self, Reading};
+use crate::reader::{self, Reading, Timed};
 use crate::sources::InFlight;
 
 /// The time that the rates and the trend cover. A rate over 1 second has too much
 /// noise.
 const RATE_SPAN: Duration = Duration::from_secs(5);
-
-/// One reading and the instant of it.
-pub type Timed = (Instant, Reading);
 
 /// The values of one reading that the rows draw.
 #[derive(Debug)]
@@ -91,7 +88,7 @@ impl History {
     /// One reading gives no rate, thus it gives no state and no time to drain. The
     /// rows start at the reading `later`.
     pub fn new(window: Duration, earlier: Timed, later: Timed) -> Self {
-        let newest = estimate_between(&earlier, &later);
+        let newest = Estimate::between_timed(&earlier, &later);
         let mut samples = timeseries::History::new(window, later.0);
         samples.push(later.0, Sample::of(&newest));
         Self {
@@ -126,7 +123,7 @@ impl History {
             };
             self.start = next;
         }
-        self.newest = estimate_between(&self.start, &reading);
+        self.newest = Estimate::between_timed(&self.start, &reading);
         self.samples.push(at, Sample::of(&self.newest));
         self.recent.push_back(reading);
         self.error = None;
@@ -151,11 +148,6 @@ impl History {
     pub fn columns(&self, now: Instant, count: usize) -> Columns<'_> {
         Columns(self.samples.columns(now, count))
     }
-}
-
-/// The estimate from two readings, with the measured time between them.
-fn estimate_between((start, earlier): &Timed, (end, later): &Timed) -> Estimate {
-    Estimate::between(earlier, later, end.saturating_duration_since(*start))
 }
 
 /// The readings of the window in columns, oldest first. Each method gives one row.

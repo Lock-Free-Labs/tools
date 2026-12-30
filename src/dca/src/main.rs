@@ -1,8 +1,10 @@
 //! `dca`, the Draining Cache Analyzer: how much data waits in the RAM of a Linux
 //! host for its disks, and how long the disks need to write it.
 //!
-//! `dca` takes two readings, makes one [`Estimate`] from them, prints one report, and
-//! stops. It reads only files, thus it needs no unsafe code and no child process.
+//! On a terminal, `dca` shows a [`live`] view, which takes a reading each interval. In
+//! each other place, it takes two readings, makes one [`Estimate`] from them, prints one
+//! report, and stops. It reads only files, thus it needs no unsafe code and no child
+//! process.
 //!
 //! Each module compiles on each platform. Only [`page_size`] differs, and it stops
 //! `dca` on a host that is not a Linux host.
@@ -19,7 +21,8 @@ mod reader;
 mod report;
 mod sources;
 
-use std::io::{self, Write};
+use std::fmt::Display;
+use std::io::{self, IsTerminal, Write};
 use std::path::Path;
 use std::process::ExitCode;
 use std::thread;
@@ -37,7 +40,7 @@ use crate::reader::Reader;
 /// The directory that holds `proc` and `sys` on a host.
 const ROOT: &str = "/";
 
-/// The shortest time between the two readings. A shorter time gives a rate with too
+/// The shortest time between two readings. A shorter time gives a rate with too
 /// much noise.
 const MIN_INTERVAL: Duration = Duration::from_millis(250);
 
@@ -98,7 +101,7 @@ enum Format {
     Json,
 }
 
-/// The reason why `dca` gives no report.
+/// The reason why `dca` gives no report and no live view.
 #[derive(Debug, Error)]
 enum Failure {
     /// This host is not a Linux host.
@@ -107,6 +110,12 @@ enum Failure {
     /// A file of the kernel gives no reading.
     #[error("dca: {0}")]
     Reader(#[from] reader::Error),
+    /// The terminal does not take the live view.
+    #[error(
+        "dca: cannot show the live view on the terminal: {0}\n\nTo get one report with no live \
+         view, run `dca --one-shot`."
+    )]
+    Terminal(io::Error),
     /// The report does not become JSON.
     #[error(
         "dca: cannot write the report as JSON: {0}\n\nThis failure is a bug in dca. No fix is \
@@ -173,29 +182,24 @@ fn page_size() -> Option<u64> {
     None
 }
 
-/// Takes one reading, waits with `wait`, takes a second reading, and gives the
-/// estimate of the two. `clock` gives the time of each reading.
-fn observe(
-    reader: &Reader,
-    mut clock: impl FnMut() -> Instant,
-    wait: impl FnOnce(),
-) -> Result<Estimate, reader::Error> {
-    let start = clock();
-    let earlier = reader.read()?;
-    wait();
-    let end = clock();
-    let later = reader.read()?;
-    let elapsed = end.saturating_duration_since(start);
-    Ok(Estimate::between(&earlier, &later, elapsed))
-}
-
-/// The report that `cli` asks for, from the files below `root`.
+/// The reader of the devices that `cli` picks, below `root`.
 ///
 /// `page_size` is `None` on a host that is not a Linux host.
-fn run(cli: &Cli, root: &Path, page_size: Option<u64>) -> Result<String, Failure> {
+fn open(cli: &Cli, root: &Path, page_size: Option<u64>) -> Result<Reader, Failure> {
     let page_size = page_size.ok_or(Failure::NotLinux)?;
-    let reader = Reader::open(root, page_size, &cli.devices)?;
-    let estimate = observe(&reader, Instant::now, || thread::sleep(cli.interval))?;
+    Ok(Reader::open(root, page_size, &cli.devices)?)
+}
+
+/// The report that `cli` asks for, from two readings of `reader`. `clock` gives the
+/// time of each reading, and `wait` waits between the two.
+fn report(
+    cli: &Cli,
+    reader: &Reader,
+    clock: impl FnMut() -> Instant,
+    wait: impl FnOnce(),
+) -> Result<String, Failure> {
+    let (earlier, later) = reader.read_twice(clock, wait)?;
+    let estimate = Estimate::between_timed(&earlier, &later);
     Ok(match cli.format {
         Format::Human => report::text(&estimate),
         Format::Json => report::json(&estimate)?,
@@ -223,15 +227,32 @@ fn write_output(report: &str) -> ExitCode {
     }
 }
 
+/// Does the work that `cli` asks for.
+fn run(cli: &Cli) -> Result<ExitCode, Failure> {
+    let mode = mode_of(cli, io::stdout().is_terminal());
+    let window = window_of(cli, mode).unwrap_or_else(|error| usage_error(error));
+    let reader = open(cli, Path::new(ROOT), page_size())?;
+    match mode {
+        Mode::Live => live::show(&reader, cli.interval, window).map(|()| ExitCode::SUCCESS),
+        Mode::OneShot => {
+            let wait = || thread::sleep(cli.interval);
+            report(cli, &reader, Instant::now, wait).map(|report| write_output(&report))
+        }
+    }
+}
+
+/// Prints `error` and the usage, and ends the process with the exit status 2.
+fn usage_error(error: impl Display) -> ! {
+    Cli::command()
+        .error(ErrorKind::ValueValidation, error)
+        .exit()
+}
+
 fn main() -> ExitCode {
-    let cli = Cli::parse();
-    match run(&cli, Path::new(ROOT), page_size()) {
-        Ok(report) => write_output(&report),
-        // The name comes from the command line, thus clap prints the usage too, and
-        // the exit status is 2.
-        Err(Failure::Reader(error @ reader::Error::UnknownDevice { .. })) => Cli::command()
-            .error(ErrorKind::ValueValidation, error)
-            .exit(),
+    match run(&Cli::parse()) {
+        Ok(status) => status,
+        // The name comes from the command line.
+        Err(Failure::Reader(error @ reader::Error::UnknownDevice { .. })) => usage_error(error),
         Err(failure) => {
             eprintln!("{failure}");
             ExitCode::FAILURE
@@ -399,7 +420,7 @@ mod tests {
     fn a_host_that_is_not_a_linux_host_gets_one_line() {
         // The root does not exist, thus a read of a file gives a different error.
         let root = Path::new("/this/root/does/not/exist");
-        let failure = run(&cli(&[]).expect("a command line"), root, None).expect_err("a failure");
+        let failure = open(&cli(&[]).expect("a command line"), root, None).expect_err("a failure");
         assert_eq!(
             failure.to_string(),
             "dca needs Linux: it reads /proc and /sys/block."
@@ -409,7 +430,7 @@ mod tests {
     #[test]
     fn a_failure_of_the_reader_names_the_program() {
         let fixture = Fixture::new();
-        let failure = run(
+        let failure = open(
             &cli(&[]).expect("a command line"),
             fixture.root(),
             Some(PAGE_SIZE),
@@ -448,31 +469,32 @@ mod tests {
         let reader = Reader::open(fixture.root(), PAGE_SIZE, &[]).expect("a reader");
         let start = Instant::now();
         let mut times = [start, start + Duration::from_secs(4)].into_iter();
-        let estimate = observe(
-            &reader,
-            || times.next().expect("two looks at the clock"),
-            || {
-                fixture.memory(600, 0);
-                fixture.device("sda", 300, 9000);
-            },
-        )
-        .expect("an estimate");
+        let (earlier, later) = reader
+            .read_twice(
+                || times.next().expect("two looks at the clock"),
+                || {
+                    fixture.memory(600, 0);
+                    fixture.device("sda", 300, 9000);
+                },
+            )
+            .expect("two readings");
+        let estimate = Estimate::between_timed(&earlier, &later);
         assert_eq!(estimate.write_rate, 8000 * 512 / 4);
         assert_eq!(estimate.read_rate, 200 * 512 / 4);
         assert_eq!(estimate.state, State::Draining(Duration::from_millis(600)));
         assert_eq!(estimate.trend, Trend::Falling(Duration::from_secs(6)));
     }
 
-    /// The whole run, on each platform, with a tree in place of the root.
+    /// The whole report, on each platform, with a tree in place of the root.
     #[test]
-    fn a_run_gives_the_report_in_the_format_of_the_command_line() {
+    fn the_report_has_the_format_of_the_command_line() {
         let fixture = Fixture::new();
         fixture.disk("sda", 100, 1000);
         fixture.device("dm-0", 100, 1000);
         let report = |arguments: &[&str]| {
-            let arguments = [&["--interval", "250ms"], arguments].concat();
-            let cli = cli(&arguments).expect("a command line");
-            run(&cli, fixture.root(), Some(PAGE_SIZE)).expect("a report")
+            let cli = cli(arguments).expect("a command line");
+            let reader = open(&cli, fixture.root(), Some(PAGE_SIZE)).expect("a reader");
+            report(&cli, &reader, Instant::now, || ()).expect("a report")
         };
 
         let text = report(&[]);
