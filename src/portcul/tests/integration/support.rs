@@ -56,6 +56,26 @@ pub fn assert_has_row(table: &str, protocol: &str, port: &str) {
     );
 }
 
+/// Gives the number of the port of each row of `table`, from top to bottom.
+///
+/// `portcul` prints no header when it finds no row, thus an empty text gives no
+/// number.
+///
+/// # Panics
+///
+/// Panics for each table that is not correct, and for a port that is not a
+/// number.
+#[track_caller]
+pub fn ports_of(table: &str) -> Vec<u16> {
+    if table.is_empty() {
+        return Vec::new();
+    }
+    rows_of(table)
+        .iter()
+        .map(|row| row.port.parse().expect("the port is a number"))
+        .collect()
+}
+
 /// The values of one row of the table that a test reads.
 struct Row {
     /// The number of the port.

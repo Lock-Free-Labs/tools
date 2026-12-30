@@ -1031,6 +1031,48 @@ mod tests {
         assert_eq!(cli.refresh, Duration::from_secs(2));
     }
 
+    /// The message for a command line that `portcul` refuses.
+    fn refusal(arguments: &[&str]) -> String {
+        match Cli::try_parse_from([&["portcul"], arguments].concat()) {
+            Ok(_) => panic!("{arguments:?} must be refused"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_list_refuses_a_text_that_is_not_a_port_or_a_range() {
+        for text in [
+            "",
+            "-",
+            "3000-",
+            "http",
+            "80,443",
+            "80-90-100",
+            "3000 - 3999",
+            "65536",
+            "3000-65536",
+            "8080.0",
+            "３０００",
+        ] {
+            let message = refusal(&["list", "--", text]);
+            for part in ["8080", "3000-3999", "65535"] {
+                assert!(message.contains(part), "{text:?} needs {part}: {message}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_list_gives_the_correct_form_of_a_range_that_starts_at_its_end() {
+        let message = refusal(&["list", "9001-9000"]);
+        assert!(message.contains("`9000-9001`"), "{message}");
+    }
+
+    #[test]
+    fn test_kill_accepts_one_port_and_no_range() {
+        assert!(Cli::try_parse_from(["portcul", "kill", "3000"]).is_ok());
+        assert!(Cli::try_parse_from(["portcul", "kill", "3000-3999"]).is_err());
+    }
+
     #[test]
     fn test_the_help_and_the_package_describe_both_protocols() {
         const ABOUT: &str = "A pretty TUI for viewing and killing processes that listen on TCP \
