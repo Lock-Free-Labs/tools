@@ -150,6 +150,8 @@ struct Snapshot {
     applied: usize,
     /// The time of the last applied event, or 0.0 when none was applied.
     time: f64,
+    /// The time of the last applied output event, or 0.0 when none was applied.
+    last_output: f64,
     /// The terminal after those events.
     state: TerminalState,
 }
@@ -172,6 +174,9 @@ pub struct Preview {
     current: TerminalState,
     /// The count of events that `current` has applied.
     applied: usize,
+    /// The time of the last output event that `current` has applied, or 0.0 when it
+    /// has applied none.
+    last_output: f64,
     /// The time in seconds between two snapshots, at the least.
     interval: f64,
     /// The count of events between two snapshots, at the least.
@@ -205,10 +210,12 @@ impl Preview {
             snapshots: vec![Snapshot {
                 applied: 0,
                 time: 0.0,
+                last_output: 0.0,
                 state: blank.clone(),
             }],
             current: blank,
             applied: 0,
+            last_output: 0.0,
             interval,
             event_interval,
             #[cfg(test)]
@@ -244,6 +251,7 @@ impl Preview {
                 // `process_output` never returns an error today. If it does
                 // later, skip the event and keep the rest of the replay.
                 self.current.process_output(&event.data).ok();
+                self.last_output = event.time;
             }
             self.applied += 1;
             #[cfg(test)]
@@ -258,7 +266,8 @@ impl Preview {
     /// The screen at `at`: the terminal of [`Self::seek`] with its cursor. A cursor that
     /// blinks or moves is in the phase that it has at `at` in a video.
     pub fn screen_at(&mut self, at: Seconds) -> Screen {
-        Screen::of(self.seek(at), 0.0)
+        self.seek(at);
+        Screen::of(&self.current, at.get() - self.last_output)
     }
 
     /// Puts `current` at the best point to replay forward to `target`.
@@ -279,6 +288,7 @@ impl Preview {
         if self.applied > target || snapshot.applied > self.applied {
             self.current = snapshot.state.clone();
             self.applied = snapshot.applied;
+            self.last_output = snapshot.last_output;
         }
     }
 
@@ -299,6 +309,7 @@ impl Preview {
             self.snapshots.push(Snapshot {
                 applied: self.applied,
                 time,
+                last_output: self.last_output,
                 state: self.current.clone(),
             });
         }

@@ -6,6 +6,7 @@
 //! preview, and the font of the web view gives the size of a cell.
 
 use std::fmt;
+use std::ops::{Add, Mul};
 
 use termstate::cursor_settings::{CustomShape, Size};
 use termstate::{CursorLook, CursorShape};
@@ -150,8 +151,30 @@ impl Sides {
     }
 
     /// These sides after `motion`.
-    fn moved(self, _motion: Motion) -> Self {
-        self
+    fn moved(self, Motion { size, height }: Motion) -> Self {
+        // The middle of the cell stays, thus a side moves toward a half of the cell.
+        let sized = |side: Length| Length::part_of_cell(0.5 * (1.0 - size)) + side * size;
+        let Self {
+            top,
+            right,
+            bottom,
+            left,
+        } = self;
+        let [top, right, bottom, left] = [top, right, bottom, left].map(sized);
+        let (top, bottom) = match height {
+            None => (top, bottom),
+            // The room above and below the shape, with its part below the shape.
+            Some(height) => {
+                let room = top + bottom;
+                (room * (1.0 - height), room * height)
+            }
+        };
+        Self {
+            top,
+            right,
+            bottom,
+            left,
+        }
     }
 }
 
@@ -185,6 +208,30 @@ impl Length {
         Self {
             cell,
             ..Self::default()
+        }
+    }
+}
+
+impl Add for Length {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            cell: self.cell + other.cell,
+            line: self.line + other.line,
+            width: self.width + other.width,
+        }
+    }
+}
+
+impl Mul<f64> for Length {
+    type Output = Self;
+
+    fn mul(self, factor: f64) -> Self {
+        Self {
+            cell: self.cell * factor,
+            line: self.line * factor,
+            width: self.width * factor,
         }
     }
 }

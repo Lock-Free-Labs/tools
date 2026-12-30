@@ -111,22 +111,18 @@ impl Screen {
 
     /// The screen of the state of `colors` with `cursor`. `colors` resolves the cell
     /// colors.
-    fn of_with(colors: &mut Colors<'_>, _cursor: Option<&Cursor>) -> Self {
+    fn of_with(colors: &mut Colors<'_>, cursor: Option<&Cursor>) -> Self {
         let state = colors.state;
-        let cursor = state
-            .is_cursor_visible()
-            .then(|| state.get_cursor_position());
         let rows = state
             .get_grid()
             .iter()
             .enumerate()
-            .map(|(row_index, cells)| {
-                let cursor_column = cursor
-                    .filter(|&(_, cursor_row)| cursor_row == row_index)
-                    .map(|(column, _)| column);
-                Row {
-                    runs: runs_of(colors, cells, cursor_column),
-                }
+            .map(|(row_index, cells)| Row {
+                runs: runs_of(
+                    colors,
+                    cells,
+                    cursor.filter(|cursor| cursor.row == row_index),
+                ),
             })
             .collect();
         let theme = state.get_theme();
@@ -226,11 +222,11 @@ fn style_of(colors: &mut Colors<'_>, cell: &termstate::Cell) -> Style {
 }
 
 /// The runs of one row of cells. Cells next to each other with one style merge.
-/// The cell at `cursor_column` swaps its foreground and its background.
+/// The character at the column of `cursor` is a run of its own.
 fn runs_of(
     colors: &mut Colors<'_>,
     cells: &[termstate::Cell],
-    cursor_column: Option<usize>,
+    cursor: Option<&Cursor>,
 ) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     let mut column = 0;
@@ -244,18 +240,20 @@ fn runs_of(
         } else {
             column..column + 1
         };
-        let mut style = style_of(colors, cell);
-        if cursor_column.is_some_and(|cursor| covered.contains(&cursor)) {
-            style = Style {
-                foreground: style.background,
-                background: style.foreground,
-                ..style
-            };
-        }
+        let style = style_of(colors, cell);
         let ch = if cell.ch.is_control() { ' ' } else { cell.ch };
+        let cursor = cursor
+            .filter(|cursor| covered.contains(&cursor.column))
+            .map(|cursor| Mark::new(cursor, style, ch, cursor.column - column));
         let single_cell = wide || ch.width() != Some(1);
         match runs.last_mut() {
-            Some(run) if run.style == style && !run.single_cell && !single_cell => {
+            Some(run)
+                if run.style == style
+                    && !run.single_cell
+                    && !single_cell
+                    && run.cursor.is_none()
+                    && cursor.is_none() =>
+            {
                 run.text.push(ch);
             }
             _ => runs.push(Run {
@@ -263,7 +261,7 @@ fn runs_of(
                 style,
                 single_cell,
                 wide,
-                cursor: None,
+                cursor,
             }),
         }
         column = covered.end;
