@@ -459,12 +459,12 @@ fn a_screen_with_no_cursor_draws_none_under_node() {
     assert_eq!(lines, ["1"]);
 }
 
-/// The style sheet of a page.
+/// The style sheet of a page, with its end tag, which [`css_rule`] reads.
 fn style_sheet() -> String {
     let html = page(&recording_with_outputs(&["a"]), false);
     let (_, rest) = html.split_once("<style>").expect("the page has a style");
     let (style, _) = rest.split_once("</style>").expect("the style ends");
-    style.to_string()
+    format!("{style}</style>")
 }
 
 #[test]
@@ -533,7 +533,7 @@ fn the_style_sheet_uses_each_number_of_the_cursor_and_no_unknown_variable() {
 fn the_style_sheet_moves_and_blinks_the_cursor_with_the_times_of_the_video() {
     let style = style_sheet();
     let cell = css_rule(&style, "#terminal .xterm-cursor");
-    let motion = format!("var(--cursor-motion) {}s", cursor_design::ANIMATION_TIME);
+    let motion = format!("var(--cursor-motion) {:?}s", cursor_design::ANIMATION_TIME);
     for part in [
         motion.as_str(),
         "var(--cursor-fade) calc(1s / var(--cursor-blink-rate))",

@@ -1,7 +1,7 @@
 use crate::Recording;
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose, Engine as _};
-use minijinja::{context, Environment};
+use minijinja::{context, Environment, UndefinedBehavior};
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
@@ -642,7 +642,6 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                     theme: {
                         background: '{{ theme.background }}',
                         foreground: '{{ theme.foreground }}',
-                        cursor: '{{ theme.foreground }}',
                         black: '{{ theme.black }}',
                         red: '{{ theme.red }}',
                         green: '{{ theme.green }}',
@@ -663,6 +662,10 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                     fontFamily: '"JetBrains Mono", "Monaco", "Menlo", "Ubuntu Mono", monospace',
                     fontSize: 14,
                     lineHeight: 1.2,
+                    // The style sheet draws the cursor. A bar changes no color of its
+                    // cell, and with no focus xterm.js draws nothing.
+                    cursorStyle: 'bar',
+                    cursorInactiveStyle: 'none',
                     cursorBlink: false,
                     disableStdin: true,
                     allowProposedApi: true
@@ -988,6 +991,8 @@ fn render_page(recording: &Recording, theme: &str, compress: bool) -> Result<Str
 
     // Create template environment
     let mut env = Environment::new();
+    // A value with a wrong name is an error, and not an empty text in the page.
+    env.set_undefined_behavior(UndefinedBehavior::Strict);
     env.add_template(TEMPLATE_NAME, HTML_TEMPLATE)?;
     for (name, part) in CURSOR_PARTS {
         env.add_template(name, part)?;
@@ -1014,6 +1019,18 @@ fn render_page(recording: &Recording, theme: &str, compress: bool) -> Result<Str
             fixed_grid => has_annotations || has_zooms,
             theme => theme_colors,
             cursor_rules => cursor_rules,
+            cursor_design => context! {
+                line => cursor_design::LINE,
+                block_radius => cursor_design::BLOCK_RADIUS,
+                animation_time => cursor_design::ANIMATION_TIME,
+                pulse_size => cursor_design::PULSE_SIZE,
+                bounce_size => cursor_design::BOUNCE_SIZE,
+                glow_reach => cursor_design::GLOW_REACH,
+                glow_opacity => cursor_design::GLOW_OPACITY,
+                shadow_offset => cursor_design::SHADOW_OFFSET,
+                shadow_blur => cursor_design::SHADOW_BLUR,
+                shadow_opacity => cursor_design::SHADOW_OPACITY,
+            },
         })
         .context("Failed to render the page")
 }

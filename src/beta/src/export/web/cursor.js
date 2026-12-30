@@ -32,8 +32,9 @@ function colorDistance(one, other) {
 }
 
 // The cursor of the recording. This class reads the sequences that set the look of the
-// cursor, as the emulator of the video does. It gives each value to the style sheet:
-// a word as an attribute `data-cursor-…` of `host`, and a number as a property
+// cursor, as the emulator of the video does. xterm.js only marks the cell of the cursor,
+// and the style sheet draws the cursor in it. This class gives each value to the style
+// sheet: a word as an attribute `data-cursor-…` of `host`, and a number as a property
 // `--cursor-…`. It also gives the style sheet the colors of the cell of the cursor.
 class Cursor {
     constructor(terminal, host) {
@@ -69,7 +70,8 @@ class Cursor {
                 this.setAttribute('style', CURSOR_STYLES[Math.floor(index / 2)]);
                 this.setAttribute('blink', index % 2 === 0);
             }
-            return false;
+            // xterm.js must keep its own shape, which changes no color of the cell.
+            return true;
         });
         for (const [final, blink] of [['h', true], ['l', false]]) {
             parser.registerCsiHandler({ prefix: '?', final }, (modes) => {
@@ -128,6 +130,7 @@ class Cursor {
     setAttribute(name, value) {
         this.host.setAttribute(`data-cursor-${name}`, value);
     }
+
     // Give the cell of the cursor what the style sheet cannot read from it: its
     // character, its width, and the colors of the cursor on it. A cursor with no color
     // of its own has the text color of the cell.
