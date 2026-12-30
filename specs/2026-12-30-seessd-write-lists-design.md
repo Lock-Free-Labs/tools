@@ -384,7 +384,13 @@ directories                               directories
   column, in the order of the blocks. The columns have equal widths and 2 spaces between
   them.
 - **The title** gives the window, the bytes of the files, and all bytes that the disk got.
-  The difference is the 4 classes. Thus the lists never hide a part of the writes.
+  - All bytes come from the write counters of `/sys/block`, through `blockdev`, for the disks
+    whose numbers the program has. `seessd` reads them at `attached_probes` and at each map,
+    and it puts the difference into the same part of the window as the map.
+  - The difference of the two numbers is the 4 classes and the lost writes. Thus the title
+    shows each write that the lists do not have, also when the child lost it.
+  - The probe sees a write before the disk completes it, and the counter changes after that.
+    If the sum of the child is thus the larger one, the title gives that sum.
 - **A row** gives the bytes in 10 columns, 2 spaces, and the path.
   `textfit::truncate_middle` shortens the path. The mark `(gone)` stays complete.
 - **The height:** the file list and the directory list get equal parts of the lines that
@@ -408,7 +414,8 @@ directories                               directories
   new pages. The disk then gets pages of the kernel, and their bytes are in the class
   `kernel`. The title shows it. 99-ts has none of them.
 - **More than 16,384 files in one second** fill the map. The title gives the count of the
-  lost writes. The measurement had at most 4,050.
+  lost writes, and their bytes are in the difference of its two numbers. The measurement had
+  at most 4,050 files.
 - **A file with more than one hard link** shows one of its names.
 - **Two numbers are not in the type data of the kernel:** the shift of the swap entry (58),
   and the two low bits of the address space. If a new kernel changes one of them, the bytes
@@ -423,7 +430,7 @@ Each part is one issue, below the size limit of one review:
 | Part | Its content | Its tests |
 |---|---|---|
 | 1. Events | `writes.bt` moves to `src/seessd/src/`, and `measure.sh` reads it there. `events.jsonl` moves to the fixtures. The parser of the lines, and the start and the end of the child. | The parser reads `events.jsonl`. Two mixed paths, a later path, and a path with no end. Each malformed line adds 1 to a count and causes no panic. A child with a killed reader ends. |
-| 2. Aggregation | The entries, the window, the bound, the new paths, and the two lists. | Old events expire. A directory includes its subdirectories. The rule of 90%. Three versions of one file are one row. A rename to a different directory moves the bytes. The bound, and the invariant of `/`, also with a file that has no name and a file of a device with no mount. |
+| 2. Aggregation | The entries, the window, the bound, the new paths, the bytes of `/sys/block`, and the two lists. | Old events expire. A directory includes its subdirectories. The rule of 90%. Three versions of one file are one row. A rename to a different directory moves the bytes. The bound, and the invariant of `/`, also with a file that has no name and a file of a device with no mount. |
 | 3. Paths | `/proc/self/mountinfo`, the overlay rule, and the mark `(gone)`. The device numbers of the namespaces. | A fixture of `mountinfo` with `dm`, both kinds of loop device, overlay, and an unknown device. Each write counts for the correct disk one time, or for none. A path with a new inode has no mark, and a row with no path of the host has none. A disk with two namespaces has one column, and a multipath path counts at its disk. |
-| 4. Screen | The columns, the lines without root and without `bpftrace`, the two options, and the README. It needs parts 1 to 3. | A render at a fixed width with 1, 2, and 3 disks, and the `sudo` line. |
+| 4. Screen | The columns, the lines without root and without `bpftrace`, the two options, and the README. It needs parts 1 to 3. | A render at a fixed width with 1, 2, and 3 disks, and the `sudo` line. A title where the child has fewer bytes than the disk, and one where it has more. |
 | 5. Check on 99-ts | A person compares the lists with a known write, a renamed file, and a write in a container, and runs `measure.sh` again for the cost of the second probe. It has the label `manual-verification`, and it needs part 4. | None. |
