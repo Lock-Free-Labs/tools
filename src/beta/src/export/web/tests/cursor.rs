@@ -371,3 +371,87 @@ fn the_player_finds_a_sequence_that_two_events_split_under_node() {
         )]
     );
 }
+
+/// Defines `drawn(computed)`. It gives the terminal a new cell for the cursor with
+/// that computed style, and it calls the observers as the browser does. Then it gives
+/// what the script sets on the cell.
+const DRAWN: &str = "const drawn = (computed) => {
+    player.terminal.parseQueue();
+    const cell = makeElement('span');
+    cell.textContent = 'g';
+    cell.computed = { width: '8.4px', ...computed };
+    player.terminal.cursorCell = cell;
+    for (const { target, options, fn } of observers) {
+        if (target === player.terminal.element && options.childList && options.subtree) { fn(); }
+    }
+    const value = (name) => cell.style.getPropertyValue(`--cursor-${name}`);
+    return JSON.stringify([value('color'), value('ground'), value('character'),
+        value('width'), cell.dataset.character ?? '']);
+};";
+
+#[test]
+fn the_player_colors_the_cursor_and_its_character_as_the_video_does_under_node() {
+    const TEXT: &str = "rgb(10, 240, 200)";
+    const CELL: &str = "rgb(60, 80, 40)";
+    const NO_CELL: &str = "rgba(0, 0, 0, 0)";
+    const SCREEN: &str = "rgb(0, 0, 0)";
+    const CURSOR: &str = "rgb(250, 20, 100)";
+    let color = "\x1b]12;#fa1464\x07";
+    let light = |opacity: &str| format!("{color}{}", private(&format!("opacity={opacity}")));
+    // The output, the text and the background of the cell, and then the cursor, its
+    // ground, and the character on it.
+    let cases = [
+        // With no color of its own, the cursor has the color of the text.
+        (String::new(), TEXT, NO_CELL, [TEXT, TEXT, SCREEN]),
+        (String::new(), TEXT, CELL, [TEXT, TEXT, CELL]),
+        (color.to_string(), TEXT, CELL, [CURSOR, CURSOR, CELL]),
+        // A light cursor mixes with the background. The character has the color with
+        // more contrast to that ground.
+        (light("0.5"), TEXT, CELL, [CURSOR, "rgb(155, 50, 70)", TEXT]),
+        (light("0"), TEXT, CELL, [CURSOR, CELL, TEXT]),
+        (
+            light("0.5"),
+            "rgb(150, 50, 70)",
+            CELL,
+            [CURSOR, "rgb(155, 50, 70)", CELL],
+        ),
+        // Near the full opacity, the character has the background color.
+        (
+            light("0.75"),
+            TEXT,
+            CELL,
+            [CURSOR, "rgb(203, 35, 85)", CELL],
+        ),
+        // A dim text and a light background are not opaque.
+        (
+            String::new(),
+            "rgba(200, 100, 50, 0.5)",
+            "rgba(100, 100, 100, 0.2)",
+            ["rgb(110, 60, 35)", "rgb(110, 60, 35)", "rgb(20, 20, 20)"],
+        ),
+    ];
+    for (output, text, cell, [cursor, ground, character]) in cases {
+        let drawn = run_node(
+            &recording_with_outputs(&[&output]),
+            &format!(
+                "{DRAWN}
+                player.seekTo(0);
+                console.log(drawn({{ color: '{text}', backgroundColor: '{cell}' }}));"
+            ),
+        );
+        let expected = json!([cursor, ground, character, "8.4px", "g"]).to_string();
+        assert_eq!(drawn, [expected], "{output:?} on {text} and {cell}");
+    }
+}
+
+#[test]
+fn a_screen_with_no_cursor_draws_none_under_node() {
+    let lines = run_node(
+        &recording_with_outputs(&["\x1b[?25l"]),
+        "player.seekTo(0);
+        player.terminal.parseQueue();
+        for (const { fn } of observers) { fn(); }
+        console.log(observers.length);",
+    );
+    assert_eq!(lines, ["1"]);
+}
