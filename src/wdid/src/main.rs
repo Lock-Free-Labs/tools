@@ -151,9 +151,16 @@ struct DefsArgs {
     all: bool,
 }
 
-/// Reads a date in the form `YYYY-MM-DD`.
+/// Reads a date in the form `YYYY-MM-DD`. A year below 0 is an error, because
+/// the form has no sign.
 fn parse_date(text: &str) -> Result<Date, String> {
-    Date::strptime(DATE_FORMAT, text).map_err(|error| format!("{error} (use {DATE_FORMAT})"))
+    let date = Date::strptime(DATE_FORMAT, text).map_err(|error| error.to_string());
+    date.and_then(|date| {
+        (date.year() >= 0)
+            .then_some(date)
+            .ok_or_else(|| "the year is below 0".to_owned())
+    })
+    .map_err(|error| format!("{error} (use {DATE_FORMAT})"))
 }
 
 /// Gives the date of today in UTC, as the history gives its times.
