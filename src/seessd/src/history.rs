@@ -1,5 +1,6 @@
 //! What the screen knows of the host and of each disk: the newest good values, the
-//! traffic and the levels of the window, and the errors of the newest reading.
+//! traffic since the start, of the window, and of the spans, the levels of the window, and
+//! the errors of the newest reading.
 //!
 //! This module reads no file and no clock.
 
