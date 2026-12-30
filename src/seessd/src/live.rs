@@ -439,10 +439,11 @@ mod tests {
             show(history, Duration::from_millis(1), STYLE, poll).expect("a view");
             unreachable!("the second reading ends the child");
         }
-        let mut child = childenv::fixture_command(
-            std::env::current_exe().expect("the path of this test binary"),
-        );
+        // macOS cannot poll `/dev/tty`, thus the keys need a terminal on standard input.
+        let mut child = childenv::fixture_command("sh");
         child
+            .args(["-c", "exec \"$0\" \"$@\" <&1"])
+            .arg(std::env::current_exe().expect("the path of this test binary"))
             .args([
                 "live::tests::the_view_has_the_size_of_its_terminal",
                 "--exact",
