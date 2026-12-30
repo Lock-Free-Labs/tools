@@ -410,4 +410,48 @@ mod tests {
             "the first send that fails is the last read",
         );
     }
+
+    /// Marks the child half of the test on a terminal.
+    #[cfg(target_os = "linux")]
+    const CHILD_MARKER: &str = "LIVEFRAME_TEST_CHILD";
+
+    /// A signal with no handler is lost. Thus the handler of the resize must exist
+    /// when the function returns, and not at some time after the start of the
+    /// thread. The mask of the handled signals is that of the whole process, thus
+    /// the test needs a process of its own, and a terminal for `crossterm`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_resize_after_the_start_of_the_reader_is_not_lost() {
+        use gitscratch::testing::pty::Pty;
+        use gitscratch::testing::{child_ran, run_child_half};
+
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            let (tx, _rx) = mpsc::channel();
+            spawn_event_reader(tx, columns_of);
+            let status = std::fs::read_to_string("/proc/self/status").expect("the status");
+            let handled = status
+                .lines()
+                .find_map(|line| line.strip_prefix("SigCgt:"))
+                .and_then(|mask| u64::from_str_radix(mask.trim(), 16).ok())
+                .expect("the mask of the handled signals");
+            assert_ne!(
+                handled & (1 << (libc::SIGWINCH - 1)),
+                0,
+                "no handler of SIGWINCH in {handled:x}"
+            );
+            child_ran();
+            return;
+        }
+        let terminal = Pty::open(80);
+        let outcome = run_child_half(
+            "tests::a_resize_after_the_start_of_the_reader_is_not_lost",
+            |child| {
+                child.env(CHILD_MARKER, "1");
+                terminal.give_as_controlling_terminal(child);
+            },
+        );
+        if let Err(report) = outcome {
+            panic!("{report}");
+        }
+    }
 }
