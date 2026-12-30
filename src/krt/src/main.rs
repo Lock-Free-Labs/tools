@@ -41,8 +41,8 @@ mod trace;
 mod ui;
 
 use buildinfo::version_string;
-use chrono::Utc;
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
+use jiff::Timestamp;
 use record::{
     EndReason, Family, HuntId, Recording, RoundRecord, RunConfig, RunId, RunRecord, SourceKind,
     SourceLabel, Target,
@@ -1899,7 +1899,7 @@ fn trace(config: &ResolvedConfig) -> Result<run::Outcome, TraceFailure> {
     })?;
     say(&format_args!("{RECORDING_TO} {}", path.display()));
 
-    let run = RunId::at(Utc::now());
+    let run = RunId::at(Timestamp::now());
     // A trace starts one tracer, so nothing waits for its thread. The thread
     // stops at the round limit of the run, and a run of no round limit stops
     // when the process does.
@@ -2135,7 +2135,7 @@ fn hunt(config: &ResolvedConfig, plan: &HuntConfig) -> Result<hunt::Summary, Hun
         running: BTreeMap::new(),
     };
     let facts = hunt::Facts {
-        id: HuntId::at(Utc::now()),
+        id: HuntId::at(Timestamp::now()),
         krt: version_string!().to_owned(),
         source,
         config: run_config(config, privilege),
@@ -2440,9 +2440,9 @@ mod tests {
     use crate::source::Discovery;
     use crate::testing::{address, SecondRunBetweenWrites};
     use crate::ui::Paint;
-    use chrono::{DateTime, Utc};
     use clap::error::{ContextKind, ContextValue, ErrorKind};
     use clap::{CommandFactory, Parser, ValueEnum};
+    use jiff::Timestamp;
     use std::collections::{BTreeMap, HashSet};
     use std::fs::OpenOptions;
     use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -3983,10 +3983,8 @@ resolved configuration:
     const A_SHARED_MACHINE: &str = "tims-mac";
 
     /// Reads a moment that a test names, and converts it to UTC.
-    fn moment(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .expect("the test moment must parse")
-            .with_timezone(&Utc)
+    fn moment(text: &str) -> Timestamp {
+        text.parse().expect("the test moment must parse")
     }
 
     /// The address of the hop of one shared run at one TTL.
@@ -4184,7 +4182,7 @@ resolved configuration:
         };
         let traced = probes.config_of(
             A_HUNT_DESTINATION,
-            &RunId::at(Utc::now()),
+            &RunId::at(Timestamp::now()),
             crate::trace::Lane::FIRST,
         );
         assert_eq!(traced.rounds, Some(PROBES_OF_A_TEST_HUNT));

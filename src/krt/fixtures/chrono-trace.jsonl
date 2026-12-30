@@ -1,0 +1,4 @@
+{"type":"run","run":"2026-12-31T23:59:58.123Z","krt":"0.1.0 (abc1234, dirty)","source":{"addr":"2001:db8::1","kind":"local"},"target":{"arg":"example.org","addr":"93.184.216.35","family":"ipv4"},"config":{"interval_ms":500,"protocol":"udp","first_ttl":1,"max_ttl":20,"multipath":"paris","privilege":"privileged","dns":true},"host":"tims-mac","hunt":"2026-12-31T23:59:58.000Z"}
+{"type":"name","run":"2026-12-31T23:59:58.123Z","ts":"2026-12-31T23:59:58.500Z","addr":"10.0.0.1","host":"ルーター.lan"}
+{"type":"round","run":"2026-12-31T23:59:58.123Z","seq":1,"ts":"2026-12-31T23:59:59.000Z","dur_ms":999,"ttl_range":[1,2],"reached":true,"hops":[{"ttl":1,"addr":"10.0.0.1","rtt_ms":0.87,"icmp":"time_exceeded"},{"ttl":2,"addr":"93.184.216.35","rtt_ms":12.5,"icmp":"echo_reply"}]}
+{"type":"end","run":"2026-12-31T23:59:58.123Z","ts":"2026-12-31T23:59:59.999Z","rounds":1,"reason":"rounds"}

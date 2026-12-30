@@ -6,8 +6,8 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use chrono::NaiveDate;
 use indicatif::ProgressBar;
+use jiff::civil::Date;
 use num_format::{Locale, ToFormattedString};
 use termbar::{ProgressStyleBuilder, TerminalWidth};
 
@@ -23,11 +23,11 @@ const BAR_PREFIX: &str = "Files";
 pub struct RangeArgs {
     /// The first day of the range (YYYY-MM-DD, local, inclusive) [default: the day of the first entry that counts]
     #[arg(long, value_name = "DATE", value_parser = parse_date)]
-    since: Option<NaiveDate>,
+    since: Option<Date>,
 
     /// The last day of the range (YYYY-MM-DD, local, inclusive) [default: the day of the last entry that counts]
     #[arg(long, value_name = "DATE", value_parser = parse_date)]
-    until: Option<NaiveDate>,
+    until: Option<Date>,
 }
 
 /// The option that selects the transcripts.
@@ -40,12 +40,15 @@ pub struct SourceArgs {
 
 /// Reads a date of the command line.
 ///
-/// chrono reads `26-12-01` as a day of the year 26. Thus a date counts only when
-/// its own text is `text`.
-fn parse_date(text: &str) -> Result<NaiveDate, String> {
-    let date = NaiveDate::parse_from_str(text, DATE_FORMAT).map_err(|error| error.to_string());
+/// jiff reads `26-12-01` as a day of the year 26, and it reads a year with a sign.
+/// Thus a date counts only when its own text is `text`, and when `text` starts
+/// with a digit. Such a text has 10 characters, because no year of jiff has more
+/// than four digits.
+fn parse_date(text: &str) -> Result<Date, String> {
+    let date = Date::strptime(DATE_FORMAT, text).map_err(|error| error.to_string());
     date.and_then(|date| {
-        (date.format(DATE_FORMAT).to_string() == text)
+        let starts_with_a_digit = text.starts_with(|first: char| first.is_ascii_digit());
+        (starts_with_a_digit && date.strftime(DATE_FORMAT).to_string() == text)
             .then_some(date)
             .ok_or_else(|| "the form of the date is wrong".to_owned())
     })
@@ -56,8 +59,8 @@ fn parse_date(text: &str) -> Result<NaiveDate, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("--since {since} is after --until {until}. Give a --since that is not after --until")]
 pub struct EmptyRange {
-    since: NaiveDate,
-    until: NaiveDate,
+    since: Date,
+    until: Date,
 }
 
 /// The transcripts cannot be read. Each message gives the next step.
@@ -90,15 +93,15 @@ pub struct WriteError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DateRange {
     /// The first day. `None` when the range has no start.
-    pub since: Option<NaiveDate>,
+    pub since: Option<Date>,
     /// The last day. `None` when the range has no end.
-    pub until: Option<NaiveDate>,
+    pub until: Option<Date>,
 }
 
 impl DateRange {
     /// Whether the range holds `date`.
     #[must_use]
-    pub fn contains(&self, date: NaiveDate) -> bool {
+    pub fn contains(&self, date: Date) -> bool {
         self.since.is_none_or(|since| date >= since) && self.until.is_none_or(|until| date <= until)
     }
 

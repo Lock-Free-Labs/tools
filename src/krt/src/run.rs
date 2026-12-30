@@ -39,7 +39,7 @@ use crate::names::Namer;
 use crate::record::{
     EndReason, EndRecord, NameRecord, Record, RoundRecord, RunId, RunRecord, Writer,
 };
-use chrono::Utc;
+use jiff::Timestamp;
 use std::io::Write;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -329,7 +329,11 @@ impl Run {
                 // turn. A name always lands on a later turn than the round that
                 // first reported its address, because the first ask of an
                 // address starts the lookup of that address.
-                show_names(writer, screen, &self.namer.names(&round.hops, Utc::now()))?;
+                show_names(
+                    writer,
+                    screen,
+                    &self.namer.names(&round.hops, Timestamp::now()),
+                )?;
                 // The recording comes first. The round reaches the file before
                 // it reaches the screen, so a screen that fails loses one frame
                 // and no record, and a run whose display the user held still
@@ -347,7 +351,7 @@ impl Run {
             // that finished inside the wait lands here, so a name that arrives
             // between two rounds reaches the file at the moment it arrives.
             Err(RecvTimeoutError::Timeout) => {
-                show_names(writer, screen, &self.namer.names(&[], Utc::now()))?;
+                show_names(writer, screen, &self.namer.names(&[], Timestamp::now()))?;
                 Ok(Turn::Quiet)
             }
             Err(RecvTimeoutError::Disconnected) => {
@@ -362,7 +366,7 @@ impl Run {
                 // The ask is the last one. The names that already arrived
                 // still reach the file, and a run that is already failing
                 // waits for nothing.
-                write_names(writer, &self.namer.names(&[], Utc::now()))?;
+                write_names(writer, &self.namer.names(&[], Timestamp::now()))?;
                 close(writer, &self.id, self.recorded, EndReason::Error)?;
                 Err(RunError::Tracer {
                     rounds: self.recorded,
@@ -420,7 +424,7 @@ impl Run {
         stopping: Stopping,
         writer: &mut Writer<W>,
     ) -> Result<Turn, RunError> {
-        write_names(writer, &self.namer.names(&[], Utc::now()))?;
+        write_names(writer, &self.namer.names(&[], Timestamp::now()))?;
         if self.namer.waits() && Instant::now() < stopping.until {
             return Ok(Turn::Draining);
         }
@@ -566,7 +570,7 @@ fn close<W: Write>(
     writer
         .write(&Record::End(EndRecord {
             run: run.clone(),
-            ts: Utc::now(),
+            ts: Timestamp::now(),
             rounds,
             reason,
         }))
@@ -585,7 +589,7 @@ mod tests {
     use crate::testing::{address, named, FakeKeys, FakeResolver};
     use crate::ui::Paint;
     use crate::{Multipath, Protocol};
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
     use std::cell::{Cell, RefCell};
     use std::collections::VecDeque;
     use std::fs;
@@ -774,10 +778,8 @@ mod tests {
     const NEWLINE: u8 = b'\n';
 
     /// Reads a moment that a test names, and converts it to UTC.
-    fn moment(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .expect("the test moment must parse")
-            .with_timezone(&Utc)
+    fn moment(text: &str) -> Timestamp {
+        text.parse().expect("the test moment must parse")
     }
 
     /// The record that opens the run of every test.
@@ -1791,7 +1793,7 @@ mod tests {
         let resolver = FakeResolver::new(&[(FIRST_HOP, &[Lookup::Pending])]);
         let mut namer = a_namer(&resolver);
         assert!(
-            namer.names(&a_round(1).hops, Utc::now()).is_empty(),
+            namer.names(&a_round(1).hops, Timestamp::now()).is_empty(),
             "the lookup of the first hop has not finished"
         );
         assert!(namer.waits(), "the namer holds an address that waits");

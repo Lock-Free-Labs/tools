@@ -1,6 +1,7 @@
 //! Tests of the tally of the tool uses.
 
-use chrono::{Days, NaiveDate, NaiveDateTime};
+use jiff::civil::{date, Date};
+use jiff::ToSpan as _;
 use wdid::catalog::{Catalog, Tool};
 use wdid::command_words::{command_words, Aliases, Parsed};
 use wdid::history::{Exit, HistoryEntry};
@@ -9,13 +10,8 @@ use wdid::tally::{tally, Classification, Tally, ToolUsage, Unparsed, Window};
 use wdid::tool::ToolName;
 
 /// The date of the run in every test.
-fn today() -> NaiveDate {
+fn today() -> Date {
     date(2026, 10, 14)
-}
-
-/// Makes a date.
-fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).unwrap()
 }
 
 /// Makes a window with the default limits and no `since` date.
@@ -29,9 +25,9 @@ fn window() -> Window {
 }
 
 /// Makes a row from a date, an exit code, and a command.
-fn row_on(day: NaiveDate, exit: i64, command: &str) -> HistoryEntry {
+fn row_on(day: Date, exit: i64, command: &str) -> HistoryEntry {
     HistoryEntry {
-        time: NaiveDateTime::new(day, chrono::NaiveTime::from_hms_opt(12, 30, 0).unwrap()),
+        time: day.at(12, 30, 0, 0),
         exit: Exit::new(exit),
         host: "host".to_string(),
         user: "user".to_string(),
@@ -45,7 +41,7 @@ fn row(exit: i64, command: &str) -> HistoryEntry {
 }
 
 /// Makes a tool with a known added date.
-fn tool(name: &str, added: Option<NaiveDate>) -> Tool {
+fn tool(name: &str, added: Option<Date>) -> Tool {
     Tool {
         name: ToolName::new(name),
         crate_dir: format!("src/{name}").into(),
@@ -310,9 +306,9 @@ fn a_row_with_exit_minus_one_is_counted() {
 fn the_since_date_drops_the_days_before_it_and_keeps_the_day_itself() {
     let since = date(2026, 6, 15);
     let entries = [
-        row_on(since.pred_opt().unwrap(), 0, "prcp"),
+        row_on(since.yesterday().unwrap(), 0, "prcp"),
         row_on(since, 0, "prcp"),
-        row_on(since.succ_opt().unwrap(), 0, "prcp"),
+        row_on(since.tomorrow().unwrap(), 0, "prcp"),
     ];
     let result = run_in(
         &entries,
@@ -361,12 +357,12 @@ fn without_since_every_row_counts() {
 }
 
 /// Gives the date that is `days` days before today.
-fn days_ago(days: u64) -> NaiveDate {
-    today().checked_sub_days(Days::new(days)).unwrap()
+fn days_ago(days: i64) -> Date {
+    today() - days.days()
 }
 
 /// Classifies a tool that was added on `added` and that ran last on `last`.
-fn classify(added: Option<NaiveDate>, last: Option<NaiveDate>) -> Classification {
+fn classify(added: Option<Date>, last: Option<Date>) -> Classification {
     let catalog = Catalog {
         root: "/work".into(),
         tools: vec![tool("prcp", added)],

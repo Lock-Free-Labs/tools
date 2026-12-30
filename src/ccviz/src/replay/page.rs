@@ -108,7 +108,7 @@ impl<'a> Data<'a> {
                 .iter()
                 .map(|event| Event {
                     time: event.time,
-                    at: event.at.timestamp_millis(),
+                    at: event.at.as_millisecond(),
                     actor: event.track,
                     node: event.node,
                     kind: match event.kind {
@@ -171,7 +171,7 @@ mod tests {
     use super::*;
     use crate::replay::project::{Activity, Actor, Subagent};
     use crate::replay::timeline::Pace;
-    use chrono::{DateTime, TimeDelta, Utc};
+    use jiff::{SignedDuration, Timestamp};
     use serde_json::{json, Value};
     use std::io::Write as _;
     use std::num::NonZeroU32;
@@ -185,13 +185,13 @@ mod tests {
         max_gap: NonZeroU32::new(60).expect("a gap"),
     };
 
-    fn start() -> DateTime<Utc> {
+    fn start() -> Timestamp {
         "2026-12-24T12:00:00Z".parse().expect("a time")
     }
 
     fn activity(second: i64, session: &str, path: &str, kind: FileEventKind) -> Activity {
         Activity {
-            time: start() + TimeDelta::seconds(second),
+            time: start() + SignedDuration::from_secs(second),
             actor: Actor {
                 session: session.into(),
                 subagent: None,

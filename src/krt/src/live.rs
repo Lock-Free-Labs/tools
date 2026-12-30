@@ -1069,8 +1069,8 @@ mod tests {
     use crate::record::{NameRecord, RoundRecord, RunId};
     use crate::testing::{address, round, FakeClock, FakeKeys};
     use crate::ui::Paint;
-    use chrono::Utc;
     use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+    use jiff::Timestamp;
     use sparkline::GLYPHS;
     use std::fs;
     use std::io::Write;
@@ -1716,7 +1716,7 @@ mod tests {
     fn name(addr: &str, host: &str) -> NameRecord {
         NameRecord {
             run: RunId::from(RUN),
-            ts: Utc::now(),
+            ts: Timestamp::now(),
             addr: address(addr),
             host: host.to_owned(),
         }

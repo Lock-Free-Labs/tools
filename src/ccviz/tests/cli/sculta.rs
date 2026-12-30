@@ -10,7 +10,8 @@ use std::time::Duration;
 
 use ccviz::skyline::engine::install_command;
 use ccviz::skyline::script::SCULTA_VERSION;
-use chrono::NaiveDate;
+use jiff::civil::date;
+use jiff::ToSpan as _;
 use serde_json::{json, Value};
 
 use super::{run_within, stderr, stdout, Fixture};
@@ -61,9 +62,8 @@ fn evaluate(script: &Path, model: &Path) -> Output {
 /// day has no message.
 fn year_fixture() -> Fixture {
     let fixture = Fixture::new();
-    let first = NaiveDate::from_ymd_opt(2026, 1, 1).expect("a date");
-    let entries: Vec<String> = first
-        .iter_days()
+    let entries: Vec<String> = date(2026, 1, 1)
+        .series(1.day())
         .zip(0..365)
         .flat_map(|(day, index)| {
             let entry = json!({
