@@ -133,11 +133,13 @@ pub enum RunError {
     NoTargetRead(#[from] NoTargetRead),
 }
 
-/// Gives `zone`, the answer of [`TimeZone::try_system`], or UTC when `jiff`
-/// cannot read the value of `TZ`.
+/// Gives `zone`, the answer of [`TimeZone::try_system`], or the zone of the
+/// machine when `jiff` cannot read the value of `TZ`. A machine with no zone
+/// that `jiff` can read gives UTC.
 #[must_use]
 pub fn zone_or_machine(zone: Result<TimeZone, jiff::Error>) -> TimeZone {
-    zone.unwrap_or_else(|_| TimeZone::unknown())
+    zone.or_else(|_| TimeZone::try_system_with_tz_env(None))
+        .unwrap_or(TimeZone::UTC)
 }
 
 impl<'a, O: Opener, A: ActionSender> App<'a, O, A> {
