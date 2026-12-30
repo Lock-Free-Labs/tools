@@ -1219,13 +1219,12 @@ impl TerminalState {
     /// this column writes the character again, and in the last column the
     /// print sets a pending wrap.
     pub fn character_at(&self, x: usize, y: usize) -> Option<(usize, &Cell)> {
-        let row = self.grid.get(y)?;
-        let start = if row.get(x)?.is_wide_continuation() {
+        let start = if self.cell(x, y)?.is_wide_continuation() {
             x.checked_sub(1)?
         } else {
             x
         };
-        Some((start, row.get(start)?))
+        Some((start, self.cell(start, y)?))
     }
 
     /// The default background that the last OSC 11 of the output set, or
@@ -1507,12 +1506,27 @@ impl TerminalState {
 
     /// The save slot of the current screen.
     fn saved_slot(&self) -> &SavedCursor {
-        &self.saved[usize::from(self.alt_screen)]
+        let [normal, alternate] = &self.saved;
+        if self.alt_screen {
+            alternate
+        } else {
+            normal
+        }
+    }
+
+    /// The save slot of the current screen, for a change.
+    fn saved_slot_mut(&mut self) -> &mut SavedCursor {
+        let [normal, alternate] = &mut self.saved;
+        if self.alt_screen {
+            alternate
+        } else {
+            normal
+        }
     }
 
     /// Saves the cursor state into the slot of the current screen.
     fn save_cursor(&mut self) {
-        self.saved[usize::from(self.alt_screen)] = self.cursor_state();
+        *self.saved_slot_mut() = self.cursor_state();
     }
 
     /// Restores the cursor state from the slot of the current screen. A
@@ -1666,7 +1680,7 @@ impl TerminalState {
     /// DECSCL: it does not keep the level or the 8-bit controls.
     fn soft_reset(&mut self) {
         self.reset_modes();
-        self.saved[usize::from(self.alt_screen)] = SavedCursor {
+        *self.saved_slot_mut() = SavedCursor {
             x: 0,
             y: 0,
             ..self.cursor_state()
@@ -1758,16 +1772,17 @@ impl TerminalState {
                 hidden: self.hidden,
                 strikethrough: self.strikethrough,
             };
-            let row = &mut self.grid[self.cursor_y];
             if cells == 2 {
-                if let Some(next) = row.get_mut(x + 1) {
+                if let Some(next) = self.cell_mut(x + 1, self.cursor_y) {
                     *next = Cell {
                         ch: WIDE_CONTINUATION,
                         ..cell
                     };
                 }
             }
-            row[x] = cell;
+            if let Some(target) = self.cell_mut(x, self.cursor_y) {
+                *target = cell;
+            }
             if x + cells >= self.width {
                 // Stay in the last column. The wrap happens at the next character.
                 self.cursor_x = self.width - 1;
@@ -1776,6 +1791,17 @@ impl TerminalState {
                 self.cursor_x += cells;
             }
         }
+    }
+
+    /// The cell at column `x` and row `y`, or `None` outside the grid.
+    fn cell(&self, x: usize, y: usize) -> Option<&Cell> {
+        self.grid.get(y)?.get(x)
+    }
+
+    /// The cell at column `x` and row `y` for a write, or `None` outside the
+    /// grid. A caller drops a write outside the grid.
+    fn cell_mut(&mut self, x: usize, y: usize) -> Option<&mut Cell> {
+        self.grid.get_mut(y)?.get_mut(x)
     }
 
     /// A blank cell: a space with the default colors and no attribute.
@@ -1794,15 +1820,13 @@ impl TerminalState {
     /// continuation cell blanks that cell.
     fn split_wide_pairs_around(&mut self, x: usize, cells: usize) {
         let blank = self.blank_cell();
-        let Some(row) = self.grid.get_mut(self.cursor_y) else {
-            return;
-        };
-        if x > 0 && row.get(x).is_some_and(Cell::is_wide_continuation) {
-            if let Some(previous) = row.get_mut(x - 1) {
+        let y = self.cursor_y;
+        if x > 0 && self.cell(x, y).is_some_and(Cell::is_wide_continuation) {
+            if let Some(previous) = self.cell_mut(x - 1, y) {
                 *previous = blank.clone();
             }
         }
-        if let Some(after) = row.get_mut(x + cells) {
+        if let Some(after) = self.cell_mut(x + cells, y) {
             if after.is_wide_continuation() {
                 *after = blank;
             }
@@ -2090,7 +2114,15 @@ impl TerminalState {
         }
         let params: Vec<&[u8]> = text.split(';').map(str::as_bytes).collect();
 
-        let first_param = std::str::from_utf8(params[0]).unwrap_or("");
+        let first_param = params
+            .first()
+            .and_then(|param| std::str::from_utf8(param).ok())
+            .unwrap_or("");
+        // The color of a sequence of the form `OSC <number> ; <color_spec> ST`.
+        let color = || {
+            let spec = std::str::from_utf8(params.get(1)?).ok()?;
+            parse_color_spec(spec)
+        };
 
         match first_param {
             "4" => {
@@ -2107,46 +2139,36 @@ impl TerminalState {
                     }
                 }
             }
-            "10"
+            "10" => {
                 // OSC 10 ; color_spec ST - Set text foreground color
-                if params.len() >= 2 => {
-                    let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
-                    if let Some(color) = parse_color_spec(color_spec) {
-                        self.override_fg = Some(color);
-                    }
+                if let Some(color) = color() {
+                    self.override_fg = Some(color);
                 }
-            "11"
+            }
+            "11" => {
                 // OSC 11 ; color_spec ST - Set text background color
-                if params.len() >= 2 => {
-                    let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
-                    if let Some(color) = parse_color_spec(color_spec) {
-                        self.override_bg = Some(color);
-                    }
+                if let Some(color) = color() {
+                    self.override_bg = Some(color);
                 }
-            "12"
+            }
+            "12" => {
                 // OSC 12 ; color_spec ST - Set cursor color
-                if params.len() >= 2 => {
-                    let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
-                    if let Some(color) = parse_color_spec(color_spec) {
-                        self.cursor_look.color = Some(color);
-                    }
+                if let Some(color) = color() {
+                    self.cursor_look.color = Some(color);
                 }
-            "17"
+            }
+            "17" => {
                 // OSC 17 ; color_spec ST - Set selection background color
-                if params.len() >= 2 => {
-                    let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
-                    if let Some(color) = parse_color_spec(color_spec) {
-                        self.selection_bg = Some(color);
-                    }
+                if let Some(color) = color() {
+                    self.selection_bg = Some(color);
                 }
-            "19"
+            }
+            "19" => {
                 // OSC 19 ; color_spec ST - Set selection foreground color
-                if params.len() >= 2 => {
-                    let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
-                    if let Some(color) = parse_color_spec(color_spec) {
-                        self.selection_fg = Some(color);
-                    }
+                if let Some(color) = color() {
+                    self.selection_fg = Some(color);
                 }
+            }
             "52" => {
                 // OSC 52 - Clipboard operations - ignore for security
             }
@@ -2158,7 +2180,10 @@ impl TerminalState {
                 if indices.iter().all(|index| index.is_empty()) {
                     self.dynamic_palette = STANDARD_PALETTE;
                 } else {
-                    for index in indices.iter().filter_map(|index| parse_palette_index(index)) {
+                    for index in indices
+                        .iter()
+                        .filter_map(|index| parse_palette_index(index))
+                    {
                         if let Some(entry) = self.dynamic_palette.get_mut(usize::from(index)) {
                             *entry = None;
                         }
