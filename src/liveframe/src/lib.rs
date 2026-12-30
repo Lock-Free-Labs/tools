@@ -265,15 +265,19 @@ fn read_events<E, F>(
 
 /// Gives the error of a reader that cannot start, with the step for the person.
 ///
-/// Each tool that uses this crate has the flag `--one-shot`.
-fn cannot_read_keys(error: &io::Error, _stdin_is_terminal: bool) -> io::Error {
+/// A standard input that is not a terminal is a known cause. Each tool that uses
+/// this crate has the flag `--one-shot`.
+fn cannot_read_keys(error: &io::Error, stdin_is_terminal: bool) -> io::Error {
+    let step = if stdin_is_terminal {
+        "The standard input is a terminal, thus the cause is not known. Use `--one-shot` to print \
+         one frame, which reads no key."
+    } else {
+        "The standard input is not a terminal. Start the tool with no redirect of its standard \
+         input, or use `--one-shot` to print one frame."
+    };
     io::Error::new(
         error.kind(),
-        format!(
-            "cannot read the keys of the terminal: {error}\n\nThe standard input is not a \
-             terminal. Start the tool with no redirect of its standard input, or use \
-             `--one-shot` to print one frame."
-        ),
+        format!("cannot read the keys of the terminal: {error}\n\n{step}"),
     )
 }
 
