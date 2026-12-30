@@ -8,7 +8,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use termstate::cursor_settings::{Values, OSC_NUMBER, RULES};
 use termstate::{parse_color_spec, TerminalTheme, SOFT_RESET_LEVELS};
-use termvideo::EventType;
+use termvideo::{cursor_design, EventType};
 
 const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
 <html lang="en">
@@ -1041,6 +1041,8 @@ struct CursorRules<'a> {
     colors: BTreeMap<&'a str, String>,
     /// The first and the last level of a DECSCL that runs a soft reset.
     soft_reset_levels: [u16; 2],
+    /// Below this opacity, the character on the cursor can keep its text color.
+    text_color_opacity: f64,
 }
 
 /// The values of one cursor setting. The default is a text, as in the sequence.
@@ -1085,6 +1087,7 @@ impl<'a> CursorRules<'a> {
                 .collect(),
             colors: cursor_colors(output),
             soft_reset_levels: [*SOFT_RESET_LEVELS.start(), *SOFT_RESET_LEVELS.end()],
+            text_color_opacity: cursor_design::TEXT_COLOR_OPACITY,
         }
     }
 }
