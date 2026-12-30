@@ -21,6 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 shellquote.workspace = true
 thiserror.workspace = true
+timeseries.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The page size of the host.

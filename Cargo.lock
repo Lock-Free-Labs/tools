@@ -2909,6 +2909,7 @@ dependencies = [
  "tempfile",
  "testcolor",
  "thiserror 2.0.21",
+ "timeseries",
 ]
 
 [[package]]
