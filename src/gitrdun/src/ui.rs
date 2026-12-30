@@ -185,7 +185,7 @@ impl ProgressDisplay {
             terminal.draw(|f| {
                 let show_ollama = self.should_show_ollama_panel();
                 let constraints = if show_ollama {
-                    vec![
+                    [
                         Constraint::Length(3), // Title
                         Constraint::Length(8), // Stats
                         Constraint::Length(3), // Current Path
@@ -193,7 +193,7 @@ impl ProgressDisplay {
                         Constraint::Length(3), // Instructions
                     ]
                 } else {
-                    vec![
+                    [
                         Constraint::Length(3), // Title
                         Constraint::Length(8), // Stats
                         Constraint::Length(3), // Current Path
@@ -202,11 +202,17 @@ impl ProgressDisplay {
                     ]
                 };
 
-                let chunks = Layout::default()
+                let [title_area, stats_area, path_area, fourth, fifth] = Layout::default()
                     .direction(Direction::Vertical)
                     .margin(1)
                     .constraints(constraints)
-                    .split(f.area());
+                    .areas(f.area());
+                // The Ollama panel moves the instructions one area down.
+                let (ollama_area, instructions_area) = if show_ollama {
+                    (Some(fourth), fifth)
+                } else {
+                    (None, fourth)
+                };
 
                 // Title
                 let title_text = if completion_shown {
@@ -227,7 +233,7 @@ impl ProgressDisplay {
                 let title = Paragraph::new(title_text)
                     .block(Block::default().borders(Borders::ALL))
                     .style(Style::default().fg(Color::Cyan));
-                f.render_widget(title, chunks[0]);
+                f.render_widget(title, title_area);
 
                 // Stats
                 let dirs_checked = self.dirs_checked.load(Ordering::Relaxed);
@@ -314,7 +320,7 @@ impl ProgressDisplay {
 
                 let stats = Paragraph::new(stats_text)
                     .block(Block::default().borders(Borders::ALL).title("Statistics"));
-                f.render_widget(stats, chunks[1]);
+                f.render_widget(stats, stats_area);
 
                 // Current path
                 let current_text = if completion_shown {
@@ -328,10 +334,10 @@ impl ProgressDisplay {
 
                 let current =
                     Paragraph::new(current_text).block(Block::default().borders(Borders::ALL));
-                f.render_widget(current, chunks[2]);
+                f.render_widget(current, path_area);
 
                 // Conditionally render Ollama Status Panel
-                let instructions_index = if show_ollama {
+                if let Some(ollama_area) = ollama_area {
                     let status = self.ollama_status.lock().clone();
                     let repo = self.ollama_repo.lock().clone();
                     let progress = self.ollama_progress.lock().clone();
@@ -357,18 +363,14 @@ impl ProgressDisplay {
                                 .title("Ollama Status"),
                         )
                         .style(Style::default().fg(ollama_color));
-                    f.render_widget(ollama_panel, chunks[3]);
-
-                    4 // Instructions will be at index 4 when Ollama panel is shown
-                } else {
-                    3 // Instructions will be at index 3 when Ollama panel is hidden
-                };
+                    f.render_widget(ollama_panel, ollama_area);
+                }
 
                 // Instructions
                 let instructions = Paragraph::new("Press 'q', 'Esc', or 'Ctrl+C' to quit")
                     .block(Block::default().borders(Borders::ALL).title("Instructions"))
                     .style(Style::default().fg(Color::Gray));
-                f.render_widget(instructions, chunks[instructions_index]);
+                f.render_widget(instructions, instructions_area);
             })?;
 
             // Handle input
