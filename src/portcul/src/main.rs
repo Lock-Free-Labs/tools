@@ -5,12 +5,15 @@
 //! have a UDP port, with the protocol of each port.
 //! Navigate with arrow keys, kill with 'd' or Enter, force kill (SIGKILL) with
 //! 'D', refresh with 'r'. Filter the rows by process name or port with '/'.
+//!
+//! If standard output is not a terminal, prints the same processes as a plain
+//! table and exits, as `portcul list` does.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal, Write};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use buildinfo::version_string;
 use clap::{Parser, Subcommand};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -21,15 +24,17 @@ mod ui;
 
 use process::{
     collect_listeners, filter_by_port, format_kill_header, format_kill_prompt, format_no_candidate,
-    format_process_line, kill_after_confirmation, kill_candidates, kill_process, kill_targets,
-    KillSignal, ListeningProcess, Pid, NO_PORTS_MESSAGE,
+    format_process_line, format_table, kill_after_confirmation, kill_candidates, kill_process,
+    kill_targets, KillSignal, ListeningProcess, Pid, NO_PORTS_MESSAGE,
 };
 use ui::{AppState, KillConfirm};
 
 /// A pretty TUI for viewing and killing processes that listen on TCP ports or
 /// have UDP ports.
 ///
-/// Run with no subcommand to launch the interactive TUI.
+/// Run with no subcommand to launch the interactive TUI. If standard output is
+/// not a terminal, for example in `portcul | grep node`, it prints the table of
+/// `portcul list` instead.
 /// Use subcommands for non-interactive CLI operations.
 #[derive(Parser)]
 #[command(name = "portcul", version = version_string!())]
@@ -77,11 +82,14 @@ fn main() -> Result<()> {
     match cli.command {
         Some(Command::Kill { port, yes }) => cmd_kill(port, yes),
         Some(Command::List { port }) => cmd_list(port),
-        None => cmd_tui(cli.refresh),
+        None if io::stdout().is_terminal() => cmd_tui(cli.refresh),
+        // The TUI draws on standard output, thus only a terminal can show it.
+        None => cmd_list(None),
     }
 }
 
-/// Runs the TUI (default when no subcommand given).
+/// Runs the TUI (default when no subcommand given and standard output is a
+/// terminal).
 fn cmd_tui(refresh: Duration) -> Result<()> {
     // Collect initial data before entering TUI
     let listeners = match collect_listeners() {
@@ -148,6 +156,14 @@ fn send_sigterm(pid: Pid) -> Result<()> {
 }
 
 /// Lists the processes that listen on a TCP port or have a UDP port (CLI mode).
+///
+/// A reader that closes the pipe before the end of the table, as `head -1` can do,
+/// is not an error.
+///
+/// # Errors
+///
+/// Returns an error when the read of the sockets fails, or when the table is
+/// incomplete because of a different failure of the write.
 fn cmd_list(port: Option<u16>) -> Result<()> {
     let listeners = collect_listeners()?;
 
@@ -164,13 +180,10 @@ fn cmd_list(port: Option<u16>) -> Result<()> {
         std::process::exit(1);
     }
 
-    for listener in &to_display {
-        for address in &listener.addresses {
-            println!("{}", format_process_line(listener, address));
-        }
+    match io::stdout().write_all(format_table(&to_display).as_bytes()) {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        written => written.context("cannot write the list"),
     }
-
-    Ok(())
 }
 
 /// Runs the main application loop.

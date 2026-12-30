@@ -1,6 +1,7 @@
 use anyhow::Context;
 use listeners::{Listener, Protocol, SocketState};
 use std::fmt;
+use unicode_width::UnicodeWidthStr;
 
 /// A process ID, wrapping the raw `u32` from the `listeners` crate.
 ///
@@ -469,7 +470,8 @@ pub fn format_kill_result(listener: &ListeningProcess) -> String {
     format!("Sent SIGTERM to {} (PID {})", listener.name, listener.pid)
 }
 
-/// Formats a single (process, address) pair as a line for CLI output.
+/// Formats a single (process, address) pair as a line of the preview of
+/// `portcul kill`. The list has a table of its own, [`format_table`].
 ///
 /// Output format: `  PID <pid>  <name>   <protocol> <address>:<port>`
 ///
@@ -488,6 +490,54 @@ pub fn format_process_line(listener: &ListeningProcess, address: &str) -> String
 
 /// The display width of the name column of [`format_process_line`].
 const NAME_COLUMN_WIDTH: usize = 20;
+
+/// The name of each column of the interactive table and of [`format_table`], in
+/// order.
+pub const COLUMN_NAMES: [&str; 5] = ["Port", "Proto", "PID", "Process", "Address"];
+
+/// The spaces between two columns of [`format_table`].
+const COLUMN_GAP: &str = "  ";
+
+/// Formats the table that `portcul list` prints: the header, and one line for each
+/// process, port, and address of `listeners`.
+///
+/// Each column is as wide as its widest value, in display columns, and the
+/// function cuts no value. A pipe has no width, and `grep` must find the whole
+/// name. No line ends with a space.
+pub fn format_table(listeners: &[&ListeningProcess]) -> String {
+    let rows = listeners.iter().flat_map(|listener| {
+        listener.addresses.iter().map(|address| {
+            [
+                listener.port.number.to_string(),
+                listener.port.protocol.to_string(),
+                listener.pid.to_string(),
+                listener.name.clone(),
+                address.clone(),
+            ]
+        })
+    });
+    let lines: Vec<[String; COLUMN_NAMES.len()]> = std::iter::once(COLUMN_NAMES.map(String::from))
+        .chain(rows)
+        .collect();
+
+    let mut widths = [0; COLUMN_NAMES.len()];
+    for line in &lines {
+        for (width, value) in widths.iter_mut().zip(line) {
+            *width = value.width().max(*width);
+        }
+    }
+
+    let mut table = String::new();
+    for [padded @ .., last] in &lines {
+        for (value, width) in padded.iter().zip(widths) {
+            table.push_str(&textfit::pad_right(value, width));
+            table.push_str(COLUMN_GAP);
+        }
+        table.push_str(last);
+        table.push('\n');
+    }
+    table
+}
 
 /// Filters listeners to only those on the given port, TCP and UDP.
 pub fn filter_by_port(listeners: &[ListeningProcess], port: u16) -> Vec<&ListeningProcess> {
@@ -1157,6 +1207,69 @@ mod tests {
             format_process_line(&server(Port::udp(53)), "0.0.0.0"),
             "  PID 1234    nginx                UDP 0.0.0.0:53"
         );
+    }
+
+    /// The example of issue #180, with the protocol of each port.
+    #[test]
+    fn test_format_table_gives_a_header_and_one_row_for_each_process() {
+        let nginx = port_listener(1234, "nginx", Port::tcp(80), &["0.0.0.0"]);
+        let node = port_listener(5678, "node", Port::tcp(3000), &["127.0.0.1"]);
+        let dns = port_listener(912, "dns", Port::udp(5353), &["::"]);
+        assert_eq!(
+            format_table(&[&nginx, &node, &dns]),
+            "Port  Proto  PID   Process  Address\n\
+             80    TCP    1234  nginx    0.0.0.0\n\
+             3000  TCP    5678  node     127.0.0.1\n\
+             5353  UDP    912   dns      ::\n"
+        );
+    }
+
+    /// Each row is complete, thus `grep` on an address also finds the port.
+    #[test]
+    fn test_format_table_gives_one_complete_row_for_each_address() {
+        let node = port_listener(4_194_304, "node", Port::tcp(49152), &["127.0.0.1", "::1"]);
+        assert_eq!(
+            format_table(&[&node]),
+            "Port   Proto  PID      Process  Address\n\
+             49152  TCP    4194304  node     127.0.0.1\n\
+             49152  TCP    4194304  node     ::1\n"
+        );
+    }
+
+    /// A pipe has no width, thus the table cuts no name. The widest name sets the
+    /// column of the address, and it is not the name with the most characters.
+    #[test]
+    fn test_format_table_aligns_the_address_for_each_name() {
+        let names = [
+            "a",
+            "a process name of more than thirty columns",
+            "日本語テスト日本語テスト日本語テスト日本語テスト",
+            "🎉",
+            "cafe\u{301}",
+        ];
+        let listeners = names.map(|name| port_listener(1, name, Port::tcp(80), &["0.0.0.0"]));
+        let table = format_table(&listeners.each_ref());
+
+        let (header, rows) = table.split_once('\n').expect("the table has a header");
+        let address_column = header
+            .find("Address")
+            .expect("the header names the address");
+        let rows: Vec<&str> = rows.lines().collect();
+        assert_eq!(rows.len(), names.len(), "{table}");
+        for (row, name) in rows.iter().zip(names) {
+            assert!(
+                row.contains(name),
+                "the name {name:?} is not whole:\n{table}"
+            );
+            let before = row
+                .strip_suffix("0.0.0.0")
+                .expect("the address ends the row");
+            assert_eq!(
+                unicode_width::UnicodeWidthStr::width(before),
+                address_column,
+                "the address of {name:?} is not below its header:\n{table}"
+            );
+        }
     }
 
     #[test]

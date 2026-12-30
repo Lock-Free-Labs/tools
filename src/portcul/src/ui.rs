@@ -9,7 +9,7 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::process::{
     format_not_listening, matches_filter, still_listening, KillSignal, ListeningProcess, Pid, Port,
-    NO_PORTS_MESSAGE,
+    COLUMN_NAMES, NO_PORTS_MESSAGE,
 };
 
 /// Whether a kill confirmation dialog is active.
@@ -391,7 +391,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
         return;
     }
 
-    let header = Row::new(vec!["Port", "Proto", "PID", "Process", "Address"])
+    let header = Row::new(COLUMN_NAMES)
         .style(
             Style::default()
                 .fg(Color::White)

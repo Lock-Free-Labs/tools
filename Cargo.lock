@@ -9729,9 +9729,12 @@ dependencies = [
  "durations",
  "libc",
  "listeners",
+ "portable-pty",
  "ratatui",
  "stopsignals",
+ "testwait",
  "textfit",
+ "ttydetach",
  "unicode-width",
 ]
 
