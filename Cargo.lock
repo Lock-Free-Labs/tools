@@ -9029,10 +9029,10 @@ version = "0.1.0"
 dependencies = [
  "buildinfo",
  "childenv",
- "chrono",
  "clap",
  "clocktext",
  "gitscratch",
+ "jiff 1.1.1",
  "libc",
  "serde",
  "serde_json",

@@ -6,6 +6,7 @@ use crate::caller::{self, Caller};
 use crate::notify;
 use crate::service_account::Credentials;
 use crate::OpPath;
+use jiff::Timestamp;
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::Output;
@@ -347,13 +348,13 @@ impl<'a> OpRun<'a> {
 
 /// The time of now, as [`audit_time`] writes it.
 fn now() -> String {
-    audit_time(chrono::Utc::now())
+    audit_time(Timestamp::now())
 }
 
 /// Gives the text of a time for the audit trail: `at` in RFC 3339 and UTC, with
 /// three digits of the second, for example `2026-11-06T15:38:24.333Z`.
-fn audit_time(at: chrono::DateTime<chrono::Utc>) -> String {
-    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+fn audit_time(at: Timestamp) -> String {
+    format!("{at:.3}")
 }
 
 /// A new id for one attempt: process id and nanoseconds since the epoch.

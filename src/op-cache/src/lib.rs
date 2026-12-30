@@ -72,7 +72,7 @@
 //! ```
 
 use crate::op_run::{OpRun, Operation};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -313,9 +313,11 @@ struct CacheEntry {
 type CacheFile = HashMap<String, CacheEntry>;
 
 /// Gives the text of the time of a fetch for the cache file: `at` in RFC 3339 and
-/// UTC, with its fraction of a second.
-fn fetch_time(at: DateTime<Utc>) -> String {
-    at.to_rfc3339()
+/// UTC, with the digits of the second that it needs, for example
+/// `2026-07-01T17:30:05.123456789Z`. A file of an older version can hold `+00:00` in
+/// place of the `Z`.
+fn fetch_time(at: Timestamp) -> String {
+    at.to_string()
 }
 
 /// The cache key prefix that every field list of one item shares.
@@ -580,7 +582,7 @@ impl OpCache {
             key,
             CacheEntry {
                 value,
-                fetched_at: fetch_time(Utc::now()),
+                fetched_at: fetch_time(Timestamp::now()),
             },
         );
         self.write_cache(&cache)
