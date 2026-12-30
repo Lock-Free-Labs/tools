@@ -7574,6 +7574,8 @@ dependencies = [
  "crossterm",
  "gitscratch",
  "libc",
+ "rustix 1.1.6",
+ "testwait",
 ]
 
 [[package]]

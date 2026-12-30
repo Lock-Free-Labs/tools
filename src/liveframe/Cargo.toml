@@ -8,9 +8,15 @@ license = "MIT"
 [dependencies]
 crossterm.workspace = true
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
-# The test of the reader on a pseudo-terminal, in a process of its own.
+[dev-dependencies]
+testwait.workspace = true
+
+[target.'cfg(unix)'.dev-dependencies]
+# The tests of the reader on a pseudo-terminal, each one in a process of its own.
 gitscratch = { workspace = true, features = ["testing"] }
+rustix = { workspace = true, features = ["event", "fs", "pty", "stdio"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
 libc.workspace = true
 
 [lints]

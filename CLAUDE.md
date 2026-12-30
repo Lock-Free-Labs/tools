@@ -1960,6 +1960,7 @@ Each crate but `repo-guards` takes `testwait` as a dev-dependency.
 - `ic`
 - `krt`
 - `lg`
+- `liveframe`
 - `msgs`
 - `nle`
 - `nle-plugins`

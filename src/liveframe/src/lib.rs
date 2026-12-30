@@ -420,8 +420,8 @@ mod tests {
         );
     }
 
-    /// Marks the child half of the test on a terminal.
-    #[cfg(target_os = "linux")]
+    /// Marks the child half of a test on a terminal.
+    #[cfg(unix)]
     const CHILD_MARKER: &str = "LIVEFRAME_TEST_CHILD";
 
     /// A signal with no handler is lost. Thus the handler of the resize must exist
@@ -457,6 +457,82 @@ mod tests {
             |child| {
                 child.env(CHILD_MARKER, "1");
                 terminal.give_as_controlling_terminal(child);
+            },
+        );
+        if let Err(report) = outcome {
+            panic!("{report}");
+        }
+    }
+
+    /// A pseudo-terminal whose side is the standard input of this process, in raw
+    /// mode. Thus `crossterm` reads it. Call it only in the child half of a test.
+    ///
+    /// The test owns both ends. A drop of `master` closes the terminal.
+    #[cfg(unix)]
+    struct Keyboard {
+        master: std::os::fd::OwnedFd,
+        side: std::os::fd::OwnedFd,
+    }
+
+    #[cfg(unix)]
+    impl Keyboard {
+        fn open() -> Self {
+            use rustix::fs::{Mode, OFlags};
+            use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
+
+            let master =
+                openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY).expect("a pseudo-terminal");
+            grantpt(&master).expect("the side of the terminal");
+            unlockpt(&master).expect("the side of the terminal");
+            let name = ptsname(&master, Vec::new()).expect("the name of the side");
+            let side = rustix::fs::open(name, OFlags::RDWR | OFlags::NOCTTY, Mode::empty())
+                .expect("the side opens");
+            rustix::stdio::dup2_stdin(&side).expect("the side becomes standard input");
+            crossterm::terminal::enable_raw_mode().expect("raw mode");
+            Self { master, side }
+        }
+
+        /// Types `bytes`, and waits until the reader can read them.
+        fn type_ahead(&self, bytes: &[u8]) {
+            use rustix::event::{poll, PollFd, PollFlags, Timespec};
+
+            let written = rustix::io::write(&self.master, bytes).expect("the terminal takes keys");
+            assert_eq!(written, bytes.len());
+            let bound = Timespec::try_from(testwait::EVENT_BOUND).expect("a time limit");
+            let mut side = [PollFd::new(&self.side, PollFlags::IN)];
+            assert_eq!(poll(&mut side, Some(&bound)), Ok(1), "no key arrived");
+        }
+    }
+
+    /// `crossterm` reads a terminal again and again until the bytes give an event.
+    /// Bytes that give no event thus keep such a read until the next key. The tool
+    /// must draw its first frame before that key.
+    #[cfg(unix)]
+    #[test]
+    fn typed_ahead_bytes_with_no_event_do_not_stop_the_caller() {
+        use gitscratch::testing::{child_ran, run_child_half};
+
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            let keyboard = Keyboard::open();
+            keyboard.type_ahead(b"\x1b[99~");
+            let (returned, caller) = mpsc::channel();
+            thread::spawn(move || {
+                let (tx, _rx) = mpsc::channel();
+                spawn_event_reader(tx, columns_of);
+                returned.send(()).expect("the test waits");
+            });
+            assert_eq!(
+                caller.recv_timeout(testwait::EVENT_BOUND),
+                Ok(()),
+                "spawn_event_reader did not return"
+            );
+            child_ran();
+            return;
+        }
+        let outcome = run_child_half(
+            "tests::typed_ahead_bytes_with_no_event_do_not_stop_the_caller",
+            |child| {
+                child.env(CHILD_MARKER, "1");
             },
         );
         if let Err(report) = outcome {
