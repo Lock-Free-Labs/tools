@@ -19,13 +19,15 @@ use clap::{Parser, Subcommand};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{backend::CrosstermBackend, Terminal};
 
+mod port_range;
 mod process;
 mod ui;
 
+use port_range::PortRange;
 use process::{
-    collect_listeners, filter_by_port, format_kill_header, format_kill_prompt, format_no_candidate,
-    format_process_line, format_table, kill_after_confirmation, kill_candidates, kill_process,
-    kill_targets, KillSignal, ListeningProcess, Pid, NO_PORTS_MESSAGE,
+    collect_listeners, format_kill_header, format_kill_prompt, format_no_candidate,
+    format_process_line, format_table, keep_ports, kill_after_confirmation, kill_candidates,
+    kill_process, kill_targets, KillSignal, ListeningProcess, Pid, NO_PORTS_MESSAGE,
 };
 use ui::{AppState, KillConfirm};
 
@@ -71,8 +73,9 @@ enum Command {
     },
     /// List processes listening on TCP ports, and processes with UDP ports
     List {
-        /// Only show processes on this port, TCP and UDP
-        port: Option<u16>,
+        /// Only show processes on this port, for example 8080, or on the ports of
+        /// this range, for example 3000-3999, TCP and UDP
+        ports: Option<PortRange>,
     },
 }
 
@@ -81,7 +84,7 @@ fn main() -> Result<()> {
 
     match cli.command {
         Some(Command::Kill { port, yes }) => cmd_kill(port, yes),
-        Some(Command::List { port }) => cmd_list(port),
+        Some(Command::List { ports }) => cmd_list(ports),
         None if io::stdout().is_terminal() => cmd_tui(cli.refresh),
         // The TUI draws on standard output, thus only a terminal can show it.
         None => cmd_list(None),
@@ -156,6 +159,7 @@ fn send_sigterm(pid: Pid) -> Result<()> {
 }
 
 /// Lists the processes that listen on a TCP port or have a UDP port (CLI mode).
+/// With `ports`, it lists only the processes on these ports.
 ///
 /// A reader that closes the pipe before the end of the table, as `head -1` can do,
 /// is not an error.
@@ -164,23 +168,19 @@ fn send_sigterm(pid: Pid) -> Result<()> {
 ///
 /// Returns an error when the read of the sockets fails, or when the table is
 /// incomplete because of a different failure of the write.
-fn cmd_list(port: Option<u16>) -> Result<()> {
-    let listeners = collect_listeners()?;
+fn cmd_list(ports: Option<PortRange>) -> Result<()> {
+    let listeners = keep_ports(collect_listeners()?, ports);
 
-    let to_display: Vec<&ListeningProcess> = match port {
-        Some(p) => filter_by_port(&listeners, p),
-        None => listeners.iter().collect(),
-    };
-
-    if to_display.is_empty() {
-        match port {
-            Some(p) => eprintln!("No processes found on port {p}"),
+    if listeners.is_empty() {
+        match ports {
+            Some(ports) => eprintln!("No processes found on port {ports}"),
             None => eprintln!("{NO_PORTS_MESSAGE}"),
         }
         std::process::exit(1);
     }
 
-    match io::stdout().write_all(format_table(&to_display).as_bytes()) {
+    let table = format_table(&listeners.iter().collect::<Vec<_>>());
+    match io::stdout().write_all(table.as_bytes()) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         written => written.context("cannot write the list"),
     }
