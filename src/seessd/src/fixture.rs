@@ -6,7 +6,7 @@ use std::time::Instant;
 use blockdev::testing::Tree;
 use blockdev::Transferred;
 
-use crate::poll::{Counters, Disk, Reader};
+use crate::poll::{Backlog, Counters, Disk, Poll, Reader, Reading};
 use crate::smart::{DataUnits, Health};
 
 /// The disks with the names and the models `disks`, in this order. Each disk has one
@@ -39,6 +39,15 @@ pub fn counters(at: Instant, read: u64, written: u64) -> Counters {
     Counters {
         at,
         namespaces: vec![moved(read, written)],
+    }
+}
+
+/// A reading of `disks` on a host that gives no backlog.
+pub fn reading(disks: Vec<Poll>) -> Reading {
+    Reading {
+        at: Instant::now(),
+        backlog: Backlog::default(),
+        disks,
     }
 }
 

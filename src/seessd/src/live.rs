@@ -12,7 +12,7 @@ use liveframe::{Forward, Painter};
 
 use crate::frame::{frame, Size, Style};
 use crate::history::History;
-use crate::poll::Poll;
+use crate::poll::Reading;
 use crate::Failure;
 
 /// The columns that the view leaves empty at the right edge, in addition to the one
@@ -41,7 +41,7 @@ pub fn show(
     mut history: History,
     interval: Duration,
     style: Style,
-    poll: impl FnMut() -> Vec<Poll>,
+    poll: impl FnMut() -> Reading,
 ) -> Result<(), Failure> {
     let _session =
         altscreen::Session::enter(altscreen::Options::default()).map_err(Failure::Terminal)?;
@@ -103,7 +103,7 @@ fn event_loop(
     history: &mut History,
     out: &mut impl Write,
     mut clock: impl FnMut() -> Instant,
-    mut poll: impl FnMut() -> Vec<Poll>,
+    mut poll: impl FnMut() -> Reading,
     mut draw: impl FnMut(&History, Instant) -> String,
 ) -> io::Result<()> {
     let mut painter = Painter::new();
@@ -134,8 +134,9 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     use super::*;
-    use crate::fixture::{counters, disks, health, unreadable};
+    use crate::fixture::{counters, disks, health, reading, unreadable};
     use crate::frame::Form;
+    use crate::poll::Poll;
     use crate::units::Units;
 
     /// An interval that does not end in a test.
@@ -169,11 +170,17 @@ mod tests {
     };
 
     /// A reading of a disk that wrote `written` bytes since its start.
-    fn poll(written: u64) -> Vec<Poll> {
-        vec![Poll {
+    fn poll(written: u64) -> Reading {
+        reading(vec![disk_poll(written)])
+    }
+
+    /// The same reading, for a reading of more than one disk.
+    fn disk_poll(written: u64) -> Poll {
+        Poll {
             counters: Ok(counters(Instant::now(), 0, written)),
+            in_flight: None,
             health: Ok(health(41, 7, 1, 1)),
-        }]
+        }
     }
 
     /// A history whose disk wrote 1 byte.
@@ -248,14 +255,14 @@ mod tests {
             Instant::now,
             || {
                 count += 1;
-                let mut polls = poll(count);
+                let mut reading = poll(count);
                 if count == 3 {
-                    polls.first_mut().expect("one disk").counters = Err(unreadable());
+                    reading.disks.first_mut().expect("one disk").counters = Err(unreadable());
                 }
                 if count == 4 {
                     events.send(Event::Quit).expect("an open channel");
                 }
-                polls
+                reading
             },
             draw,
         );
@@ -387,11 +394,8 @@ mod tests {
     }
 
     /// Good readings of the two disks of [`two_disks`].
-    fn two_polls(written: u64) -> Vec<Poll> {
-        [poll(written), poll(written)]
-            .into_iter()
-            .flatten()
-            .collect()
+    fn two_polls(written: u64) -> Reading {
+        reading(vec![disk_poll(written), disk_poll(written)])
     }
 
     /// A history of two disks, of which the first one has a long model name.
@@ -414,7 +418,8 @@ mod tests {
 
     /// The view reads the size of its terminal for each frame, and it reads neither
     /// `COLUMNS` nor `LINES`. The child is this test again. Its terminal first has one
-    /// row less than the two disks need, and then exactly the rows that they need.
+    /// row less than the two disks need with no row of the requests in flight, and then
+    /// exactly the rows that they need with these rows.
     #[test]
     fn the_view_has_the_size_of_its_terminal() {
         if std::env::var_os(SIZE_CHILD_MARKER).is_some() {
@@ -425,7 +430,8 @@ mod tests {
                 height: usize::MAX,
             };
             let rows = frame(&history, Instant::now(), STYLE, size).lines().count();
-            set_rows(rows - 1);
+            let of_requests = 2 * history.disks().len();
+            set_rows(rows - of_requests - 1);
             let mut readings = 0;
             let poll = || {
                 readings += 1;
@@ -465,9 +471,11 @@ mod tests {
         assert!(low.contains("nvme0  A model"), "{low}");
         assert!(low.contains("+1 more disk"), "{low}");
         assert!(!low.contains("nvme1"), "{low}");
+        assert!(!low.contains("in flight"), "{low}");
         assert!(tall.contains("nvme0  A model"), "{tall}");
         assert!(tall.contains("nvme1  A model"), "{tall}");
         assert!(!tall.contains("more disk"), "{tall}");
+        assert_eq!(tall.matches("reads in flight").count(), 2, "{tall}");
         for frame in &painted {
             let widest = frame.lines().map(UnicodeWidthStr::width).max();
             assert_eq!(widest, Some(FRAME_WIDTH), "{frame}");

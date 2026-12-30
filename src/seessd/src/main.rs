@@ -1,5 +1,5 @@
-//! `seessd` ("see SSD"): the SMART values and the write rate of 1 to 3 NVMe disks of a
-//! Linux host.
+//! `seessd` ("see SSD"): the SMART values, the write rate, and the requests in flight of 1
+//! to 3 NVMe disks of a Linux host, and the data that waits in RAM for its disks.
 //!
 //! On a terminal, `seessd` shows a [`live`] view, which takes a reading each interval. In
 //! each other place, it takes two readings, prints one [`mod@frame`], and stops. It starts no
@@ -45,7 +45,7 @@ use thiserror::Error;
 use crate::disks::Controller;
 use crate::frame::{frame, Form, Size, Style};
 use crate::history::History;
-use crate::poll::{Poll, Reader};
+use crate::poll::{Reader, Reading};
 use crate::smart::Health;
 use crate::units::Units;
 use crate::workers::{Workers, PATIENCE};
@@ -70,33 +70,47 @@ const DEFAULT_WINDOW: Duration = Duration::from_mins(15);
 /// readings to show a change.
 const MIN_INTERVALS_PER_WINDOW: u32 = 10;
 
-/// The part of the long help about the block of one disk.
+/// The part of the long help about the blocks of a frame.
 const BLOCK_HELP: &str = "\
+The block of the host is above the disks:
+  host              The data in RAM that waits for all of the disks of the host.
+  Dirty             The dirty pages: the data that waits for a write.
+  Writeback         The pages that the kernel writes to a disk now.
+  n/a               The host does not give this value, here or below.
+
 The block of each disk:
-  Title    The disk, its model, its temperature, the spare blocks that stay and
-           the threshold below which the disk reports a fault, and the part of
-           the rated life that the disk used, which can be above 100 %.
-  read     The bytes that the host read in the life of the disk.
-  written  The bytes that the host wrote in the life of the disk.
-  write    The write rate: its history, its value of now, and the bytes of the
-           window. One frame gives the bytes between its two readings.
-  read     The same for the reads.
+  Title             The disk, its model, its temperature, the spare blocks that
+                    stay and the threshold below which the disk reports a fault,
+                    and the part of the rated life that the disk used, which can
+                    be above 100 %.
+  read              The bytes that the host read in the life of the disk.
+  written           The bytes that the host wrote in the life of the disk.
+  write             The write rate: its history, its value of now, and the bytes
+                    of the window. One frame gives the bytes between its two
+                    readings.
+  read              The same for the reads.
+  writes in flight  The write requests that the disk did not complete.
+  reads in flight   The same for the reads.
 
   The newest column of a history is at the right edge. A column shows the
-  largest rate of its readings, from 0 to the largest rate of the disk. An empty
-  column has no reading.
+  largest value of its readings, from 0 to the largest value of the row. The two
+  rates of a disk have one scale. An empty column has no value.
 
-  The SMART values need root. Without root, the rates continue, and the block
-  gives the command for root. If a reading fails, its error and a command are
-  above the disks, and the last values stay.
+  A low terminal first hides the requests in flight, and then whole disks.
+
+  The SMART values need root. Without root, the other values continue, and the
+  block gives the command for root. If a reading of a disk fails, its error and
+  a command are above the disks. The last SMART values and rates stay.
 
   Press q, Esc, or Ctrl-C to stop.";
 
-/// Shows the SMART values and the write rate of 1 to 3 NVMe disks of this Linux host.
+/// Shows the SMART values, the write rate, and the requests in flight of 1 to 3 NVMe
+/// disks, and the write backlog of this Linux host.
 ///
-/// On a terminal, seessd shows a live view with a history of the rates. With
-/// `--one-shot`, or when standard output is not a terminal, seessd takes two readings,
-/// prints one frame with no history, and stops.
+/// The write backlog is the data that waits in RAM for the disks of the host. On a
+/// terminal, seessd shows a live view with a history of the rates, of the requests in
+/// flight, and of the backlog. With `--one-shot`, or when standard output is not a terminal,
+/// seessd takes two readings, prints one frame with no history, and stops.
 #[derive(Debug, Parser)]
 #[command(name = "seessd", version = version_string!(), after_long_help = BLOCK_HELP)]
 struct Cli {
@@ -225,8 +239,8 @@ fn first_history(
 /// takes each next reading.
 ///
 /// `read` gives the SMART values of a disk on a thread of that disk, because a disk that
-/// hangs must not stop the keys and the other disks. `wait` gets the time between the
-/// first two readings.
+/// hangs must not stop the keys and the other disks. Each reading waits `patience` at most
+/// for all of these threads together. `wait` gets the time between the first two readings.
 ///
 /// # Errors
 ///
@@ -235,9 +249,10 @@ fn first_history(
 fn live_readings<'a>(
     reader: &'a Reader,
     window: Duration,
+    patience: Duration,
     wait: impl FnOnce(Duration),
     read: impl Fn(Controller) -> Result<Health, smart::Fault> + Clone + Send + 'static,
-) -> Result<(History, impl FnMut() -> Vec<Poll> + 'a), Failure> {
+) -> Result<(History, impl FnMut() -> Reading + 'a), Failure> {
     let disks = reader.disks().iter().map(|disk| disk.controller);
     let mut workers = Workers::start(disks, read).map_err(Failure::Thread)?;
     let history = first_history(
@@ -245,9 +260,9 @@ fn live_readings<'a>(
         window,
         Instant::now,
         || wait(MIN_INTERVAL),
-        workers.ask(Instant::now, PATIENCE),
+        workers.ask(Instant::now, patience),
     )?;
-    let poll = move || reader.poll(Instant::now, workers.ask(Instant::now, PATIENCE));
+    let poll = move || reader.poll(Instant::now, workers.ask(Instant::now, patience));
     Ok((history, poll))
 }
 
@@ -310,7 +325,7 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
                 units,
                 form: Form::Live,
             };
-            let (history, poll) = live_readings(&reader, window, thread::sleep, health)?;
+            let (history, poll) = live_readings(&reader, window, PATIENCE, thread::sleep, health)?;
             live::show(history, cli.interval, style, poll).map(|()| ExitCode::SUCCESS)
         }
         Mode::OneShot => {
@@ -391,6 +406,49 @@ mod tests {
         assert!(BLOCK_HELP.contains("q, Esc, or Ctrl-C"));
         let widest = BLOCK_HELP.lines().map(|line| line.chars().count()).max();
         assert!(widest <= Some(80), "{widest:?}");
+    }
+
+    /// `-h` gives only the first paragraph of the description, thus that paragraph names
+    /// each kind of value.
+    #[test]
+    fn the_short_help_names_each_kind_of_value() {
+        let help = testcolor::strip_ansi(&Cli::command().render_help().to_string());
+        let (description, _) = help.split_once("\n\n").expect("a description");
+        for value in [
+            "SMART values",
+            "write rate",
+            "requests in flight",
+            "backlog",
+        ] {
+            assert!(
+                description.contains(value),
+                "no {value:?} in {description:?}"
+            );
+        }
+    }
+
+    /// The labels come from a frame of a host that gives no backlog, and not from the help.
+    #[test]
+    fn the_help_describes_each_row_of_a_frame() {
+        let tree = tree_with(&["nvme0"]);
+        tree.remove(meminfo::PATH.trim_start_matches('/'));
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        let values = |_| Ok(fixture::health(41, 7, 1, 2));
+        let history = first_history(&reader, Duration::MAX, Instant::now, || (), values);
+        let history = history.expect("a history");
+        let frame = one_frame(&history, Duration::from_secs(1), Units::Iec, usize::MAX);
+        let mut labels = vec!["host", "n/a"];
+        for line in frame.lines().filter(|line| !line.starts_with("nvme0 ")) {
+            let row = line.strip_prefix("host").unwrap_or(line).trim_start();
+            labels.extend(row.split("  ").next().filter(|label| !label.is_empty()));
+        }
+        assert_eq!(labels.len(), 2 + 2 + 6, "{labels:?}");
+        for label in labels {
+            let has_entry = BLOCK_HELP
+                .lines()
+                .any(|line| line.trim_start().starts_with(&format!("{label}  ")));
+            assert!(has_entry, "no entry for {label:?} in {BLOCK_HELP}");
+        }
     }
 
     #[test]
@@ -506,9 +564,11 @@ mod tests {
         assert!(window(&arguments, Mode::Live).is_err());
     }
 
-    /// The tree of a host with the disks `names`, whose counters are 0.
+    /// The tree of a host with a backlog and the disks `names`, whose counters are 0.
     fn tree_with(names: &[&str]) -> Tree {
         let tree = Tree::new();
+        let memory = "Dirty: 1153434 kB\nWriteback: 10240 kB\n";
+        tree.write(meminfo::PATH.trim_start_matches('/'), memory);
         for name in names {
             tree.write(&format!("sys/class/nvme/{name}/model"), "A model\n");
             tree.disk(&format!("{name}n1"), 0, 0);
@@ -526,11 +586,15 @@ mod tests {
             Reader::open(tree.root(), &["nvme1".to_owned(), "nvme0".to_owned()]).expect("a reader");
         let start = Instant::now();
         let second = start + wait;
-        let mut times = [start, start, second, second].into_iter();
+        let mut times = [start, start, second, second, second].into_iter();
         first_history(
             &reader,
             window(&[], Mode::OneShot).expect("a window"),
-            || times.next().expect("two looks at the clock for each disk"),
+            || {
+                times
+                    .next()
+                    .expect("a look at the clock that the test expects")
+            },
             || tree.device("nvme1n1", read, written),
             |controller| match controller.to_string().as_str() {
                 "nvme1" => Ok(fixture::health(41, 7, 1000, 2_000_000)),
@@ -551,16 +615,23 @@ mod tests {
         assert_eq!(
             frame.lines().collect::<Vec<_>>(),
             [
+                "host   Dirty        1.10 GiB",
+                "       Writeback   10.00 MiB",
+                "",
                 "nvme1  A model   41 °C   spare 100 % (threshold 10 %)   used 7 %",
                 "  read           512,000,000 B   488.28 MiB",
                 "  written  1,024,000,000,000 B   953.67 GiB",
                 "  write   256.0 MiB/s  512.00 MiB in 2s",
                 "  read    512.0 KiB/s    1.00 MiB in 2s",
+                "  writes in flight  157",
+                "  reads in flight     3",
                 "",
                 "nvme0  A model   SMART data needs root. Run: sudo \"$(command -v seessd)\" nvme1 \
                  nvme0",
                 "  write         0 B/s         0 B in 2s",
                 "  read          0 B/s         0 B in 2s",
+                "  writes in flight  157",
+                "  reads in flight     3",
             ]
         );
         let narrow = one_frame(&history, Duration::from_secs(1), Units::Iec, 80);
@@ -615,6 +686,7 @@ mod tests {
         let (history, mut poll) = live_readings(
             &reader,
             DEFAULT_WINDOW,
+            PATIENCE,
             |time| {
                 waits.push(time);
                 tree.device("nvme1n1", 2048, 4096);
@@ -639,17 +711,43 @@ mod tests {
             [fixture::moved(0, 0), fixture::moved(2048 * 512, 4096 * 512)]
         );
 
-        let polls = poll();
-        assert_eq!(polls.len(), 2);
-        for disk in &polls {
-            assert!(disk.counters.is_ok(), "{polls:?}");
+        let reading = poll();
+        assert_eq!(reading.disks.len(), 2);
+        for disk in &reading.disks {
+            assert!(disk.counters.is_ok(), "{reading:?}");
             assert!(
                 matches!(disk.health, Err(smart::Fault::NoAnswer { late: None })),
-                "{polls:?}"
+                "{reading:?}"
             );
         }
         drop(poll);
         assert_eq!(waits, [MIN_INTERVAL]);
+    }
+
+    /// A healthy disk is no disk that hangs: each reading of the live view waits for its
+    /// answer. The disk takes a moment for it, thus a reading with no patience gets none.
+    /// The moment is no limit: a longer one fails nothing.
+    #[test]
+    fn the_readings_of_the_live_view_have_the_values_of_a_disk_that_answers() {
+        let tree = tree_with(&["nvme0"]);
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        let values = || fixture::health(41, 7, 1, 2);
+        let (history, mut poll) = live_readings(
+            &reader,
+            DEFAULT_WINDOW,
+            testwait::EVENT_BOUND,
+            |_| (),
+            move |_| {
+                thread::sleep(Duration::from_millis(20));
+                Ok(values())
+            },
+        )
+        .expect("the readings");
+        let smart = history.disks().first().map(|disk| disk.smart().ok());
+        assert_eq!(smart, Some(Some(&values())));
+        let reading = poll();
+        let health = reading.disks.first().map(|disk| disk.health.as_ref().ok());
+        assert_eq!(health, Some(Some(&values())));
     }
 
     #[test]

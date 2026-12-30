@@ -158,12 +158,23 @@ impl Sum for Transferred {
 }
 
 /// The requests that a device did not complete.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct InFlight {
     /// The reads.
     pub reads: u64,
     /// The writes.
     pub writes: u64,
+}
+
+/// The requests of more than one device. A sum that does not fit in 64 bits gives the
+/// largest count.
+impl Sum for InFlight {
+    fn sum<I: Iterator<Item = Self>>(devices: I) -> Self {
+        devices.fold(Self::default(), |sum, device| Self {
+            reads: sum.reads.saturating_add(device.reads),
+            writes: sum.writes.saturating_add(device.writes),
+        })
+    }
 }
 
 /// The bytes that a device moved, from the text of `/sys/block/<dev>/stat`. A count
@@ -543,6 +554,16 @@ mod tests {
         let sum: Transferred = [device(u64::MAX, 1), device(1, 1)].into_iter().sum();
         assert_eq!(sum, device(u64::MAX, 2));
         assert_eq!([].into_iter().sum::<Transferred>(), Transferred::default());
+    }
+
+    #[test]
+    fn the_sum_of_two_devices_adds_the_reads_and_the_writes_in_flight() {
+        let device = |reads, writes| InFlight { reads, writes };
+        let sum: InFlight = [device(1, 20), device(300, 4000)].into_iter().sum();
+        assert_eq!(sum, device(301, 4020));
+        let sum: InFlight = [device(u64::MAX, 1), device(1, u64::MAX)].into_iter().sum();
+        assert_eq!(sum, device(u64::MAX, u64::MAX));
+        assert_eq!([].into_iter().sum::<InFlight>(), InFlight::default());
     }
 
     #[test]

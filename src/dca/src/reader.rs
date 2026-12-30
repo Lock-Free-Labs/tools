@@ -228,11 +228,11 @@ impl Reader {
     /// Returns [`Error::Read`] when a file cannot be read, and [`Error::Parse`] when
     /// its text does not parse.
     pub fn read(&self) -> Result<Reading, Error> {
-        let meminfo = meminfo::PATH.trim_start_matches('/');
-        let (dirty, writeback) = self.parse(Path::new(meminfo), |text| {
+        let memory = meminfo::PATH.trim_start_matches('/');
+        let (dirty, writeback) = self.parse(Path::new(memory), |text| {
             Ok((
-                sources::memory_bytes(text, Key::Dirty)?,
-                sources::memory_bytes(text, Key::Writeback)?,
+                meminfo::bytes(text, Key::Dirty)?,
+                meminfo::bytes(text, Key::Writeback)?,
             ))
         })?;
         Ok(Reading {
