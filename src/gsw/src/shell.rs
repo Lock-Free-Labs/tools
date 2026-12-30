@@ -926,9 +926,10 @@ impl Stream {
 /// The bytes that `reader` holds now: for a stream, what the child has written
 /// since the last read.
 ///
-/// A read that fails ends this pass with what it has. The run is still
-/// going, so the next poll asks again, and an error invented here would put
-/// words in the command's mouth.
+/// A read that fails ends this pass with what it has, and so does a read that
+/// reports more bytes than the buffer holds. The run is still going, so the
+/// next poll asks again, and an error invented here would put words in the
+/// command's mouth.
 fn available_bytes(reader: &mut impl Read) -> Vec<u8> {
     let mut bytes = Vec::new();
     let mut buffer = [0_u8; 8192];
@@ -937,7 +938,12 @@ fn available_bytes(reader: &mut impl Read) -> Vec<u8> {
             // The end of the file as it stands. The child writes more after
             // this, and the next read starts where this one stopped.
             Ok(0) => break,
-            Ok(read) => bytes.extend(buffer.iter().take(read)),
+            Ok(read) => {
+                let Some(chunk) = buffer.get(..read) else {
+                    break;
+                };
+                bytes.extend_from_slice(chunk);
+            }
             // A signal arrived mid-read. Nothing was lost and nothing is
             // wrong.
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
