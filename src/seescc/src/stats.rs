@@ -7,6 +7,7 @@
 //! sccache upgrades — a new field never breaks `seescc`.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
@@ -90,6 +91,10 @@ pub(crate) struct Stats {
     /// The nested counter object.
     #[serde(default, deserialize_with = "null_to_default")]
     pub stats: Counters,
+    /// Where the cache is, as text for a person. For a cache on the local disk, it
+    /// is `Local disk: "<path>"`. [`Stats::local_cache_directory`] reads it.
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub cache_location: String,
     /// Current on-disk cache size, in bytes.
     #[serde(default, deserialize_with = "null_to_default")]
     pub cache_size: u64,
@@ -119,6 +124,14 @@ pub(crate) struct Stats {
     )]
     #[serde(default, deserialize_with = "null_to_default")]
     pub version: String,
+}
+
+impl Stats {
+    /// The directory of the cache, or `None` when the cache is not on the local
+    /// disk or when the location has a form that seescc does not know.
+    pub(crate) fn local_cache_directory(&self) -> Option<PathBuf> {
+        None
+    }
 }
 
 /// Parse an sccache `--show-stats --stats-format=json` payload into [`Stats`].
@@ -217,6 +230,80 @@ mod tests {
         assert_eq!(stats.stats.cache_hits.counts["Rust"], 1718);
         assert_eq!(stats.stats.cache_misses.counts["Rust"], 963);
         assert_eq!(stats.version, "0.15.0");
+    }
+
+    /// A payload whose cache is at `location`.
+    fn located(location: &str) -> Stats {
+        let payload = serde_json::json!({ "cache_location": location });
+        parse(&payload.to_string()).expect("the payload should parse")
+    }
+
+    #[test]
+    fn the_fixture_names_its_cache_directory() {
+        let stats = parse(FIXTURE).expect("fixture should parse");
+        assert_eq!(
+            stats.local_cache_directory(),
+            Some(PathBuf::from("/Users/example/sccache"))
+        );
+    }
+
+    /// sccache writes the path with `{:?}`, which escapes a part of the characters.
+    #[test]
+    fn a_local_cache_directory_survives_the_escapes_of_sccache() {
+        for path in [
+            "/cache",
+            "/Volumes/My Disk/sccache",
+            r#"/odd/"quoted"\back"#,
+            "/tab\there/new\nline/\u{7f}",
+            "/日本語/🎉/café",
+            // The accent of this `é` is a character of its own, as in a file name
+            // of an older macOS volume. `{:?}` writes it as `\u{301}`.
+            "/cafe\u{301}/\u{301}x",
+        ] {
+            let location = format!("Local disk: {:?}", PathBuf::from(path));
+            assert_eq!(
+                located(&location).local_cache_directory(),
+                Some(PathBuf::from(path)),
+                "{location}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_remote_or_unknown_location_has_no_directory() {
+        let remote = parse(FIXTURE_NULL_SIZES).expect("fixture should parse");
+        assert_eq!(remote.local_cache_directory(), None);
+
+        for location in [
+            "",
+            "Redis: redis://localhost",
+            "Local disk",
+            "Local disk: ",
+            "Local disk: /no/quotes",
+            r#"Local disk: ""#,
+            r#"Local disk: "/no/end"#,
+            r#"Local disk: "/the/end/is/escaped\""#,
+            r#"Local disk: "/one", "/two""#,
+            r#"Local disk: "/not/utf-8/\xff""#,
+            r#"Local disk: "/not/a/character/\u{d800}""#,
+            r#"Local disk: "/no/braces/\u301""#,
+            // The path is relative to the server, and seescc does not know where
+            // the server runs.
+            r#"Local disk: "relative/cache""#,
+            r#"Multi-level: Local disk: "/one", S3"#,
+        ] {
+            assert_eq!(
+                located(location).local_cache_directory(),
+                None,
+                "{location}"
+            );
+        }
+        assert_eq!(
+            parse(r#"{"cache_location":null}"#)
+                .expect("null is no location")
+                .local_cache_directory(),
+            None
+        );
     }
 
     #[test]
