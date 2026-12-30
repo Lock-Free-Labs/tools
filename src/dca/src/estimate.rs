@@ -10,9 +10,14 @@
 //! No value of a file causes a panic. A sum and a product stop at the largest count
 //! of 64 bits, and a counter that decreases counts as 0.
 
+use std::num::NonZeroU64;
 use std::time::Duration;
 
-use crate::reader::Reading;
+use crate::reader::{Device, Reading};
+use crate::sources::{Thresholds, Transferred};
+
+/// The nanoseconds of one second.
+const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
 /// The state of the backlog.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,26 +108,122 @@ pub struct Estimate {
     pub devices: Vec<DeviceRates>,
 }
 
-impl Estimate {
-    /// The estimate from two readings that are `elapsed` apart.
-    pub fn between(_earlier: &Reading, _later: &Reading, _elapsed: Duration) -> Self {
+impl Limits {
+    /// The limits of two thresholds in pages of `page_size` bytes.
+    fn of(thresholds: Thresholds, page_size: u64) -> Self {
+        let Thresholds { background, hard } = thresholds;
+        let bytes = |pages: u64| pages.saturating_mul(page_size);
         Self {
-            state: State::Clear,
-            dirty: 0,
-            writeback: 0,
-            backlog: 0,
-            limits: Limits {
-                background: 0,
-                freerun_ceiling: 0,
-                hard: 0,
-            },
-            write_rate: 0,
-            read_rate: 0,
-            trend: Trend::Steady,
-            writers: Writers::Run,
-            devices: Vec::new(),
+            background: bytes(background),
+            freerun_ceiling: bytes(background.midpoint(hard)),
+            hard: bytes(hard),
         }
     }
+}
+
+impl DeviceRates {
+    /// The rates of the device `later`. If the reading `earlier` does not hold the
+    /// device, each rate is 0, because its start is not known.
+    fn between(earlier: &Reading, later: &Device, elapsed: Duration) -> Self {
+        let before = earlier
+            .devices
+            .iter()
+            .find(|device| device.name == later.name)
+            .map_or(later.transferred, |device| device.transferred);
+        let rate = |count: fn(Transferred) -> u64| {
+            let moved = count(later.transferred).saturating_sub(count(before));
+            per_second(moved, elapsed)
+        };
+        Self {
+            name: later.name.clone(),
+            read: rate(|transferred| transferred.read),
+            write: rate(|transferred| transferred.written),
+            reads_in_flight: later.in_flight.reads,
+            writes_in_flight: later.in_flight.writes,
+        }
+    }
+}
+
+impl Trend {
+    /// The trend from the backlog `earlier` to the backlog `later`.
+    fn between(earlier: u64, later: u64, elapsed: Duration) -> Self {
+        match NonZeroU64::new(per_second(earlier.saturating_sub(later), elapsed)) {
+            Some(decrease) => Self::Falling(time_for(later, decrease)),
+            None if later > earlier => Self::Growing,
+            None => Self::Steady,
+        }
+    }
+}
+
+impl Estimate {
+    /// The estimate from two readings that are `elapsed` apart.
+    ///
+    /// Give the measured time and not the interval that the person asked for. A
+    /// loaded host sleeps longer.
+    pub fn between(earlier: &Reading, later: &Reading, elapsed: Duration) -> Self {
+        let backlog = backlog_of(later);
+        let limits = Limits::of(later.thresholds, later.page_size);
+        let devices: Vec<DeviceRates> = later
+            .devices
+            .iter()
+            .map(|device| DeviceRates::between(earlier, device, elapsed))
+            .collect();
+        let sum = |rate: fn(&DeviceRates) -> u64| {
+            devices
+                .iter()
+                .map(rate)
+                .fold(0, |sum: u64, rate| sum.saturating_add(rate))
+        };
+        let write_rate = sum(|device| device.write);
+        let write_speed = NonZeroU64::new(write_rate);
+
+        let state = match write_speed {
+            _ if backlog == 0 => State::Clear,
+            Some(speed) => State::Draining(time_for(backlog, speed)),
+            None if backlog <= limits.background => State::Held,
+            None => State::Stalled,
+        };
+        let writers = match backlog.saturating_sub(limits.freerun_ceiling) {
+            0 => Writers::Run,
+            above => Writers::Wait(write_speed.map(|speed| time_for(above, speed))),
+        };
+        Self {
+            state,
+            dirty: later.dirty,
+            writeback: later.writeback,
+            backlog,
+            limits,
+            write_rate,
+            read_rate: sum(|device| device.read),
+            trend: Trend::between(backlog_of(earlier), backlog, elapsed),
+            writers,
+            devices,
+        }
+    }
+}
+
+/// B of one reading. The kernel adds the same two values before it compares them
+/// with its limits.
+fn backlog_of(reading: &Reading) -> u64 {
+    reading.dirty.saturating_add(reading.writeback)
+}
+
+/// The rate of `bytes` in the time `elapsed`, for one second.
+///
+/// The rate rounds up, thus only 0 bytes give a rate of 0. No time counts as 1 ns.
+fn per_second(bytes: u64, elapsed: Duration) -> u64 {
+    // The product is below 2^94, thus it fits.
+    let rate = (u128::from(bytes) * NANOS_PER_SECOND).div_ceil(elapsed.as_nanos().max(1));
+    u64::try_from(rate).unwrap_or(u64::MAX)
+}
+
+/// The time that `bytes` need at the speed of `speed` bytes in each second.
+fn time_for(bytes: u64, speed: NonZeroU64) -> Duration {
+    let seconds = bytes / speed;
+    // The rest is less than the speed, thus the part is less than one second, and it
+    // fits.
+    let part = u128::from(bytes % speed) * NANOS_PER_SECOND / u128::from(speed.get());
+    Duration::new(seconds, u32::try_from(part).unwrap_or_default())
 }
 
 #[cfg(test)]
