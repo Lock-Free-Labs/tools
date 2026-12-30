@@ -27,6 +27,22 @@ fn devices_of_this_host() -> Vec<(String, bool)> {
     devices
 }
 
+/// The name of a device for a test that does not examine the default list: the
+/// first physical disk, and if the host has none, the first other entry. Such a
+/// test then passes on a host with no physical disk too. A physical disk comes
+/// first, because a different process can remove a `loop` or a `dm` device before
+/// `dca` reads it.
+fn one_device() -> String {
+    let mut host = devices_of_this_host();
+    // The sort is stable and `false` comes first, thus a physical disk leads.
+    host.sort_by_key(|(_, physical)| !physical);
+    let (name, _) = host
+        .into_iter()
+        .next()
+        .expect("/sys/block is empty, thus the test has no device to give to dca");
+    name
+}
+
 /// The JSON report of a run with `arguments`.
 fn json_report(arguments: &[&str]) -> Value {
     let output = dca(&[&SHORT[..], &["--format", "json"], arguments].concat());
@@ -62,7 +78,7 @@ fn devices(report: &Value) -> &[Value] {
 
 #[test]
 fn the_json_report_has_each_key_and_its_values_agree() {
-    let report = json_report(&[]);
+    let report = json_report(&["--device", &one_device()]);
     assert_eq!(
         keys(&report),
         [
@@ -117,16 +133,25 @@ fn the_json_report_has_each_key_and_its_values_agree() {
 
 #[test]
 fn the_default_report_holds_each_physical_disk_and_their_sum() {
-    let report = json_report(&[]);
-    let names: Vec<&str> = devices(&report)
-        .iter()
-        .map(|device| device["name"].as_str().expect("a name"))
-        .collect();
     let host = devices_of_this_host();
     let disks: Vec<&str> = host
         .iter()
         .filter(|(_, physical)| *physical)
         .map(|(name, _)| name.as_str())
+        .collect();
+    // A virtual machine or a sandbox can have no physical disk. The default list
+    // is then empty, and `dca` says so.
+    if disks.is_empty() {
+        let output = dca(&SHORT);
+        let error = plain(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{error}");
+        assert!(error.contains("thus dca finds no physical disk"), "{error}");
+        return;
+    }
+    let report = json_report(&[]);
+    let names: Vec<&str> = devices(&report)
+        .iter()
+        .map(|device| device["name"].as_str().expect("a name"))
         .collect();
     assert_eq!(names, disks);
 
@@ -153,9 +178,8 @@ fn the_default_report_holds_each_physical_disk_and_their_sum() {
 
 #[test]
 fn a_device_that_is_picked_two_times_is_in_the_report_one_time() {
-    let host = devices_of_this_host();
-    let (name, _) = host.first().expect("a device");
-    let report = json_report(&["--device", name, "--device", name]);
+    let name = one_device();
+    let report = json_report(&["--device", &name, "--device", &name]);
     let devices = devices(&report);
     assert_eq!(devices.len(), 1, "{report}");
     assert_eq!(devices[0]["name"], name.as_str());
@@ -189,7 +213,8 @@ fn an_unknown_device_is_a_usage_error_that_lists_the_devices() {
 
 #[test]
 fn the_text_report_has_one_value_on_each_line() {
-    let output = dca(&SHORT);
+    let name = one_device();
+    let output = dca(&[&SHORT[..], &["--device", &name]].concat());
     let error = plain(&output.stderr);
     assert!(output.status.success(), "{error}");
     let text = String::from_utf8(output.stdout).expect("UTF-8");
@@ -214,12 +239,7 @@ fn the_text_report_has_one_value_on_each_line() {
             "no value for {label} in {text}"
         );
     }
-    for (name, _) in devices_of_this_host()
-        .iter()
-        .filter(|(_, physical)| *physical)
-    {
-        assert!(text.contains(&format!("\n{name} write rate ")), "{text}");
-    }
+    assert!(text.contains(&format!("\n{name} write rate ")), "{text}");
 }
 
 /// A reader that stops early, for example `dca | head -1`, is not a failure.
@@ -229,6 +249,7 @@ fn a_closed_pipe_is_not_an_error() {
     drop(reader);
     let output = childenv::fixture_command(env!("CARGO_BIN_EXE_dca"))
         .args(SHORT)
+        .args(["--device", &one_device()])
         .stdout(writer)
         .output()
         .expect("dca starts");
@@ -245,6 +266,7 @@ fn an_output_that_takes_no_data_is_an_error() {
         .expect("the device that is always full");
     let output = childenv::fixture_command(env!("CARGO_BIN_EXE_dca"))
         .args(SHORT)
+        .args(["--device", &one_device()])
         .stdout(full)
         .output()
         .expect("dca starts");
