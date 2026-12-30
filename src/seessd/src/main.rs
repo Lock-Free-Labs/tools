@@ -189,9 +189,7 @@ fn at_least_the_minimum(interval: Duration) -> Result<Duration, String> {
     Ok(interval)
 }
 
-/// The length of the history of a run of `cli` in the mode `mode`. For one frame, it has
-/// no end, thus the bytes are all those between the two readings. A sleep always takes
-/// longer than the interval, thus a window of one interval cuts bytes.
+/// The length of the history of a run of `cli` in the mode `mode`.
 ///
 /// A window that the person gave must hold [`MIN_INTERVALS_PER_WINDOW`] intervals in
 /// each mode. The default window must hold them only for the live view, because one
@@ -213,10 +211,7 @@ fn window_of(cli: &Cli, mode: Mode) -> Result<Duration, String> {
             durations::write(least)
         ));
     }
-    Ok(match mode {
-        Mode::Live => window,
-        Mode::OneShot => Duration::MAX,
-    })
+    Ok(window)
 }
 
 /// The history of the last `window` from two readings of `reader`. `clock` gives the time
@@ -518,15 +513,6 @@ mod tests {
         );
     }
 
-    /// A window with an end cuts bytes from the delta of the two readings.
-    #[test]
-    fn the_window_of_one_frame_has_no_end() {
-        for given in [&[][..], &["--window", "1h"]] {
-            let arguments = [&["--interval", "1500ms"], given].concat();
-            assert_eq!(window(&arguments, Mode::OneShot), Ok(Duration::MAX));
-        }
-    }
-
     #[test]
     fn a_window_shorter_than_10_intervals_is_an_error() {
         for mode in [Mode::Live, Mode::OneShot] {
@@ -545,7 +531,7 @@ mod tests {
     #[test]
     fn the_default_window_is_too_short_only_for_the_live_view() {
         let interval = ["--interval", "2m"];
-        assert_eq!(window(&interval, Mode::OneShot), Ok(Duration::MAX));
+        assert_eq!(window(&interval, Mode::OneShot), Ok(DEFAULT_WINDOW));
         let error = window(&interval, Mode::Live).expect_err("a window that is too short");
         assert!(
             error.starts_with(
