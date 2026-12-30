@@ -512,6 +512,100 @@ fn the_style_sheet_has_a_rule_for_each_word_of_a_cursor_setting() {
     assert!(missing.is_empty(), "no rule for {missing:?}");
 }
 
+/// The value of `property` for the pseudo-element `part` of the cursor, in a player with
+/// the attributes `look`. As in a browser, the rule with the most attributes gives the
+/// value, and then the last rule. This reads only selectors of the form
+/// `#terminal[name="value"]:not([name="value"]) .xterm-cursor::part`.
+fn drawn_value(style: &str, look: &[(&str, &str)], part: &str, property: &str) -> String {
+    let has = |attribute: &str| {
+        look.iter()
+            .any(|(name, value)| attribute == format!("data-cursor-{name}=\"{value}\""))
+    };
+    let suffix = format!(" .xterm-cursor::{part}");
+    let mut best = (0, String::new());
+    for (selectors, declarations) in style.split('}').filter_map(|rule| rule.split_once('{')) {
+        let value = declarations
+            .split(';')
+            .filter_map(|declaration| declaration.trim().split_once(": "))
+            .filter_map(|(name, value)| (name == property).then_some(value))
+            .next_back();
+        // A comment can be before the selectors.
+        let selectors = selectors.rsplit("*/").next().unwrap_or_default();
+        for selector in selectors.split(',') {
+            let attributes = selector
+                .trim()
+                .strip_prefix("#terminal")
+                .and_then(|rest| rest.strip_suffix(suffix.as_str()));
+            let (Some(attributes), Some(value)) = (attributes, value) else {
+                continue;
+            };
+            let conditions: Vec<&str> = attributes
+                .split(']')
+                .map(|condition| condition.trim_start_matches(')'))
+                .filter(|condition| !condition.is_empty())
+                .collect();
+            let applies =
+                conditions
+                    .iter()
+                    .all(|condition| match condition.strip_prefix(":not([") {
+                        Some(attribute) => !has(attribute),
+                        None => has(condition.trim_start_matches('[')),
+                    });
+            if applies && conditions.len() >= best.0 {
+                best = (conditions.len(), value.to_string());
+            }
+        }
+    }
+    best.1
+}
+
+#[test]
+fn the_outline_of_a_thin_line_is_the_line() {
+    // The two borders of an outline are thicker than the box of a thin line. A video
+    // shows the same line for the two fills.
+    let style = style_sheet();
+    let value = |look: [&str; 4], part, property| {
+        let [shape, size, style_word, fill] = look;
+        let look = [
+            ("shape", shape),
+            ("size", size),
+            ("style", style_word),
+            ("fill", fill),
+        ];
+        drawn_value(&style, &look, part, property)
+    };
+    let border = "var(--cursor-line) solid var(--cursor-color)";
+    for line in ["bar", "underline"] {
+        let outline = ["standard", "thin", line, "outline"];
+        let filled = ["standard", "thin", line, "filled"];
+        assert_eq!(value(outline, "after", "border"), "none", "{line}");
+        for property in ["content", "background-color", "opacity"] {
+            let drawn = value(outline, "after", property);
+            assert_eq!(
+                drawn,
+                value(filled, "after", property),
+                "{line}: {property}"
+            );
+        }
+        // The effect goes around the line, and not into it.
+        assert_eq!(value(outline, "before", "border"), "none", "{line}");
+        let halo = value(outline, "before", "box-shadow");
+        assert_eq!(halo, "var(--cursor-halo)", "{line}");
+    }
+    for look in [
+        ["standard", "thin", "block", "outline"],
+        ["standard", "half", "bar", "outline"],
+        ["circle", "thin", "bar", "outline"],
+    ] {
+        assert_eq!(value(look, "after", "border"), border, "{look:?}");
+        let halo = value(look, "before", "box-shadow");
+        assert_eq!(
+            halo, "var(--cursor-halo), inset var(--cursor-halo)",
+            "{look:?}"
+        );
+    }
+}
+
 #[test]
 fn the_style_sheet_uses_each_number_of_the_cursor_and_no_unknown_variable() {
     let style = style_sheet();
