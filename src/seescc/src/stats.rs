@@ -96,6 +96,13 @@ pub(crate) struct Stats {
     /// Configured maximum cache size, in bytes.
     #[serde(default, deserialize_with = "null_to_default")]
     pub max_cache_size: u64,
+    /// How many entries sccache removed from its full local cache, or `None` when
+    /// seescc has no count.
+    ///
+    /// sccache does not give this value, thus the payload never sets it. A poll
+    /// alone cannot give it either, thus it stays `None` in one-shot mode.
+    #[serde(skip)]
+    pub cache_evictions: Option<u64>,
     /// The reporting sccache version string (e.g. `"0.15.0"`).
     ///
     /// Deliberately parsed and retained as part of the modeled payload — it

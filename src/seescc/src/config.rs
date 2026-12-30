@@ -135,6 +135,9 @@ pub(crate) enum MetricKey {
     CompileFails,
     /// Forced recaches performed. Global.
     ForcedRecaches,
+    /// Entries that sccache removed from its full local cache. Global. sccache does
+    /// not give this count, thus seescc calculates it, and it can have no value.
+    CacheEvictions,
     /// Current on-disk cache size, in bytes. Global.
     CacheSize,
     /// Configured maximum cache size, in bytes. Global.
@@ -148,7 +151,7 @@ impl MetricKey {
     /// `requests_executed`, `cache_hits`, `cache_misses`) lead the list; the
     /// remaining keys follow. This ordering is the single source of truth for
     /// the unknown-key error listing and is exercised by the round-trip test.
-    pub(crate) const ALL: [MetricKey; 15] = [
+    pub(crate) const ALL: [MetricKey; 16] = [
         MetricKey::CompileRequests,
         MetricKey::RequestsExecuted,
         MetricKey::CacheHits,
@@ -162,6 +165,7 @@ impl MetricKey {
         MetricKey::Compilations,
         MetricKey::CompileFails,
         MetricKey::ForcedRecaches,
+        MetricKey::CacheEvictions,
         MetricKey::CacheSize,
         MetricKey::MaxCacheSize,
     ];
@@ -182,6 +186,7 @@ impl MetricKey {
             MetricKey::Compilations => "compilations",
             MetricKey::CompileFails => "compile_fails",
             MetricKey::ForcedRecaches => "forced_recaches",
+            MetricKey::CacheEvictions => "cache_evictions",
             MetricKey::CacheSize => "cache_size",
             MetricKey::MaxCacheSize => "max_cache_size",
         }
@@ -203,6 +208,7 @@ impl MetricKey {
             MetricKey::Compilations => "Compilations",
             MetricKey::CompileFails => "Compile fails",
             MetricKey::ForcedRecaches => "Forced recaches",
+            MetricKey::CacheEvictions => "Cache evictions",
             MetricKey::CacheSize => "Cache size",
             MetricKey::MaxCacheSize => "Max cache size",
         }
@@ -282,6 +288,9 @@ metrics = [
   { key = "cache_hits",        label = "Cache hits",   spark = true },
   { key = "cache_misses",      label = "Cache misses", spark = true },
   { key = "hit_rate",          label = "Hit rate",     spark = true },
+  # The entries that sccache removed from a full cache. seescc counts the files of the
+  # cache directory to calculate it, thus it needs a local cache and the live view.
+  # { key = "cache_evictions", label = "Cache evictions", spark = true },
 ]
 "#;
 

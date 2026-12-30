@@ -344,7 +344,7 @@ fn render_oneshot(config: &config::Config, stats: &stats::Stats, width: usize) -
 /// config key, in the config's metric order. Counts and byte sizes serialize as
 /// raw integers (sizes are the underlying byte count, not the human "771.7 MiB"
 /// string — scripting wants the number); rates serialize as floats rounded to
-/// two decimals. The `languages` filter is applied exactly as in the human view.
+/// two decimals. A metric with no value serializes as `null`. The `languages` filter is applied exactly as in the human view.
 fn render_oneshot_json(config: &config::Config, stats: &stats::Stats) -> String {
     let fields: Vec<render::JsonField> = config
         .metrics
@@ -355,6 +355,7 @@ fn render_oneshot_json(config: &config::Config, stats: &stats::Stats) -> String 
                     render::JsonValue::Int(n)
                 }
                 aggregate::MetricValue::Rate(r) => render::JsonValue::Float(round_rate(r)),
+                aggregate::MetricValue::Missing => render::JsonValue::Null,
             };
             render::JsonField {
                 key: spec.key.as_config_key(),
