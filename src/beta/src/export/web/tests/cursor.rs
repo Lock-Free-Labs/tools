@@ -532,7 +532,9 @@ fn the_style_sheet_uses_each_number_of_the_cursor_and_no_unknown_variable() {
 #[test]
 fn the_style_sheet_moves_and_blinks_the_cursor_with_the_times_of_the_video() {
     let style = style_sheet();
-    let cell = css_rule(&style, "#terminal .xterm-cursor");
+    // An animation keeps the values that it starts with. It must thus start after the
+    // script gave the cell its width, and the script sets this attribute with the width.
+    let cell = css_rule(&style, "#terminal .xterm-cursor[data-character]");
     let motion = format!("var(--cursor-motion) {:?}s", cursor_design::ANIMATION_TIME);
     for part in [
         motion.as_str(),
