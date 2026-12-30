@@ -66,8 +66,29 @@ impl Health {
     ///
     /// Returns [`TooShort`] when `log` has fewer than [`LOG_PAGE_LEN`] bytes.
     pub fn parse(log: &[u8]) -> Result<Self, TooShort> {
-        Err(TooShort { found: log.len() })
+        log.get(..LOG_PAGE_LEN)
+            .and_then(Self::of_complete)
+            .ok_or(TooShort { found: log.len() })
     }
+
+    /// The values of a complete log page, or `None` when a field is not in it.
+    fn of_complete(log: &[u8]) -> Option<Self> {
+        let byte = |offset| field(log, offset).map(u8::from_le_bytes);
+        let units = |offset| field(log, offset).map(u128::from_le_bytes).map(DataUnits);
+        Some(Self {
+            temperature: i32::from(field(log, 1).map(u16::from_le_bytes)?) - ZERO_CELSIUS,
+            spare: byte(3)?,
+            spare_threshold: byte(4)?,
+            used: byte(5)?,
+            read: units(32)?,
+            written: units(48)?,
+        })
+    }
+}
+
+/// The `N` bytes of `log` that start at `offset`.
+fn field<const N: usize>(log: &[u8], offset: usize) -> Option<[u8; N]> {
+    log.get(offset..)?.first_chunk().copied()
 }
 
 impl DataUnits {
@@ -77,7 +98,9 @@ impl DataUnits {
     ///
     /// Returns [`TooLarge`] when the product does not fit in 128 bits.
     pub fn bytes(self) -> Result<u128, TooLarge> {
-        Err(TooLarge(self.0 / BYTES_PER_DATA_UNIT))
+        self.0
+            .checked_mul(BYTES_PER_DATA_UNIT)
+            .ok_or(TooLarge(self.0))
     }
 }
 
