@@ -57,6 +57,11 @@ pub const CSS_GLOW_SPREAD: f64 = 0.2;
 /// [`GLOW_OPACITY`].
 pub const CSS_GLOW_OPACITY: f64 = 0.8;
 
+const _: () = assert!(
+    (CSS_GLOW_OPACITY - GLOW_OPACITY * 4.0 / 3.0).abs() < 1e-9,
+    "CSS_GLOW_OPACITY must be 4/3 of GLOW_OPACITY"
+);
+
 /// The blur of the `box-shadow` of CSS that shows a shadow, as a part of
 /// [`SHADOW_BLUR`].
 pub const CSS_SHADOW_BLUR: f64 = 0.8;
