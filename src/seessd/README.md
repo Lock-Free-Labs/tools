@@ -1,9 +1,10 @@
 # seessd (See SSD)
 
 - Shows the SMART values, the write rate, and the requests in flight of 1 to 3 NVMe disks of a Linux
-  host, and the data that waits in RAM for the disks. On a terminal, it shows a
-  [live view](#the-live-view) with a history of each value. In a pipe, or with `--one-shot`, it takes
-  two readings, prints [one frame](#one-frame) with no history, and stops.
+  host, and the write backlog, which is the data that waits in RAM for the disks. On a terminal, it
+  shows a [live view](#the-live-view) with a history of the rates, of the requests in flight, and of
+  the backlog. In a pipe, or with `--one-shot`, it takes two readings, prints
+  [one frame](#one-frame) with no history, and stops.
 - To install: `cargo install --git https://github.com/timmattison/tools seessd`
 
 `smartctl` gives the data that a disk read and wrote as a count of data units, and one data unit is 512,000 bytes. Its scaled value has no decimals above 100 TB, and it shows no rate. `seessd` shows each byte, a scaled value with 2 decimals at each magnitude, and the rate with its history.
