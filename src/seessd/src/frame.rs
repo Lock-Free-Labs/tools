@@ -59,6 +59,11 @@ const IN: &str = " in ";
 /// The columns of the widest time that `durations::elapsed` writes, `12m 03s`.
 const ELAPSED_WIDTH: usize = 7;
 
+/// One frame names its interval when the measured time differs from the interval by
+/// less than 1 part in this count, which is 1 %. A sleep always takes a little longer
+/// than the interval, and a text such as `1001ms` helps no person.
+const INTERVAL_TOLERANCE_PARTS: u32 = 100;
+
 /// The smallest count of columns of a sparkline. A shorter one shows no shape.
 const MIN_SPARKLINE_WIDTH: usize = 8;
 
@@ -84,8 +89,10 @@ pub enum Form {
     /// window.
     Live,
     /// One frame that stays. It has no sparkline, because two readings are no history.
+    /// Its bytes are those between the two readings.
     Once {
-        /// The time between the two readings.
+        /// The time that the command line gives between the two readings. The measured
+        /// time is longer.
         interval: Duration,
     },
 }
@@ -327,13 +334,14 @@ fn texts_of(total: DataUnits, units: Units) -> Result<(String, String), String> 
 }
 
 /// The row of the writes and the row of the reads: the sparkline, the rate of now, and
-/// the bytes of the window.
+/// the bytes of the window. [`Form::Once`] has no sparkline, and its bytes are those
+/// between the two readings.
 ///
 /// The two sparklines have one scale, thus their heights compare. The scale starts at 0,
 /// because half of a rate must look like half of it. A terminal with no space for a
 /// sparkline gets only the numbers.
 fn rates(disk: &DiskHistory, now: Instant, style: Style, width: usize) -> [String; 2] {
-    let covered = covered(disk);
+    let covered = covered(disk, style.form);
     let time_width = durations::write(disk.window()).width().max(ELAPSED_WIDTH);
     let label_width = INDENT.width() + RATE_LABEL_WIDTH + INDENT.width();
     let numbers_width = RATE_WIDTH + BYTES_WIDTH + IN.width() + time_width;
@@ -363,14 +371,24 @@ fn rates(disk: &DiskHistory, now: Instant, style: Style, width: usize) -> [Strin
     })
 }
 
-/// The time that the bytes of `disk` cover. It is exact for the whole window, and for a
-/// time below 1 second.
-fn covered(disk: &DiskHistory) -> String {
+/// The text of the time that the bytes of `disk` cover in a frame of the form `form`.
+///
+/// The text of [`Form::Live`] is exact for the whole window, and for a time below 1
+/// second. The text of [`Form::Once`] is the interval when the measured time is within
+/// [`INTERVAL_TOLERANCE_PARTS`] of it, and else the measured time.
+fn covered(disk: &DiskHistory, form: Form) -> String {
     let covered = disk.covered();
-    if covered >= disk.window() || covered < Duration::from_secs(1) {
-        durations::write(covered)
-    } else {
-        durations::elapsed(covered)
+    match form {
+        Form::Once { interval }
+            if covered.abs_diff(interval) < interval / INTERVAL_TOLERANCE_PARTS =>
+        {
+            durations::write(interval)
+        }
+        Form::Once { .. } => durations::write(covered),
+        Form::Live if covered >= disk.window() || covered < Duration::from_secs(1) => {
+            durations::write(covered)
+        }
+        Form::Live => durations::elapsed(covered),
     }
 }
 

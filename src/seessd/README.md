@@ -60,7 +60,7 @@ nvme0  Samsung SSD 990 PRO 4TB   43 °C   spare 100 % (threshold 10 %)   used 3 
 
 ## One frame
 
-With `--one-shot`, and when standard output is not a terminal, `seessd` takes two readings that are one interval apart. Thus it prints the true rates and the bytes of that interval:
+With `--one-shot`, and when standard output is not a terminal, `seessd` takes two readings that are one interval apart. Thus it prints the true rates and the bytes between the two readings. The text after the bytes names the interval, or the measured time when the two differ by 1 % or more:
 
 ```
 nvme0  Samsung SSD 990 PRO 4TB   SMART data needs root. Run: sudo "$(command -v seessd)" nvme0

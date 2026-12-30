@@ -73,7 +73,7 @@ The block of each disk:
   read     The bytes that the host read in the life of the disk.
   written  The bytes that the host wrote in the life of the disk.
   write    The write rate: its history, its value of now, and the bytes of the
-           window. The window of one frame is its interval.
+           window. One frame gives the bytes between its two readings.
   read     The same for the reads.
 
   The newest column of a history is at the right edge. A column shows the
@@ -169,8 +169,9 @@ fn at_least_the_minimum(interval: Duration) -> Result<Duration, String> {
     Ok(interval)
 }
 
-/// The length of the history of a run of `cli` in the mode `mode`. For one frame, it is
-/// the interval, thus the bytes agree with the rate and with the time.
+/// The length of the history of a run of `cli` in the mode `mode`. For one frame, it has
+/// no end, thus the bytes are all those between the two readings. A sleep always takes
+/// longer than the interval, thus a window of one interval cuts bytes.
 ///
 /// A window that the person gave must hold [`MIN_INTERVALS_PER_WINDOW`] intervals in
 /// each mode. The default window must hold them only for the live view, because one
@@ -194,7 +195,7 @@ fn window_of(cli: &Cli, mode: Mode) -> Result<Duration, String> {
     }
     Ok(match mode {
         Mode::Live => window,
-        Mode::OneShot => cli.interval,
+        Mode::OneShot => Duration::MAX,
     })
 }
 
