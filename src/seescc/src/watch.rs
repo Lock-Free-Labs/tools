@@ -472,6 +472,10 @@ fn attach_sparklines(
 /// The `altscreen` session restores the main screen, cursor, and cooked mode on
 /// every exit path — normal return, propagated error, or panic — so the terminal
 /// can never be left wedged. The `poll_interval` comes from the resolved config.
+///
+/// The run gives an error when the reader of the keys cannot start
+/// ([`liveframe::EventReader::finish`]). A terminal that closes later gives no
+/// error.
 pub(crate) fn run(
     config: &crate::config::Config,
     poll: impl FnMut() -> Result<crate::stats::Stats>,
@@ -479,7 +483,7 @@ pub(crate) fn run(
     let _session = altscreen::Session::enter(altscreen::Options::default())?;
 
     let (tx, rx) = mpsc::channel();
-    liveframe::spawn_event_reader(tx.clone(), Event::Quit, forward_input);
+    let keys = liveframe::spawn_event_reader(tx.clone(), Event::Quit, forward_input);
 
     // Anchor the sparkline slice grid once, here at watch startup, so every frame
     // buckets against the same grid and completed columns never shift under the
@@ -507,7 +511,9 @@ pub(crate) fn run(
             painter.paint(&mut io::stdout(), frame)?;
             Ok(())
         },
-    )
+    )?;
+    keys.finish()?;
+    Ok(())
 }
 
 /// The width the watch frame should lay out for, from the live terminal size.

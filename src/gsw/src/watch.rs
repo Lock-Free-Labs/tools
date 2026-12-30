@@ -1855,6 +1855,10 @@ fn listed_paths(watched: &RefCell<Watched>) -> Vec<WorktreePath> {
 /// ([`Snapshot::log_complete`]) or has no start.
 /// The `altscreen` session restores the main screen and cursor on every exit path.
 ///
+/// The run gives an error when the reader of the keys cannot start
+/// ([`liveframe::EventReader::finish`]). A terminal that closes later gives no
+/// error.
+///
 /// Takes the [`RepoHandle`] **by value**: watch mode owns the repository for
 /// the rest of the process. The handle moves into the [`Watched`] of the home
 /// worktree, and each refresh re-opens it in place. Borrowing instead would
@@ -1890,7 +1894,7 @@ pub(crate) fn run(
     // The reader starts before the first walk reads the size of the terminal.
     // A resize during that walk then waits in the channel for the loop.
     let (tx, rx) = mpsc::channel();
-    liveframe::spawn_event_reader(tx.clone(), Event::Quit, |event| {
+    let keys = liveframe::spawn_event_reader(tx.clone(), Event::Quit, |event| {
         forward_input(event).map_or(Forward::Skip, Forward::Send)
     });
 
@@ -2224,7 +2228,10 @@ pub(crate) fn run(
         let _ = painter.paint(&mut io::stdout(), &textfit::truncate_right(notice, width));
     });
 
-    result
+    // The error of the loop wins.
+    result?;
+    keys.finish()?;
+    Ok(())
 }
 
 /// Whether the work tree at `path` is on `branch`: the question of the second

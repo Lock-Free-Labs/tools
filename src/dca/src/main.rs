@@ -154,6 +154,9 @@ enum Failure {
          view, run `dca --one-shot`."
     )]
     Terminal(io::Error),
+    /// The live view cannot read the keys of the terminal.
+    #[error("dca: {0}")]
+    Keys(io::Error),
     /// The report does not become JSON.
     #[error(
         "dca: cannot write the report as JSON: {0}\n\nThis failure is a bug in dca. No fix is \

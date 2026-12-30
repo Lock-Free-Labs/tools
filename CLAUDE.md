@@ -960,10 +960,13 @@ then its loop uses these parts:
 ```rust
 let _session = altscreen::Session::enter(altscreen::Options::default())?;
 let (tx, rx) = mpsc::channel();
-liveframe::spawn_event_reader(tx, Event::Quit, forward_input);
+let keys = liveframe::spawn_event_reader(tx, Event::Quit, forward_input);
 
 let mut painter = liveframe::Painter::new();
 painter.paint(&mut io::stdout(), &frame)?;
+
+// After the loop of the tool ended:
+keys.finish()?;
 ```
 
 - `Painter::paint` goes home, clears the screen, changes each `\n` to `\r\n`,
@@ -980,6 +983,9 @@ painter.paint(&mut io::stdout(), &frame)?;
   and it drops its sender and its function. It also stops when the terminal
   closes, also when the parent set SIGHUP to ignore. Thus the loop ends also when
   the tool holds more senders.
+  A reader that cannot start also sends its end event, thus keep the value that
+  the call gives, and call `finish` on it after the loop. It gives an error only
+  for such a reader, and the tool then ends with a message and the status 1.
 - `is_quit_key` is true for a press of `q`, `Esc` or Ctrl-C, and never for a
   release. `gsw` does not use it, because the meaning of its keys changes with
   its mode.
@@ -1837,6 +1843,7 @@ entry that matches nothing fails too.
 - `gsw` - the shell that runs each command of the person, and the `git` children
   of a push, of an abort, and of a switch of the branch
 - `ic` - the children of the tests, on a pseudo-terminal or with no terminal
+- `liveframe` - the test of a reader that cannot start
 - `portcul` - the test that a run with no terminal gives the list
 - `prcp` - the tests of the limit of open files and of the stop signals
 - `wdid` - the shell that reads the functions and the aliases of the person

@@ -11,7 +11,7 @@
 
 use std::io::{self, Write};
 use std::ops::ControlFlow;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -139,19 +139,24 @@ pub enum Forward<E> {
 /// that close each second. When the reader stops, it sends `end` to `tx` one time,
 /// and then it drops `tx` and `forward`. Thus the loop of the tool gets `end`, also
 /// when the tool holds more senders.
+///
+/// A reader that cannot start stops in the same way. Keep the value that the
+/// function gives, and call [`EventReader::finish`] after the loop.
 pub fn spawn_event_reader<E: Send + 'static>(
     tx: Sender<E>,
     end: E,
     forward: impl Fn(Event) -> Forward<E> + Send + 'static,
 ) -> EventReader {
     let early = EarlyResize::register();
-    thread::spawn(move || read_events(early, tx, end, forward));
-    EventReader(())
+    let (failed, failure) = mpsc::channel();
+    thread::spawn(move || read_events(early, tx, end, forward, failed));
+    EventReader(failure)
 }
 
 /// The reader that [`spawn_event_reader`] started.
 #[derive(Debug)]
-pub struct EventReader(());
+#[must_use = "call `finish` after the loop, else a reader that cannot start gives no message"]
+pub struct EventReader(Receiver<io::Error>);
 
 impl EventReader {
     /// Tells if the reader could read the keys. Call it after the loop of the tool
@@ -163,7 +168,7 @@ impl EventReader {
     /// `Ok` when the terminal closed, when the loop ended, or after
     /// [`Forward::SendAndStop`].
     pub fn finish(self) -> io::Result<()> {
-        Ok(())
+        self.0.try_recv().map_or(Ok(()), Err)
     }
 }
 
@@ -210,8 +215,13 @@ impl<E, F: Fn(Event) -> Forward<E>> Drop for CloseOnDrop<E, F> {
 
 /// The work of the thread of [`spawn_event_reader`]. `early` saw each resize from
 /// the call of that function.
-fn read_events<E, F>(early: EarlyResize, tx: Sender<E>, end: E, forward: F)
-where
+fn read_events<E, F>(
+    early: EarlyResize,
+    tx: Sender<E>,
+    end: E,
+    forward: F,
+    failed: Sender<io::Error>,
+) where
     E: Send + 'static,
     F: Fn(Event) -> Forward<E> + Send + 'static,
 {
@@ -227,10 +237,16 @@ where
         });
     }
     // The first look at the terminal registers the handler of `crossterm` for a
-    // resize. It can block on bytes that give no event. If it fails, the first read
-    // fails too, and that ends the loop of the tool.
-    let _ = crossterm::event::poll(Duration::ZERO);
-    if early.unregister_and_take() {
+    // resize. It can block on bytes that give no event. It fails when `crossterm`
+    // cannot start its reader.
+    let look = crossterm::event::poll(Duration::ZERO);
+    let resized = early.unregister_and_take();
+    if let Err(error) = look {
+        // The error is in its channel before `reader` sends the end event.
+        let _ = failed.send(cannot_read_keys(&error));
+        return;
+    }
+    if resized {
         // The resize came before that handler, thus `crossterm` does not report it. A
         // resize that both handlers saw gives two events, which does no harm.
         if let Some((columns, rows)) = termsize::controlling_size() {
@@ -245,6 +261,20 @@ where
             return;
         }
     }
+}
+
+/// Gives the error of a reader that cannot start, with the step for the person.
+///
+/// Each tool that uses this crate has the flag `--one-shot`.
+fn cannot_read_keys(error: &io::Error) -> io::Error {
+    io::Error::new(
+        error.kind(),
+        format!(
+            "cannot read the keys of the terminal: {error}\n\nThe standard input is not a \
+             terminal. Start the tool with no redirect of its standard input, or use \
+             `--one-shot` to print one frame."
+        ),
+    )
 }
 
 /// Reads events from `source` on this thread, and sends to `tx` what `forward`
@@ -561,7 +591,7 @@ mod tests {
 
         if std::env::var_os(CHILD_MARKER).is_some() {
             let (tx, _rx) = mpsc::channel();
-            spawn_event_reader(tx, END, columns_of);
+            let _keys = spawn_event_reader(tx, END, columns_of);
             let status = std::fs::read_to_string("/proc/self/status").expect("the status");
             let handled = status
                 .lines()
@@ -649,7 +679,7 @@ mod tests {
             let (returned, caller) = mpsc::channel();
             thread::spawn(move || {
                 let (tx, _rx) = mpsc::channel();
-                spawn_event_reader(tx, END, columns_of);
+                let _keys = spawn_event_reader(tx, END, columns_of);
                 returned.send(()).expect("the test waits");
             });
             assert_eq!(
@@ -685,7 +715,8 @@ mod tests {
             let early = EarlyResize::register();
             signal_hook::low_level::raise(signal_hook::consts::SIGWINCH).expect("the signal");
             let (tx, rx) = mpsc::channel();
-            thread::spawn(move || read_events(early, tx, END, columns_of));
+            let (failed, _failure) = mpsc::channel();
+            thread::spawn(move || read_events(early, tx, END, columns_of, failed));
             assert_eq!(rx.recv_timeout(testwait::EVENT_BOUND), Ok(80));
             child_ran();
             return;

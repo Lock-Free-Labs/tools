@@ -41,9 +41,10 @@ enum Event {
 ///
 /// # Errors
 ///
-/// Returns [`Failure::Reader`] when one of the first two readings fails, and
-/// [`Failure::Terminal`] when the terminal takes no frame. A later reading that fails
-/// ends nothing. The frame shows its error.
+/// Returns [`Failure::Reader`] when one of the first two readings fails,
+/// [`Failure::Terminal`] when the terminal takes no frame, and [`Failure::Keys`] when
+/// the reader of the keys cannot start. A later reading that fails ends nothing. The
+/// frame shows its error.
 pub fn show(reader: &Reader, interval: Duration, window: Duration) -> Result<(), Failure> {
     let (earlier, later) = reader.read_twice(Instant::now, || thread::sleep(MIN_INTERVAL))?;
     let mut history = History::new(window, earlier, later);
@@ -51,7 +52,7 @@ pub fn show(reader: &Reader, interval: Duration, window: Duration) -> Result<(),
     let _session =
         altscreen::Session::enter(altscreen::Options::default()).map_err(Failure::Terminal)?;
     let (sender, events) = mpsc::channel();
-    liveframe::spawn_event_reader(sender, Event::Quit, forward_input);
+    let keys = liveframe::spawn_event_reader(sender, Event::Quit, forward_input);
     event_loop(
         &events,
         interval,
@@ -64,7 +65,8 @@ pub fn show(reader: &Reader, interval: Duration, window: Duration) -> Result<(),
             frame(history, now, &clock, terminal_size())
         },
     )
-    .map_err(Failure::Terminal)
+    .map_err(Failure::Terminal)?;
+    keys.finish().map_err(Failure::Keys)
 }
 
 /// The size of the area that a frame can use on the terminal of standard output.

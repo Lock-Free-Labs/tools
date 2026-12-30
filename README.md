@@ -110,7 +110,7 @@ A shared Rust library for a tool that shows a text frame and draws it again. It 
 - `decide_mode()`, which decides between one frame and a live view
 - `Painter`, which paints a frame in place of the last one, and which skips a frame that did not change
 - `is_quit_key()`, which knows a press of `q`, `Esc` or Ctrl-C
-- `spawn_event_reader()`, a thread that sends the keys and the resizes to the loop of the tool, and an end event when it stops
+- `spawn_event_reader()`, a thread that sends the keys and the resizes to the loop of the tool, and an end event when it stops. It tells the tool why it could not read the keys
 
 The guard `repo_guards::liveframe_wall` refuses a second copy of the paint in this workspace.
 
