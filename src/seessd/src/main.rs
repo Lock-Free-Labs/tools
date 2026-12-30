@@ -104,11 +104,12 @@ The block of each disk:
 
   Press q, Esc, or Ctrl-C to stop.";
 
-/// Shows the SMART values and the write rate of 1 to 3 NVMe disks of this Linux host.
+/// Shows the SMART values, the write rate, and the requests in flight of 1 to 3 NVMe
+/// disks, and the write backlog of this Linux host.
 ///
-/// It also shows the requests in flight of each disk, and the data that waits in RAM for
-/// the disks of the host. On a terminal, seessd shows a live view with a history of these
-/// values and of the rates. With `--one-shot`, or when standard output is not a terminal,
+/// The write backlog is the data that waits in RAM for the disks of the host. On a
+/// terminal, seessd shows a live view with a history of the rates, of the requests in
+/// flight, and of the backlog. With `--one-shot`, or when standard output is not a terminal,
 /// seessd takes two readings, prints one frame with no history, and stops.
 #[derive(Debug, Parser)]
 #[command(name = "seessd", version = version_string!(), after_long_help = BLOCK_HELP)]
