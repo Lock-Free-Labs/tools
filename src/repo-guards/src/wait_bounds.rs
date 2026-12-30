@@ -382,7 +382,7 @@ pub fn audit(repo_root: &Path) -> Result<Report, WaitBoundsError> {
 ///
 /// A file of the result holds only its test code. A file that a test-only `mod`
 /// declares is test code as a whole, and so is each file that such a file
-/// declares.
+/// declares. A file in a `tests` directory is test code as a whole too.
 fn test_code(
     repo_root: &Path,
     files: Vec<(PathBuf, syn::File)>,

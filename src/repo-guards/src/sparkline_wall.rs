@@ -69,9 +69,6 @@ use crate::workspace_lints;
 /// The directory of the one crate that holds the table.
 const OWNER: &str = "src/sparkline";
 
-/// The name of a directory whose files are test code.
-const TESTS: &str = "tests";
-
 /// The count of glyphs that makes a table.
 pub const MINIMUM: usize = 3;
 
@@ -211,9 +208,8 @@ pub fn audit(repo_root: &Path) -> Result<Report, SparklineWallError> {
             .collect::<Result<Vec<_>, GitEnvSweepError>>()?;
         let test_only = test_code::test_only_files(repo_root, &trees)?;
         for (path, tree) in &trees {
-            let in_tests = path.iter().any(|part| part == TESTS);
             let mut walk = Walk {
-                in_test: in_tests || test_only.contains(path),
+                in_test: test_only.contains(path),
                 ..Walk::default()
             };
             walk.visit_file(tree);

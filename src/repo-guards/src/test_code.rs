@@ -1,9 +1,14 @@
 //! Which Rust of a crate only a test build compiles.
 //!
 //! Three guards ask this question: [`crate::wait_bounds`],
-//! [`crate::sparkline_wall`] and [`crate::meminfo_wall`]. An item is test code when
-//! its `cfg` needs `test`. A file is test code when such an item declares it, for
-//! example `#[cfg(test)] mod tests;`, or when a file of that kind declares it.
+//! [`crate::sparkline_wall`] and [`crate::meminfo_wall`]. Test code has three
+//! kinds:
+//!
+//! 1. An item whose `cfg` needs `test`.
+//! 2. A file that such an item declares, for example `#[cfg(test)] mod tests;`,
+//!    and each file that a file of this kind declares.
+//! 3. A file in a `tests` directory. The files that it declares are not test code
+//!    for that reason alone.
 //!
 //! A module that a feature also compiles, as `any(test, feature = "testing")`
 //! does, is product code.
@@ -15,6 +20,9 @@ use syn::punctuated::Punctuated;
 use syn::{Attribute, Item, Meta, Token};
 
 use crate::git_env_sweep::{self, Declarations, GitEnvSweepError};
+
+/// The name of a directory whose files are test code.
+const TESTS: &str = "tests";
 
 /// The attributes of `item`, for [`is_test_only`].
 pub(crate) fn attributes_of(item: &Item) -> &[Attribute] {
@@ -58,7 +66,8 @@ fn needs_test(predicate: &Meta) -> bool {
 }
 
 /// The files of `files` that only a test build compiles, because a test-only
-/// `mod` declares them. Each path is relative to `repo_root`.
+/// `mod` declares them, or because they are in a `tests` directory. Each path is
+/// relative to `repo_root`.
 ///
 /// A `#[path]` can name a file that is not in `files`. The result does not hold
 /// such a file.
@@ -93,7 +102,21 @@ pub(crate) fn test_only_files(
             declared.extend(modules_of(path, tree, Declarations::All)?);
         }
     }
+    // This step is after the loop. The loop skips the declarations of a file that
+    // the result holds already, and a `tests` directory alone passes nothing on.
+    found.extend(
+        files
+            .iter()
+            .map(|(path, _)| path)
+            .filter(|path| in_tests_directory(path))
+            .cloned(),
+    );
     Ok(found)
+}
+
+/// Tells if `path` is in a directory with the name [`TESTS`], at any depth.
+fn in_tests_directory(path: &Path) -> bool {
+    path.iter().any(|part| part == TESTS)
 }
 
 #[cfg(test)]

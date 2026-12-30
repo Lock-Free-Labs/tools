@@ -60,9 +60,6 @@ use crate::{test_code, workspace_lints};
 /// crate with the one parser, and this file.
 const OWNERS: [&str; 2] = ["src/meminfo", "src/repo-guards/src/meminfo_wall.rs"];
 
-/// The name of a directory whose files are test code.
-const TESTS: &str = "tests";
-
 /// The word that names the file.
 const FILE_WORD: &str = "meminfo";
 
@@ -203,7 +200,7 @@ pub fn audit(repo_root: &Path) -> Result<Report, MeminfoWallError> {
             .collect::<Result<Vec<_>, GitEnvSweepError>>()?;
         let test_only = test_code::test_only_files(repo_root, &trees)?;
         for (path, tree) in &trees {
-            if test_only.contains(path) || path.iter().any(|part| part == TESTS) {
+            if test_only.contains(path) {
                 continue;
             }
             let mut walk = Walk::default();
