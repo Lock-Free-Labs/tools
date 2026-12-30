@@ -17,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::path::PathBuf;
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use crate::added::{AddedDates, Defined};
 use crate::command_words::{parse_line, AliasKind, CommandWord, Line};
@@ -49,9 +49,9 @@ const PRIVATE_PREFIX: char = '_';
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window {
     /// The date of the run. Every age counts back from this date.
-    pub today: NaiveDate,
+    pub today: Date,
     /// The first date that counts. A row on an earlier date does not count.
-    pub since: Option<NaiveDate>,
+    pub since: Option<Date>,
     /// A definition that never ran is new when its added date is younger than
     /// this many days.
     pub new_days: u32,
@@ -195,9 +195,9 @@ pub struct Usage {
     /// The most used name is first. Equal counts sort by name.
     pub through: Vec<(String, u64)>,
     /// The date of the first counted use.
-    pub first_use: Option<NaiveDate>,
+    pub first_use: Option<Date>,
     /// The date of the last counted use.
-    pub last_use: Option<NaiveDate>,
+    pub last_use: Option<Date>,
     /// The state of the definition.
     pub classification: Classification,
     /// The file that defined the definition, or `None` when it is unknown.
@@ -207,7 +207,7 @@ pub struct Usage {
     /// The date of the oldest commit that adds a line that defines the name
     /// to the file of the origin (see [`crate::added`]). `None` when it is
     /// unknown, and for each definition that is not mine.
-    pub added: Option<NaiveDate>,
+    pub added: Option<Date>,
     /// Why the shell runs the definition without a typed name, sorted. It is
     /// empty for most definitions.
     pub reasons: Vec<Reason>,
@@ -343,14 +343,14 @@ fn empty_usages(definitions: &Definitions, all: bool) -> Vec<Usage> {
 struct Counts {
     typed: u64,
     through: BTreeMap<String, u64>,
-    first_use: Option<NaiveDate>,
-    last_use: Option<NaiveDate>,
+    first_use: Option<Date>,
+    last_use: Option<Date>,
 }
 
 impl Counts {
     /// Counts one use on `date`. `via` is the name that the person typed when
     /// the use went through another definition.
-    fn record_use(&mut self, via: Option<&str>, date: NaiveDate) {
+    fn record_use(&mut self, via: Option<&str>, date: Date) {
         match via {
             Some(name) => *self.through.entry(name.to_string()).or_insert(0) += 1,
             None => self.typed += 1,
@@ -436,14 +436,14 @@ impl<'a> Counter<'a> {
 
     /// Counts one use of the function `name`. A private function has no entry,
     /// thus its use is dropped.
-    fn use_function(&mut self, name: &str, via: Option<&str>, date: NaiveDate) {
+    fn use_function(&mut self, name: &str, via: Option<&str>, date: Date) {
         if let Some(entry) = self.counts.get_mut(&(name.to_string(), Kind::Function)) {
             entry.record_use(via, date);
         }
     }
 
     /// Counts the uses that one parsed line makes on `date`.
-    fn count_line(&mut self, line: &Line, date: NaiveDate) {
+    fn count_line(&mut self, line: &Line, date: Date) {
         for alias_use in &line.aliases {
             let Some(kind) = self.names.alias_kinds.get(&alias_use.name).copied() else {
                 continue;
@@ -460,7 +460,7 @@ impl<'a> Counter<'a> {
     /// Counts the use of the function that one command word names, and the use
     /// of each function that its body calls, to any depth. A function counts
     /// once for each word, and the start of the walk never counts itself.
-    fn count_word(&mut self, word: &CommandWord, date: NaiveDate) {
+    fn count_word(&mut self, word: &CommandWord, date: Date) {
         let name = word.word.as_str();
         if !self.names.functions.contains(name) {
             return;
@@ -481,8 +481,8 @@ impl<'a> Counter<'a> {
 fn classify(
     reasons: &[Reason],
     uses: u64,
-    last_use: Option<NaiveDate>,
-    added: Option<NaiveDate>,
+    last_use: Option<Date>,
+    added: Option<Date>,
     window: &Window,
 ) -> Classification {
     if reasons.iter().any(Reason::runs_without_typing) {

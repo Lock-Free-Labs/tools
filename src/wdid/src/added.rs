@@ -13,7 +13,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use crate::catalog::{LOG_DATE_FORMAT, LOG_RECORD_START};
 use crate::command_words::{split_words, Argument, SUFFIX_MARKER};
@@ -79,20 +79,20 @@ impl Default for Programs {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AddedDates {
     /// The dates of each file, by name.
-    files: BTreeMap<PathBuf, BTreeMap<Defined, NaiveDate>>,
+    files: BTreeMap<PathBuf, BTreeMap<Defined, Date>>,
 }
 
 impl AddedDates {
     /// Gives the added date of `defined` in `file`, or `None` when it is
     /// unknown.
     #[must_use]
-    pub fn get(&self, file: &Path, defined: &Defined) -> Option<NaiveDate> {
+    pub fn get(&self, file: &Path, defined: &Defined) -> Option<Date> {
         self.files.get(file)?.get(defined).copied()
     }
 
     /// Records `date` as the added date of `defined` in `file`. When a date
     /// is already known, the older date stays.
-    pub fn record(&mut self, file: impl Into<PathBuf>, defined: Defined, date: NaiveDate) {
+    pub fn record(&mut self, file: impl Into<PathBuf>, defined: Defined, date: Date) {
         self.files
             .entry(file.into())
             .or_default()
@@ -560,13 +560,13 @@ fn is_function_name(name: &str) -> bool {
 /// and a removed line define nothing. A record whose first line is not a date
 /// adds nothing. A name that no added line defines has no entry.
 #[must_use]
-pub fn added_dates(log: &str) -> BTreeMap<Defined, NaiveDate> {
-    let mut oldest: BTreeMap<Defined, NaiveDate> = BTreeMap::new();
+pub fn added_dates(log: &str) -> BTreeMap<Defined, Date> {
+    let mut oldest: BTreeMap<Defined, Date> = BTreeMap::new();
     for record in log.split(LOG_RECORD_START) {
         let mut lines = record.lines();
         let Some(date) = lines
             .next()
-            .and_then(|line| NaiveDate::parse_from_str(line.trim(), LOG_DATE_FORMAT).ok())
+            .and_then(|line| Date::strptime(LOG_DATE_FORMAT, line.trim()).ok())
         else {
             continue;
         };

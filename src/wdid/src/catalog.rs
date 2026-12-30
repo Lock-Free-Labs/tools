@@ -14,7 +14,7 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use crate::tool::{ToolName, ToolNames};
 
@@ -114,7 +114,7 @@ pub struct Tool {
     /// The directory of the crate, relative to the workspace root.
     pub crate_dir: PathBuf,
     /// The date of the oldest commit that touches the crate directory.
-    pub added: Option<NaiveDate>,
+    pub added: Option<Date>,
     /// True when `cargo install --list` names the binary.
     pub installed: bool,
     /// Where the PATH finds the tool. `None` when the tool is not installed.
@@ -335,7 +335,7 @@ fn read_added_dates(
     root: &Path,
     programs: &Programs,
     crate_dirs: &[PathBuf],
-) -> Result<BTreeMap<PathBuf, NaiveDate>, CatalogError> {
+) -> Result<BTreeMap<PathBuf, Date>, CatalogError> {
     let mut command = childenv::command(&programs.git);
     command
         .args(LOG_ARGUMENTS)
@@ -439,13 +439,13 @@ pub fn installed_binaries(install_list: &str) -> BTreeSet<String> {
 /// `log` is the output of `git log --format=%x00%as --name-only --no-renames
 /// --relative`. A crate directory that no commit touches has no entry.
 #[must_use]
-pub fn added_dates(log: &str, crate_dirs: &[PathBuf]) -> BTreeMap<PathBuf, NaiveDate> {
-    let mut oldest: BTreeMap<PathBuf, NaiveDate> = BTreeMap::new();
+pub fn added_dates(log: &str, crate_dirs: &[PathBuf]) -> BTreeMap<PathBuf, Date> {
+    let mut oldest: BTreeMap<PathBuf, Date> = BTreeMap::new();
     for record in log.split(LOG_RECORD_START) {
         let mut lines = record.lines();
         let Some(date) = lines
             .next()
-            .and_then(|line| NaiveDate::parse_from_str(line.trim(), LOG_DATE_FORMAT).ok())
+            .and_then(|line| Date::strptime(LOG_DATE_FORMAT, line.trim()).ok())
         else {
             continue;
         };

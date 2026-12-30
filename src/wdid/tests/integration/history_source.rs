@@ -1,23 +1,8 @@
 //! Tests of the history source: the pure parse of the atuin output, and the
 //! read through a stub `atuin` script.
 
-use chrono::NaiveDate;
+use jiff::civil::datetime;
 use wdid::history::{parse, Exit, HistoryEntry, HistoryError, COMMAND_NOT_FOUND};
-
-/// Makes a time in UTC for the expected rows.
-fn time(
-    year: i32,
-    month: u32,
-    day: u32,
-    hour: u32,
-    minute: u32,
-    second: u32,
-) -> chrono::NaiveDateTime {
-    NaiveDate::from_ymd_opt(year, month, day)
-        .unwrap()
-        .and_hms_opt(hour, minute, second)
-        .unwrap()
-}
 
 /// Makes one record of the output, with its final NUL.
 fn record(time: &str, exit: &str, command: &str) -> Vec<u8> {
@@ -37,7 +22,7 @@ fn parse_reads_all_five_fields() {
     assert_eq!(
         entry,
         HistoryEntry {
-            time: time(2026, 10, 14, 8, 30, 5),
+            time: datetime(2026, 10, 14, 8, 30, 5, 0),
             exit: Exit::new(0),
             host: "mac".to_owned(),
             user: "tim".to_owned(),

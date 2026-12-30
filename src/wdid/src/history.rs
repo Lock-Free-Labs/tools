@@ -11,6 +11,8 @@ use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::process::Stdio;
 
+use jiff::civil::DateTime;
+
 /// The program that holds the history.
 pub const ATUIN: &str = "atuin";
 
@@ -77,7 +79,7 @@ impl Exit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryEntry {
     /// The time that the command started, in UTC (the search states `--timezone +0`).
-    pub time: chrono::NaiveDateTime,
+    pub time: DateTime,
     /// The exit code of the command.
     pub exit: Exit,
     /// The host that ran the command.
@@ -161,7 +163,7 @@ fn parse_record(record: &[u8], number: usize) -> Result<HistoryEntry, HistoryErr
         return Err(malformed(format!("it has fewer than {FIELD_COUNT} fields")));
     };
     let time_text = String::from_utf8_lossy(time);
-    let time = chrono::NaiveDateTime::parse_from_str(&time_text, TIME_FORMAT)
+    let time = DateTime::strptime(TIME_FORMAT, time_text.as_bytes())
         .map_err(|error| malformed(format!("the time {time_text:?} is not valid: {error}")))?;
     let exit_text = String::from_utf8_lossy(exit);
     let exit = exit_text

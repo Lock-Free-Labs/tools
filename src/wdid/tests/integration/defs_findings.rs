@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use chrono::{NaiveDate, NaiveDateTime};
+use jiff::civil::date;
 use wdid::command_words::{command_words, Aliases, Parsed};
 use wdid::defs::{tally, Finding, FindingKind, Kind, Member, Tally, Window};
 use wdid::history::{Exit, HistoryEntry};
@@ -34,7 +34,7 @@ fn origin(file: &str, line: Option<u32>) -> Origin {
 /// Makes a window for the date of the tests.
 fn window(all: bool) -> Window {
     Window {
-        today: NaiveDate::from_ymd_opt(2026, 10, 14).unwrap(),
+        today: date(2026, 10, 14),
         since: None,
         new_days: 90,
         idle_days: 30,
@@ -45,10 +45,7 @@ fn window(all: bool) -> Window {
 /// Makes a row that succeeded on the day before the date of the tests.
 fn row(command: &str) -> HistoryEntry {
     HistoryEntry {
-        time: NaiveDateTime::new(
-            NaiveDate::from_ymd_opt(2026, 10, 13).unwrap(),
-            chrono::NaiveTime::from_hms_opt(12, 30, 0).unwrap(),
-        ),
+        time: date(2026, 10, 13).at(12, 30, 0, 0),
         exit: Exit::new(0),
         host: "host".to_string(),
         user: "user".to_string(),

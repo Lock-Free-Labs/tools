@@ -9,14 +9,9 @@ use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use chrono::NaiveDate;
 use gitscratch::testing::{DetachedGitDirRepo, TestRepo};
+use jiff::civil::date;
 use wdid::added::{added_dates, defined_names, read, AddedDates, Defined, Programs};
-
-/// Makes a date.
-fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).unwrap()
-}
 
 #[test]
 fn an_alias_line_defines_its_name() {

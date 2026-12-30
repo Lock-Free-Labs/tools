@@ -1,8 +1,8 @@
 //! The report: the text that a person reads, the JSON that a program reads,
 //! and the list of the commands that did not parse.
 
-use chrono::NaiveDate;
 use comfy_table::{presets, CellAlignment, ColumnConstraint, ContentArrangement, Table, Width};
+use jiff::civil::Date;
 use num_format::{Locale, ToFormattedString};
 use serde::Serialize;
 
@@ -86,10 +86,10 @@ where
 }
 
 /// Gives `date` as `YYYY-MM-DD`, or `-` when the date is not known.
-pub(crate) fn date_cell(date: Option<NaiveDate>) -> String {
+pub(crate) fn date_cell(date: Option<Date>) -> String {
     date.map_or_else(
         || NO_DATE.to_string(),
-        |date| date.format(DATE_FORMAT).to_string(),
+        |date| date.strftime(DATE_FORMAT).to_string(),
     )
 }
 
@@ -400,9 +400,9 @@ struct ToolDocument<'a> {
     typed: u64,
     through: Vec<ThroughDocument<'a>>,
     development_runs: u64,
-    first_use: Option<NaiveDate>,
-    last_use: Option<NaiveDate>,
-    added: Option<NaiveDate>,
+    first_use: Option<Date>,
+    last_use: Option<Date>,
+    added: Option<Date>,
     installed: bool,
     path: Option<PathDocument>,
     classification: Classification,
@@ -449,8 +449,8 @@ fn workspace_document(workspace: &Workspace) -> WorkspaceDocument<'_> {
 /// The whole JSON document.
 #[derive(Serialize)]
 struct Document<'a> {
-    today: NaiveDate,
-    since: Option<NaiveDate>,
+    today: Date,
+    since: Option<Date>,
     new_days: u32,
     idle_days: u32,
     history: HistoryDocument<'a>,

@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use crate::catalog::{Catalog, Tool};
 use crate::command_words::{command_words, CommandWord, Parsed};
@@ -21,9 +21,9 @@ use crate::tool::{ToolName, ToolNames};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window {
     /// The date of the run. Every age counts back from this date.
-    pub today: NaiveDate,
+    pub today: Date,
     /// The first date that counts. A row on an earlier date does not count.
-    pub since: Option<NaiveDate>,
+    pub since: Option<Date>,
     /// A tool that never ran and that is younger than this many days is new.
     pub new_days: u32,
     /// A tool whose last use is older than this many days is idle.
@@ -60,9 +60,9 @@ pub struct ToolUsage {
     /// The runs of a development build of the tool.
     pub development_runs: u64,
     /// The date of the first counted use.
-    pub first_use: Option<NaiveDate>,
+    pub first_use: Option<Date>,
     /// The date of the last counted use.
-    pub last_use: Option<NaiveDate>,
+    pub last_use: Option<Date>,
     /// The state of the tool.
     pub classification: Classification,
 }
@@ -115,15 +115,15 @@ struct Counts {
     typed: u64,
     through: BTreeMap<String, u64>,
     development_runs: u64,
-    first_use: Option<NaiveDate>,
-    last_use: Option<NaiveDate>,
+    first_use: Option<Date>,
+    last_use: Option<Date>,
 }
 
 impl Counts {
     /// Counts one use on `date`. `via` is the name that the person typed when
     /// the use went through an alias or a function, or the marker of a suffix
     /// alias (`*.md`).
-    fn record_use(&mut self, via: Option<&str>, date: NaiveDate) {
+    fn record_use(&mut self, via: Option<&str>, date: Date) {
         match via {
             Some(name) => *self.through.entry(name.to_string()).or_insert(0) += 1,
             None => self.typed += 1,
@@ -145,19 +145,14 @@ impl Counts {
 }
 
 /// Gives the number of whole days from `date` to `today`.
-pub(crate) fn days_since(today: NaiveDate, date: NaiveDate) -> i64 {
-    (today - date).num_days()
+pub(crate) fn days_since(today: Date, date: Date) -> i64 {
+    (today - date).get_days().into()
 }
 
 /// Classifies one tool. A tool with no use is new when its added date is known
 /// and younger than `new_days` days. A tool with a use is idle when its last
 /// use is older than `idle_days` days.
-fn classify(
-    tool: &Tool,
-    uses: u64,
-    last_use: Option<NaiveDate>,
-    window: &Window,
-) -> Classification {
+fn classify(tool: &Tool, uses: u64, last_use: Option<Date>, window: &Window) -> Classification {
     match (uses, last_use) {
         (0, _) | (_, None) => match tool.added {
             Some(added) if days_since(window.today, added) < i64::from(window.new_days) => {
@@ -175,7 +170,7 @@ fn classify(
 /// Counts the runs of one command word on `date`.
 fn count_word(
     word: &CommandWord,
-    date: NaiveDate,
+    date: Date,
     names: &ToolNames,
     resolver: &Resolver,
     counts: &mut BTreeMap<ToolName, Counts>,
