@@ -148,9 +148,9 @@ fn banner_lines(
 /// blocks with an empty line between two of them.
 ///
 /// A low terminal loses whole blocks from the bottom, and one line gives their count.
-/// The first block always stays. If it does not fit, then the empty lines go away, and
-/// so do all lines of the banner but the first one. The first error can thus lose its
-/// end. The block then loses its last lines.
+/// The first block always stays. If it does not fit, then the empty lines go away. The
+/// banner keeps the lines that fit above that block, and at least its first line. An
+/// error can thus lose its end. The block then loses its last lines.
 fn fit(mut banner: Vec<String>, blocks: &[Vec<String>], size: Size) -> Vec<String> {
     let more = |hidden: usize| {
         let noun = if hidden == 1 { "disk" } else { "disks" };
@@ -167,7 +167,11 @@ fn fit(mut banner: Vec<String>, blocks: &[Vec<String>], size: Size) -> Vec<Strin
         }
     }
     let hidden = more(blocks.len().saturating_sub(1)).filter(|_| size.height > 1);
-    banner.truncate(1);
+    let free = size
+        .height
+        .saturating_sub(blocks.first().map_or(0, Vec::len))
+        .saturating_sub(usize::from(hidden.is_some()));
+    banner.truncate(free.max(1));
     let mut lines = banner;
     lines.extend(blocks.first().into_iter().flatten().cloned());
     lines.truncate(size.height - usize::from(hidden.is_some()));
