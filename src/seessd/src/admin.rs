@@ -88,8 +88,7 @@ pub fn smart_log_page(device: &File) -> io::Result<[u8; LOG_PAGE_LEN]> {
     // SAFETY: `command` has the layout of the kernel, and it lives longer than the call.
     // The kernel writes at most `data_len` bytes at `addr`. These two fields come from
     // `page`, which also lives longer than the call, and which nothing else uses in it.
-    // `metadata_len` is 0, thus the kernel uses no other address. A file that is no NVMe
-    // controller refuses the request.
+    // `metadata_len` is 0, thus the kernel uses no other address.
     let status = unsafe { nvme_admin_command(device.as_raw_fd(), &mut command) }?;
     accepted(status)?;
     Ok(page)
