@@ -74,27 +74,28 @@ pub fn suggest_cities(input: &str) -> Vec<&'static str> {
 
 /// Simple Levenshtein distance for typo suggestions.
 fn levenshtein(a: &str, b: &str) -> usize {
-    let a_chars: Vec<char> = a.chars().collect();
     let b_chars: Vec<char> = b.chars().collect();
-    let (m, n) = (a_chars.len(), b_chars.len());
 
-    let mut prev: Vec<usize> = (0..=n).collect();
-    let mut curr = vec![0; n + 1];
+    // Each value is the distance between the part of `a` that the loop read and
+    // the first characters of `b`: none of them, then one, and so on.
+    let mut row: Vec<usize> = (0..=b_chars.len()).collect();
 
-    for i in 1..=m {
-        curr[0] = i;
-        for j in 1..=n {
-            let cost = if a_chars[i - 1] == b_chars[j - 1] {
-                0
-            } else {
-                1
-            };
-            curr[j] = (prev[j] + 1).min(curr[j - 1] + 1).min(prev[j - 1] + cost);
+    for (read, a_char) in a.chars().enumerate() {
+        // The value above and to the left of the next one, and the value to the
+        // left of it.
+        let mut corner = read;
+        let mut left = read + 1;
+        let mut next = vec![left];
+        for (&b_char, &above) in b_chars.iter().zip(row.iter().skip(1)) {
+            let cost = usize::from(a_char != b_char);
+            left = (above + 1).min(left + 1).min(corner + cost);
+            corner = above;
+            next.push(left);
         }
-        std::mem::swap(&mut prev, &mut curr);
+        row = next;
     }
 
-    prev[n]
+    row.last().copied().unwrap_or_default()
 }
 
 #[cfg(test)]
