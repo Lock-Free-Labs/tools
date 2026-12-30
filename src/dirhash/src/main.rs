@@ -279,6 +279,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn hash_file_hashes_a_file_of_more_than_one_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        let data: Vec<u8> = (0..=250_u8).cycle().take(20_000).collect();
+        std::fs::write(&path, &data).unwrap();
+
+        let hash = hash_file(&path).unwrap();
+
+        assert_eq!(hash, format!("{:x}", Sha512::digest(&data)));
+    }
+
+    #[test]
     fn test_hash_string() {
         // Test with empty string
         let hash = hash_string("");
