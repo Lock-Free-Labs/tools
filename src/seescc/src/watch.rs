@@ -8,7 +8,8 @@
 //! wrapper needs forced colors.
 
 use std::io;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -35,6 +36,9 @@ pub(crate) enum Event {
     Resize,
     /// The user asked to quit (`q`, `Esc`, or Ctrl-C). The loop returns cleanly.
     Quit,
+    /// A walk of the cache directory ended. It holds the count of the entries, or
+    /// `None` when the walk failed.
+    WalkEnded(Option<u64>),
 }
 
 /// The poll-outcome state machine that backs the watch loop's rendering.
@@ -251,6 +255,7 @@ where
                 painter.force_next();
                 paint(painter, &render(state))?;
             }
+            Ok(Event::WalkEnded(_)) => {}
             // Quit, or every sender gone: clean shutdown.
             Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -505,6 +510,32 @@ pub(crate) fn run(
 fn current_watch_width() -> usize {
     let tty_width = termsize::stdout_columns().map(usize::from);
     effective_terminal_width(tty_width, None, true, NO_WIDTH_OFFSET)
+}
+
+/// The counter of the evictions for `config`, or `None` when no row shows them.
+fn eviction_counter(
+    config: &crate::config::Config,
+    events: Sender<Event>,
+) -> Option<EvictionCounter> {
+    let _ = (config, events);
+    None
+}
+
+/// Runs `count` on `directory` in a thread of its own, and sends the result to
+/// `events`.
+fn start_walk(
+    directory: PathBuf,
+    events: &Sender<Event>,
+    count: impl FnOnce(&Path) -> io::Result<u64> + Send + 'static,
+) {
+    let _ = (directory, events, count);
+}
+
+/// [`forward_input`] for the reader thread, which also ends the loop when that thread
+/// ends.
+fn forward_until_the_end(events: Sender<Event>) -> impl Fn(CtEvent) -> Forward<Event> + Send {
+    let _ = events;
+    forward_input
 }
 
 /// What the reader thread sends to the watch loop for one terminal event.
@@ -1451,6 +1482,150 @@ metrics = [
             "a resize must paint unconditionally even when bytes are identical",
         );
         assert_eq!(displayed, "steady", "displayed holds the re-rendered frame");
+    }
+
+    #[test]
+    fn event_loop_polls_at_once_when_a_walk_ends() {
+        // The poll interval is longer than the test, thus only the end of the walk
+        // can cause the second poll.
+        let (tx, rx) = mpsc::channel();
+        tx.send(Event::WalkEnded(Some(50))).expect("queue the walk");
+        tx.send(Event::Quit).expect("queue quit");
+
+        let mut state = state_with_evictions(Instant::now());
+        let mut shown = Vec::new();
+        event_loop(
+            &rx,
+            testwait::EVENT_BOUND,
+            &mut state,
+            &mut Painter::new(),
+            || Ok(written(100, r#"Local disk: "/cache""#)),
+            |state| {
+                let evictions = state.last_good().and_then(|stats| stats.cache_evictions);
+                format!("{evictions:?}")
+            },
+            |_painter, frame| {
+                shown.push(frame.to_string());
+                Ok(())
+            },
+        )
+        .expect("loop");
+        assert_eq!(shown, ["None", "Some(0)"]);
+    }
+
+    /// The loop, the thread of the walk, and a real cache directory together. The test
+    /// does the work of sccache: it adds two entries and removes three.
+    #[test]
+    fn event_loop_counts_the_evictions_of_a_cache_directory() {
+        use std::cell::RefCell;
+        use std::fs;
+
+        let cache = tempfile::tempdir().expect("tempdir");
+        let entry = |name: &str| {
+            let path = cache.path().join(name);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("make the directory");
+            path
+        };
+        let old = ["0/a/0a1", "7/b/7b2", "f/c/fc3", "f/d/fd4"].map(entry);
+        for path in &old {
+            fs::write(path, "entry").expect("write the entry");
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let walker = tx.clone();
+        let counter = EvictionCounter::new(Duration::ZERO, move |directory| {
+            start_walk(directory, &walker, crate::evictions::count_entries);
+        });
+        let mut state = WatchState::new(TEST_WINDOW, Instant::now()).with_evictions(Some(counter));
+        let location = format!("Local disk: {:?}", cache.path());
+        let writes = Cell::new(100);
+        let counts = RefCell::new(Vec::new());
+        let deadline = Instant::now() + testwait::EVENT_BOUND;
+        event_loop(
+            &rx,
+            TEST_POLL_INTERVAL,
+            &mut state,
+            &mut Painter::new(),
+            || Ok(written(writes.get(), &location)),
+            |state| {
+                let evictions = state.last_good().and_then(|stats| stats.cache_evictions);
+                if counts.borrow().last() != Some(&evictions) {
+                    counts.borrow_mut().push(evictions);
+                }
+                if evictions == Some(0) && writes.get() == 100 {
+                    for name in ["1/a/1a5", "2/b/2b6", "preprocessor/a/b/ab7"] {
+                        fs::write(entry(name), "entry").expect("write the entry");
+                    }
+                    writes.set(102);
+                    for path in &old[..3] {
+                        fs::remove_file(path).expect("remove the entry");
+                    }
+                }
+                if evictions >= Some(3) || Instant::now() >= deadline {
+                    let _ = tx.send(Event::Quit);
+                }
+                String::new()
+            },
+            |_painter, _frame| Ok(()),
+        )
+        .expect("loop");
+
+        let counts = counts.into_inner();
+        assert_eq!(counts.get(..2), Some(&[None, Some(0)][..]), "{counts:?}");
+        assert_eq!(counts.last(), Some(&Some(3)), "{counts:?}");
+    }
+
+    #[test]
+    fn a_walk_does_not_block_its_caller() {
+        let (tx, rx) = mpsc::channel();
+        let (open, gate) = mpsc::channel::<()>();
+        start_walk(PathBuf::from("/cache"), &tx, move |directory| {
+            assert_eq!(directory, Path::new("/cache"));
+            gate.recv_timeout(testwait::EVENT_BOUND)
+                .map_err(io::Error::other)?;
+            Ok(7)
+        });
+        // A walk on this thread waits for a gate that no one can open, and it fails.
+        let _ = open.send(());
+        assert_eq!(
+            rx.recv_timeout(testwait::EVENT_BOUND),
+            Ok(Event::WalkEnded(Some(7)))
+        );
+    }
+
+    #[test]
+    fn a_failed_walk_also_ends() {
+        let (tx, rx) = mpsc::channel();
+        start_walk(PathBuf::from("/cache"), &tx, |_directory| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!(
+            rx.recv_timeout(testwait::EVENT_BOUND),
+            Ok(Event::WalkEnded(None))
+        );
+    }
+
+    #[test]
+    fn only_a_config_with_the_row_of_the_evictions_walks_the_cache() {
+        let (tx, _rx) = mpsc::channel();
+        assert!(eviction_counter(&crate::config::Config::default(), tx.clone()).is_none());
+        assert!(eviction_counter(&evictions_config(), tx).is_some());
+    }
+
+    /// The counter of the evictions holds a sender for the whole run. Thus the loop
+    /// gets no disconnect when the reader of a closed terminal ends.
+    #[test]
+    fn the_end_of_the_reader_quits_while_a_sender_stays() {
+        let (tx, rx) = mpsc::channel();
+        let sender_of_the_walks = tx.clone();
+        let forward = forward_until_the_end(tx.clone());
+        assert_eq!(
+            forward(CtEvent::Resize(80, 24)),
+            Forward::Send(Event::Resize)
+        );
+        forward_events(|| Err(io::ErrorKind::BrokenPipe.into()), &tx, forward);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Event::Quit]);
+        drop(sender_of_the_walks);
     }
 
     #[test]

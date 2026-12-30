@@ -38,6 +38,7 @@ which.workspace = true
 
 [dev-dependencies]
 gitscratch = { workspace = true, features = ["testing"] }
+portable-pty.workspace = true
 tempfile.workspace = true
 testcolor.workspace = true
 testwait.workspace = true
