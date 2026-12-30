@@ -481,7 +481,8 @@ mod tests {
 
     /// The whole one-shot frame of a fixture. The wait takes 2 s of the clock of the
     /// test, but the interval is 1 s. Thus the rate comes from the measured time, and the
-    /// bytes are one half of those of the wait. The test gives the width, thus the terminal of the test run has no effect.
+    /// bytes are one half of those of the wait. The test gives the width, thus the terminal
+    /// of the test run has no effect.
     #[test]
     fn one_frame_has_the_true_rates_and_the_bytes_of_one_interval() {
         let tree = Tree::new();
