@@ -212,8 +212,12 @@ impl DiskHistory {
 }
 
 impl Smart {
-    /// Takes one reading of the values.
+    /// Takes one reading of the values. The late values of a disk that does not answer
+    /// are good values, and its fault stays the fault of the newest reading.
     fn record(&mut self, health: Result<Health, Fault>) {
+        if let Err(Fault::NoAnswer { late: Some(late) }) = health {
+            self.shown = Ok(late);
+        }
         self.fault = match health {
             Err(fault) if self.shown.is_ok() => Some(fault),
             newest => {

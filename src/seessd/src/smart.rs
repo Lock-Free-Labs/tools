@@ -98,9 +98,13 @@ pub enum Fault {
         /// The fault of the reply.
         source: TooShort,
     },
-    /// The command for the log page has no answer yet.
+    /// The command for the log page of this reading has no answer yet.
     #[error("the disk does not answer the command for its log page")]
-    NoAnswer { late: Option<Health> },
+    NoAnswer {
+        /// The values of an older command, whose answer came after the reading that
+        /// asked for them.
+        late: Option<Health>,
+    },
 }
 
 impl Fault {

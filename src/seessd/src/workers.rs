@@ -44,6 +44,8 @@ struct Worker {
     /// The end of the wait for the answer of the request in flight. `None` when no
     /// request is in flight.
     waits_until: Option<Instant>,
+    /// The values of the late answer that the newest reading found.
+    late: Option<Health>,
 }
 
 impl Workers {
@@ -71,13 +73,15 @@ impl Workers {
     /// earlier reading keeps the end of its wait. `clock` gives the time, as in
     /// [`Reader::poll`](crate::poll::Reader::poll).
     ///
-    /// A disk has at most one read at a time. Thus a later reading takes the late answer
-    /// of an earlier read.
+    /// A disk has at most one read at a time. A late answer is the answer of an earlier
+    /// reading that is there at this call. This call takes it, sends a new request, and
+    /// the reading waits for the new one.
     ///
     /// # Errors
     ///
     /// The function gives the fault of the read, or [`Fault::NoAnswer`] when no answer
-    /// is there.
+    /// is there. That fault holds the values of a late answer, if this reading found
+    /// one. A late fault gives no values.
     pub fn ask<'a>(
         &'a mut self,
         mut clock: impl FnMut() -> Instant + 'a,
@@ -106,6 +110,7 @@ impl Worker {
             requests,
             answers,
             waits_until: None,
+            late: None,
         }
     }
 
@@ -128,23 +133,32 @@ impl Worker {
         Ok(Self::new(disk, requests, answers))
     }
 
-    /// Asks the thread for one read, if no request is in flight, and keeps `until` as the
-    /// end of the wait for its answer. A thread that is gone takes no request.
+    /// Takes a late answer, if one is there. Then it asks the thread for one read, if no
+    /// request is in flight, and keeps `until` as the end of the wait for its answer. A
+    /// thread that is gone takes no request.
     fn request(&mut self, until: Instant) {
-        if self.waits_until.is_none() && self.requests.send(()).is_ok() {
-            self.waits_until = Some(until);
+        self.late = None;
+        if self.waits_until.is_some() {
+            let Ok(answer) = self.answers.try_recv() else {
+                return;
+            };
+            self.late = answer.ok();
         }
+        self.waits_until = self.requests.send(()).is_ok().then_some(until);
     }
 
     /// The answer of the request in flight, after a wait until the end of its wait at
     /// the latest. `now` is the time of this call. With no request in flight, there is no
-    /// answer.
+    /// answer. [`Fault::NoAnswer`] holds the values of the late answer of this reading.
     fn answer(&mut self, now: Instant) -> Answer {
-        let until = self.waits_until.ok_or(Fault::NoAnswer { late: None })?;
+        let no_answer = Fault::NoAnswer { late: self.late };
+        let Some(until) = self.waits_until else {
+            return Err(no_answer);
+        };
         let answer = self
             .answers
             .recv_timeout(until.saturating_duration_since(now))
-            .map_err(|_| Fault::NoAnswer { late: None })?;
+            .map_err(|_| no_answer)?;
         self.waits_until = None;
         answer
     }
