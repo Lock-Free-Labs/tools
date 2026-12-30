@@ -936,8 +936,9 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
 ///
 /// minijinja turns on its HTML escape only for a name that ends in `.html`,
 /// `.htm`, or `.xml`. Thus the title of a recording cannot add markup to the
-/// page. `recording_data` goes into the script with `| safe`, and the other
-/// values are numbers and theme colors, which the escape does not change.
+/// page. `recording_data` and `cursor_rules` go into the script with `| safe`,
+/// because [`script_json`] writes no `<`, and a compressed recording is Base64.
+/// The other values are numbers and theme colors, which the escape does not change.
 const TEMPLATE_NAME: &str = "main.html";
 
 /// The parts of the page that draw the cursor, each with the name that the page
@@ -947,6 +948,15 @@ const CURSOR_PARTS: [(&str, &str); 2] = [
     ("cursor style", include_str!("web/cursor.css")),
     ("cursor script", include_str!("web/cursor.js")),
 ];
+
+/// The JSON of `value` for a `<script>` element.
+///
+/// Each `<` becomes `\u003c`. A `<` occurs only inside a JSON string, where the
+/// escape gives the same text. Thus no `</script`, `<!--`, or `<script` in the data
+/// can end the script or change how the HTML tokenizer reads it.
+fn script_json(value: &impl serde::Serialize) -> serde_json::Result<String> {
+    Ok(serde_json::to_string(value)?.replace('<', r"\u003c"))
+}
 
 /// Build the HTML page of a recording.
 ///
@@ -969,13 +979,7 @@ fn render_page(recording: &Recording, theme: &str, compress: bool) -> Result<Str
             general_purpose::STANDARD.encode(&compressed)
         )
     } else {
-        // Write each `<` as `\u003c`. A `<` occurs only inside a JSON string,
-        // where the escape gives the same text. Thus no `</script`, `<!--`, or
-        // `<script` in the data can end the script or change how the HTML
-        // tokenizer reads it.
-        serde_json::to_string(recording)
-            .context("Failed to serialize recording")?
-            .replace('<', r"\u003c")
+        script_json(recording).context("Failed to serialize recording")?
     };
 
     // Format duration
@@ -999,7 +1003,7 @@ fn render_page(recording: &Recording, theme: &str, compress: bool) -> Result<Str
     }
     let template = env.get_template(TEMPLATE_NAME)?;
 
-    let cursor_rules = serde_json::to_string(&CursorRules::new(&output_of(recording)))
+    let cursor_rules = script_json(&CursorRules::new(&output_of(recording)))
         .context("Failed to serialize the rules of the cursor")?;
     let has_annotations = !recording.annotations.is_empty();
     let has_zooms = !recording.zooms.is_empty();
