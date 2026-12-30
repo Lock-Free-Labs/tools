@@ -46,7 +46,7 @@
 
 use crate::names::Lookup;
 use crate::record::{self, Hop, RoundRecord, RunId, TtlRange};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
@@ -481,7 +481,8 @@ pub(crate) fn spawn(
     // it before it starts another tracer.
     let (_tracer, thread) = tracer
         .spawn_with(move |round| {
-            let record = to_round_record(round, &run, next_seq(&counter), Utc::now(), first_ttl);
+            let record =
+                to_round_record(round, &run, next_seq(&counter), Timestamp::now(), first_ttl);
             // A failed send means the reader of the channel is gone, and the
             // run is over. The thread ends when the process ends.
             drop(sender.send(record));
@@ -591,7 +592,7 @@ fn to_round_record(
     round: &Round<'_>,
     run: &RunId,
     seq: u64,
-    now: DateTime<Utc>,
+    now: Timestamp,
     first_ttl: u8,
 ) -> RoundRecord {
     let mut hops: Vec<Hop> = round.probes.iter().filter_map(to_hop).collect();
@@ -617,11 +618,12 @@ fn to_round_record(
         .filter_map(sent_probe)
         .map(|probe| probe.sent)
         .min()
-        .map_or(now, DateTime::<Utc>::from);
+        .and_then(|sent| Timestamp::try_from(sent).ok())
+        .unwrap_or(now);
     // A difference below zero names a `now` before the first probe left, which
     // one round of one clock never gives. A record holds no negative duration,
     // so such a difference records zero.
-    let dur_ms = u64::try_from((now - ts).num_milliseconds()).unwrap_or_default();
+    let dur_ms = u64::try_from(now.duration_since(ts).as_millis()).unwrap_or_default();
 
     // A `match` and not a `matches!`, so a new reason of the tracer breaks
     // this one file rather than recording `false` without a word.
@@ -799,7 +801,7 @@ mod tests {
     use crate::record::{Privilege, Record, RoundRecord, RunId};
     use crate::testing::address;
     use crate::{Multipath, Protocol, PROGRAM};
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
     use std::process;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::Arc;
@@ -983,15 +985,15 @@ this platform needs raw socket privileges to send probes.
     const ROUND_LINE: &str = r#"{"type":"round","run":"2026-08-18T12:00:00.123Z","seq":142,"ts":"2026-08-18T12:34:56.789Z","dur_ms":1004,"ttl_range":[1,14],"reached":true,"hops":[{"ttl":1,"addr":"192.168.1.1","rtt_ms":1.23,"icmp":"not_applicable"},{"ttl":14,"addr":"93.184.216.34","rtt_ms":24.1,"icmp":"not_applicable"}]}"#;
 
     /// Reads a moment that a test names, and converts it to UTC.
-    fn utc(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .expect("the test moment must parse")
-            .with_timezone(&Utc)
+    fn utc(text: &str) -> Timestamp {
+        text.parse().expect("the test moment must parse")
     }
 
     /// The same moment, as the clock of the operating system reads it.
     fn clock(text: &str) -> SystemTime {
-        SystemTime::from(utc(text))
+        utc(text)
+            .try_into()
+            .expect("the clock of the system must hold the test moment")
     }
 
     /// A probe that the round sent and that answered.
@@ -1037,7 +1039,7 @@ this platform needs raw socket privileges to send probes.
         probes: &[ProbeStatus],
         largest_ttl: u8,
         reason: CompletionReason,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> RoundRecord {
         let round = Round::new(probes, TimeToLive(largest_ttl), reason);
         to_round_record(&round, &RunId::from(RUN), SEQ, now, FIRST_TTL)

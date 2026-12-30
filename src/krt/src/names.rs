@@ -12,7 +12,7 @@
 //! a network and without a name server.
 
 use crate::record::{Hop, NameRecord, RunId};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::collections::{BTreeSet, HashSet};
 use std::net::IpAddr;
 
@@ -96,7 +96,7 @@ impl Namer {
     ///
     /// One address takes one record in one run, whatever the number of TTLs it
     /// answers at and whatever the number of rounds it appears in.
-    pub(crate) fn names(&mut self, hops: &[Hop], now: DateTime<Utc>) -> Vec<NameRecord> {
+    pub(crate) fn names(&mut self, hops: &[Hop], now: Timestamp) -> Vec<NameRecord> {
         // An address that settled needs no further ask, so no round puts it
         // back into the set of the addresses that wait. One address arrives at
         // many TTLs of one round and in many rounds of one run, and the two
@@ -153,7 +153,7 @@ mod tests {
     use super::{Lookup, Namer, NoLookups, Resolver};
     use crate::record::{Hop, NameRecord, RunId};
     use crate::testing::{address, named, round, FakeResolver};
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
     use std::rc::Rc;
 
     /// The identifier of the run that every test of this module folds.
@@ -196,10 +196,8 @@ mod tests {
     const TARGET_NAME: &str = "example.com";
 
     /// Reads a moment that a test names.
-    fn moment(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .expect("the test moment must parse")
-            .with_timezone(&Utc)
+    fn moment(text: &str) -> Timestamp {
+        text.parse().expect("the test moment must parse")
     }
 
     /// The hops of one round: each one a TTL, and the address that answered at

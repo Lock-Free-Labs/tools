@@ -13,7 +13,7 @@
 //! so a fault leaves no fragment of a record for the next run to append onto.
 
 use crate::{Multipath, Protocol};
-use chrono::{DateTime, SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::fs::{File, OpenOptions, TryLockError};
@@ -30,17 +30,18 @@ const NEWLINE: u8 = b'\n';
 /// `2026-08-18T13:00:00.000Z` keeps its three digits, so every line of a file
 /// carries the same width, and a reader who opens the file by hand reads one
 /// shape.
-fn format_millis(ts: DateTime<Utc>) -> String {
-    ts.to_rfc3339_opts(SecondsFormat::Millis, true)
+fn format_millis(ts: Timestamp) -> String {
+    format!("{ts:.3}")
 }
 
 /// Reads and writes the timestamp of a record.
 ///
-/// The writer holds to `format_millis`. The reader takes any RFC 3339 text and
-/// converts it to UTC, so a file that another tool wrote still loads.
+/// The writer holds to `format_millis`. The reader takes RFC 3339 text with each
+/// offset and with up to 9 digits after the second, and converts it to UTC, so a
+/// file that another tool wrote still loads.
 mod rfc3339_millis {
     use super::format_millis;
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
     use serde::de::Error as _;
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -49,7 +50,7 @@ mod rfc3339_millis {
     /// # Errors
     ///
     /// Returns the reason when the serializer refuses the text.
-    pub(super) fn serialize<S>(ts: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error>
+    pub(super) fn serialize<S>(ts: &Timestamp, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: Serializer,
     {
@@ -62,14 +63,12 @@ mod rfc3339_millis {
     ///
     /// Returns the reason when the value is not text, and when the text is not
     /// RFC 3339.
-    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<DateTime<Utc>, D::Error>
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Timestamp, D::Error>
     where
         D: Deserializer<'de>,
     {
         let text = String::deserialize(deserializer)?;
-        DateTime::parse_from_rfc3339(&text)
-            .map(|moment| moment.with_timezone(&Utc))
-            .map_err(D::Error::custom)
+        text.parse().map_err(D::Error::custom)
     }
 }
 
@@ -84,7 +83,7 @@ pub(crate) struct RunId(String);
 
 impl RunId {
     /// Builds the identifier of the run that starts at this moment.
-    pub(crate) fn at(start: DateTime<Utc>) -> Self {
+    pub(crate) fn at(start: Timestamp) -> Self {
         Self(format_millis(start))
     }
 
@@ -130,7 +129,7 @@ pub(crate) struct HuntId(String);
 
 impl HuntId {
     /// Builds the identifier of the hunt that starts at this moment.
-    pub(crate) fn at(start: DateTime<Utc>) -> Self {
+    pub(crate) fn at(start: Timestamp) -> Self {
         Self(format_millis(start))
     }
 }
@@ -326,7 +325,7 @@ pub(crate) struct NameRecord {
     pub(crate) run: RunId,
     /// The moment that the name arrived.
     #[serde(with = "rfc3339_millis")]
-    pub(crate) ts: DateTime<Utc>,
+    pub(crate) ts: Timestamp,
     /// The address that the name belongs to.
     pub(crate) addr: IpAddr,
     /// The name of the address.
@@ -342,7 +341,7 @@ pub(crate) struct RoundRecord {
     pub(crate) seq: u64,
     /// The moment that the round started.
     #[serde(with = "rfc3339_millis")]
-    pub(crate) ts: DateTime<Utc>,
+    pub(crate) ts: Timestamp,
     /// The time that the round took, in milliseconds.
     pub(crate) dur_ms: u64,
     /// The TTLs that the round probed.
@@ -452,7 +451,7 @@ pub(crate) struct EndRecord {
     pub(crate) run: RunId,
     /// The moment that the run stopped.
     #[serde(with = "rfc3339_millis")]
-    pub(crate) ts: DateTime<Utc>,
+    pub(crate) ts: Timestamp,
     /// The number of rounds that the run made.
     pub(crate) rounds: u64,
     /// Why the run stopped.
@@ -1134,7 +1133,7 @@ mod tests {
     };
     use crate::testing::{address, SecondRunBetweenWrites};
     use crate::{Multipath, Protocol};
-    use chrono::{DateTime, Utc};
+    use jiff::Timestamp;
     use std::cell::RefCell;
     use std::fs;
     use std::io::Write;
@@ -1215,10 +1214,8 @@ mod tests {
     const NOT_TEXT: [u8; 2] = [0xff, 0xfe];
 
     /// Reads a moment that a test names, and converts it to UTC.
-    fn moment(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .expect("the test moment must parse")
-            .with_timezone(&Utc)
+    fn moment(text: &str) -> Timestamp {
+        text.parse().expect("the test moment must parse")
     }
 
     /// The record that opens the run of the design.

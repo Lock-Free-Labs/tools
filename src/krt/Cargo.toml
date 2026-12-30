@@ -7,11 +7,11 @@ description = "Knights of the Round Trip: a Rust tool that records the network p
 [dependencies]
 altscreen.workspace = true
 buildinfo.workspace = true
-chrono.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 durations.workspace = true
 image.workspace = true
+jiff.workspace = true
 rand.workspace = true
 ratatui.workspace = true
 reqwest = { workspace = true, features = ["blocking"] }
