@@ -110,8 +110,8 @@
     --cursor-fade: cursor-blink-hard;
 }
 @keyframes cursor-blink-hard {
-    0%, 50% { animation-timing-function: step-end; }
-    50% { --cursor-level: 0; }
+    0% { --cursor-level: 1; animation-timing-function: step-end; }
+    50% { --cursor-level: 0; animation-timing-function: step-end; }
 }
 #terminal[data-cursor-blink="true"][data-cursor-blink-style="smooth"] .xterm-cursor {
     --cursor-fade: cursor-blink-smooth;

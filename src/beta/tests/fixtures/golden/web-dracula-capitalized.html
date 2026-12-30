@@ -144,7 +144,11 @@
     --cursor-fade: none;
     position: relative;
     box-shadow: none;
-    /* The curve is half a period of a sine wave. */
+}
+/* The script gives this attribute to the cell together with the width and the colors. An
+   animation that starts before that keeps the old width. The curve is half a period of a
+   sine wave. */
+#terminal .xterm-cursor[data-character] {
     animation:
         var(--cursor-motion) 1.0s cubic-bezier(0.445, 0.05, 0.55, 0.95) infinite,
         var(--cursor-fade) calc(1s / var(--cursor-blink-rate)) cubic-bezier(0.445, 0.05, 0.55, 0.95) infinite;
@@ -214,8 +218,8 @@
     --cursor-fade: cursor-blink-hard;
 }
 @keyframes cursor-blink-hard {
-    0%, 50% { animation-timing-function: step-end; }
-    50% { --cursor-level: 0; }
+    0% { --cursor-level: 1; animation-timing-function: step-end; }
+    50% { --cursor-level: 0; animation-timing-function: step-end; }
 }
 #terminal[data-cursor-blink="true"][data-cursor-blink-style="smooth"] .xterm-cursor {
     --cursor-fade: cursor-blink-smooth;
