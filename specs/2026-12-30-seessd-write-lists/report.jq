@@ -9,7 +9,7 @@ def mib: "\(. / 1048576 * 10 | round / 10) MiB";
 def bytes: map(.bytes) | add // 0;
 
 ($disks | split(" ")) as $disk_names
-| ($numbers | split(" ") | map(select(. != "0"))) as $disk_numbers
+| ($numbers | split(" ")) as $disk_numbers
 # The mount point of each file system: its device number, and the mount of its root.
 | (reduce ($mounts | split("\n")[] | split(" ") | select(length > 4 and .[3] == "/")) as $m ({};
     ($m[2] | split(":") | map(tonumber) | .[0] * 1048576 + .[1] | tostring) as $dev

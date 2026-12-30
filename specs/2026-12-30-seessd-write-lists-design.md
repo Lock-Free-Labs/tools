@@ -135,8 +135,8 @@ The host had about 290 renames each second.
 ### In a test machine
 
 The program also ran in a QEMU machine with the kernel of 99-ts, `bpftrace` 0.25.0, and two
-emulated NVMe disks. Each test wrote files of a known size. The first machine had 6
-processors, and it ran the program before the second probe. The second one had 32
+emulated NVMe disks. Each test of the table wrote files of a known size. The first machine
+had 6 processors, and it ran the program before the second probe. The second one had 32
 processors and the lockdown level `integrity`, as 99-ts has, and it ran the program with
 both probes.
 
@@ -162,6 +162,9 @@ both probes.
 - Two processes wrote 1,500 versions of one file each, with `fsync` and then a rename. Each
   of the 3,000 versions had the path of its real name.
 - A rename that failed, and a rename of a file that got no bytes, gave no line.
+- A machine with 4 NVMe disks gave equal bytes for each disk: two namespaces of one
+  controller, one usual disk, and one disk with two multipath paths. The program without
+  the map `@disks` took 3 disks, and it counted 0 of the 4,292,608 bytes of the fourth disk.
 - The emulated processor makes each time too large, thus this machine gives no cost.
 
 ## From an inode to a path
@@ -238,15 +241,26 @@ direct I/O, the kernel copies the data into the page cache of the backing file, 
 disk gets those pages. 99-ts has both kinds. For a loop device without direct I/O, the row
 is its image file, and `losetup --direct-io=on /dev/loop<N>` gives the inner files.
 
-`seessd` gives the device number of each namespace of its disks to the program, from
+`seessd` counts each namespace of each disk that it shows. Some namespaces can belong to
+one disk of the screen, thus to one column, and there is no limit of 3 for them. `seessd`
+gives the device number of each namespace to the program, from
 `/sys/block/<namespace>/dev`. The first number of each key is that device, and it selects
-the disk of the row.
+the column of the row.
+
+With NVMe multipath, `seessd` sees a path, for example `nvme0c1n1`. The path is hidden,
+thus it has no `dev` file. `blockdev::disk_of_path` gives its disk (`nvme0n1`), and that
+disk has the `dev` file. The kernel calls the tracepoint one time, at that disk. If two
+shown controllers have a path to one disk, its bytes are in the column of the first
+controller. Thus each byte counts one time.
 
 ## The child process
 
-- **Start:** `bpftrace -f json - <N> <N> <N>`, with the text of `writes.bt` on standard
-  input. `<N>` is `major << 20 | minor` of a namespace, or 0. The live view starts it only
-  as root. `--one-shot` does not start it, because one frame has no history.
+- **Start:** `bpftrace -f json -`, with the text of `writes.bt` and after it one generated
+  line on standard input. That line is a `begin` probe, which puts the number
+  (`major << 20 | minor`) of each namespace into the map `@disks`:
+  `begin { @disks[(uint32)271581184] = 1; @disks[(uint32)271581185] = 1; }`. The live view
+  starts the child only as root. `--one-shot` does not start it, because one frame has no
+  history.
 - **Environment:** `childenv::command`, and no variable that starts with `BPFTRACE_`. Such
   a variable wins over the `config` block of the program.
 - **Terminal:** `ttydetach::detach_from_terminal`, thus a Ctrl-C reaches only `seessd`.
@@ -372,7 +386,6 @@ directories                               directories
 - **An encrypted disk (`dm-crypt`), RAID 5, and compression of btrfs** copy the data into
   new pages. The disk then gets pages of the kernel, and their bytes are in the class
   `kernel`. The title shows it. 99-ts has none of them.
-- **NVMe multipath** has no test.
 - **More than 16,384 files in one second** fill the map. The title gives the count of the
   lost writes. The measurement had at most 4,050.
 - **A file with more than one hard link** shows one of its names.
@@ -390,6 +403,6 @@ Each part is one issue, below the size limit of one review:
 |---|---|---|
 | 1. Events | `writes.bt` moves to `src/seessd/src/`, and `measure.sh` reads it there. `events.jsonl` moves to the fixtures. The parser of the lines, and the start and the end of the child. | The parser reads `events.jsonl`. Two mixed paths, a later path, and a path with no end. Each malformed line adds 1 to a count and causes no panic. A child with a killed reader ends. |
 | 2. Aggregation | The entries, the window, the bound, the new paths, and the two lists. | Old events expire. A directory includes its subdirectories. The rule of 90%. Three versions of one file are one row. A rename to a different directory moves the bytes. The bound, and the invariant of `/`. |
-| 3. Paths | `/proc/self/mountinfo`, the overlay rule, and the mark `(gone)`. The device numbers of the namespaces. | A fixture of `mountinfo` with `dm`, both kinds of loop device, overlay, and an unknown device. Each write counts for the correct disk one time, or for none. A path with a new inode has no mark. |
+| 3. Paths | `/proc/self/mountinfo`, the overlay rule, and the mark `(gone)`. The device numbers of the namespaces. | A fixture of `mountinfo` with `dm`, both kinds of loop device, overlay, and an unknown device. Each write counts for the correct disk one time, or for none. A path with a new inode has no mark. A disk with two namespaces has one column, and a multipath path counts at its disk. |
 | 4. Screen | The columns, the lines without root and without `bpftrace`, the two options, and the README. It needs parts 1 to 3. | A render at a fixed width with 1, 2, and 3 disks, and the `sudo` line. |
 | 5. Check on 99-ts | A person compares the lists with a known write, a renamed file, and a write in a container, and runs `measure.sh` again for the cost of the second probe. It has the label `manual-verification`, and it needs part 4. | None. |

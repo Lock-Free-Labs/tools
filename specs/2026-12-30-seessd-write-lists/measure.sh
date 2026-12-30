@@ -62,13 +62,15 @@ as_user() {
     CARGO_TARGET_DIR="$out/build" RUSTFLAGS="--cfg seessd_1095_$run" "$@"
 }
 
-# The NVMe disks, at most 3, and their device numbers in the form of the kernel.
+# The NVMe disks, and their device numbers in the form of the kernel. A path of NVMe
+# multipath (`nvme0c1n1`) is hidden, and it has no `dev` file. The disk of that path
+# (`nvme0n1`) is an entry of its own.
 disks=()
-numbers=(0 0 0)
+numbers=()
 for path in /sys/block/nvme*n*; do
-  [[ -e "$path/stat" && ${#disks[@]} -lt 3 ]] || continue
+  [[ -e "$path/stat" && -e "$path/dev" ]] || continue
   IFS=: read -r major minor < "$path/dev"
-  numbers[${#disks[@]}]=$((major << 20 | minor))
+  numbers+=($((major << 20 | minor)))
   disks+=("${path##*/}")
 done
 [[ ${#disks[@]} -gt 0 ]] || fail "this host has no NVMe disk."
@@ -90,6 +92,14 @@ clean_up() {
 }
 trap clean_up EXIT
 trap 'exit 130' INT TERM HUP
+
+# The complete program: `writes.bt`, and then the probe that gives it the disks.
+{
+  cat "$here/writes.bt"
+  printf 'begin {'
+  printf ' @disks[(uint32)%s] = 1;' "${numbers[@]}"
+  printf ' }\n'
+} > "$work/writes.bt"
 
 # Starts one bpftrace program, and waits until its probes are attached. `timeout` ends it
 # when this script dies with no cleanup.
@@ -150,7 +160,7 @@ trace names -e '
       print(("unlinked", (uint32)$i->i_sb->s_dev, (uint64)$i->i_ino, (uint32)$i->i_generation));
     }
   }'
-trace writes "$here/writes.bt" "${numbers[@]}"
+trace writes "$work/writes.bt"
 tracer=${children[-1]}
 sample > "$work/samples.txt" &
 children+=($!)

@@ -2,8 +2,11 @@
  * Counts the bytes that each file gives to a disk at page writeback.
  *
  * The spec `specs/2026-12-30-seessd-write-lists-design.md` describes the design.
- * Run it with `-f json`, and give it the kernel device numbers of 1 to 3 disks
- * (`major << 20 | minor`), and 0 for each disk that is not there.
+ * Run it with `-f json`. The program counts only the disks in the map `@disks`. Thus the
+ * caller adds a `begin` probe after this text, and that probe puts the kernel device
+ * number (`major << 20 | minor`) of each disk into the map:
+ *
+ *     begin { @disks[(uint32)271581184] = 1; @disks[(uint32)271581185] = 1; }
  *
  * Each second it prints one map. The key of an entry is
  *
@@ -40,6 +43,10 @@ let @odd = percpuhash(16384);
 /* The files that the program counted. When the map is full, the kernel drops the files
  * that had no use for the longest time. */
 let @counted = lruhash(65536);
+
+/* The kernel device numbers of the disks to count. The caller adds a `begin` probe that
+ * fills this map. */
+let @disks = hash(1024);
 
 /* Prints each name of the path from `$entry` to the root of its file system.
  *
@@ -110,7 +117,7 @@ rawtracepoint:vmlinux:block_bio_queue
    * the kernel counts as written sectors. */
   if ($op != 1 && $op != 7 && $op != 9) { return; }
   $disk = (uint32)$bio->bi_bdev->bd_disk->part0->bd_dev;
-  if ($disk != (uint32)$1 && $disk != (uint32)$2 && $disk != (uint32)$3) { return; }
+  if (!has_key(@disks, $disk)) { return; }
   $left = (uint64)$bio->bi_iter.bi_size;
   if ($left == 0) { return; }
   if ($op == 9) { count_class(@epoch, @even, @odd, $disk, 1, $left); return; }
