@@ -15,7 +15,8 @@
  *     1  zeroes    a command that writes zeroes, and moves no data
  *     2  kernel    a buffer of the kernel, for example the log of XFS
  *     3  direct    the memory of a program, or a page that is not in writeback (O_DIRECT)
- *     4  metadata  a page of the block device, for example the journal of ext4
+ *     4  metadata  a page of the block device, for example the journal of ext4, or swap
+ *                  on a partition
  *
  * Before the first map that holds a file, it prints the names of the path of that
  * file, from the file to the root of its file system, and then the line `end`. When a
@@ -142,7 +143,8 @@ rawtracepoint:vmlinux:block_bio_queue
       count_class(@epoch, @even, @odd, $disk, 2, $bytes);
       continue;
     } else if (($flags >> PG_swapcache) & ($flags >> PG_swapbacked) & 1) {
-      /* The entry of a page in the swap cache holds the number of the swap file. */
+      /* The entry of a page in the swap cache holds the number of the swap area. Its
+       * inode is the swap file, or the block device of a swap partition. */
       $slot = ((struct folio *)$page)->swap.val >> 58;
       $swap = *(struct swap_info_struct **)(kaddr("swap_info") + $slot * 8);
       $inode = $swap->swap_file->f_mapping->host;

@@ -70,10 +70,11 @@ The program counts these bytes in 4 classes, thus no byte disappears:
 | `zeroes` | A command that writes zeroes. The kernel counts it as written, and it moves no data. |
 | `kernel` | A buffer of the kernel, for example the log of XFS. |
 | `direct` | `O_DIRECT` of a program. Such a write has no page writeback, thus D-1095-3 leaves it out of the lists. |
-| `metadata` | A page of the block device, for example the journal and the inode tables of ext4. |
+| `metadata` | A page of the block device, for example the journal and the inode tables of ext4. Swap on a partition or on an LVM volume is here too. |
 
-Swap is not in a class. A page of the swap cache is in writeback, and the program takes
-the inode of the swap file. Thus `/swap.img` is a row as each other file.
+A swap file is in no class. A page of the swap cache is in writeback, and the program takes
+the inode of the swap area. Thus `/swap.img` is a row as each other file. For swap on a
+partition, that inode is the block device, thus the lists show no such swap.
 
 ## The measurement
 
@@ -153,6 +154,7 @@ both probes.
 - One `O_DIRECT` write of 16 MiB from a registered buffer of `io_uring` has 4,096 pages, and
   each byte of it is in the class `direct`. The same is true for `O_DIRECT` from huge pages.
 - The swap file got 147,574,784 bytes, which is the count of the kernel (`pswpout`).
+- Swap on a whole disk got 33,554,432 bytes, all of them in the class `metadata`.
 - The `sync` of 8,000 files lost no name. Each file had 12 names in its path.
 - Each renamed file had its new path: in the same directory, with fewer and with more
   levels, after an exchange of two names, and 4 s after its writeback.
@@ -227,7 +229,8 @@ A probe on each delete is not necessary, because the `lstat` finds the same fact
 | an XFS on a loop device with direct I/O | the file in that XFS | the disk of the backing file, one time |
 | an XFS on a loop device without direct I/O | the backing file | the disk of the backing file, one time |
 | a container | the file, below `/var/lib/docker` | the disk of the upper layer, one time |
-| swap | the swap file | its disk, one time |
+| a swap file | the swap file | its disk, one time |
+| swap on a partition or on an LVM volume | none, because it is in the class `metadata` | none |
 | tmpfs, a network file system, or a disk that `seessd` does not show | none | none |
 
 A loop device with direct I/O gives the pages of the inner file to the disk. Without
