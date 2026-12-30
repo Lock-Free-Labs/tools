@@ -1,7 +1,7 @@
 use buildinfo::version_string;
-use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use clap::Parser;
 use crossterm::event::{self, Event, KeyCode};
+use jiff::{civil, tz::TimeZone, SignedDuration, Timestamp, ZonedDateTime};
 use ratatui::{
     backend::CrosstermBackend,
     layout::{Alignment, Constraint, Direction, Layout},
@@ -29,13 +29,13 @@ struct Cli {
 }
 
 struct App {
-    target_time: DateTime<Local>,
+    target_time: ZonedDateTime,
     command: Vec<String>,
     should_quit: bool,
 }
 
 impl App {
-    fn new(target_time: DateTime<Local>, command: Vec<String>) -> App {
+    fn new(target_time: ZonedDateTime, command: Vec<String>) -> App {
         App {
             target_time,
             command,
@@ -44,7 +44,7 @@ impl App {
     }
 
     fn should_execute(&self) -> bool {
-        Local::now() >= self.target_time
+        ZonedDateTime::now() >= self.target_time
     }
 }
 
@@ -63,7 +63,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         exit(1);
     }
 
-    let target_time = match parse_time_string(&cli.time, &Local::now()) {
+    let target_time = match parse_time_string(&cli.time, &ZonedDateTime::now()) {
         Ok(time) => time,
         Err(e) => {
             eprintln!("Invalid timestamp format: {}", e);
@@ -71,7 +71,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
 
-    if target_time <= Local::now() {
+    if target_time <= ZonedDateTime::now() {
         eprintln!("Target time must be in the future");
         exit(1);
     }
@@ -167,17 +167,18 @@ fn ui(f: &mut Frame, app: &App) {
         ])
         .areas(f.area());
 
-    let now = Local::now();
-    let remaining = app.target_time.signed_duration_since(now);
+    let now = ZonedDateTime::now();
+    let zone = now.time_zone();
+    let remaining = app.target_time.duration_since(&now);
 
-    let hours = remaining.num_hours();
-    let minutes = remaining.num_minutes() % 60;
-    let seconds = remaining.num_seconds() % 60;
+    let hours = remaining.as_hours();
+    let minutes = remaining.as_mins() % 60;
+    let seconds = remaining.as_secs() % 60;
 
     // Current time
     let current_time = Paragraph::new(format!(
         "Current time: {}",
-        clocktext::date_clock_seconds(&now, &Local)
+        clocktext::date_clock_seconds(&now, zone)
     ))
     .block(Block::default().borders(Borders::NONE))
     .style(Style::default());
@@ -186,14 +187,14 @@ fn ui(f: &mut Frame, app: &App) {
     // Target time
     let target_time = Paragraph::new(format!(
         "Target time:  {}",
-        clocktext::date_clock_seconds(&app.target_time, &Local)
+        clocktext::date_clock_seconds(&app.target_time, zone)
     ))
     .block(Block::default().borders(Borders::NONE))
     .style(Style::default());
     f.render_widget(target_time, target_area);
 
     // Time remaining
-    let remaining_text = if remaining.num_seconds() > 0 {
+    let remaining_text = if remaining.as_secs() > 0 {
         format!("Time remaining: {:02}:{:02}:{:02}", hours, minutes, seconds)
     } else {
         "Time remaining: 00:00:00".to_string()
@@ -219,6 +220,12 @@ fn ui(f: &mut Frame, app: &App) {
     f.render_widget(instructions, help_area);
 }
 
+/// The formats of a date and a clock time with no time zone.
+const DATE_TIME_FORMATS: [&str; 3] = ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M"];
+
+/// The formats of a clock time with no date.
+const TIME_FORMATS: [&str; 2] = ["%H:%M:%S", "%H:%M"];
+
 /// Reads the time that a person wrote. `now` is the present time, in the time zone
 /// of that person.
 ///
@@ -226,75 +233,71 @@ fn ui(f: &mut Frame, app: &App) {
 ///
 /// Gives an error for text in no known format, and for a local time that a clock
 /// change skips or repeats.
-fn parse_time_string<Tz: TimeZone>(
-    time_str: &str,
-    now: &DateTime<Tz>,
-) -> Result<DateTime<Tz>, Box<dyn Error>> {
-    let zone = now.timezone();
+fn parse_time_string(time_str: &str, now: &ZonedDateTime) -> Result<ZonedDateTime, Box<dyn Error>> {
+    let zone = now.time_zone();
 
     // Try parsing as RFC3339 (with timezone)
-    if let Ok(dt) = DateTime::parse_from_rfc3339(time_str) {
-        return Ok(dt.with_timezone(&zone));
+    if let Ok(instant) = time_str.parse::<Timestamp>() {
+        return Ok(instant.to_zoned_datetime(zone.clone()));
     }
 
     // Try parsing common formats without timezone (assume local)
-    let formats = vec![
-        "%Y-%m-%dT%H:%M:%S",
-        "%Y-%m-%d %H:%M:%S",
-        "%Y-%m-%d %H:%M",
-        "%H:%M:%S",
-        "%H:%M",
-    ];
-
-    for format in &formats {
-        if let Ok(naive_dt) = NaiveDateTime::parse_from_str(time_str, format) {
-            let dt = zone
-                .from_local_datetime(&naive_dt)
-                .single()
-                .ok_or("Invalid local time")?;
-            return Ok(dt);
+    for format in DATE_TIME_FORMATS {
+        if let Ok(local) = civil::DateTime::strptime(format, time_str) {
+            return local_time(local, zone);
         }
+    }
 
-        // For time-only formats, try parsing just the time
-        if format == &"%H:%M:%S" || format == &"%H:%M" {
-            if let Ok(naive_time) = chrono::NaiveTime::parse_from_str(time_str, format) {
-                // Create datetime in local timezone directly
-                let today_at_time = now.date_naive().and_time(naive_time);
-                let dt_today = zone
-                    .from_local_datetime(&today_at_time)
-                    .single()
-                    .ok_or("Invalid local time")?;
-
-                // Calculate both today and tomorrow options
-                let dt_tomorrow = dt_today.clone() + chrono::Duration::days(1);
-
-                // Choose the closest future time
-                let chosen_dt = if dt_today > *now {
-                    // Time hasn't passed today, use it
-                    dt_today
-                } else {
-                    // Time has passed today, use tomorrow
-                    dt_tomorrow
-                };
-
-                // For 12-hour ambiguity: if the chosen time is more than 12 hours away,
-                // check if the opposite AM/PM would be closer and still in the future
-                let duration_to_chosen = chosen_dt.clone().signed_duration_since(now);
-                if duration_to_chosen.num_hours() > 12 {
-                    // Try the opposite AM/PM (subtract 12 hours)
-                    let alternative = chosen_dt.clone() - chrono::Duration::hours(12);
-                    if alternative > *now {
-                        // The alternative is in the future and closer, use it
-                        return Ok(alternative);
-                    }
-                }
-
-                return Ok(chosen_dt);
-            }
+    // For time-only formats, try parsing just the time
+    for format in TIME_FORMATS {
+        if let Ok(time) = civil::Time::strptime(format, time_str) {
+            return next_at(time, now);
         }
     }
 
     Err(format!("Could not parse time: {}", time_str).into())
+}
+
+/// Gives the instant at which the clock of `zone` shows `local`.
+///
+/// # Errors
+///
+/// Gives an error for a local time that a clock change skips or repeats.
+fn local_time(local: civil::DateTime, zone: &TimeZone) -> Result<ZonedDateTime, Box<dyn Error>> {
+    zone.to_ambiguous_zoned_datetime(local)
+        .unambiguous()
+        .map_err(|_| "Invalid local time".into())
+}
+
+/// Gives the closest future time that a person can mean with the clock time `time`.
+///
+/// # Errors
+///
+/// Gives an error when a clock change of today skips or repeats `time`.
+fn next_at(time: civil::Time, now: &ZonedDateTime) -> Result<ZonedDateTime, Box<dyn Error>> {
+    let today = local_time(now.date().to_datetime(time), now.time_zone())?;
+
+    // Choose the closest future time
+    let chosen = if today > *now {
+        // Time hasn't passed today, use it
+        today
+    } else {
+        // Time has passed today, use tomorrow
+        today.checked_add(SignedDuration::from_hours(24))?
+    };
+
+    // For 12-hour ambiguity: if the chosen time is more than 12 hours away,
+    // check if the opposite AM/PM would be closer and still in the future
+    if chosen.duration_since(now).as_hours() > 12 {
+        // Try the opposite AM/PM (subtract 12 hours)
+        let alternative = chosen.checked_sub(SignedDuration::from_hours(12))?;
+        if alternative > *now {
+            // The alternative is in the future and closer, use it
+            return Ok(alternative);
+        }
+    }
+
+    Ok(chosen)
 }
 
 #[cfg(test)]
@@ -327,9 +330,9 @@ mod tests {
 
     #[test]
     fn the_target_time_shows_in_the_12_hour_format() {
-        let target = Local
-            .with_ymd_and_hms(2026, 12, 3, 15, 45, 12)
-            .single()
+        let target = civil::date(2026, 12, 3)
+            .at(15, 45, 12, 0)
+            .to_zoned_datetime(TimeZone::system())
             .expect("a local time that exists in each zone");
         let rows = screen_rows(&App::new(target, vec!["true".to_string()]));
         assert!(
@@ -348,12 +351,18 @@ mod tests {
     /// The time that `runat` takes for `text`, or its error. The present time is
     /// `now`, in `zone`. The two times are RFC 3339 text.
     fn target_in(zone: &str, now: &str, text: &str) -> Result<String, String> {
-        let zone: chrono_tz::Tz = zone.parse().expect("chrono-tz holds the zone");
-        let now = DateTime::parse_from_rfc3339(now)
+        let now = now
+            .parse::<Timestamp>()
             .expect("the present time is RFC 3339")
-            .with_timezone(&zone);
+            .in_tz(zone)
+            .expect("the time zone database of the system holds the zone: install tzdata");
         parse_time_string(text, &now)
-            .map(|target| target.to_rfc3339())
+            .map(|target| {
+                target
+                    .timestamp()
+                    .display_with_offset(target.offset())
+                    .to_string()
+            })
             .map_err(|error| error.to_string())
     }
 

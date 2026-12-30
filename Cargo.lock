@@ -11062,11 +11062,10 @@ dependencies = [
  "altscreen",
  "buildinfo",
  "childenv",
- "chrono",
- "chrono-tz",
  "clap",
  "clocktext",
  "crossterm",
+ "jiff 1.1.1",
  "ratatui",
 ]
 
