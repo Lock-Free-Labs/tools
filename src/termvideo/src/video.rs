@@ -35,8 +35,14 @@ fn is_light_color(color: (u8, u8, u8)) -> bool {
 }
 
 pub(super) struct FontManager {
-    fonts: Vec<FontVec>,
-    glyph_cache: HashMap<char, usize>, // Character -> font index
+    /// The preferred font. It also draws each character that no font has.
+    first: FontVec,
+    /// The fonts for the characters that `first` does not have, in the order of
+    /// their preference.
+    others: Vec<FontVec>,
+    /// For each character of the past, the index in `others` of its font, or
+    /// `None` for `first`.
+    glyph_cache: HashMap<char, Option<usize>>,
 }
 
 impl FontManager {
@@ -67,32 +73,35 @@ impl FontManager {
             }
         }
 
-        if fonts.is_empty() {
-            return Err(anyhow::anyhow!("No fonts could be loaded"));
-        }
+        let mut fonts = fonts.into_iter();
+        let first = fonts
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("No fonts could be loaded"))?;
 
         Ok(FontManager {
-            fonts,
+            first,
+            others: fonts.collect(),
             glyph_cache: HashMap::new(),
         })
     }
 
+    /// The count of the fonts.
+    fn count(&self) -> usize {
+        self.others.len() + 1
+    }
+
     pub(super) fn get_best_font_for_char(&mut self, ch: char) -> &FontVec {
-        // Check cache first
-        if let Some(&font_index) = self.glyph_cache.get(&ch) {
-            return &self.fonts[font_index];
-        }
-
-        // Find font that contains this character
-        for (i, font) in self.fonts.iter().enumerate() {
-            if font.glyph_id(ch).0 != 0 {
-                self.glyph_cache.insert(ch, i);
-                return &self.fonts[i];
+        let has_glyph = |font: &FontVec| font.glyph_id(ch).0 != 0;
+        let place = *self.glyph_cache.entry(ch).or_insert_with(|| {
+            if has_glyph(&self.first) {
+                None
+            } else {
+                self.others.iter().position(has_glyph)
             }
-        }
-
-        // Fallback to first font
-        &self.fonts[0]
+        });
+        place
+            .and_then(|place| self.others.get(place))
+            .unwrap_or(&self.first)
     }
 }
 
@@ -441,7 +450,7 @@ fn generate_and_encode_video(
     // Load the fonts before FFmpeg starts: a font error then leaves no FFmpeg
     // child, and `-y` does not truncate the file at the output path.
     let mut font_manager = FontManager::new(settings.font)?;
-    report(Progress::FontsLoaded(font_manager.fonts.len()));
+    report(Progress::FontsLoaded(font_manager.count()));
 
     let mut encoder = Encoder::start(settings, &painter.layout, chapters_file)?;
 
@@ -451,7 +460,7 @@ fn generate_and_encode_video(
         settings.theme.clone(),
     );
 
-    let mut event_index = 0;
+    let mut events = source.events.iter().peekable();
     let mut last_output = 0.0;
 
     // The frame rate that a person sees. A GIF drops frames to get its rate.
@@ -466,15 +475,13 @@ fn generate_and_encode_video(
         let current_time = frame_num as f64 * frame_duration;
 
         // Process events up to current time
-        while event_index < source.events.len() && source.events[event_index].time <= current_time {
-            let event = &source.events[event_index];
+        while let Some(event) = events.next_if(|event| event.time <= current_time) {
             if matches!(event.event_type, EventType::Output) {
                 terminal_state
                     .process_output(&event.data)
                     .context("Failed to process terminal output")?;
                 last_output = event.time;
             }
-            event_index += 1;
         }
 
         // Protect status bar from overlap before rendering

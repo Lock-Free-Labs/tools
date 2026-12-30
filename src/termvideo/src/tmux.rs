@@ -21,15 +21,13 @@ pub fn is_status_bar_row(state: &TerminalState, row_index: usize) -> bool {
 }
 
 pub fn detect_tmux_layout(state: &TerminalState) -> Option<TmuxLayout> {
-    let grid = &state.grid;
-    if grid.is_empty() {
-        return None;
-    }
-
-    // Check for tmux status bar - usually at the bottom
-    let last_row = grid.len() - 1;
-    if last_row > 0 {
-        let status_row = &grid[last_row];
+    // Check for tmux status bar - usually at the bottom. A grid with one row
+    // has no room for one.
+    if let [content @ .., status_row] = state.grid.as_slice() {
+        let last_row = content.len();
+        if last_row == 0 {
+            return None;
+        }
 
         // Check if this row has characteristics of a tmux status bar.
         // Only match on specific known tmux status bar colors, not any non-default color.
@@ -94,12 +92,8 @@ pub fn adjust_coordinates_for_tmux(
 pub fn protect_status_bar_area(state: &mut TerminalState) {
     // Ensure status bar area is protected from application content
     if let Some(layout) = detect_tmux_layout(state) {
-        let status_row = layout.status_bar_row;
-
         // Clear any non-status content that might have been written to the status bar
-        if status_row < state.grid.len() {
-            let row = &mut state.grid[status_row];
-
+        if let Some(row) = state.grid.get_mut(layout.status_bar_row) {
             // Check if this looks like application content rather than status bar
             let non_status_chars = row
                 .iter()
@@ -130,9 +124,8 @@ pub fn debug_status_bar(state: &TerminalState) {
     // Debug function to analyze status bar content
     if let Some(layout) = detect_tmux_layout(state) {
         let status_row = layout.status_bar_row;
-        if status_row < state.grid.len() {
+        if let Some(row) = state.grid.get(status_row) {
             eprintln!("Status bar analysis (row {}):", status_row);
-            let row = &state.grid[status_row];
 
             for (i, cell) in row.iter().enumerate().take(20) {
                 // Show first 20 chars
