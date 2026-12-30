@@ -38,10 +38,6 @@ fn detect_package_manager(dir: &Path) -> Option<&'static str> {
     }
 }
 
-fn format_command(args: &[&str]) -> String {
-    args.join(" ")
-}
-
 fn main() {
     let cli = Cli::parse();
 
@@ -117,39 +113,39 @@ fn main() {
                 detected_pm.unwrap()
             };
 
-            let cmd_args = match pm {
+            let args = match pm {
                 "pnpm" => {
                     if cli.latest {
-                        vec!["pnpm", "up", "-L"]
+                        vec!["up", "-L"]
                     } else {
-                        vec!["pnpm", "up"]
+                        vec!["up"]
                     }
                 }
                 "yarn" => {
                     if cli.latest {
-                        vec!["yarn", "upgrade", "--latest"]
+                        vec!["upgrade", "--latest"]
                     } else {
-                        vec!["yarn", "upgrade"]
+                        vec!["upgrade"]
                     }
                 }
                 _ => {
                     // npm or default
                     if cli.latest {
-                        vec!["npm", "update", "--latest"]
+                        vec!["update", "--latest"]
                     } else {
-                        vec!["npm", "update"]
+                        vec!["update"]
                     }
                 }
             };
 
             println!(
-                "Running '{}' in {}",
-                format_command(&cmd_args),
+                "Running '{pm} {}' in {}",
+                args.join(" "),
                 dir_path.display()
             );
 
-            let output = childenv::command(cmd_args[0])
-                .args(&cmd_args[1..])
+            let output = childenv::command(pm)
+                .args(&args)
                 .current_dir(dir_path)
                 .output();
 

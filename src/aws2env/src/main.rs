@@ -65,15 +65,12 @@ fn parse_ini_file(content: &str) -> HashMap<String, HashMap<String, String>> {
             result
                 .entry(current_section.clone())
                 .or_insert_with(HashMap::new);
-        } else if line.contains('=') {
-            let parts: Vec<&str> = line.splitn(2, '=').collect();
-            if parts.len() == 2 && !current_section.is_empty() {
-                let key = parts[0].trim().to_string();
-                let value = parts[1].trim().to_string();
+        } else if let Some((key, value)) = line.split_once('=') {
+            if !current_section.is_empty() {
                 result
                     .entry(current_section.clone())
                     .or_insert_with(HashMap::new)
-                    .insert(key, value);
+                    .insert(key.trim().to_string(), value.trim().to_string());
             }
         }
     }
@@ -261,4 +258,48 @@ fn main() -> Result<()> {
     print_export_commands(&credentials);
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_ini_file;
+
+    /// The value of `key` in `section` of `content`.
+    fn value(content: &str, section: &str, key: &str) -> Option<String> {
+        parse_ini_file(content).get(section)?.get(key).cloned()
+    }
+
+    #[test]
+    fn a_pair_belongs_to_the_section_above_it() {
+        let content = "[default]\nregion = us-east-1\n\n[work]\nregion=eu-west-1\n";
+        assert_eq!(
+            value(content, "default", "region").as_deref(),
+            Some("us-east-1")
+        );
+        assert_eq!(
+            value(content, "work", "region").as_deref(),
+            Some("eu-west-1")
+        );
+    }
+
+    /// A secret key can end in `=`, thus only the first `=` divides the pair.
+    #[test]
+    fn only_the_first_equals_sign_divides_a_pair() {
+        assert_eq!(
+            value("[default]\nsecret = ab=cd==\n", "default", "secret").as_deref(),
+            Some("ab=cd==")
+        );
+        assert_eq!(
+            value("[default]\nempty =\n", "default", "empty").as_deref(),
+            Some("")
+        );
+    }
+
+    /// A pair above each section, a comment, and a line with no `=`.
+    #[test]
+    fn a_line_that_is_no_pair_of_a_section_is_ignored() {
+        let parsed = parse_ini_file("region = us-east-1\n[default]\n# a = b\n; c = d\nword\n");
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed.get("default").is_some_and(|pairs| pairs.is_empty()));
+    }
 }

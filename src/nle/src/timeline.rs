@@ -377,7 +377,7 @@ fn label_step(pixels_per_second: f64) -> Option<f64> {
     if let Some(step) = LABEL_STEPS.into_iter().find(|&step| fits(step)) {
         return Some(step);
     }
-    let mut step = LABEL_STEPS[LABEL_STEPS.len() - 1];
+    let [.., mut step] = LABEL_STEPS;
     for _ in 0..MAX_STEP_DOUBLINGS {
         step *= 2.0;
         if fits(step) {

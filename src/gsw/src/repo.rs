@@ -1287,7 +1287,7 @@ fn line_counts(old: &[u8], new: &[u8]) -> NumStat {
 }
 
 fn is_binary(buf: &[u8]) -> bool {
-    buf[..buf.len().min(8000)].contains(&0)
+    buf.get(..8000).unwrap_or(buf).contains(&0)
 }
 
 /// Read a blob's bytes from the object DB (empty vec on failure).

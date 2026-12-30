@@ -905,7 +905,7 @@ impl Board {
             .iter()
             .position(|job| job.id == id)
             .unwrap_or_else(|| position.min(last));
-        Some((jobs[index].id, index))
+        Some((jobs.get(index)?.id, index))
     }
 
     /// Tells if the board shows the two merge sections: the merge queue and
@@ -1196,7 +1196,7 @@ impl Board {
     /// Moves the selection to the next row: an item row or a job row.
     pub fn select_next(&mut self, now: DateTime<Utc>) {
         self.settle(now);
-        self.move_selection(now, |index, rows| (index + 1).min(rows.len() - 1));
+        self.move_selection(now, |index, rows| Some((index + 1).min(rows.len() - 1)));
     }
 
     /// Moves the selection one page down.
@@ -1211,20 +1211,20 @@ impl Board {
         self.settle(now);
         let page = self.page();
         self.move_selection(now, |index, rows| {
-            let target = rows[index] + page;
+            let target = rows.get(index)? + page;
             let slot = rows.partition_point(|&row| row <= target) - 1;
-            if slot == index {
+            Some(if slot == index {
                 (index + 1).min(rows.len() - 1)
             } else {
                 slot
-            }
+            })
         });
     }
 
     /// Moves the selection to the previous row: an item row or a job row.
     pub fn select_previous(&mut self, now: DateTime<Utc>) {
         self.settle(now);
-        self.move_selection(now, |index, _| index.saturating_sub(1));
+        self.move_selection(now, |index, _| Some(index.saturating_sub(1)));
     }
 
     /// Moves the selection one page up.
@@ -1240,13 +1240,13 @@ impl Board {
         self.settle(now);
         let page = self.page();
         self.move_selection(now, |index, rows| {
-            let target = rows[index].saturating_sub(page);
+            let target = rows.get(index)?.saturating_sub(page);
             let slot = rows.partition_point(|&row| row < target);
-            if slot == index {
+            Some(if slot == index {
                 index.saturating_sub(1)
             } else {
                 slot
-            }
+            })
         });
     }
 
@@ -1261,8 +1261,13 @@ impl Board {
     /// `target` gets the current position and the screen row of each row that
     /// the selection can mark, in order. The screen row is the index in
     /// `build_rows`. The rows are the item rows and the job rows of the
-    /// expanded runs. When the selection is not among them, it stays.
-    fn move_selection(&mut self, now: DateTime<Utc>, target: impl Fn(usize, &[usize]) -> usize) {
+    /// expanded runs. When the selection is not among them, it stays. It stays
+    /// too when `target` gives `None`.
+    fn move_selection(
+        &mut self,
+        now: DateTime<Utc>,
+        target: impl Fn(usize, &[usize]) -> Option<usize>,
+    ) {
         let slots = self.selectable_rows(now);
         let screen_rows: Vec<usize> = self
             .build_rows(now)
@@ -1280,7 +1285,7 @@ impl Board {
             .selected
             .as_ref()
             .and_then(|current| slots.iter().position(|slot| slot == current))
-            .and_then(|index| slots.get(target(index, &screen_rows)).cloned());
+            .and_then(|index| slots.get(target(index, &screen_rows)?).cloned());
         if moved.is_some() {
             self.selected = moved;
         }

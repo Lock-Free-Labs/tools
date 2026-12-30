@@ -88,9 +88,10 @@ fn main() -> Result<(), Box<dyn Error>> {
     drop(session);
 
     // Now execute the command if we have one
-    if let Some(command) = command_to_run {
-        let mut cmd = childenv::command(&command[0]);
-        cmd.args(&command[1..]);
+    let command = command_to_run.as_deref().and_then(<[String]>::split_first);
+    if let Some((program, args)) = command {
+        let mut cmd = childenv::command(program);
+        cmd.args(args);
 
         match cmd.status() {
             Ok(status) => {
@@ -154,7 +155,7 @@ fn run_app(
 }
 
 fn ui(f: &mut Frame, app: &App) {
-    let chunks = Layout::default()
+    let [now_area, target_area, remaining_area, command_area, help_area] = Layout::default()
         .direction(Direction::Vertical)
         .margin(1)
         .constraints([
@@ -164,7 +165,7 @@ fn ui(f: &mut Frame, app: &App) {
             Constraint::Length(3),
             Constraint::Min(0),
         ])
-        .split(f.area());
+        .areas(f.area());
 
     let now = Local::now();
     let remaining = app.target_time.signed_duration_since(now);
@@ -180,7 +181,7 @@ fn ui(f: &mut Frame, app: &App) {
     ))
     .block(Block::default().borders(Borders::NONE))
     .style(Style::default());
-    f.render_widget(current_time, chunks[0]);
+    f.render_widget(current_time, now_area);
 
     // Target time
     let target_time = Paragraph::new(format!(
@@ -189,7 +190,7 @@ fn ui(f: &mut Frame, app: &App) {
     ))
     .block(Block::default().borders(Borders::NONE))
     .style(Style::default());
-    f.render_widget(target_time, chunks[1]);
+    f.render_widget(target_time, target_area);
 
     // Time remaining
     let remaining_text = if remaining.num_seconds() > 0 {
@@ -201,21 +202,21 @@ fn ui(f: &mut Frame, app: &App) {
     let time_remaining = Paragraph::new(remaining_text)
         .block(Block::default().borders(Borders::NONE))
         .style(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD));
-    f.render_widget(time_remaining, chunks[2]);
+    f.render_widget(time_remaining, remaining_area);
 
     // Command
     let command_text = format!("Command: {}", app.command.join(" "));
     let command = Paragraph::new(command_text)
         .block(Block::default().borders(Borders::NONE))
         .style(Style::default().add_modifier(Modifier::BOLD));
-    f.render_widget(command, chunks[3]);
+    f.render_widget(command, command_area);
 
     // Instructions
     let instructions = Paragraph::new("Press CTRL-C to abort")
         .block(Block::default().borders(Borders::NONE))
         .style(Style::default())
         .alignment(Alignment::Center);
-    f.render_widget(instructions, chunks[4]);
+    f.render_widget(instructions, help_area);
 }
 
 fn parse_time_string(time_str: &str) -> Result<DateTime<Local>, Box<dyn Error>> {

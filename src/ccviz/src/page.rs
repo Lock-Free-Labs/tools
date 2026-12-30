@@ -296,10 +296,6 @@ fn pair(x: f64, y: f64) -> String {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "an index that is not in the page fails the test"
-)]
 mod tests {
     use super::*;
     use crate::table::{Measure, REST_NAME};

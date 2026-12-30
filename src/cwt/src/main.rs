@@ -224,6 +224,14 @@ fn print_available(family: &Family, quiet: bool) {
     }
 }
 
+/// Ends `cwt` for a `name` that no worktree of the family has. The list of the
+/// worktrees follows the error.
+fn exit_with_no_match(family: &Family, name: &str, quiet: bool) -> ! {
+    error!(quiet, "Error: Worktree '{}' not found", name);
+    print_available(family, quiet);
+    exit(exit_codes::WORKTREE_NOT_FOUND);
+}
+
 /// Formats `names` as a quoted alternation: `'main' or 'master'`.
 ///
 /// The missing-main-worktree error is built from [`MAIN_BRANCH_NAMES`] through
@@ -428,17 +436,17 @@ fn main() {
 
     // Handle different modes
     if cli.forward {
-        let Some(index) = family.next() else {
+        let Some(path) = family.next().and_then(|index| family.path(index)) else {
             error!(cli.quiet, "Error: Could not determine current worktree");
             exit(exit_codes::CURRENT_UNKNOWN);
         };
-        println!("{}", family.path(index).display());
+        println!("{}", path.display());
     } else if cli.prev {
-        let Some(index) = family.previous() else {
+        let Some(path) = family.previous().and_then(|index| family.path(index)) else {
             error!(cli.quiet, "Error: Could not determine current worktree");
             exit(exit_codes::CURRENT_UNKNOWN);
         };
-        println!("{}", family.path(index).display());
+        println!("{}", path.display());
     } else if cli.main {
         // Main worktree: branch main, or branch master when there is no main.
         // Standing at it — in its top directory, not merely somewhere inside
@@ -474,23 +482,22 @@ fn main() {
     } else if let Some(name) = &cli.target {
         match family.find(name) {
             WorktreeMatch::Single(index) => {
-                println!("{}", family.path(index).display());
+                let Some(path) = family.path(index) else {
+                    exit_with_no_match(&family, name, cli.quiet);
+                };
+                println!("{}", path.display());
             }
             WorktreeMatch::Multiple(indices) => {
                 error!(
                     cli.quiet,
                     "Error: Multiple worktrees match '{}'. Be more specific:", name
                 );
-                for index in indices {
-                    error!(cli.quiet, "  {}", family.label(index));
+                for label in indices.into_iter().filter_map(|index| family.label(index)) {
+                    error!(cli.quiet, "  {}", label);
                 }
                 exit(exit_codes::MULTIPLE_MATCHES);
             }
-            WorktreeMatch::None => {
-                error!(cli.quiet, "Error: Worktree '{}' not found", name);
-                print_available(&family, cli.quiet);
-                exit(exit_codes::WORKTREE_NOT_FOUND);
-            }
+            WorktreeMatch::None => exit_with_no_match(&family, name, cli.quiet),
         }
     } else {
         print_listing(&family, cli.quiet);

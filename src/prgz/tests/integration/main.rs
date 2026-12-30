@@ -11,6 +11,10 @@
     clippy::expect_used,
     reason = "every unwrap and expect in these tests is an assertion, not an unhandled error: on the temporary directories and fixture files that a test just made, on the spawn of the freshly built binary, or on the prgz API under test"
 )]
+#![allow(
+    clippy::indexing_slicing,
+    reason = "a panic in a test helper is a failed test"
+)]
 
 mod cli;
 mod compress;

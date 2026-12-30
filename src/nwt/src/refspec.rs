@@ -98,17 +98,13 @@ impl RemoteFetchRefspecs {
                 continue;
             };
 
-            let index = if let Some(index) = remotes.iter().position(|remote| remote.name == name) {
-                index
-            } else {
-                remotes.push(Remote {
+            let refspec = FetchRefspec::parse(value);
+            match remotes.iter_mut().find(|remote| remote.name == name) {
+                Some(remote) => remote.refspecs.extend(refspec),
+                None => remotes.push(Remote {
                     name: name.to_owned(),
-                    refspecs: Vec::new(),
-                });
-                remotes.len() - 1
-            };
-            if let Some(refspec) = FetchRefspec::parse(value) {
-                remotes[index].refspecs.push(refspec);
+                    refspecs: refspec.into_iter().collect(),
+                }),
             }
         }
 

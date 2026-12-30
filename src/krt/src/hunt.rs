@@ -1302,13 +1302,10 @@ impl<'a, 's, W: Write> Hunt<'a, 's, W> {
         self.status.show(Event::Tick);
         let mut moved = false;
         let mut place = 0;
-        while place < self.flights.len() {
-            let taken = {
-                let flight = &mut self.flights[place];
-                flight
-                    .run
-                    .turn(Duration::ZERO, self.stop, self.writer, &mut flight.scorer)
-            };
+        while let Some(flight) = self.flights.get_mut(place) {
+            let taken = flight
+                .run
+                .turn(Duration::ZERO, self.stop, self.writer, &mut flight.scorer);
             let turn = match taken {
                 Ok(turn) => turn,
                 Err(fault) => {
@@ -1994,7 +1991,8 @@ fn table(rows: &[Row], columns: &[&Column]) -> Vec<String> {
         .map(|(index, column)| {
             cells
                 .iter()
-                .map(|row| ui::display_width(&row[index]))
+                .filter_map(|row| row.get(index))
+                .map(|cell| ui::display_width(cell))
                 .chain(std::iter::once(ui::display_width(column.heading)))
                 .max()
                 .unwrap_or_default()

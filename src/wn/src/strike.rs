@@ -122,27 +122,36 @@ impl<'a> Strikes<'a> {
                 continue;
             }
             let class = closer.run.marks % RULE_OF_THREE;
-            let opener = (floors[class]..at).rev().find(|&index| {
-                let opener = &delimiters[index];
-                live[index]
+            let floor = floors.get(class).copied().unwrap_or(0);
+            // Each side ends in front of the closer before the zip, because a
+            // `Zip` steps back over each later item one at a time.
+            let openers = delimiters.iter().enumerate().take(at).skip(floor);
+            let alive = live.iter().take(at).skip(floor);
+            let opener = openers.zip(alive).rfind(|((_, opener), live)| {
+                **live
                     && opener.can_open
                     && (!(closer.can_open || opener.can_close)
                         || class == 0
                         || !(opener.run.marks + closer.run.marks).is_multiple_of(RULE_OF_THREE))
             });
-            if let Some(index) = opener {
-                let opener = &delimiters[index];
+            if let Some(((index, opener), _)) = opener {
                 if opener.run.marks == closer.run.marks {
                     strikes.push(Strike {
                         opener: opener.run,
                         closer: closer.run,
                     });
                 }
-                live[index..=at].fill(false);
+                for live in live.iter_mut().take(at + 1).skip(index) {
+                    *live = false;
+                }
             } else {
-                floors[class] = at;
+                if let Some(floor) = floors.get_mut(class) {
+                    *floor = at;
+                }
                 if !closer.can_open {
-                    live[at] = false;
+                    if let Some(live) = live.get_mut(at) {
+                        *live = false;
+                    }
                 }
             }
         }
@@ -399,6 +408,7 @@ const PUNCTUATION: &[(char, char)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     /// The HTML that GitHub made of each case, one case to a line: the case, a
     /// tab, and the HTML inside the paragraph.
@@ -541,6 +551,21 @@ mod tests {
 
         let full = format!("{prefix}{}a~ b", "~".repeat(MAX_RUN_MARKS));
         assert!(Strikes::of(&full).strikes.is_empty());
+    }
+
+    /// The search for the opener starts at its closer. One that starts at the
+    /// end of the text reads each later run for each closer, and it does not
+    /// complete inside the time limit.
+    #[test]
+    fn the_search_for_an_opener_does_not_read_the_runs_after_its_closer() {
+        const PAIRS: usize = 500_000;
+        let (done, strikes) = mpsc::channel();
+        std::thread::spawn(move || {
+            let text = "~~a~~ ".repeat(PAIRS);
+            let _ = done.send(Strikes::of(&text).strikes.len());
+        });
+
+        assert_eq!(strikes.recv_timeout(testwait::EVENT_BOUND), Ok(PAIRS));
     }
 
     /// [`Strikes::after`] reads only a suffix of the text of its strikes, and

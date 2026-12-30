@@ -80,9 +80,8 @@ impl MacAddress {
         }
 
         let mut bytes = [0_u8; 6];
-        for (i, byte) in bytes.iter_mut().enumerate() {
-            // Safe: cleaned_bytes is ASCII, len == 12, and i ranges 0..6.
-            let pair = &cleaned_bytes[i * 2..i * 2 + 2];
+        let (pairs, _) = cleaned_bytes.as_chunks::<2>();
+        for (byte, pair) in bytes.iter_mut().zip(pairs) {
             let hex_str = std::str::from_utf8(pair).expect("ASCII pair is valid UTF-8");
             *byte = u8::from_str_radix(hex_str, 16)
                 .with_context(|| format!("Invalid hex in MAC address: {hex_str}"))?;

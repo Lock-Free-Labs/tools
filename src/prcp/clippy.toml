@@ -52,3 +52,9 @@ disallowed-types = [
     { path = "termion::screen::AlternateScreen", reason = "enter the alternate screen through altscreen::Session::enter; it erases the screen in the same write, and mosh ignores mode 1049" },
     { path = "arboard::Clipboard", reason = "hold the clipboard through sysclip::Clipboard, or open one with sysclip::Clipboard::open_native for a poll; sysclip keeps the mosh-rs shims and the order rule" },
 ]
+
+# A panic in a `#[test]` function or in a `#[cfg(test)]` module is a failed test
+# and not a defect, thus `clippy::indexing_slicing` does not read that code. This
+# setting does not excuse a helper function in a `tests/` file: the root file of
+# such a test target states the allowance.
+allow-indexing-slicing-in-tests = true

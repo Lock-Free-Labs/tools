@@ -157,8 +157,8 @@ pub fn group_by_process(flat: Vec<ListeningProcess>) -> Vec<ListeningProcess> {
 
     for entry in flat {
         let key = (entry.port, entry.pid, entry.name.clone());
-        match index.get(&key) {
-            Some(&i) => groups[i].addresses.extend(entry.addresses),
+        match index.get(&key).and_then(|&i| groups.get_mut(i)) {
+            Some(group) => group.addresses.extend(entry.addresses),
             None => {
                 index.insert(key, groups.len());
                 groups.push(entry);

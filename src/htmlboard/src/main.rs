@@ -33,11 +33,10 @@ fn pretty_print_html(html: &str) -> String {
     let mut in_tag = false;
     let mut tag_content = String::new();
 
-    let chars: Vec<char> = html.chars().collect();
-    let mut i = 0;
+    let mut chars = html.chars().peekable();
 
-    while i < chars.len() {
-        match chars[i] {
+    while let Some(character) = chars.next() {
+        match character {
             '<' => {
                 // Trim whitespace before tag
                 let trimmed = result.trim_end();
@@ -48,7 +47,7 @@ fn pretty_print_html(html: &str) -> String {
                 tag_content.push('<');
 
                 // Look ahead to determine tag type
-                if i + 1 < chars.len() && chars[i + 1] == '/' {
+                if chars.peek() == Some(&'/') {
                     // Closing tag
                     indent = indent.saturating_sub(1);
                 }
@@ -75,16 +74,15 @@ fn pretty_print_html(html: &str) -> String {
             }
             _ => {
                 if in_tag {
-                    tag_content.push(chars[i]);
+                    tag_content.push(character);
                 } else {
                     // Skip leading whitespace after tags
-                    if !chars[i].is_whitespace() || !result.ends_with('>') {
-                        result.push(chars[i]);
+                    if !character.is_whitespace() || !result.ends_with('>') {
+                        result.push(character);
                     }
                 }
             }
         }
-        i += 1;
     }
 
     result.trim().to_string()
@@ -113,4 +111,37 @@ fn main() -> Result<()> {
 
     let transformer = HtmlTransformer;
     monitor_clipboard(transformer, DEFAULT_POLL_INTERVAL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pretty_print_html;
+
+    /// A nested element, a void element, a self-closing element, and text
+    /// between them.
+    #[test]
+    fn each_tag_starts_a_line_and_a_child_is_one_step_deeper() {
+        assert_eq!(
+            pretty_print_html("<div>\n  <p>Hello</p><br><img src=\"a\"/></div>"),
+            "<div>\n    <p>Hello\n    </p>\n    <br>\n    <img src=\"a\"/>\n</div>"
+        );
+    }
+
+    /// Text whose characters take more than one byte, inside and outside a tag.
+    #[test]
+    fn a_multibyte_character_stays_whole() {
+        assert_eq!(
+            pretty_print_html("<p title=\"café\">日本語 🎉</p>"),
+            "<p title=\"café\">日本語 🎉\n</p>"
+        );
+    }
+
+    /// Input with no text, and input that ends directly after `<` or inside a tag.
+    #[test]
+    fn an_input_that_ends_early_does_not_panic() {
+        assert_eq!(pretty_print_html(""), "");
+        assert_eq!(pretty_print_html("text <"), "text");
+        assert_eq!(pretty_print_html("text </"), "text");
+        assert_eq!(pretty_print_html("<p"), "");
+    }
 }

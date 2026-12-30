@@ -461,7 +461,8 @@ fn short_waits(paths: &[PathBuf], files: &[syn::File]) -> Vec<Offender> {
             .found
             .into_iter()
             .map(|((file, line, constant), (time, role))| Offender {
-                path: paths[file].clone(),
+                // An offender with no path still fails the audit.
+                path: paths.get(file).cloned().unwrap_or_default(),
                 line,
                 constant,
                 time,

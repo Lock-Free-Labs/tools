@@ -73,14 +73,11 @@ pub fn scaled(
             let [upper, lower] = [row.first, row.second].map(|y| {
                 let Rgb(first) = *picture.get_pixel(column.first, y);
                 let Rgb(second) = *picture.get_pixel(column.second, y);
-                (first, second)
+                channel_pairs(first, second)
+                    .map(|(first, second)| mix(first.into(), second.into(), column.part))
             });
-            let color = [0, 1, 2].map(|channel| {
-                let across = |(first, second): ([u8; 3], [u8; 3])| {
-                    mix(first[channel].into(), second[channel].into(), column.part)
-                };
-                to_channel(mix(across(upper), across(lower), row.part))
-            });
+            let color = channel_pairs(upper, lower)
+                .map(|(upper, lower)| to_channel(mix(upper, lower, row.part)));
             shown.put_pixel(column.place, row.place, Rgb(color));
         }
     }
@@ -126,6 +123,11 @@ fn samples(area: Range<u32>, size: u32, (from, to): (f64, f64), scale: f64) -> V
 /// The value that is at `part` of the way from `first` to `second`.
 fn mix(first: f64, second: f64, part: f64) -> f64 {
     first + (second - first) * part
+}
+
+/// The channels of two colors, one pair for each channel.
+fn channel_pairs<T>([r1, g1, b1]: [T; 3], [r2, g2, b2]: [T; 3]) -> [(T, T); 3] {
+    [(r1, r2), (g1, g2), (b1, b2)]
 }
 
 #[cfg(test)]

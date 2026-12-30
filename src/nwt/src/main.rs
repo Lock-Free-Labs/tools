@@ -2316,13 +2316,13 @@ fn sanitize_repo_name(name: &str) -> Option<String> {
 /// number (e.g., "192"), "issue" is prepended so that `nwt -b 192 fix pagination`
 /// becomes "issue-192-fix-pagination".
 fn join_branch_args(args: &[String]) -> String {
-    if args.is_empty() {
+    let Some(first) = args.first() else {
         return String::new();
-    }
+    };
     // Guard against vacuous truth: "".chars().all(..) returns true, so we also
     // check !is_empty(). Clap's `num_args = 1..` prevents empty strings in
     // practice, but this keeps the function correct when called directly.
-    let first_is_number = !args[0].is_empty() && args[0].chars().all(|c| c.is_ascii_digit());
+    let first_is_number = !first.is_empty() && first.chars().all(|c| c.is_ascii_digit());
     if first_is_number {
         let mut parts = vec!["issue".to_string()];
         parts.extend(args.iter().cloned());
@@ -2552,10 +2552,13 @@ fn run_showing_stderr(mut command: Command) -> io::Result<(ExitStatus, String)> 
             match stderr.read(&mut buf) {
                 Ok(0) => break, // EOF
                 Ok(n) => {
+                    // A reader that reports more bytes than the buffer holds is
+                    // defective, and the loop stops.
+                    let Some(chunk) = buf.get(..n) else { break };
                     // Echo to terminal so user sees progress
-                    eprint!("{}", String::from_utf8_lossy(&buf[..n]));
+                    eprint!("{}", String::from_utf8_lossy(chunk));
                     // Capture for error analysis
-                    captured.extend_from_slice(&buf[..n]);
+                    captured.extend_from_slice(chunk);
                 }
                 Err(_) => break,
             }
@@ -4423,9 +4426,8 @@ fn detect_hook_bootstrap(dir: &Path) -> Option<PackageManager> {
 /// returns `false` and lets the bootstrap proceed.
 fn run_command_installs_dependencies(cmd: &str) -> bool {
     let tokens: Vec<&str> = cmd.split_whitespace().collect();
-    tokens.windows(2).any(|pair| {
-        let program = pair[0];
-        let arg = pair[1];
+    let next = tokens.iter().skip(1);
+    tokens.iter().zip(next).any(|(&program, &arg)| {
         match program {
             "pnpm" | "bun" => arg == "install" || arg == "i",
             "npm" => arg == "install" || arg == "i" || arg == "ci",

@@ -157,10 +157,6 @@ pub(crate) fn float(value: u64) -> f64 {
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "an index that is not in the layout fails the test"
-)]
 mod tests {
     use super::*;
     use crate::table::Layer;

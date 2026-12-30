@@ -31,11 +31,8 @@ impl DerivedPort {
 pub fn unprivileged_port_from_string(input: &str) -> DerivedPort {
     let mut hasher = Sha256::new();
     hasher.update(input.as_bytes());
-    let result = hasher.finalize();
-
-    // `result` is a fixed 32-byte SHA-256 digest, so indexing the first two
-    // bytes directly is always in bounds (and avoids the `string_slice` lint).
-    let mut port = u16::from_be_bytes([result[0], result[1]]);
+    let [high, low, ..] = <[u8; 32]>::from(hasher.finalize());
+    let mut port = u16::from_be_bytes([high, low]);
 
     while port < 1024 {
         port += 1024;

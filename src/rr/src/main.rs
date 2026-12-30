@@ -66,16 +66,20 @@ fn calculate_target_size(dir: &Path) -> u64 {
 }
 
 fn format_size(size: u64) -> String {
-    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB"];
+    /// The units above the byte, smallest first.
+    const LARGER_UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
     let mut size = size as f64;
-    let mut unit_index = 0;
+    let mut unit = "B";
 
-    while size >= 1024.0 && unit_index < UNITS.len() - 1 {
+    for larger in LARGER_UNITS {
+        if size < 1024.0 {
+            break;
+        }
         size /= 1024.0;
-        unit_index += 1;
+        unit = larger;
     }
 
-    format!("{:.2} {}", size, UNITS[unit_index])
+    format!("{size:.2} {unit}")
 }
 
 fn main() {
@@ -194,5 +198,22 @@ fn main() {
 
     if cleanup.dry_run {
         println!("\n{DRY_RUN_END}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_size;
+
+    /// A size at each edge of a unit, and a size past the largest unit.
+    #[test]
+    fn a_size_uses_the_largest_unit_that_it_fills() {
+        assert_eq!(format_size(0), "0.00 B");
+        assert_eq!(format_size(1023), "1023.00 B");
+        assert_eq!(format_size(1024), "1.00 KB");
+        assert_eq!(format_size(1536), "1.50 KB");
+        assert_eq!(format_size(1024 * 1024), "1.00 MB");
+        assert_eq!(format_size(1024_u64.pow(4)), "1.00 TB");
+        assert_eq!(format_size(1024_u64.pow(5)), "1024.00 TB");
     }
 }

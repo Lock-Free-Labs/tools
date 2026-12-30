@@ -232,11 +232,11 @@ fn record_output(
         let mut buffer = vec![0; 4096];
         let mut decoder = TextDecoder::default();
         loop {
-            match reader.read(&mut buffer) {
-                Ok(0) => break, // EOF
-                Ok(n) => {
-                    session.add_event(EventType::Output, decoder.decode(&buffer[..n]));
-                    screen.show(buffer[..n].to_vec(), RETRY_PAUSE);
+            match reader.read(&mut buffer).and_then(|n| read_part(&buffer, n)) {
+                Ok([]) => break, // EOF
+                Ok(data) => {
+                    session.add_event(EventType::Output, decoder.decode(data));
+                    screen.show(data.to_vec(), RETRY_PAUSE);
                 }
                 Err(e) if is_temporary(&e) => thread::sleep(RETRY_PAUSE),
                 Err(e) => {
@@ -483,10 +483,9 @@ fn record_input(
         let mut buffer = vec![0; 4096];
         let mut decoder = TextDecoder::default();
         loop {
-            match input.read(&mut buffer) {
-                Ok(0) => break, // EOF
-                Ok(n) => {
-                    let data = &buffer[..n];
+            match input.read(&mut buffer).and_then(|n| read_part(&buffer, n)) {
+                Ok([]) => break, // EOF
+                Ok(data) => {
                     session.add_event(EventType::Input, decoder.decode(data));
                     if !send(data.to_vec()) && stops_with_writer {
                         break;
@@ -526,6 +525,23 @@ fn announce(output_path: &Path) {
 /// through this function, which ignores the error.
 fn tell(message: &str) {
     let _ = writeln!(io::stderr(), "{message}");
+}
+
+/// Gives the part of `buffer` that a read filled, which is its first `count`
+/// bytes.
+///
+/// # Errors
+///
+/// Fails when the read reported more bytes than `buffer` holds. Only a
+/// defective reader does this.
+fn read_part(buffer: &[u8], count: usize) -> io::Result<&[u8]> {
+    buffer.get(..count).ok_or_else(|| {
+        io::Error::other(format!(
+            "a read reported {count} bytes for a buffer of {} bytes. This is a defect of beta or \
+             of the system, and no fix is known.",
+            buffer.len()
+        ))
+    })
 }
 
 /// Tells whether a read that failed with `error` can succeed later.
@@ -891,8 +907,8 @@ pub async fn record(
 #[cfg(test)]
 mod tests {
     use super::{
-        default_title, next_stop, record_input, recorded_size, write_recording, EventType,
-        InputEnd, RecordingSession, TextDecoder, GLANCE,
+        default_title, next_stop, read_part, record_input, recorded_size, write_recording,
+        EventType, InputEnd, RecordingSession, TextDecoder, GLANCE,
     };
     use chrono::{FixedOffset, TimeZone, Utc};
     use std::ffi::c_int;
@@ -1061,6 +1077,21 @@ mod tests {
         assert!(
             u64::try_from(recorded).unwrap() < PIPED,
             "beta recorded {recorded} bytes"
+        );
+    }
+
+    /// An empty part is the end of the stream, thus it must not hide a
+    /// defective read.
+    #[test]
+    fn a_read_that_reports_more_bytes_than_the_buffer_holds_is_an_error() {
+        assert_eq!(read_part(b"abcd", 4).unwrap(), b"abcd");
+        assert_eq!(
+            read_part(b"abcd", 5).map_err(|error| error.to_string()),
+            Err(
+                "a read reported 5 bytes for a buffer of 4 bytes. This is a defect of beta or \
+                 of the system, and no fix is known."
+                    .to_string()
+            )
         );
     }
 

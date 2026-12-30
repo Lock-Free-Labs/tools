@@ -148,7 +148,10 @@ fn find_pattern(
 
         matches.push(Match {
             offset: match_offset,
-            data: haystack[context_start..context_end].to_vec(),
+            data: haystack
+                .get(context_start..context_end)
+                .unwrap_or_default()
+                .to_vec(),
         });
 
         if !all_matches {
@@ -197,6 +200,13 @@ fn display_hex_dump(
     // Calculate the position of the pattern in the data array
     let pattern_pos_in_data = file_offset - data_start_offset;
 
+    // The byte in a column of the dump, and its index in the data. A column
+    // before the first byte or after the last byte holds none.
+    let byte_at = |display_pos: usize| {
+        let data_index = display_pos.checked_sub(alignment_skip)?;
+        Some((data_index, *data.get(data_index)?))
+    };
+
     // Display the hex dump
     for i in 0.. {
         let display_offset = display_start_offset + i * 16;
@@ -212,13 +222,8 @@ fn display_hex_dump(
 
         // Print hex values
         for j in 0..16 {
-            let display_pos = i * 16 + j;
-
             // Check if this position exists in our data array
-            if display_pos >= alignment_skip && display_pos - alignment_skip < data.len() {
-                let data_index = display_pos - alignment_skip;
-                let byte = data[data_index];
-
+            if let Some((data_index, byte)) = byte_at(i * 16 + j) {
                 // Check if this byte is part of the pattern
                 let in_pattern = data_index >= pattern_pos_in_data
                     && data_index < pattern_pos_in_data + pattern_len;
@@ -243,11 +248,7 @@ fn display_hex_dump(
         // Print ASCII representation
         write!(out, " |")?;
         for j in 0..16 {
-            let display_pos = i * 16 + j;
-
-            if display_pos >= alignment_skip && display_pos - alignment_skip < data.len() {
-                let data_index = display_pos - alignment_skip;
-                let byte = data[data_index];
+            if let Some((data_index, byte)) = byte_at(i * 16 + j) {
                 let in_pattern = data_index >= pattern_pos_in_data
                     && data_index < pattern_pos_in_data + pattern_len;
 

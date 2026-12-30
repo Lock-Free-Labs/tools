@@ -592,14 +592,15 @@ pub fn render_graph(report: &Report, repo: &str, width: usize, start: &StartComm
 
     let mut lines: Vec<String> = entries
         .iter()
+        .zip(&waits)
         .enumerate()
-        .map(|(position, entry)| {
+        .map(|(position, (entry, waits))| {
             row(
                 entry,
                 report.is_ready(position),
                 number_width,
                 row_width,
-                &waits[position],
+                waits,
                 title_width,
             )
         })

@@ -888,17 +888,16 @@ impl Config {
             println!("  {manual_idx}. Enter URL manually");
             println!("  {network_idx}. Search network instead\n");
 
-            match prompt::select_one(&mut Stdio, "Select a controller", network_idx)?
-                .map(|index| index + 1)
-            {
-                Some(choice) if choice <= op_controllers.len() => {
-                    Selection::Op(op_controllers[choice - 1].clone())
-                }
-                Some(choice) if choice == manual_idx => {
+            let Some(index) = prompt::select_one(&mut Stdio, "Select a controller", network_idx)?
+            else {
+                anyhow::bail!(NEEDS_A_TERMINAL);
+            };
+            match op_controllers.get(index) {
+                Some(controller) => Selection::Op(controller.clone()),
+                None if index + 1 == manual_idx => {
                     Selection::Network(get_manual_controller_url().await?)
                 }
-                Some(_) => Selection::Network(network_discover_and_select().await?),
-                None => anyhow::bail!(NEEDS_A_TERMINAL),
+                None => Selection::Network(network_discover_and_select().await?),
             }
         } else {
             Selection::Network(network_discover_and_select().await?)
@@ -1804,10 +1803,12 @@ async fn network_discover_and_select() -> Result<String> {
     let manual_idx = controllers.len() + 1;
     println!("  {manual_idx}. Enter URL manually\n");
 
-    match prompt::select_one(&mut Stdio, "Select a controller", manual_idx)? {
-        Some(index) if index < controllers.len() => controllers[index].url(),
-        Some(_) => get_manual_controller_url().await,
-        None => anyhow::bail!(NEEDS_A_TERMINAL),
+    let Some(index) = prompt::select_one(&mut Stdio, "Select a controller", manual_idx)? else {
+        anyhow::bail!(NEEDS_A_TERMINAL);
+    };
+    match controllers.get(index) {
+        Some(controller) => controller.url(),
+        None => get_manual_controller_url().await,
     }
 }
 

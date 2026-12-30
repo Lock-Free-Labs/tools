@@ -657,12 +657,14 @@ async fn main() -> Result<()> {
     }
 
     // Parse paths: all but last are sources, last is destination
-    if args.paths.len() < 2 {
+    let Some((destination, source_paths)) = args
+        .paths
+        .split_last()
+        .filter(|(_, source_paths)| !source_paths.is_empty())
+    else {
         anyhow::bail!("Usage: prcp <source>... <destination>\n\nAt least one source and a destination are required.");
-    }
-
-    let (source_paths, destination) = args.paths.split_at(args.paths.len() - 1);
-    let destination = destination[0].clone();
+    };
+    let destination = destination.clone();
     let source_paths: Vec<PathBuf> = source_paths.to_vec();
 
     // Resolve all source files (handles glob patterns)
@@ -1545,6 +1547,21 @@ enum CopyMessage {
     Error(String),
 }
 
+/// Give the part of `buffer` that a read filled, which is its first `count` bytes.
+///
+/// # Errors
+///
+/// Fails when the read reported more bytes than `buffer` holds. A reader that
+/// does this is defective, and a copy of the bytes must not go to the destination.
+fn read_part(buffer: &[u8], count: usize) -> Result<&[u8]> {
+    buffer.get(..count).with_context(|| {
+        format!(
+            "A read reported {count} bytes for a buffer of {} bytes. This is a defect of prcp or of the file system, and no fix is known.",
+            buffer.len()
+        )
+    })
+}
+
 /// Calculate Blake3 hash of a file with optional progress indicator, cancellation, and resize support.
 ///
 /// If `shutdown` is provided and becomes true during calculation, the behavior depends
@@ -1612,7 +1629,7 @@ fn calculate_file_hash(
             break;
         }
 
-        hasher.update(&buffer[..bytes_read]);
+        hasher.update(read_part(&buffer, bytes_read)?);
         bytes_hashed += bytes_read as u64;
         iteration_count = iteration_count.wrapping_add(1);
 
@@ -2225,12 +2242,13 @@ async fn copy_sequential(
         };
 
         // Update hash with the data we just read
-        hasher.update(&buffer[..bytes_read]);
+        let data = read_part(&buffer, bytes_read)?;
+        hasher.update(data);
 
         // Write to destination
         guard
             .file_mut()
-            .write_all(&buffer[..bytes_read])
+            .write_all(data)
             .context("Failed to write to destination file")?;
 
         total_bytes += bytes_read as u64;
@@ -2480,12 +2498,13 @@ async fn copy_parallel(
         match data_rx.recv_timeout(Duration::from_millis(100)) {
             Ok(CopyMessage::Data(buffer, bytes_read)) => {
                 // Hash the data
-                hasher.update(&buffer[..bytes_read]);
+                let data = read_part(&buffer, bytes_read)?;
+                hasher.update(data);
 
                 // Write to destination
                 guard
                     .file_mut()
-                    .write_all(&buffer[..bytes_read])
+                    .write_all(data)
                     .context("Failed to write to destination file")?;
 
                 total_bytes += bytes_read as u64;

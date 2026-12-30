@@ -104,8 +104,8 @@ pub async fn format_results(
             result.repositories.len()
         ));
 
-        let mut sorted_repo_paths: Vec<_> = result.repositories.keys().collect();
-        sorted_repo_paths.sort();
+        let mut sorted_repositories: Vec<_> = result.repositories.iter().collect();
+        sorted_repositories.sort_by_key(|&(repo_path, _)| repo_path);
 
         let mut all_summaries = Vec::new();
 
@@ -115,8 +115,7 @@ pub async fn format_results(
             None
         };
 
-        for repo_path in sorted_repo_paths {
-            let commits = &result.repositories[repo_path];
+        for (repo_path, commits) in sorted_repositories {
             write_output(&format!(
                 "📁 {} - {} commits\n",
                 repo_path.display(),

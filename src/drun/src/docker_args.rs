@@ -430,13 +430,13 @@ pub enum BuildxArgs {
 /// without its value, or a switch whose value is not true or false.
 pub fn parse_buildx(args: &[OsString]) -> Result<BuildxArgs, ArgsError> {
     let root = BUILDX.scan(args)?;
-    let Some(&command) = root.positionals.first() else {
+    let Some(&(place, command)) = root.positionals.first() else {
         return Ok(BuildxArgs::Unchanged);
     };
-    if args[command] != CREATE || asks_for_help(&root) {
+    if *command != CREATE || asks_for_help(&root) {
         return Ok(BuildxArgs::Unchanged);
     }
-    let create = BUILDX_CREATE.scan(&args[command + 1..])?;
+    let create = BUILDX_CREATE.scan(args.get(place + 1..).unwrap_or_default())?;
     if !create.positionals.is_empty() || asks_for_help(&create) {
         return Ok(BuildxArgs::Unchanged);
     }
@@ -461,7 +461,7 @@ pub fn parse_buildx(args: &[OsString]) -> Result<BuildxArgs, ArgsError> {
 /// True when the flags of `scan` turn on the help. Docker then prints the
 /// help and does nothing else. The last `--help` or `-h` wins, as for each
 /// switch.
-fn asks_for_help(scan: &Scan) -> bool {
+fn asks_for_help(scan: &Scan<'_>) -> bool {
     scan.flags
         .iter()
         .rev()
@@ -479,7 +479,7 @@ fn asks_for_help(scan: &Scan) -> bool {
 /// Arguments that ask for the help get no error for the shape.
 pub fn parse_logs(args: &[OsString]) -> Result<Request<String>, ArgsError> {
     LOGS.request(args, |scan| match scan.positionals.as_slice() {
-        [container] => Ok(lossy(&args[*container])),
+        [(_, container)] => Ok(lossy(container)),
         _ => Err(ArgsError::Shape {
             command: LOGS.name,
             what: "one container",
@@ -498,7 +498,7 @@ pub fn parse_logs(args: &[OsString]) -> Result<Request<String>, ArgsError> {
 /// Arguments that ask for the help get no error for the shape.
 pub fn parse_exec(args: &[OsString]) -> Result<Request<String>, ArgsError> {
     EXEC.request(args, |scan| match scan.positionals.as_slice() {
-        [container, _command, ..] => Ok(lossy(&args[*container])),
+        [(_, container), _command, ..] => Ok(lossy(container)),
         _ => Err(ArgsError::Shape {
             command: EXEC.name,
             what: "a container and a command",
@@ -529,7 +529,7 @@ pub fn parse_cp(args: &[OsString]) -> Result<Request<String>, ArgsError> {
         };
         let containers: Vec<String> = [first, second]
             .into_iter()
-            .filter_map(|index| cp_container(&lossy(&args[*index])))
+            .filter_map(|(_, arg)| cp_container(&lossy(arg)))
             .collect();
         match containers.as_slice() {
             [container] => Ok(container.clone()),
@@ -569,13 +569,13 @@ pub fn parse_rm(args: &[OsString]) -> Result<Request<RmArgs>, ArgsError> {
         let flags = args
             .iter()
             .enumerate()
-            .filter(|(index, _)| !scan.positionals.contains(index))
+            .filter(|argument| !scan.positionals.contains(argument))
             .map(|(_, arg)| arg.clone())
             .collect();
         let containers = scan
             .positionals
             .iter()
-            .map(|index| lossy(&args[*index]))
+            .map(|(_, container)| lossy(container))
             .collect();
         Ok(RmArgs { flags, containers })
     })
@@ -760,11 +760,11 @@ struct Found {
 
 /// The flags and the positional arguments of one command line.
 #[derive(Debug, Default)]
-struct Scan {
+struct Scan<'a> {
     /// The flags, in the order of the arguments.
     flags: Vec<Found>,
-    /// The index of each positional argument.
-    positionals: Vec<usize>,
+    /// Each positional argument, with its index.
+    positionals: Vec<(usize, &'a OsString)>,
 }
 
 impl CommandSpec {
@@ -790,7 +790,7 @@ impl CommandSpec {
     fn request<T>(
         &self,
         args: &[OsString],
-        read: impl FnOnce(Scan) -> Result<T, ArgsError>,
+        read: impl FnOnce(Scan<'_>) -> Result<T, ArgsError>,
     ) -> Result<Request<T>, ArgsError> {
         let scan = self.scan(args)?;
         if asks_for_help(&scan) {
@@ -810,13 +810,14 @@ impl CommandSpec {
     ///
     /// Returns an [`ArgsError`] for a flag that is not in the table, a flag
     /// without its value, or a switch with a value that is not true or false.
-    fn scan(&self, args: &[OsString]) -> Result<Scan, ArgsError> {
+    fn scan<'a>(&self, args: &'a [OsString]) -> Result<Scan<'a>, ArgsError> {
         let mut scan = Scan::default();
         let mut index = 0;
-        while index < args.len() {
-            let text = args[index].to_string_lossy();
+        while let Some(arg) = args.get(index) {
+            let text = arg.to_string_lossy();
+            let after = args.iter().enumerate().skip(index + 1);
             if text == "--" {
-                scan.positionals.extend(index + 1..args.len());
+                scan.positionals.extend(after);
                 break;
             }
             if let Some(long) = text.strip_prefix("--") {
@@ -824,9 +825,9 @@ impl CommandSpec {
             } else if let Some(group) = text.strip_prefix('-').filter(|group| !group.is_empty()) {
                 index = self.scan_short_group(args, index, group, &mut scan)?;
             } else {
-                scan.positionals.push(index);
+                scan.positionals.push((index, arg));
                 if !self.interspersed {
-                    scan.positionals.extend(index + 1..args.len());
+                    scan.positionals.extend(after);
                     break;
                 }
             }
@@ -842,7 +843,7 @@ impl CommandSpec {
         args: &[OsString],
         mut index: usize,
         long: &str,
-        scan: &mut Scan,
+        scan: &mut Scan<'_>,
     ) -> Result<usize, ArgsError> {
         let (name, inline) = match long.split_once('=') {
             Some((name, value)) => (name, Some(value)),
@@ -883,7 +884,7 @@ impl CommandSpec {
         args: &[OsString],
         mut index: usize,
         group: &str,
-        scan: &mut Scan,
+        scan: &mut Scan<'_>,
     ) -> Result<usize, ArgsError> {
         let mut letters = group.chars();
         while let Some(letter) = letters.next() {

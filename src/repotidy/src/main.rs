@@ -3,23 +3,24 @@ use repowalker::{find_git_repo, RepoWalker};
 use std::path::Path;
 use std::process::exit;
 
-fn run_command_in_directory(dir: &Path, command: &[&str]) -> Result<(), std::io::Error> {
-    let output = childenv::command(command[0])
-        .args(&command[1..])
+/// Runs `go` with `args` in `dir`.
+fn run_go(dir: &Path, args: &[&str]) -> Result<(), std::io::Error> {
+    let output = childenv::command("go")
+        .args(args)
         .current_dir(dir)
         .output()?;
 
     if !output.status.success() {
         eprintln!(
-            "Error running {} in {}: {}",
-            command.join(" "),
+            "Error running go {} in {}: {}",
+            args.join(" "),
             dir.display(),
             String::from_utf8_lossy(&output.stderr)
         );
         return Err(std::io::Error::other("Command failed"));
     }
 
-    println!("Ran {} in {}", command.join(" "), dir.display());
+    println!("Ran go {} in {}", args.join(" "), dir.display());
     Ok(())
 }
 
@@ -48,7 +49,7 @@ fn main() {
         if entry.file_type().is_some_and(|ft| ft.is_dir()) {
             let go_mod_path = entry.path().join("go.mod");
             if go_mod_path.exists() {
-                if let Err(e) = run_command_in_directory(entry.path(), &["go", "mod", "tidy"]) {
+                if let Err(e) = run_go(entry.path(), &["mod", "tidy"]) {
                     eprintln!(
                         "Error running go mod tidy in {}: {}",
                         entry.path().display(),

@@ -206,8 +206,9 @@ impl R2Client {
 
         if !failed.is_empty() {
             let preview_len = failed.len().min(5);
-            let preview = failed[..preview_len]
+            let preview = failed
                 .iter()
+                .take(preview_len)
                 .map(|(key, msg)| format!("  {key}: {msg}"))
                 .collect::<Vec<_>>()
                 .join("\n");

@@ -338,8 +338,8 @@ impl Listing {
                 .collect()
         });
         let mut folders: Vec<(usize, Folder)> = Vec::new();
-        for (index, mut store) in discovered.into_iter().enumerate() {
-            if let Some(cache) = stores[index].cache.as_deref().filter(|_| store.complete) {
+        for (index, (mut store, store_dir)) in discovered.into_iter().zip(&stores).enumerate() {
+            if let Some(cache) = store_dir.cache.as_deref().filter(|_| store.complete) {
                 let live: HashSet<&str> = store.folders.iter().map(|f| f.hex.as_str()).collect();
                 clean_cache_dir(cache, &live);
             }
@@ -372,8 +372,13 @@ impl Listing {
             .sort_by_key(|(_, folder)| std::cmp::Reverse(folder.newest));
         let stores = &self.stores;
         self.folders.par_iter().for_each(|(index, folder)| {
-            let store = &stores[*index];
-            process_folder(folder, store.cache.as_deref(), store.label.as_deref(), sink);
+            let store = stores.get(*index);
+            process_folder(
+                folder,
+                store.and_then(|store| store.cache.as_deref()),
+                store.and_then(|store| store.label.as_deref()),
+                sink,
+            );
         });
     }
 }
@@ -794,9 +799,11 @@ fn is_tmp_name(name: &str) -> bool {
         return false;
     };
     let parts: Vec<&str> = inner.split('.').collect();
-    parts.len() == 4
-        && is_hex_name(parts[0])
-        && parts[1..]
+    let [hex, pid, nanos, counter] = parts.as_slice() else {
+        return false;
+    };
+    is_hex_name(hex)
+        && [pid, nanos, counter]
             .iter()
             .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
 }

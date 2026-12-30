@@ -131,23 +131,15 @@ pub const TRUECOLOR_FG: &str = "\x1b[38;2;";
 /// rather than an empty result.
 #[must_use]
 pub fn max_red_channel(text: &str) -> u8 {
-    let bytes = text.as_bytes();
-    let needle = TRUECOLOR_FG.as_bytes();
-    let mut best: Option<u8> = None;
-    let mut at = 0;
-    while let Some(found) = bytes[at..].windows(needle.len()).position(|w| w == needle) {
-        let start = at + found + needle.len();
-        let mut end = start;
-        while end < bytes.len() && bytes[end].is_ascii_digit() {
-            end += 1;
-        }
-        let digits = std::str::from_utf8(&bytes[start..end]).expect("ASCII digits are valid UTF-8");
-        if let Ok(red) = digits.parse::<u8>() {
-            best = Some(best.map_or(red, |seen: u8| seen.max(red)));
-        }
-        at = end;
-    }
-    best.expect("a truecolor row must carry a 24-bit foreground sequence")
+    text.split(TRUECOLOR_FG)
+        // The first part is the text before the first sequence.
+        .skip(1)
+        .filter_map(|after| {
+            let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+            digits.parse::<u8>().ok()
+        })
+        .max()
+        .expect("a truecolor row must carry a 24-bit foreground sequence")
 }
 
 /// `text` with every ANSI escape sequence removed, leaving the visible glyphs.

@@ -406,11 +406,11 @@ fn parse_port_status(list: &[u8], port: u16) -> PortStatus {
         let Some(next) = offset.checked_add(record_len) else {
             return PortStatus::Unknown;
         };
-        if next > list.len() {
+        let Some(record) = list.get(offset..next) else {
             return PortStatus::Unknown;
-        }
+        };
 
-        match record_listens_on(&list[offset..next], port) {
+        match record_listens_on(record, port) {
             Some(listening) => found_listener |= listening,
             None => return PortStatus::Unknown,
         }

@@ -382,9 +382,10 @@ impl WorktreeList {
         self.rows.saturating_sub(1).max(1)
     }
 
-    /// The worktree under the cursor: the worktree that Enter goes to.
-    pub(crate) fn selected(&self) -> &WorktreeEntry {
-        &self.entries[self.cursor]
+    /// The worktree under the cursor: the worktree that Enter goes to. `None`
+    /// never occurs for an open list, because the cursor is always on a row.
+    pub(crate) fn selected(&self) -> Option<&WorktreeEntry> {
+        self.entries.get(self.cursor)
     }
 
     /// The rows that a pane of `rows` list rows shows, top to bottom.
@@ -1251,7 +1252,7 @@ mod tests {
             let list = open_list(&all, row, 0);
             assert_eq!(
                 list.selected(),
-                entry,
+                Some(entry),
                 "the current worktree is on row {row}"
             );
         }
@@ -1268,18 +1269,22 @@ mod tests {
             WorktreeList::open(all.clone(), &fake_path(current), home.clone())
                 .expect("a list with rows opens")
                 .selected()
-                .clone()
+                .cloned()
         };
 
         assert_eq!(
             cursor_for("0a"),
-            all[1],
+            Some(all[1].clone()),
             "between the first row and the second row",
         );
-        assert_eq!(cursor_for("!"), all[0], "before the first row");
+        assert_eq!(
+            cursor_for("!"),
+            Some(all[0].clone()),
+            "before the first row"
+        );
         assert_eq!(
             cursor_for("z"),
-            all[2],
+            Some(all[2].clone()),
             "after the last row: clamped to the last row",
         );
     }
@@ -1303,19 +1308,23 @@ mod tests {
         let mut list = open_list(&all, 0, 0);
 
         list.up();
-        assert_eq!(list.selected(), &all[0], "Up on the top row does nothing");
+        assert_eq!(
+            list.selected(),
+            Some(&all[0]),
+            "Up on the top row does nothing"
+        );
         list.down();
-        assert_eq!(list.selected(), &all[1]);
+        assert_eq!(list.selected(), Some(&all[1]));
         list.down();
-        assert_eq!(list.selected(), &all[2]);
+        assert_eq!(list.selected(), Some(&all[2]));
         list.down();
         assert_eq!(
             list.selected(),
-            &all[2],
+            Some(&all[2]),
             "Down on the bottom row does nothing"
         );
         list.up();
-        assert_eq!(list.selected(), &all[1]);
+        assert_eq!(list.selected(), Some(&all[1]));
     }
 
     /// A repository with one worktree opens a list of one row. Up and Down
@@ -1326,9 +1335,9 @@ mod tests {
         let mut list = open_list(&all, 0, 0);
 
         list.up();
-        assert_eq!(list.selected(), &all[0], "Up on the one row");
+        assert_eq!(list.selected(), Some(&all[0]), "Up on the one row");
         list.down();
-        assert_eq!(list.selected(), &all[0], "Down on the one row");
+        assert_eq!(list.selected(), Some(&all[0]), "Down on the one row");
     }
 
     /// A pane of `rows` list rows, drawn as text: the name of each row, with
@@ -1406,21 +1415,21 @@ mod tests {
         list.settle(1);
         list.page_down();
         list.settle(1);
-        assert_eq!(list.selected(), &all[1], "pane of one row, Page Down");
+        assert_eq!(list.selected(), Some(&all[1]), "pane of one row, Page Down");
         list.page_down();
         list.settle(1);
-        assert_eq!(list.selected(), &all[2], "pane of one row, Page Down");
+        assert_eq!(list.selected(), Some(&all[2]), "pane of one row, Page Down");
         list.page_up();
         list.settle(1);
-        assert_eq!(list.selected(), &all[1], "pane of one row, Page Up");
+        assert_eq!(list.selected(), Some(&all[1]), "pane of one row, Page Up");
 
         let mut list = open_list(&all, 0, 0);
         list.page_down();
-        assert_eq!(list.selected(), &all[1], "no settle, Page Down");
+        assert_eq!(list.selected(), Some(&all[1]), "no settle, Page Down");
         list.page_down();
-        assert_eq!(list.selected(), &all[2], "no settle, Page Down");
+        assert_eq!(list.selected(), Some(&all[2]), "no settle, Page Down");
         list.page_up();
-        assert_eq!(list.selected(), &all[1], "no settle, Page Up");
+        assert_eq!(list.selected(), Some(&all[1]), "no settle, Page Up");
     }
 
     /// The list marks the row of the home worktree, which Up goes to, and the

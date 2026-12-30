@@ -121,10 +121,10 @@ pub fn label(worktree: &Path) -> String {
         })
         .collect();
     let first = parts.len().saturating_sub(LABEL_PARTS);
-    if parts.is_empty() {
-        return worktree.to_string_lossy().into_owned();
+    match parts.get(first..) {
+        None | Some([]) => worktree.to_string_lossy().into_owned(),
+        Some(last) => last.join("/"),
     }
-    parts[first..].join("/")
 }
 
 #[cfg(test)]

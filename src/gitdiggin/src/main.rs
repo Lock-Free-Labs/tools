@@ -349,12 +349,11 @@ fn main() -> Result<()> {
         );
 
         // Sort repository paths for consistent output
-        let mut sorted_repo_paths: Vec<&String> = result.repositories.keys().collect();
-        sorted_repo_paths.sort();
+        let mut sorted_repositories: Vec<_> = result.repositories.iter().collect();
+        sorted_repositories.sort_by_key(|&(working_dir, _)| working_dir);
 
         // Display results in sorted order
-        for working_dir in sorted_repo_paths {
-            let commits = &result.repositories[working_dir];
+        for (working_dir, commits) in sorted_repositories {
             println!("📁 {} - {} commits", working_dir, commits.len());
 
             for commit in commits {

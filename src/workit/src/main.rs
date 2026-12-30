@@ -749,16 +749,16 @@ fn create_or_update_workspace(
         DocumentMut::new()
     };
 
-    if doc.get("workspace").is_none() {
-        doc["workspace"] = Item::Table(Table::new());
-    }
-
     // Cargo loads a workspace written as an inline table,
     // `workspace = { members = [...] }`, as readily as a `[workspace]` table,
     // so the run edits either one where it stands.
-    let workspace = doc["workspace"].as_table_like_mut().ok_or_else(|| {
-        anyhow::anyhow!("The workspace key in {} is not a table", output.display())
-    })?;
+    let workspace = doc
+        .entry("workspace")
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_like_mut()
+        .ok_or_else(|| {
+            anyhow::anyhow!("The workspace key in {} is not a table", output.display())
+        })?;
 
     if workspace.get("members").is_none() {
         workspace.insert(

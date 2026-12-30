@@ -311,19 +311,15 @@ const WINDOW_OPERATION_FINAL: u8 = b't';
 /// final byte.
 fn window_operation_parameters<'a>(answer: &'a [u8], kind: &[u8]) -> Option<Vec<&'a [u8]>> {
     let mut rest = answer;
-    while let Some(start) = position_of(rest, CSI_OPENER) {
-        let body = &rest[start + CSI_OPENER.len()..];
-        // A control sequence ends at its final byte, which stands above every
-        // parameter byte. A sequence with no final byte was cut short, and the
-        // walk below reads the rest of the buffer all the same.
-        if let Some(end) = body.iter().position(|byte| (0x40..=0x7e).contains(byte)) {
-            if body[end] == WINDOW_OPERATION_FINAL {
-                let parameters: Vec<&[u8]> = body[..end]
-                    .split(|byte| *byte == PARAMETER_SEPARATOR)
-                    .collect();
-                if parameters.first() == Some(&kind) {
-                    return Some(parameters);
-                }
+    while let Some((_, body)) = split_once(rest, CSI_OPENER) {
+        // A sequence with no final byte was cut short, and the walk below reads
+        // the rest of the buffer all the same.
+        if let Some((parameters, WINDOW_OPERATION_FINAL, _)) = control_sequence(body) {
+            let parameters: Vec<&[u8]> = parameters
+                .split(|byte| *byte == PARAMETER_SEPARATOR)
+                .collect();
+            if parameters.first() == Some(&kind) {
+                return Some(parameters);
             }
         }
         // The walk goes on from the body of the sequence it just refused, and
@@ -419,10 +415,8 @@ impl KittyAnswer<'_> {
             .keys
             .split(|byte| *byte == KEY_SEPARATOR)
             .find_map(|pair| {
-                let divide = pair.iter().position(|byte| *byte == KEY_VALUE_SEPARATOR)?;
-                let (name, value) = pair.split_at(divide);
-                // The value opens with the byte that divided it from the name.
-                (name == KITTY_IMAGE_NUMBER_KEY.as_bytes()).then_some(&value[1..])
+                let (name, value) = split_once(pair, &[KEY_VALUE_SEPARATOR])?;
+                (name == KITTY_IMAGE_NUMBER_KEY.as_bytes()).then_some(value)
             })?;
         ImageNumber::new(std::str::from_utf8(value).ok()?.parse().ok()?)
     }
@@ -469,24 +463,16 @@ impl KittyAnswer<'_> {
 fn kitty_messages(answer: &[u8]) -> impl Iterator<Item = KittyAnswer<'_>> + '_ {
     let mut rest = answer;
     std::iter::from_fn(move || {
-        while let Some(start) = position_of(rest, APC_OPENER) {
-            let body = &rest[start + APC_OPENER.len()..];
-            let end = position_of(body, STRING_TERMINATOR)?;
-            let block = &body[..end];
-            rest = &body[end + STRING_TERMINATOR.len()..];
+        while let Some((_, body)) = split_once(rest, APC_OPENER) {
+            let (block, behind) = split_once(body, STRING_TERMINATOR)?;
+            rest = behind;
             // The `G` opens the block and belongs to neither half, so the keys
             // start behind it.
             let Some((&KITTY_GRAPHICS, keys_and_message)) = block.split_first() else {
                 continue;
             };
-            if let Some(separator) = keys_and_message
-                .iter()
-                .position(|byte| *byte == KITTY_SEPARATOR)
-            {
-                return Some(KittyAnswer {
-                    keys: &keys_and_message[..separator],
-                    message: &keys_and_message[separator + 1..],
-                });
+            if let Some((keys, message)) = split_once(keys_and_message, &[KITTY_SEPARATOR]) {
+                return Some(KittyAnswer { keys, message });
             }
         }
         None
@@ -566,17 +552,13 @@ fn read_refusal(answer: &[u8], number: ImageNumber) -> Option<Refusal> {
 /// from a detailed message, so a message with no colon in it is a whole
 /// refusal and the detail of it is empty.
 fn refusal_in(message: &[u8]) -> Option<Refusal> {
-    let divide = message
-        .iter()
-        .position(|byte| *byte == REFUSAL_SEPARATOR)
-        .unwrap_or(message.len());
-    let code = &message[..divide];
+    let (code, detail) = split_once(message, &[REFUSAL_SEPARATOR]).unwrap_or((message, &[]));
     if code.is_empty() || code == KITTY_OK {
         return None;
     }
     Some(Refusal {
         code: text_of(code),
-        message: text_of(message.get(divide + 1..).unwrap_or_default()),
+        message: text_of(detail),
     })
 }
 
@@ -612,24 +594,43 @@ fn attributes_name_sixel(answer: &[u8]) -> bool {
 /// ends.
 fn attributes_parameters(answer: &[u8]) -> Option<&[u8]> {
     let mut rest = answer;
-    while let Some(start) = position_of(rest, ATTRIBUTES_OPENER) {
-        let body = &rest[start + ATTRIBUTES_OPENER.len()..];
-        // A control sequence ends at its final byte, which stands above every
-        // parameter byte. An answer with no final byte is an answer cut short.
-        let end = body.iter().position(|byte| (0x40..=0x7e).contains(byte))?;
-        if body[end] == ATTRIBUTES_FINAL {
-            return Some(&body[..end]);
+    while let Some((_, body)) = split_once(rest, ATTRIBUTES_OPENER) {
+        // An answer with no final byte is an answer cut short.
+        let (parameters, final_byte, behind) = control_sequence(body)?;
+        if final_byte == ATTRIBUTES_FINAL {
+            return Some(parameters);
         }
-        rest = &body[end + 1..];
+        rest = behind;
     }
     None
 }
 
-/// Where `needle` starts in `haystack`.
-fn position_of(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
+/// The parts of the control sequence whose opener stands directly before
+/// `body`.
+///
+/// A control sequence ends at its final byte, which stands above every
+/// parameter byte.
+///
+/// # Returns
+/// The parameters, the final byte, and the bytes behind it, or `None` for a
+/// sequence that is cut short before its final byte.
+fn control_sequence(body: &[u8]) -> Option<(&[u8], u8, &[u8])> {
+    let end = body.iter().position(|byte| (0x40..=0x7e).contains(byte))?;
+    let (parameters, rest) = body.split_at_checked(end)?;
+    let (final_byte, behind) = rest.split_first()?;
+    Some((parameters, *final_byte, behind))
+}
+
+/// The bytes before the first `needle` in `haystack`, and the bytes behind it.
+///
+/// The result is `None` when `haystack` does not hold `needle`. The needle is
+/// not empty.
+fn split_once<'a>(haystack: &'a [u8], needle: &[u8]) -> Option<(&'a [u8], &'a [u8])> {
+    let start = haystack
         .windows(needle.len())
-        .position(|window| window == needle)
+        .position(|window| window == needle)?;
+    let (before, rest) = haystack.split_at_checked(start)?;
+    Some((before, rest.strip_prefix(needle)?))
 }
 
 /// What one terminal said for the whole of [`IMAGE_QUERY`].
@@ -782,7 +783,10 @@ fn drain(fd: RawFd, budget: Duration) -> Vec<u8> {
         if taken == 0 {
             break;
         }
-        answer.extend_from_slice(&chunk[..taken]);
+        let Some(read) = chunk.get(..taken) else {
+            break;
+        };
+        answer.extend_from_slice(read);
         if attributes_parameters(&answer).is_some() {
             break;
         }

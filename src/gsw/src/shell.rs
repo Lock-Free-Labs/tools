@@ -115,6 +115,34 @@ mod tests {
     use super::*;
     use crate::issue::DEFAULT_ISSUE_COMMAND;
 
+    /// A defective reader: its first read fills the buffer, and it reports one
+    /// byte more than the buffer holds. Then it is at its end.
+    #[derive(Default)]
+    struct OverlongRead {
+        is_done: bool,
+    }
+
+    impl Read for OverlongRead {
+        fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+            if std::mem::replace(&mut self.is_done, true) {
+                return Ok(0);
+            }
+            buffer.fill(b'x');
+            Ok(buffer.len() + 1)
+        }
+    }
+
+    #[test]
+    fn a_read_that_reports_more_bytes_than_the_buffer_holds_ends_the_pass() {
+        let mut reader = b"before"
+            .chain(OverlongRead::default())
+            .chain(b"after".as_slice());
+
+        let bytes = available_bytes(&mut reader);
+
+        assert_eq!(String::from_utf8_lossy(&bytes), "before");
+    }
+
     /// The name that `value` resolves to, as a plain string, or `None`.
     fn resolved(value: Option<&str>) -> Option<String> {
         ShellCommand::new(value, DEFAULT_ISSUE_COMMAND).map(|command| command.name().to_string())
@@ -877,7 +905,7 @@ impl Stream {
 
     /// Every line the child has completed since the last read.
     fn new_lines(&mut self) -> Vec<String> {
-        let bytes = self.new_bytes();
+        let bytes = available_bytes(&mut self.reader);
         self.splitter.feed(&bytes)
     }
 
@@ -893,29 +921,36 @@ impl Stream {
     fn writer(&self) -> std::io::Result<Stdio> {
         Ok(Stdio::from(self.writer.try_clone()?))
     }
+}
 
-    /// The bytes the child has written since the last read.
-    ///
-    /// A read that fails ends this pass with what it has. The run is still
-    /// going, so the next poll asks again, and an error invented here would put
-    /// words in the command's mouth.
-    fn new_bytes(&mut self) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        let mut buffer = [0_u8; 8192];
-        loop {
-            match self.reader.read(&mut buffer) {
-                // The end of the file as it stands. The child writes more after
-                // this, and the next read starts where this one stopped.
-                Ok(0) => break,
-                Ok(read) => bytes.extend_from_slice(&buffer[..read]),
-                // A signal arrived mid-read. Nothing was lost and nothing is
-                // wrong.
-                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(_) => break,
+/// The bytes that `reader` holds now: for a stream, what the child has written
+/// since the last read.
+///
+/// A read that fails ends this pass with what it has, and so does a read that
+/// reports more bytes than the buffer holds. The run is still going, so the
+/// next poll asks again, and an error invented here would put words in the
+/// command's mouth.
+fn available_bytes(reader: &mut impl Read) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    let mut buffer = [0_u8; 8192];
+    loop {
+        match reader.read(&mut buffer) {
+            // The end of the file as it stands. The child writes more after
+            // this, and the next read starts where this one stopped.
+            Ok(0) => break,
+            Ok(read) => {
+                let Some(chunk) = buffer.get(..read) else {
+                    break;
+                };
+                bytes.extend_from_slice(chunk);
             }
+            // A signal arrived mid-read. Nothing was lost and nothing is
+            // wrong.
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
         }
-        bytes
     }
+    bytes
 }
 
 #[cfg(all(test, unix))]

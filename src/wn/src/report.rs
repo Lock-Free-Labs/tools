@@ -351,28 +351,36 @@ impl Report {
     pub fn of_graph(graph: &Graph, states: &States) -> Self {
         let entries = entries_of(graph.steps(), states);
         let mut ready: Vec<usize> = Vec::new();
-        let mut waits: Vec<Vec<IssueNumber>> = vec![Vec::new(); entries.len()];
+        let mut waits: Vec<Vec<IssueNumber>> = Vec::with_capacity(entries.len());
         let mut out_of_order: Vec<usize> = Vec::new();
         // Is a step the wires reach behind the step at this position not
         // finished? Every such step stands earlier in the list, because the
         // steps stand in a topological order.
-        let mut unfinished_behind: Vec<bool> = vec![false; entries.len()];
+        let mut unfinished_behind: Vec<bool> = Vec::with_capacity(entries.len());
         for (position, entry) in entries.iter().enumerate() {
             let before = graph.before(position);
             let unfinished: Vec<IssueNumber> = before
                 .iter()
-                .filter(|&&earlier| !entries[earlier].status.is_finished())
-                .map(|&earlier| entries[earlier].number)
+                .filter_map(|&earlier| entries.get(earlier))
+                .filter(|earlier| !earlier.status.is_finished())
+                .map(|earlier| earlier.number)
                 .collect();
-            unfinished_behind[position] =
-                !unfinished.is_empty() || before.iter().any(|&earlier| unfinished_behind[earlier]);
+            let is_unfinished_behind = !unfinished.is_empty()
+                || before
+                    .iter()
+                    .filter_map(|&earlier| unfinished_behind.get(earlier))
+                    .any(|&behind| behind);
+            unfinished_behind.push(is_unfinished_behind);
             if entry.status.is_open() {
                 if unfinished.is_empty() {
                     ready.push(position);
                 }
-                waits[position] = unfinished;
-            } else if entry.status.is_finished() && unfinished_behind[position] {
-                out_of_order.push(position);
+                waits.push(unfinished);
+            } else {
+                if entry.status.is_finished() && is_unfinished_behind {
+                    out_of_order.push(position);
+                }
+                waits.push(Vec::new());
             }
         }
         Self {
@@ -455,7 +463,7 @@ impl Report {
     /// The first step somebody can take, or `None` when nothing is ready.
     #[must_use]
     pub fn next_entry(&self) -> Option<&Entry> {
-        self.next().map(|position| &self.entries[position])
+        self.next().and_then(|position| self.entries.get(position))
     }
 
     /// Can somebody take the step at `position` now?
@@ -486,7 +494,8 @@ impl Report {
     pub fn finished_out_of_order(&self) -> Vec<IssueNumber> {
         self.out_of_order
             .iter()
-            .map(|&position| self.entries[position].number)
+            .filter_map(|&position| self.entries.get(position))
+            .map(|entry| entry.number)
             .collect()
     }
 

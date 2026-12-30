@@ -4,7 +4,6 @@
 //! test reads `~/.claude`.
 #![deny(unsafe_code)]
 #![warn(clippy::pedantic)]
-#![warn(clippy::indexing_slicing)]
 
 mod replay;
 mod sculta;

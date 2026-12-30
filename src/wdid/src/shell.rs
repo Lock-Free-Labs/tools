@@ -1246,10 +1246,15 @@ fn collect<R: Read + Send + 'static>(pipe: Option<R>) -> Collected {
             loop {
                 match pipe.read(&mut chunk) {
                     Ok(0) => break,
-                    Ok(count) => shared
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .extend_from_slice(&chunk[..count]),
+                    Ok(count) => {
+                        let Some(read) = chunk.get(..count) else {
+                            break;
+                        };
+                        shared
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .extend_from_slice(read);
+                    }
                     Err(error) if error.kind() == ErrorKind::Interrupted => {}
                     Err(_) => break,
                 }

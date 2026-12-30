@@ -4,23 +4,24 @@ use repowalker::{find_git_repo, RepoWalker};
 use std::path::{Path, PathBuf};
 use std::process::exit;
 
-fn run_command_in_directory(dir: &Path, command: &[&str]) -> Result<(), std::io::Error> {
-    let output = childenv::command(command[0])
-        .args(&command[1..])
+/// Runs `go` with `args` in `dir`.
+fn run_go(dir: &Path, args: &[&str]) -> Result<(), std::io::Error> {
+    let output = childenv::command("go")
+        .args(args)
         .current_dir(dir)
         .output()?;
 
     if !output.status.success() {
         eprintln!(
-            "Warning: Error running {} in {}: {}",
-            command.join(" "),
+            "Warning: Error running go {} in {}: {}",
+            args.join(" "),
             dir.display(),
             String::from_utf8_lossy(&output.stderr)
         );
         return Err(std::io::Error::other("Command failed"));
     }
 
-    println!("Ran {} in {}", command.join(" "), dir.display());
+    println!("Ran go {} in {}", args.join(" "), dir.display());
     Ok(())
 }
 
@@ -77,12 +78,12 @@ fn main() {
         println!("[Go] Found go.mod in {}", dir_path.display());
 
         let cmd = if args.update {
-            vec!["go", "get", "-u", "all"]
+            vec!["get", "-u", "all"]
         } else {
-            vec!["go", "mod", "tidy"]
+            vec!["mod", "tidy"]
         };
 
-        if let Err(e) = run_command_in_directory(&dir_path, &cmd) {
+        if let Err(e) = run_go(&dir_path, &cmd) {
             eprintln!("Warning: {}", e);
         }
     }

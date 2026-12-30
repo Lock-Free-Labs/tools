@@ -167,10 +167,6 @@ pub fn render(
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "an index that is not in the page fails the test"
-)]
 mod tests {
     use super::*;
     use crate::replay::project::{Activity, Actor, Subagent};

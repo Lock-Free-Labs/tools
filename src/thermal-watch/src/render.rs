@@ -35,9 +35,7 @@ pub fn bar(ratio: f64, width: usize) -> String {
     for _ in 0..full {
         drawn.push(BLOCKS[7]);
     }
-    if remainder > 0 {
-        drawn.push(BLOCKS[remainder - 1]);
-    }
+    drawn.extend(remainder.checked_sub(1).and_then(|part| BLOCKS.get(part)));
     for _ in (full + usize::from(remainder > 0))..width {
         drawn.push(' ');
     }

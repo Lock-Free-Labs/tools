@@ -195,12 +195,8 @@ impl OpPath {
     /// Returns `None` if the path has too few or too many segments.
     pub fn vault_and_item(&self) -> Option<(&str, &str)> {
         let without_prefix = self.0.strip_prefix("op://")?;
-        let parts: Vec<&str> = without_prefix.splitn(3, '/').collect();
-        if parts.len() == 2 {
-            Some((parts[0], parts[1]))
-        } else {
-            None
-        }
+        let (vault, item) = without_prefix.split_once('/')?;
+        (!item.contains('/')).then_some((vault, item))
     }
 }
 

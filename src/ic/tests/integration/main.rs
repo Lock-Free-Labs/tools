@@ -4,6 +4,11 @@
 //! the environment or the directory of that process. See "Test Targets" in
 //! CLAUDE.md.
 
+#![allow(
+    clippy::indexing_slicing,
+    reason = "a panic in a test helper is a failed test"
+)]
+
 mod cell_size;
 mod common;
 mod controlling_terminal;

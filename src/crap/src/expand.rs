@@ -160,11 +160,13 @@ struct Removed {
 
 /// Walk from `start` through the removed uuids to the first kept uuid.
 fn resolve(start: &str, removed: &HashMap<String, Removed>) -> Result<String, ExpandError> {
-    let mut seen = HashSet::new();
-    let mut current = start;
+    let Some(first) = removed.get(start) else {
+        return Ok(start.to_string());
+    };
+    let mut seen = HashSet::from([start]);
+    let mut current = first.effective_parent.as_str();
     while let Some(entry) = removed.get(current) {
         if !seen.insert(current) {
-            let first = &removed[start];
             return Err(ExpandError::HistoryMissing {
                 boundary: first.owner.clone(),
             });
@@ -369,11 +371,14 @@ pub fn expand_transcript(transcript: &[u8], import_id: &str) -> Result<ExpandOut
         .filter(|l| !l.is_boundary() && !l.is_summary() && !l.is_dropped_type())
     {
         let relink = match line.value::<String>(KEY_PARENT_UUID) {
-            Some(parent) if removed.contains_key(&parent) => Some(Relink {
-                new_parent: resolve(&parent, &removed)?,
-                blame: removed[&parent].owner.clone(),
-            }),
-            _ => None,
+            Some(parent) => match removed.get(&parent) {
+                Some(entry) => Some(Relink {
+                    new_parent: resolve(&parent, &removed)?,
+                    blame: entry.owner.clone(),
+                }),
+                None => None,
+            },
+            None => None,
         };
         kept.push((line, relink));
     }

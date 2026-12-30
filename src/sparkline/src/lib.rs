@@ -51,7 +51,10 @@
 pub const GLYPHS: [char; 7] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇'];
 
 /// The glyph of the largest value.
-const HIGHEST: char = GLYPHS[GLYPHS.len() - 1];
+const HIGHEST: char = {
+    let [.., highest] = GLYPHS;
+    highest
+};
 
 /// The count of the equal shares of a scale.
 const SHARES: f64 = GLYPHS.len() as f64;

@@ -128,7 +128,7 @@ impl Registry {
             .map(|name| SidecarName::parse(&name).map_err(|_| RegistryError::BadName { name }))
             .collect::<Result<Vec<_>, _>>()?;
         for (index, name) in sidecars.iter().enumerate() {
-            if sidecars[..index].contains(name) {
+            if sidecars.iter().take(index).any(|earlier| earlier == name) {
                 return Err(RegistryError::Duplicate {
                     name: name.to_string(),
                 });

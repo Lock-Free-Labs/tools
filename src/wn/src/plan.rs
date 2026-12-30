@@ -747,8 +747,10 @@ fn rules_divide_the_rows(lines: &[BodyLine]) -> bool {
     let first = lines.iter().position(is_row);
     let last = lines.iter().rposition(is_row);
     match (first, last) {
-        (Some(first), Some(last)) => lines[first..last]
+        (Some(first), Some(last)) => lines
             .iter()
+            .take(last)
+            .skip(first)
             .any(|line| matches!(line, BodyLine::Rule(_))),
         _ => false,
     }

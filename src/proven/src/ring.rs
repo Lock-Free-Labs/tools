@@ -75,6 +75,10 @@ impl<T: Copy> Ring<T> {
     }
 
     /// Adds an item as the newest. A full ring drops its oldest item.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "the type invariant holds `start` below the length of a full ring, and Verus proves the bound of the index"
+    )]
     pub fn push(&mut self, item: T)
         ensures
             final(self).spec_capacity() == old(self).spec_capacity(),

@@ -14,6 +14,10 @@
     clippy::expect_used,
     reason = "each unwrap in these tests is an assertion about the harness, not an unhandled error: the open of the pseudo terminal, the spawn of the freshly built binary, or the decode of the output that the binary wrote"
 )]
+#![allow(
+    clippy::indexing_slicing,
+    reason = "a panic in a test helper is a failed test"
+)]
 
 mod cli;
 mod replay;

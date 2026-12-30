@@ -165,6 +165,26 @@ fn copy_file_copies_contents_and_reports_progress() {
 }
 
 #[test]
+fn copy_file_copies_a_file_of_more_than_one_chunk() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("a.bin");
+    let data: Vec<u8> = (0..150_000_u32).map(|i| (i % 251) as u8).collect();
+    fs::write(&src, &data).unwrap();
+    let dst = dir.path().join("b.bin");
+
+    let mut reported = Vec::new();
+    let n = bm::copy_file(&src, &dst, |bytes| reported.push(bytes)).unwrap();
+
+    assert_eq!(n, data.len() as u64);
+    assert_eq!(fs::read(&dst).unwrap(), data);
+    assert!(
+        reported.is_sorted_by(|earlier, later| earlier < later),
+        "the progress must increase at each step: {reported:?}"
+    );
+    assert_eq!(reported.last(), Some(&(data.len() as u64)));
+}
+
+#[test]
 fn copy_file_preserves_modification_time() {
     let dir = tempfile::tempdir().unwrap();
     let src = dir.path().join("a.bin");

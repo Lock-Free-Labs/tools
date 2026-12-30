@@ -487,12 +487,16 @@ impl Pixmap {
         usize::try_from(index).map_or(usize::MAX, |pixels| pixels.saturating_mul(BYTES_PER_PIXEL))
     }
 
-    /// Paints a rectangle in pixels. The caller keeps it inside of the image.
+    /// Paints a rectangle in pixels. The caller keeps it inside of the image. A
+    /// pixel after the last byte of the image is dropped.
     fn fill(&mut self, left: u32, top: u32, width: u32, height: u32, color: Rgba) {
         for y in top..top + height {
             for x in left..left + width {
                 let offset = self.offset(x, y);
-                self.bytes[offset..offset + BYTES_PER_PIXEL].copy_from_slice(&color);
+                let rest = self.bytes.get_mut(offset..);
+                if let Some(pixel) = rest.and_then(<[u8]>::first_chunk_mut) {
+                    *pixel = color;
+                }
             }
         }
     }
@@ -534,10 +538,11 @@ impl Pixmap {
             self.width,
             self.height
         );
-        let offset = self.offset(x, y);
-        let mut color = TRANSPARENT;
-        color.copy_from_slice(&self.bytes[offset..offset + BYTES_PER_PIXEL]);
-        color
+        self.bytes
+            .get(self.offset(x, y)..)
+            .and_then(<[u8]>::first_chunk)
+            .copied()
+            .unwrap_or(TRANSPARENT)
     }
 
     /// The bytes of the image, for the AppKit shell.

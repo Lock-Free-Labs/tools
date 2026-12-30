@@ -1,6 +1,5 @@
 // Stricter than the inherited `[workspace.lints]` set; see "Lint Configuration" in CLAUDE.md.
 #![warn(clippy::arithmetic_side_effects)]
-#![warn(clippy::indexing_slicing)]
 
 use anyhow::{Context, Result};
 use buildinfo::version_string;

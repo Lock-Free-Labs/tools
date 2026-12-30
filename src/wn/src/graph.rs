@@ -174,7 +174,7 @@
 //! a drawing, and a plan draws nothing.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap, VecDeque};
 use std::ops::RangeInclusive;
 
 use thiserror::Error;
@@ -692,16 +692,12 @@ impl Grid {
     /// The nets arrive in the order of their first cell, so every list this
     /// module builds out of them stands in the order of the text.
     fn nets(&self) -> Vec<Vec<Place>> {
-        let mut seen: Vec<Vec<bool>> = self
-            .cells
-            .iter()
-            .map(|row| vec![false; row.len()])
-            .collect();
+        let mut seen: BTreeSet<Place> = BTreeSet::new();
         let mut nets: Vec<Vec<Place>> = Vec::new();
         for (row, line) in self.cells.iter().enumerate() {
             for column in 0..line.len() {
                 let at = Place { row, column };
-                if seen[row][column] || self.sides(at).is_none() {
+                if seen.contains(&at) || self.sides(at).is_none() {
                     continue;
                 }
                 nets.push(self.net_from(at, &mut seen));
@@ -714,10 +710,10 @@ impl Grid {
     ///
     /// One flood fill, over the joins of rule 2: a wire joins the neighbor on
     /// a side it touches when that neighbor touches the side that faces back.
-    fn net_from(&self, start: Place, seen: &mut [Vec<bool>]) -> Vec<Place> {
+    fn net_from(&self, start: Place, seen: &mut BTreeSet<Place>) -> Vec<Place> {
         let mut net: Vec<Place> = Vec::new();
         let mut queue: VecDeque<Place> = VecDeque::from([start]);
-        seen[start.row][start.column] = true;
+        seen.insert(start);
         while let Some(at) = queue.pop_front() {
             net.push(at);
             let Some(sides) = self.sides(at) else {
@@ -734,11 +730,9 @@ impl Grid {
                 {
                     continue;
                 }
-                if seen[next.row][next.column] {
-                    continue;
+                if seen.insert(next) {
+                    queue.push_back(next);
                 }
-                seen[next.row][next.column] = true;
-                queue.push_back(next);
             }
         }
         net
@@ -999,11 +993,9 @@ fn streams_claim(wirings: &[Wiring]) -> bool {
         && !wirings.iter().any(Wiring::is_half)
 }
 
-/// How far a walk of the wires has gone with one node.
+/// How far a walk of the wires has gone with one node that it reached.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mark {
-    /// The walk has not reached the node.
-    New,
     /// The node stands on the path the walk holds now.
     OnPath,
     /// The walk left the node, and every step after it.
@@ -1047,8 +1039,10 @@ impl Graph {
             let (Some(&from), Some(&to)) = (positions.get(earlier), positions.get(later)) else {
                 continue;
             };
-            if !before[to].contains(&from) {
-                before[to].push(from);
+            if let Some(before) = before.get_mut(to) {
+                if !before.contains(&from) {
+                    before.push(from);
+                }
             }
         }
         for positions in &mut before {
@@ -1096,7 +1090,8 @@ impl Graph {
             .flat_map(|(before, later)| {
                 before
                     .iter()
-                    .map(move |&earlier| (self.steps[earlier].number(), later.number()))
+                    .filter_map(|&earlier| self.steps.get(earlier))
+                    .map(move |earlier| (earlier.number(), later.number()))
             })
             .collect()
     }
@@ -1111,7 +1106,9 @@ impl Graph {
         let mut after: Vec<Vec<usize>> = vec![Vec::new(); self.steps.len()];
         for (position, before) in self.before.iter().enumerate() {
             for &earlier in before {
-                after[earlier].push(position);
+                if let Some(after) = after.get_mut(earlier) {
+                    after.push(position);
+                }
             }
         }
         after
@@ -1146,31 +1143,44 @@ impl Graph {
     fn in_topological_order(self) -> Self {
         let after = self.after();
         let mut waiting: Vec<usize> = self.before.iter().map(Vec::len).collect();
-        let mut ready: BinaryHeap<Reverse<usize>> = (0..self.steps.len())
-            .filter(|position| waiting[*position] == 0)
-            .map(Reverse)
+        let mut ready: BinaryHeap<Reverse<usize>> = waiting
+            .iter()
+            .enumerate()
+            .filter(|(_, count)| **count == 0)
+            .map(|(position, _)| Reverse(position))
             .collect();
         let mut order: Vec<usize> = Vec::with_capacity(self.steps.len());
         while let Some(Reverse(position)) = ready.pop() {
             order.push(position);
-            for &next in &after[position] {
-                waiting[next] -= 1;
-                if waiting[next] == 0 {
+            for &next in after.get(position).into_iter().flatten() {
+                let Some(count) = waiting.get_mut(next) else {
+                    continue;
+                };
+                *count -= 1;
+                if *count == 0 {
                     ready.push(Reverse(next));
                 }
             }
         }
         let mut rank: Vec<usize> = vec![0; self.steps.len()];
         for (place, &position) in order.iter().enumerate() {
-            rank[position] = place;
+            if let Some(rank) = rank.get_mut(position) {
+                *rank = place;
+            }
         }
-        let steps: Vec<Step> = order.iter().map(|&position| self.steps[position]).collect();
+        let steps: Vec<Step> = order
+            .iter()
+            .filter_map(|&position| self.steps.get(position))
+            .copied()
+            .collect();
         let before: Vec<Vec<usize>> = order
             .iter()
-            .map(|&position| {
-                let mut earlier: Vec<usize> = self.before[position]
+            .filter_map(|&position| self.before.get(position))
+            .map(|before| {
+                let mut earlier: Vec<usize> = before
                     .iter()
-                    .map(|&earlier| rank[earlier])
+                    .filter_map(|&earlier| rank.get(earlier))
+                    .copied()
                     .collect();
                 earlier.sort_unstable();
                 earlier
@@ -1191,46 +1201,46 @@ impl Graph {
     /// because a picture arrives from a clipboard and a clipboard holds a page.
     fn cycle(&self) -> Option<Vec<IssueNumber>> {
         let after = self.after();
-        let mut marks: Vec<Mark> = vec![Mark::New; self.steps.len()];
+        // A node with no mark is a node that the walk did not reach.
+        let mut marks: HashMap<usize, Mark> = HashMap::new();
         // The nodes of the path, and for each of them the place of the step to
         // walk to next.
         let mut path: Vec<usize> = Vec::new();
         let mut walk: Vec<(usize, usize)> = Vec::new();
         for start in 0..self.steps.len() {
-            if marks[start] != Mark::New {
+            if marks.contains_key(&start) {
                 continue;
             }
-            marks[start] = Mark::OnPath;
+            marks.insert(start, Mark::OnPath);
             path.push(start);
             walk.push((start, 0));
             while let Some((node, next)) = walk.pop() {
-                let Some(&successor) = after[node].get(next) else {
+                let Some(&successor) = after.get(node).and_then(|after| after.get(next)) else {
                     // Every step after this node is walked, so the node leaves
                     // the path. It stands last, because each node the walk
                     // pushed after it left the path already.
-                    marks[node] = Mark::Done;
+                    marks.insert(node, Mark::Done);
                     path.pop();
                     continue;
                 };
                 walk.push((node, next + 1));
-                match marks[successor] {
+                match marks.get(&successor) {
                     // The path holds the successor, so the wires return to it.
                     // The cycle is the tail of the path from that node on.
-                    Mark::OnPath => {
-                        if let Some(from) = path.iter().position(|&node| node == successor) {
-                            return Some(
-                                path[from..]
-                                    .iter()
-                                    .map(|&node| self.steps[node].number())
-                                    .collect(),
-                            );
-                        }
+                    Some(Mark::OnPath) => {
+                        return Some(
+                            path.iter()
+                                .skip_while(|&&node| node != successor)
+                                .filter_map(|&node| self.steps.get(node))
+                                .map(Step::number)
+                                .collect(),
+                        );
                     }
                     // A node the walk already left reaches no node of the path,
                     // so it opens no cycle.
-                    Mark::Done => {}
-                    Mark::New => {
-                        marks[successor] = Mark::OnPath;
+                    Some(Mark::Done) => {}
+                    None => {
+                        marks.insert(successor, Mark::OnPath);
                         path.push(successor);
                         walk.push((successor, 0));
                     }
@@ -1534,8 +1544,11 @@ pub(crate) fn of_chain(numbers: &[IssueNumber]) -> Graph {
         .iter()
         .map(|number| Step::new(*number, None))
         .collect();
-    let edges: Vec<(IssueNumber, IssueNumber)> =
-        numbers.windows(2).map(|pair| (pair[0], pair[1])).collect();
+    let edges: Vec<(IssueNumber, IssueNumber)> = numbers
+        .iter()
+        .copied()
+        .zip(numbers.iter().copied().skip(1))
+        .collect();
     Graph::of_edges(steps, &edges)
 }
 

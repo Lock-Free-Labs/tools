@@ -47,7 +47,7 @@ pub fn extract_text_from_attributed_body(blob: &[u8]) -> Option<String> {
             "attributedBody: unexpected header bytes at offset {}: {:02x?}",
             header_start,
             blob.get(header_start..)
-                .map(|rest| &rest[..rest.len().min(4)])
+                .map(|rest| rest.get(..HEADER.len()).unwrap_or(rest))
         );
         return None;
     }

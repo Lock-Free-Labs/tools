@@ -377,10 +377,9 @@ fn rm(environment: &Environment, parsed: &RmArgs) -> Result<ExitCode, Failure> {
         let host = inventory
             .locate(container)
             .map_err(|error| Failure::NotStarted(error.to_string()))?;
-        if let Some(index) = plan.iter().position(|(planned, _)| planned == host) {
-            plan[index].1.push(container);
-        } else {
-            plan.push((host.clone(), vec![container]));
+        match plan.iter_mut().find(|(planned, _)| planned == host) {
+            Some((_, containers)) => containers.push(container),
+            None => plan.push((host.clone(), vec![container])),
         }
     }
     let mut first_failure = None;

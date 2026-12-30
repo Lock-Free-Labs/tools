@@ -5,7 +5,7 @@ use ignore::{WalkBuilder, WalkState};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256, Sha512};
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -196,18 +196,20 @@ impl Excluded {
 }
 
 fn hash_file(path: &Path) -> Result<String> {
-    let mut file =
+    let file =
         File::open(path).with_context(|| format!("Failed to open file: {}", path.display()))?;
+    let mut reader = BufReader::new(file);
 
     let mut hasher = Sha512::new();
-    let mut buffer = [0; 8192];
 
     loop {
-        let n = file.read(&mut buffer)?;
-        if n == 0 {
+        let data = reader.fill_buf()?;
+        if data.is_empty() {
             break;
         }
-        hasher.update(&buffer[..n]);
+        hasher.update(data);
+        let read = data.len();
+        reader.consume(read);
     }
 
     Ok(format!("{:x}", hasher.finalize()))
@@ -270,6 +272,18 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hash_file_hashes_a_file_of_more_than_one_chunk() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.bin");
+        let data: Vec<u8> = (0..=250_u8).cycle().take(20_000).collect();
+        std::fs::write(&path, &data).unwrap();
+
+        let hash = hash_file(&path).unwrap();
+
+        assert_eq!(hash, format!("{:x}", Sha512::digest(&data)));
+    }
 
     #[test]
     fn test_hash_string() {

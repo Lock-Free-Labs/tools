@@ -5,6 +5,7 @@
 //! of the last draw. Its output is a new state and a list of effects. A test
 //! drives the app with key events and reads its state.
 
+use std::cmp::Reverse;
 use std::sync::Arc;
 
 use claude_transcript::SessionId;
@@ -191,12 +192,13 @@ impl App {
             self.shown_generation = self.generation;
         }
         let catalog = &self.catalog;
-        self.hits.sort_by(|a, b| {
-            let (a, b) = (&catalog[a.session], &catalog[b.session]);
-            b.last_activity
-                .cmp(&a.last_activity)
-                .then_with(|| a.id.cmp(&b.id))
-        });
+        // Newest first, and then in the order of the ids.
+        let place = |hit: &Hit| {
+            catalog
+                .get(hit.session)
+                .map(|session| (Reverse(session.last_activity), &session.id))
+        };
+        self.hits.sort_by(|a, b| place(a).cmp(&place(b)));
         self.reselect();
         if self.id_at(self.selected) != shown_before {
             self.preview_scroll = 0;
@@ -240,15 +242,11 @@ impl App {
         &self.hits
     }
 
-    /// The session at `index` in the catalog.
-    ///
-    /// # Panics
-    ///
-    /// Panics when `index` is not a catalog index. A `Hit` always holds a
-    /// good index.
+    /// The session at `index` in the catalog, or `None` when `index` is not a
+    /// catalog index. A `Hit` of this app always holds a good index.
     #[must_use]
-    pub fn session(&self, index: usize) -> &Arc<Session> {
-        &self.catalog[index]
+    pub fn session(&self, index: usize) -> Option<&Arc<Session>> {
+        self.catalog.get(index)
     }
 
     /// The count of sessions in the catalog.
@@ -369,10 +367,13 @@ impl App {
         let control = key.modifiers.contains(KeyModifiers::CONTROL);
         let plain = key.modifiers.difference(KeyModifiers::SHIFT).is_empty();
         let launch = |version| {
-            vec![Effect::Launch {
-                id: self.catalog[session].id.clone(),
-                version,
-            }]
+            self.session(session)
+                .map(|session| Effect::Launch {
+                    id: session.id.clone(),
+                    version,
+                })
+                .into_iter()
+                .collect()
         };
         match key.code {
             KeyCode::Char('c') if control => vec![Effect::Quit],
@@ -404,7 +405,9 @@ impl App {
             return Vec::new();
         };
         let index = hit.session;
-        let session = &self.catalog[index];
+        let Some(session) = self.session(index) else {
+            return Vec::new();
+        };
         if session.compaction.compacted {
             self.mode = Mode::Ask {
                 session: index,
@@ -437,9 +440,8 @@ impl App {
     }
 
     fn id_at(&self, row: usize) -> Option<SessionId> {
-        self.hits
-            .get(row)
-            .map(|hit| self.catalog[hit.session].id.clone())
+        let hit = self.hits.get(row)?;
+        self.session(hit.session).map(|session| session.id.clone())
     }
 
     /// Keep the selection right after the list changes. An untouched selection
@@ -451,7 +453,7 @@ impl App {
         let followed = self.selected_id.as_ref().and_then(|id| {
             self.hits
                 .iter()
-                .position(|hit| &self.catalog[hit.session].id == id)
+                .position(|hit| self.session(hit.session).is_some_and(|held| &held.id == id))
         });
         if let Some(row) = followed {
             self.selected = row;

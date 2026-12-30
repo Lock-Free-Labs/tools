@@ -497,37 +497,31 @@ fn get_all_process_info_via_sysctl() -> Option<HashMap<u32, SysctlProcessInfo>> 
             return None;
         }
 
-        let count = actual_size / SIZE;
-        let mut map = HashMap::with_capacity(count);
+        let mut map = HashMap::with_capacity(actual_size / SIZE);
 
-        for i in 0..count {
-            let base = i * SIZE;
-
+        let (records, _) = buffer.get(..actual_size)?.as_chunks::<SIZE>();
+        for record in records {
             // Read pid at offset (i32, native endian)
-            let Ok(pid_bytes): Result<[u8; 4], _> =
-                buffer[base + OFFSET_PID..base + OFFSET_PID + 4].try_into()
-            else {
+            let Some(pid_bytes) = field_bytes(record, OFFSET_PID) else {
                 continue;
             };
             let pid = i32::from_ne_bytes(pid_bytes);
 
             if pid > 0 {
                 // Read status at offset (i8/u8)
-                let status = buffer[base + OFFSET_STAT];
+                let Some([status]) = field_bytes(record, OFFSET_STAT) else {
+                    continue;
+                };
 
                 // Read uid at offset (u32, native endian)
-                let Ok(uid_bytes): Result<[u8; 4], _> =
-                    buffer[base + OFFSET_UID..base + OFFSET_UID + 4].try_into()
-                else {
+                let Some(uid_bytes) = field_bytes(record, OFFSET_UID) else {
                     continue;
                 };
                 let uid = u32::from_ne_bytes(uid_bytes);
 
                 // Read the start time at offset (i64 seconds, native endian).
                 // A value that is not positive means the kernel gave none.
-                let Ok(start_bytes): Result<[u8; 8], _> =
-                    buffer[base + OFFSET_START_SEC..base + OFFSET_START_SEC + 8].try_into()
-                else {
+                let Some(start_bytes) = field_bytes(record, OFFSET_START_SEC) else {
                     continue;
                 };
                 let start_time = u64::try_from(i64::from_ne_bytes(start_bytes)).unwrap_or(0);
@@ -550,6 +544,13 @@ fn get_all_process_info_via_sysctl() -> Option<HashMap<u32, SysctlProcessInfo>> 
 
         Some(map)
     }
+}
+
+/// The `N` bytes of `record` at `offset`, or `None` when the record ends before
+/// them.
+#[cfg(target_os = "macos")]
+fn field_bytes<const N: usize>(record: &[u8], offset: usize) -> Option<[u8; N]> {
+    record.get(offset..)?.first_chunk().copied()
 }
 
 /// Converts a macOS process status code to a human-readable string.
@@ -817,6 +818,32 @@ const LSOF_FIELD_NODE: usize = 7;
 const LSOF_FIELD_NAME_START: usize = 8;
 const LSOF_MIN_FIELDS: usize = 9;
 
+/// The columns that `spv` reads from one row of lsof.
+struct LsofRow<'a> {
+    fd: &'a str,
+    file_type: &'a str,
+    node: &'a str,
+    /// The text of each field from the NAME column on, because a name can hold
+    /// spaces.
+    name: String,
+}
+
+impl<'a> LsofRow<'a> {
+    /// Reads the fields of one row, or gives `None` when the row holds too few
+    /// of them.
+    fn of(fields: &[&'a str]) -> Option<Self> {
+        if fields.len() < LSOF_MIN_FIELDS {
+            return None;
+        }
+        Some(Self {
+            fd: fields.get(LSOF_FIELD_FD)?,
+            file_type: fields.get(LSOF_FIELD_TYPE)?,
+            node: fields.get(LSOF_FIELD_NODE)?,
+            name: fields.get(LSOF_FIELD_NAME_START..)?.join(" "),
+        })
+    }
+}
+
 /// Gets open files for a process using lsof.
 ///
 /// # Arguments
@@ -874,13 +901,12 @@ fn parse_open_files(pid: u32, stdout: &str) -> Result<Vec<OpenFile>, String> {
             }
             continue;
         }
-        if fields.len() >= LSOF_MIN_FIELDS {
+        if let Some(row) = LsofRow::of(&fields) {
             readable += 1;
             files.push(OpenFile {
-                fd: fields[LSOF_FIELD_FD].to_string(),
-                file_type: fields[LSOF_FIELD_TYPE].to_string(),
-                // NAME field may contain spaces, so join all remaining fields
-                name: fields[LSOF_FIELD_NAME_START..].join(" "),
+                fd: row.fd.to_string(),
+                file_type: row.file_type.to_string(),
+                name: row.name,
             });
         }
     }
@@ -1365,16 +1391,13 @@ struct NetConnection {
 /// The connection, or `None` when the line holds too few fields to be one.
 fn parse_lsof_net_line(line: &str) -> Option<NetConnection> {
     let fields: Vec<&str> = line.split_whitespace().collect();
-    if fields.len() < LSOF_MIN_FIELDS {
-        return None;
-    }
+    // The name holds the addresses and, for TCP, the state in parentheses.
+    let row = LsofRow::of(&fields)?;
     Some(NetConnection {
-        fd: fields[LSOF_FIELD_FD].to_string(),
-        family: fields[LSOF_FIELD_TYPE].to_string(),
-        protocol: fields[LSOF_FIELD_NODE].to_string(),
-        // The NAME field holds the addresses and, for TCP, the state in
-        // parentheses, so every remaining field belongs to it.
-        name: fields[LSOF_FIELD_NAME_START..].join(" "),
+        fd: row.fd.to_string(),
+        family: row.file_type.to_string(),
+        protocol: row.node.to_string(),
+        name: row.name,
     })
 }
 
@@ -1537,8 +1560,8 @@ fn raw_grid_lines(headers: &[&str], rows: &[Vec<String>]) -> Vec<String> {
     let column_count = grid.iter().map(Vec::len).max().unwrap_or_default();
     let mut widths = vec![0_usize; column_count];
     for line in &grid {
-        for (column, cell) in line.iter().enumerate() {
-            widths[column] = widths[column].max(cell.width());
+        for (width, cell) in widths.iter_mut().zip(line) {
+            *width = (*width).max(cell.width());
         }
     }
 
