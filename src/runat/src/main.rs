@@ -491,6 +491,15 @@ mod tests {
         ]);
     }
 
+    /// In Havana, the clocks go forward at midnight, from 12:00 AM to 1:00 AM.
+    #[test]
+    fn a_day_with_no_midnight_has_its_clock_times() {
+        assert_eq!(
+            target_in("America/Havana", "2026-03-08T01:30:00-04:00", "9:00").as_deref(),
+            Ok("2026-03-08T09:00:00-04:00")
+        );
+    }
+
     /// On the day before a clock change, a clock time of the next day always has a
     /// result. For a time that the clocks skip, it is the time after the change. For
     /// a time that occurs two times, it is the first one.
