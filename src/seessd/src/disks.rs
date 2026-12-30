@@ -94,10 +94,18 @@ impl Controller {
     }
 
     /// Tells if `text` names this controller: `nvme0`, `/dev/nvme0`, or the name of a
-    /// namespace such as `nvme0n1`.
-    fn has_name(self, text: &str, _devices: &[String]) -> bool {
+    /// namespace of this controller such as `nvme0n1`.
+    ///
+    /// The host must have the namespace in `devices`, its physical disks. With NVMe
+    /// multipath, `devices` holds a path such as `nvme0c1n1`, and the name of its disk
+    /// `nvme0n1` selects the controller of that path.
+    fn has_name(self, text: &str, devices: &[String]) -> bool {
         let name = text.strip_prefix(DEV).unwrap_or(text);
-        Self::of_name(name) == Some(self) || self.has_namespace(name)
+        Self::of_name(name) == Some(self)
+            || devices.iter().any(|device| {
+                self.has_namespace(device)
+                    && (device == name || blockdev::disk_of_path(device).as_deref() == Some(name))
+            })
     }
 
     /// Tells if `disk` is the name of a namespace of this controller.
@@ -159,7 +167,9 @@ pub fn existing(root: &Path) -> io::Result<Vec<Controller>> {
 }
 
 /// The disks that `picked` names, each one time, in the order of `picked`. If `picked`
-/// is empty, each disk of `existing`.
+/// is empty, each disk of `existing`. A name of a namespace selects a disk only when
+/// `devices`, the physical disks of the host, has that namespace. If two controllers
+/// have a path to it, the first one of `existing` wins.
 ///
 /// # Errors
 ///
@@ -167,7 +177,7 @@ pub fn existing(root: &Path) -> io::Result<Vec<Controller>> {
 /// disks.
 pub fn select(
     existing: &[Controller],
-    _devices: &[String],
+    devices: &[String],
     picked: &[String],
 ) -> Result<Vec<Controller>, Error> {
     if picked.is_empty() {
@@ -181,7 +191,7 @@ pub fn select(
     }
     let mut selected = Vec::new();
     for name in picked {
-        let Some(&controller) = existing.iter().find(|disk| disk.has_name(name, _devices)) else {
+        let Some(&controller) = existing.iter().find(|disk| disk.has_name(name, devices)) else {
             return Err(Error::Unknown {
                 name: name.clone(),
                 existing: existing.to_vec(),

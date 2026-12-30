@@ -141,12 +141,12 @@ impl Reader {
             path: disks::directory(root),
             source,
         })?;
-        let selected = disks::select(&existing, &[], picked)?;
+        let block = blockdev::Reader::new(root);
+        let devices = block.physical_disks()?;
+        let selected = disks::select(&existing, &devices, picked)?;
         if selected.is_empty() {
             return Err(Error::NoDisk);
         }
-        let block = blockdev::Reader::new(root);
-        let devices = block.physical_disks()?;
         let disks = selected
             .into_iter()
             .map(|controller| Disk {

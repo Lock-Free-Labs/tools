@@ -20,7 +20,7 @@ seessd --window 2h --interval 5s
 seessd --one-shot
 ```
 
-- `[DISK]...`: The disks, 3 at most, in the order of the screen. `nvme0`, `/dev/nvme0`, and `nvme0n1` all name the controller 0. A disk that you name two times shows one time. The default is each NVMe disk. An unknown name and a fourth disk are errors, and the message lists the disks of the host. On a host with more than 3 disks, name the disks.
+- `[DISK]...`: The disks, 3 at most, in the order of the screen. `nvme0`, `/dev/nvme0`, and `nvme0n1` all name the controller 0. A name such as `nvme0n1` works only when the host has that device, and with NVMe multipath it names the controller of its path. A disk that you name two times shows one time. The default is each NVMe disk. An unknown name and a fourth disk are errors, and the message lists the disks of the host. On a host with more than 3 disks, name the disks.
 - `--one-shot`: Print one frame and stop, also when standard output is a terminal.
 - `--interval <DURATION>`: The time between two readings, for example `500ms` or `1s`. The default is `1s`. A value below `250ms` is an error, because a shorter interval gives a rate with too much noise.
 - `--window <DURATION>`: The length of the history of the live view, for example `15m` or `2h`. The default is `15m`. A long window keeps at most about 4,096 samples, and it loses no byte and no peak. A window shorter than 10 intervals is an error. One frame has no history, thus the default window does not limit its interval.
