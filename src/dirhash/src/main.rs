@@ -207,7 +207,14 @@ fn hash_file(path: &Path) -> Result<String> {
         if n == 0 {
             break;
         }
-        hasher.update(&buffer[..n]);
+        let read = buffer.get(..n).with_context(|| {
+            format!(
+                "A read of {} reported {n} bytes for a buffer of {} bytes",
+                path.display(),
+                buffer.len()
+            )
+        })?;
+        hasher.update(read);
     }
 
     Ok(format!("{:x}", hasher.finalize()))

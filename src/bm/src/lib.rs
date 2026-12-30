@@ -480,7 +480,12 @@ pub fn copy_file(
         if read == 0 {
             break;
         }
-        writer.write_all(&buffer[..read])?;
+        let Some(data) = buffer.get(..read) else {
+            return Err(std::io::Error::other(format!(
+                "a read reported {read} bytes for a buffer of {CHUNK} bytes"
+            )));
+        };
+        writer.write_all(data)?;
         total += read as u64;
         on_progress(total);
     }

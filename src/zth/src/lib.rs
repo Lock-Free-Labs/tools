@@ -111,7 +111,13 @@ fn reader_is_all_zeroes(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result
 
         // Only the bytes this read actually filled are meaningful; the tail of
         // the buffer still holds the previous read's data.
-        if !slice_is_all_zeroes(&buffer[..filled]) {
+        let Some(read) = buffer.get(..filled) else {
+            return Err(io::Error::other(format!(
+                "a read reported {filled} bytes for a buffer of {} bytes",
+                buffer.len()
+            )));
+        };
+        if !slice_is_all_zeroes(read) {
             return Ok(false);
         }
     }
