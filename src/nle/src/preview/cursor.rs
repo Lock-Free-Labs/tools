@@ -8,12 +8,15 @@
 use std::fmt;
 use std::ops::{Add, Mul};
 
-use termstate::cursor_settings::{CustomShape, Size};
+use termstate::cursor_settings::{CustomShape, Effect, Size};
 use termstate::{CursorLook, CursorShape};
 use termvideo::cursor::{Cursor, Motion, Paint};
-use termvideo::cursor_design::{BLOCK_RADIUS, LINE};
+use termvideo::cursor_design::{
+    BLOCK_RADIUS, CSS_GLOW_BLUR, CSS_GLOW_OPACITY, CSS_GLOW_SPREAD, CSS_SHADOW_BLUR, GLOW_REACH,
+    LINE, SHADOW_BLUR, SHADOW_OFFSET, SHADOW_OPACITY,
+};
 
-use super::screen::{hex, Style};
+use super::screen::{hex, Rgb, Style};
 
 /// The cursor on the cell of a run, ready to draw.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,9 +71,54 @@ impl Mark {
             offset,
             text,
             shape,
-            effect: None,
+            effect: effect(cursor, &place),
         }
     }
+}
+
+/// The color of a shadow.
+const SHADOW_COLOR: Rgb = (0, 0, 0);
+
+/// The CSS declarations of the effect of `cursor` around the shape at `place`, or `None`
+/// when the cursor has no effect.
+///
+/// A `box-shadow` does not go below its own box. Thus a cursor with an opacity shows its
+/// cell, and not the effect, as in a video.
+fn effect(cursor: &Cursor, place: &Place) -> Option<String> {
+    let em = |length: f64| format!("{}em", Number(length));
+    let (shadow, opacity) = match cursor.look.settings.effect {
+        Effect::None => return None,
+        Effect::Glow => (
+            format!(
+                "0 0 {} {} {}",
+                em(GLOW_REACH * CSS_GLOW_BLUR),
+                em(GLOW_REACH * CSS_GLOW_SPREAD),
+                hex(cursor.color)
+            ),
+            CSS_GLOW_OPACITY,
+        ),
+        Effect::Shadow => (
+            format!(
+                "{offset} {offset} {} {}",
+                em(SHADOW_BLUR * CSS_SHADOW_BLUR),
+                hex(SHADOW_COLOR),
+                offset = em(SHADOW_OFFSET)
+            ),
+            SHADOW_OPACITY,
+        ),
+    };
+    let opacity = Number(opacity * cursor.opacity);
+    Some(match cursor.paint {
+        // An outline is empty, thus the effect is also on the inner side of its line.
+        Paint::Outline => format!(
+            "{place};border:{} solid transparent;box-shadow:{shadow}, inset {shadow};\
+             opacity:{opacity}",
+            line()
+        ),
+        Paint::Color | Paint::Cell { .. } => {
+            format!("{place};box-shadow:{shadow};opacity:{opacity}")
+        }
+    })
 }
 
 /// Where the shape of a cursor is in its cell. It displays as CSS declarations.

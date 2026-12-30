@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 
+use termstate::cursor_settings::Effect;
 use termvideo::cursor::Cursor;
 use unicode_width::UnicodeWidthChar;
 
@@ -23,6 +24,10 @@ const CSS_BOLD: &str = "font-weight:bold";
 const CSS_ITALIC: &str = "font-style:italic";
 /// The CSS declaration of underlined text.
 const CSS_UNDERLINE: &str = "text-decoration:underline";
+
+/// The most rows between the cursor and a row that its effect goes over. A glow and a
+/// shadow reach less than one row.
+const EFFECT_ROWS: usize = 1;
 
 /// A color as red, green, and blue.
 pub type Rgb = (u8, u8, u8);
@@ -83,6 +88,22 @@ pub struct Run {
     pub cursor: Option<Mark>,
 }
 
+impl Run {
+    /// The CSS classes of the box of this run.
+    pub fn classes(&self) -> String {
+        let classes = [
+            (self.single_cell, "cell"),
+            (self.wide, "wide"),
+            (self.cursor.is_some(), "cursor-cell"),
+        ];
+        let set: Vec<&str> = classes
+            .into_iter()
+            .filter_map(|(is_set, class)| is_set.then_some(class))
+            .collect();
+        set.join(" ")
+    }
+}
+
 /// One row of the screen.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
@@ -126,7 +147,10 @@ impl Screen {
                     cells,
                     cursor.filter(|cursor| cursor.row == row_index),
                 ),
-                near_effect: false,
+                near_effect: cursor.is_some_and(|cursor| {
+                    cursor.look.settings.effect != Effect::None
+                        && cursor.row.abs_diff(row_index) <= EFFECT_ROWS
+                }),
             })
             .collect();
         let theme = state.get_theme();
