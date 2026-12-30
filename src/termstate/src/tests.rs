@@ -127,6 +127,51 @@ fn test_insert_characters_large_count_no_panic() {
 }
 
 #[test]
+fn a_color_has_one_to_four_hexadecimal_digits_for_each_channel() {
+    let state = TerminalState::new(10, 5, TerminalTheme::dracula());
+    // As XParseColor of X11: the digits after `#` are the high bits of a channel,
+    // and the digits after `rgb:` are a part of the largest value.
+    for (spec, color) in [
+        ("#fa0", (0xf0, 0xa0, 0x00)),
+        ("#ffaa01", (0xff, 0xaa, 0x01)),
+        ("#fffaaa012", (0xff, 0xaa, 0x01)),
+        ("#ffffaaaa0123", (0xff, 0xaa, 0x01)),
+        ("#FA0", (0xf0, 0xa0, 0x00)),
+        ("rgb:f/a/0", (0xff, 0xaa, 0x00)),
+        ("rgb:ff/aa/01", (0xff, 0xaa, 0x01)),
+        ("rgb:fff/aaa/012", (0xff, 0xaa, 0x01)),
+        ("rgb:ffff/aaaa/0123", (0xff, 0xaa, 0x01)),
+        ("rgb:f/aa/0123", (0xff, 0xaa, 0x01)),
+        ("RGB:FF/AA/01", (0xff, 0xaa, 0x01)),
+    ] {
+        assert_eq!(state.parse_color_spec_pub(spec), Some(color), "{spec:?}");
+    }
+    for spec in [
+        "",
+        "#",
+        "#f",
+        "#ff",
+        "#ffff",
+        "#fffff",
+        "#fffffff",
+        "#fffffffffffff",
+        "#fffffffffffffff",
+        "#+f+f+f",
+        "#ggg",
+        "rgb:",
+        "rgb:ff/ff",
+        "rgb:ff/ff/",
+        "rgb:ff/ff/ff/ff",
+        "rgb:fffff/ff/ff",
+        "rgb:+f/ff/ff",
+        "rgb:é/ff/ff",
+        "#日本語",
+    ] {
+        assert_eq!(state.parse_color_spec_pub(spec), None, "{spec:?}");
+    }
+}
+
+#[test]
 fn test_parse_color_spec_ascii_guard() {
     let theme = TerminalTheme::auto();
     let state = TerminalState::new(10, 5, theme);
