@@ -12,6 +12,7 @@
 use std::io::{self, Write};
 use std::sync::mpsc::Sender;
 use std::thread;
+use std::time::Duration;
 
 use crossterm::cursor::MoveTo;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -121,11 +122,19 @@ pub enum Forward<E> {
 /// Starts a thread that reads the events of the terminal, and that sends to `tx`
 /// what `forward` gives.
 ///
+/// The process handles the signal of a resize when this function returns. Call the
+/// function before the tool reads the size of the terminal for its first frame. Then
+/// each later resize gives an event.
+///
 /// The thread stops as [`forward_events`] does.
 pub fn spawn_event_reader<E: Send + 'static>(
     tx: Sender<E>,
     forward: impl Fn(Event) -> Forward<E> + Send + 'static,
 ) {
+    // The first look at the terminal registers the signal, and a signal with no handler
+    // is lost. An event that is there already stays for the thread. If the look fails,
+    // the first read of the thread fails too, and that ends the loop of the tool.
+    let _ = crossterm::event::poll(Duration::ZERO);
     thread::spawn(move || forward_events(crossterm::event::read, &tx, forward));
 }
 
