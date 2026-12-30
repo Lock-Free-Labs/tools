@@ -4729,6 +4729,16 @@ fn the_style_sheet_puts_the_effect_between_the_cells_and_their_text() {
     assert!(rule_body(".terminal-row.near-effect").contains("overflow: visible"));
 }
 
+/// The cursor makes its cell a run of its own, thus a ligature such as `=>` changes to
+/// two characters below it. A cursor that blinks then changes the text at each blink. A
+/// video has no ligature.
+#[test]
+fn the_terminal_has_no_ligatures() {
+    let terminal = rule_body(".terminal");
+    let declaration = "font-variant-ligatures: none;";
+    assert!(terminal.contains(declaration), "{terminal}");
+}
+
 #[tokio::test]
 async fn play_moves_the_playhead_and_pause_holds_it() {
     let mut window = open_recording().await;
