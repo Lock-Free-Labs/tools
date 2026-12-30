@@ -11063,6 +11063,7 @@ dependencies = [
  "buildinfo",
  "childenv",
  "chrono",
+ "chrono-tz",
  "clap",
  "clocktext",
  "crossterm",
