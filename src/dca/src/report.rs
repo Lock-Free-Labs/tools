@@ -1,20 +1,210 @@
 //! The report of one estimate: one JSON object for a program, or one value on each
 //! line for a person.
 
-use crate::estimate::Estimate;
+use std::time::Duration;
 
-/// The report as one JSON object, with a newline at its end.
+use human_bytes::human_bytes;
+use serde::Serialize;
+
+use crate::estimate::{DeviceRates, Estimate, State, Trend, Writers};
+
+/// The JSON object. The order of the fields is the order of the keys.
+#[derive(Serialize)]
+struct Document<'a> {
+    state: &'static str,
+    dirty_bytes: u64,
+    writeback_bytes: u64,
+    backlog_bytes: u64,
+    background_limit_bytes: u64,
+    hard_limit_bytes: u64,
+    freerun_ceiling_bytes: u64,
+    write_bytes_per_second: u64,
+    read_bytes_per_second: u64,
+    drain_seconds: Option<f64>,
+    backlog_trend: &'static str,
+    trend_drain_seconds: Option<f64>,
+    writers_wait: bool,
+    seconds_until_writes_resume: Option<f64>,
+    devices: Vec<DeviceDocument<'a>>,
+}
+
+/// The JSON object of one device.
+#[derive(Serialize)]
+struct DeviceDocument<'a> {
+    name: &'a str,
+    inflight_reads: u64,
+    inflight_writes: u64,
+    read_bytes_per_second: u64,
+    write_bytes_per_second: u64,
+}
+
+impl<'a> From<&'a DeviceRates> for DeviceDocument<'a> {
+    fn from(device: &'a DeviceRates) -> Self {
+        Self {
+            name: &device.name,
+            inflight_reads: device.reads_in_flight,
+            inflight_writes: device.writes_in_flight,
+            read_bytes_per_second: device.read,
+            write_bytes_per_second: device.write,
+        }
+    }
+}
+
+/// The report as one JSON object, with a newline at its end. A time that does not
+/// apply is `null`.
 ///
 /// # Errors
 ///
 /// Returns the error of `serde_json`.
-pub fn json(_estimate: &Estimate) -> serde_json::Result<String> {
-    Ok(String::new())
+pub fn json(estimate: &Estimate) -> serde_json::Result<String> {
+    let document = Document {
+        state: state_name(estimate.state),
+        dirty_bytes: estimate.dirty,
+        writeback_bytes: estimate.writeback,
+        backlog_bytes: estimate.backlog,
+        background_limit_bytes: estimate.limits.background,
+        hard_limit_bytes: estimate.limits.hard,
+        freerun_ceiling_bytes: estimate.limits.freerun_ceiling,
+        write_bytes_per_second: estimate.write_rate,
+        read_bytes_per_second: estimate.read_rate,
+        drain_seconds: match estimate.state {
+            State::Clear => Some(0.0),
+            State::Draining(time) => Some(seconds(time)),
+            State::Held | State::Stalled => None,
+        },
+        backlog_trend: trend_name(estimate.trend),
+        trend_drain_seconds: trend_time(estimate.trend).map(seconds),
+        writers_wait: estimate.writers != Writers::Run,
+        seconds_until_writes_resume: resume_time(estimate.writers).map(seconds),
+        devices: estimate.devices.iter().map(DeviceDocument::from).collect(),
+    };
+    let mut text = serde_json::to_string_pretty(&document)?;
+    text.push('\n');
+    Ok(text)
 }
 
-/// The report for a person, with one value on each line.
-pub fn text(_estimate: &Estimate) -> String {
-    String::new()
+/// The report for a person, with one value on each line. A time that does not apply
+/// has no line, but a backlog that does not drain gives the reason.
+pub fn text(estimate: &Estimate) -> String {
+    let limits = estimate.limits;
+    let mut rows = vec![
+        ("State".to_owned(), state_name(estimate.state).to_owned()),
+        ("Dirty pages".to_owned(), size(estimate.dirty)),
+        ("Writeback pages".to_owned(), size(estimate.writeback)),
+        ("Backlog".to_owned(), size(estimate.backlog)),
+        ("Background limit".to_owned(), size(limits.background)),
+        ("Freerun ceiling".to_owned(), size(limits.freerun_ceiling)),
+        ("Hard limit".to_owned(), size(limits.hard)),
+        ("Write rate".to_owned(), rate(estimate.write_rate)),
+        ("Read rate".to_owned(), rate(estimate.read_rate)),
+        (
+            "Time to drain".to_owned(),
+            match estimate.state {
+                State::Clear => durations::elapsed(Duration::ZERO),
+                State::Draining(time) => durations::elapsed(time),
+                State::Held => "none: the kernel writes these pages when they expire".to_owned(),
+                State::Stalled => "none: the disk must write, but it does not".to_owned(),
+            },
+        ),
+        ("Trend".to_owned(), trend_name(estimate.trend).to_owned()),
+    ];
+    if let Some(time) = trend_time(estimate.trend) {
+        rows.push((
+            "Time to drain at the trend".to_owned(),
+            durations::elapsed(time),
+        ));
+    }
+    let wait = match estimate.writers {
+        Writers::Run => "no",
+        Writers::Wait(_) => "yes",
+    };
+    rows.push(("Writers wait".to_owned(), wait.to_owned()));
+    if let Some(time) = resume_time(estimate.writers) {
+        rows.push((
+            "Time until writes resume".to_owned(),
+            durations::elapsed(time),
+        ));
+    }
+    for device in &estimate.devices {
+        let name = &device.name;
+        rows.extend([
+            (format!("{name} write rate"), rate(device.write)),
+            (format!("{name} read rate"), rate(device.read)),
+            (
+                format!("{name} writes in flight"),
+                device.writes_in_flight.to_string(),
+            ),
+            (
+                format!("{name} reads in flight"),
+                device.reads_in_flight.to_string(),
+            ),
+        ]);
+    }
+
+    let width = rows
+        .iter()
+        .map(|(label, _)| label.chars().count())
+        .max()
+        .unwrap_or_default();
+    // The width of a format counts characters and not bytes.
+    rows.iter()
+        .map(|(label, value)| format!("{label:<width$}  {value}\n"))
+        .collect()
+}
+
+/// The name of a state, in both reports.
+fn state_name(state: State) -> &'static str {
+    match state {
+        State::Clear => "clear",
+        State::Draining(_) => "draining",
+        State::Held => "held",
+        State::Stalled => "stalled",
+    }
+}
+
+/// The name of a trend, in both reports.
+fn trend_name(trend: Trend) -> &'static str {
+    match trend {
+        Trend::Falling(_) => "falling",
+        Trend::Steady => "steady",
+        Trend::Growing => "growing",
+    }
+}
+
+/// The time to drain at the trend, when the backlog decreases.
+fn trend_time(trend: Trend) -> Option<Duration> {
+    match trend {
+        Trend::Falling(time) => Some(time),
+        Trend::Steady | Trend::Growing => None,
+    }
+}
+
+/// The time until the disk takes writes again, when programs wait and the disk
+/// writes.
+fn resume_time(writers: Writers) -> Option<Duration> {
+    match writers {
+        Writers::Wait(time) => time,
+        Writers::Run => None,
+    }
+}
+
+/// The seconds of `time`, with one decimal.
+fn seconds(time: Duration) -> f64 {
+    (time.as_secs_f64() * 10.0).round() / 10.0
+}
+
+/// A size for a person, for example `1.7 GiB`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "the text has one decimal, thus the lost digits do not show"
+)]
+fn size(bytes: u64) -> String {
+    human_bytes(bytes as f64)
+}
+
+/// A rate for a person, for example `138 MiB/s`.
+fn rate(bytes_per_second: u64) -> String {
+    format!("{}/s", size(bytes_per_second))
 }
 
 #[cfg(test)]
@@ -291,5 +481,10 @@ nvme0n1 reads in flight   0
             text.contains("\ndisque-é-très-long writes in flight  157\n"),
             "{text}"
         );
+    }
+    #[test]
+    fn the_largest_size_has_a_text() {
+        assert_eq!(size(u64::MAX), "16 EiB");
+        assert_eq!(size(1), "1 B");
     }
 }
