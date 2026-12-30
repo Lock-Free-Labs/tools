@@ -26,7 +26,7 @@ mod port_range;
 mod process;
 mod ui;
 
-use port_range::PortRange;
+use port_range::{PortRange, PortRangeError};
 use process::{
     collect_listeners, format_kill_header, format_kill_prompt, format_no_candidate, format_no_rows,
     format_process_line, format_table, keep_ports, kill_after_confirmation, kill_candidates,
@@ -79,9 +79,52 @@ impl Cli {
     ///
     /// Returns the usage error that the person sees, or the help or version text.
     fn read(arguments: &[impl AsRef<OsStr>]) -> Result<Self, clap::Error> {
-        let cli = Self::try_parse_from(arguments.iter().map(AsRef::as_ref))?;
+        let cli = Self::try_parse_from(arguments.iter().map(AsRef::as_ref))
+            .map_err(|error| Self::refuse_an_unknown_first_word(arguments).unwrap_or(error))?;
         cli.refuse_ports_before_a_subcommand()?;
         Ok(cli)
+    }
+
+    /// Gives the error for a first word that is not a subcommand and not ports,
+    /// for example `kil`.
+    ///
+    /// clap reads such a word as the ports. Thus its error does not name the
+    /// subcommands, or it blames the correct word that follows.
+    ///
+    /// The second parse takes each text as the ports, and it ignores the other
+    /// errors, thus it can find the first word.
+    ///
+    /// Returns `None` when the error of clap is correct: there is no such word, or
+    /// the word is a range in the wrong order.
+    fn refuse_an_unknown_first_word(arguments: &[impl AsRef<OsStr>]) -> Option<clap::Error> {
+        let mut command = Self::command();
+        let matches = command
+            .clone()
+            .ignore_errors(true)
+            // With these two flags on, `kil --help` gives no word.
+            .disable_help_flag(true)
+            .disable_version_flag(true)
+            .mut_arg("ports", |ports| {
+                ports.value_parser(clap::value_parser!(String))
+            })
+            .try_get_matches_from(arguments.iter().map(AsRef::as_ref))
+            .ok()?;
+        let word = matches.get_one::<String>("ports")?;
+        // A reversed range keeps the message of clap, which gives the correct order.
+        let Err(reason @ PortRangeError::NotPorts) = word.parse::<PortRange>() else {
+            return None;
+        };
+        let subcommands = command
+            .get_subcommands()
+            .map(|subcommand| format!("`{}`", subcommand.get_name()))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        Some(command.error(
+            ErrorKind::InvalidSubcommand,
+            format!(
+                "`{word}` is not a subcommand, and {reason}. Or write a subcommand: {subcommands}"
+            ),
+        ))
     }
 
     /// Makes sure that no ports come before a subcommand.
@@ -1223,6 +1266,7 @@ mod tests {
         for arguments in [&["list", "9001-9000"][..], &["9001-9000"]] {
             let message = refusal(arguments);
             assert!(message.contains("`9000-9001`"), "{message}");
+            assert!(!message.contains("is not a subcommand"), "{message}");
         }
     }
 

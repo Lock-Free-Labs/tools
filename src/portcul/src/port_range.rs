@@ -83,7 +83,7 @@ impl fmt::Display for PortRangeError {
         match self {
             Self::NotPorts => write!(
                 f,
-                "this is not a port or a range of ports. Write one port, for example `8080`, or \
+                "it is not a port or a range of ports. Write one port, for example `8080`, or \
                  a range, for example `3000-3999`. The largest port is {}",
                 u16::MAX
             ),
