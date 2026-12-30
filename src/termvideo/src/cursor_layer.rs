@@ -6,8 +6,12 @@ use termstate::cursor_settings::{Animation, BlinkStyle, CustomShape, Effect, Fil
 use termstate::{CursorLook, CursorShape, TerminalState};
 
 use super::canvas::{blend, blend_pixel};
+use super::cursor_design::{
+    ANIMATION_TIME, BLOCK_RADIUS, BOUNCE_SIZE, GLOW_OPACITY, GLOW_REACH, PULSE_SIZE, SHADOW_BLUR,
+    SHADOW_OFFSET, SHADOW_OPACITY, TEXT_COLOR_OPACITY,
+};
 use super::highlight_layer::{cover, part_of_255, with_opacity};
-use super::layout::{FrameLayout, PixelBox, SCALE};
+use super::layout::{FrameLayout, PixelBox, TEXT_SIZE};
 use super::rounded_box::{coverage, RoundedBox};
 use super::tmux::{adjust_coordinates_for_tmux, detect_tmux_layout, is_valid_cursor_position};
 use super::video::{color_similarity, FontManager};
@@ -17,41 +21,8 @@ use super::video::{color_similarity, FontManager};
 /// the start of a half of a blink in that half.
 const BLINK_ROUNDING: f64 = 1e-6;
 
-/// The radius of the corners of a rounded block, in pixels.
-const BLOCK_RADIUS: f64 = 1.5 * SCALE as f64;
-
-/// The time of one pulse and of one bounce, in seconds.
-const ANIMATION_TIME: f64 = 1.0;
-
-/// The smallest size of a cursor that pulses, as a part of its full size.
-const PULSE_SIZE: f64 = 0.6;
-
-/// The size of a cursor that bounces, as a part of its full size.
-const BOUNCE_SIZE: f64 = 0.75;
-
-/// How far a glow goes from the edge of the cursor, in pixels.
-const GLOW_REACH: f64 = 3.0 * SCALE as f64;
-
-/// The opacity of a glow at the edge of the cursor. It decreases to 0 at
-/// [`GLOW_REACH`].
-const GLOW_OPACITY: f64 = 0.6;
-
-/// How far a shadow is to the right of the cursor and below it, in pixels.
-const SHADOW_OFFSET: f64 = SCALE as f64;
-
-/// The width of the soft edge of a shadow, in pixels.
-const SHADOW_BLUR: f64 = 2.0 * SCALE as f64;
-
-/// The opacity of a shadow inside its soft edge.
-const SHADOW_OPACITY: f64 = 0.6;
-
 /// The color of a shadow.
 const SHADOW_COLOR: (u8, u8, u8) = (0, 0, 0);
-
-/// Below this opacity, the character below a filled cursor can keep its text
-/// color. An opaque cursor shows it in the background color, and a cursor near
-/// that opacity does too, thus a smooth blink does not change it near each peak.
-const TEXT_COLOR_OPACITY: f64 = 0.75;
 
 /// The cursor of one frame that shows it.
 pub struct Cursor {
@@ -120,12 +91,12 @@ impl Cursor {
     /// inside an outline. A light cursor shows its cell, and not the effect.
     pub fn draw_below_text(&self, image: &mut RgbImage, layout: &FrameLayout) {
         let ink = self.ink(layout);
-        let scale = layout.scale();
+        let text_size = TEXT_SIZE * layout.scale();
         let around = |place| 1.0 - coverage(ink.distance(place));
         match self.look.settings.effect {
             Effect::None => {}
             Effect::Glow => {
-                let reach = GLOW_REACH * scale;
+                let reach = GLOW_REACH * text_size;
                 let color = with_opacity(self.color, GLOW_OPACITY * self.opacity);
                 cover(image, ink.shape.area(reach), color, |x, y| {
                     let near = (1.0 - ink.distance((x, y)) / reach).clamp(0.0, 1.0);
@@ -133,12 +104,12 @@ impl Cursor {
                 });
             }
             Effect::Shadow => {
-                let blur = SHADOW_BLUR * scale;
+                let blur = SHADOW_BLUR * text_size;
                 let color = with_opacity(SHADOW_COLOR, SHADOW_OPACITY * self.opacity);
                 let shadow = Ink {
                     shape: ink
                         .shape
-                        .moved(SHADOW_OFFSET * scale, SHADOW_OFFSET * scale),
+                        .moved(SHADOW_OFFSET * text_size, SHADOW_OFFSET * text_size),
                     ..ink
                 };
                 cover(image, shadow.shape.area(blur / 2.0), color, |x, y| {
@@ -222,7 +193,7 @@ impl Cursor {
         let area = layout.cursor(self.column, self.row, &self.look);
         let radius = match self.look.settings.shape {
             CustomShape::Standard => 0.0,
-            CustomShape::RoundedBlock => BLOCK_RADIUS * layout.scale(),
+            CustomShape::RoundedBlock => BLOCK_RADIUS * TEXT_SIZE * layout.scale(),
             // The box makes it half of its side.
             CustomShape::Circle => f64::INFINITY,
         };

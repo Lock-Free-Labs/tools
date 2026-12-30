@@ -31,8 +31,8 @@
 //! Thus a new setting needs only a new name. The last field of a name counts.
 //!
 //! The HTML player of `beta export web` has a reader of its own, in JavaScript.
-//! It gets the number, the names, and the limits from this module. It obeys only
-//! `blink-rate`.
+//! It gets the number, the names, the words, and the limits from [`OSC_NUMBER`] and
+//! [`RULES`], thus it obeys each setting.
 
 use std::fmt;
 use std::str::FromStr;
@@ -44,7 +44,26 @@ pub const OSC_NUMBER: &str = "7990";
 pub const RESET: &str = "\x1b]7990\x1b\\";
 
 /// The name of the field that holds the [`BlinkRate`].
-pub const BLINK_RATE: &str = "blink-rate";
+const BLINK_RATE: &str = "blink-rate";
+
+/// The name and the values of one setting, for a reader of the sequence that is not
+/// in Rust.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rule {
+    /// The name of the field that holds the setting.
+    pub name: &'static str,
+    /// The values that the setting has.
+    pub values: Values,
+}
+
+/// The values that a setting has.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Values {
+    /// One of these words. The first one is the default.
+    Words(&'static [&'static str]),
+    /// A decimal number from `min` to `max`.
+    Number { min: f64, max: f64, default: f64 },
+}
 
 /// Defines a setting whose value is one of some words. The first word is the
 /// default.
@@ -61,6 +80,12 @@ macro_rules! word_setting {
             #[default]
             $first,
             $($(#[$value_doc])* $value,)+
+        }
+
+        impl $name {
+            /// The word of each value. The first one is the default.
+            const WORDS: &[&str] = &[$first_word, $($word),+];
+            const VALUES: Values = Values::Words(Self::WORDS);
         }
 
         impl fmt::Display for $name {
@@ -82,7 +107,7 @@ macro_rules! word_setting {
                     $($word => Ok(Self::$value),)+
                     _ => Err(format!(
                         "\"{text}\" is not one of {}",
-                        [$first_word, $($word),+].join(", ")
+                        Self::WORDS.join(", ")
                     )),
                 }
             }
@@ -181,6 +206,11 @@ macro_rules! decimal_setting {
             pub const MIN: f64 = $min;
             /// The highest value.
             pub const MAX: f64 = $max;
+            const VALUES: Values = Values::Number {
+                min: Self::MIN,
+                max: Self::MAX,
+                default: $default,
+            };
 
             /// The setting with this value, or `None` when the value is not from
             /// `MIN` to `MAX`.
@@ -249,6 +279,11 @@ macro_rules! settings {
         pub struct CursorSettings {
             $($(#[$doc])* pub $field: $kind,)+
         }
+
+        /// The rule of each setting, in the order of the fields of a sequence.
+        pub const RULES: &[Rule] = &[
+            $(Rule { name: $name, values: $kind::VALUES },)+
+        ];
 
         /// One cursor setting with its value.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]

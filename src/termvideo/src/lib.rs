@@ -10,7 +10,9 @@
 //! the rules that the video shares with `beta play`, which draws the text
 //! annotations into the cells of a terminal. The module [`zoom`] holds the type
 //! of a zoom, and the rules that give the view of the terminal at a time. `beta
-//! play` cannot scale a terminal, thus it uses only the dim of that view.
+//! play` cannot scale a terminal, thus it uses only the dim of that view. The module
+//! [`cursor_design`] holds the numbers of the look of the cursor, which the video
+//! shares with the HTML player of `beta`.
 //!
 //! The crate does not read a recording file, and it writes nothing to stdout. It
 //! gives each step of the export to a callback as a [`Progress`], and the caller
@@ -22,6 +24,7 @@
 pub mod annotation;
 mod annotation_layer;
 mod canvas;
+pub mod cursor_design;
 mod cursor_layer;
 mod highlight_layer;
 mod layout;

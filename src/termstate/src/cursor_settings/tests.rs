@@ -1,7 +1,8 @@
 //! Tests of the private OSC sequence of the cursor settings.
 
 use super::{
-    sequence, BlinkRate, Change, CursorSettings, Opacity, Setting, BLINK_RATE, OSC_NUMBER, RESET,
+    sequence, BlinkRate, Change, CursorSettings, Opacity, Rule, Setting, Values, BLINK_RATE,
+    OSC_NUMBER, RESET, RULES,
 };
 
 /// The rate of `blinks` for each second.
@@ -267,4 +268,53 @@ fn one_sequence_holds_all_of_the_settings_and_the_reset_sets_each_one_back() {
         assert!(sequence.contains(field.as_str()), "{field}: {sequence:?}");
     }
     assert_eq!(apply("7990"), "");
+}
+
+#[test]
+fn the_rules_give_the_name_and_the_values_of_each_setting() {
+    let words = |name, words| Rule {
+        name,
+        values: Values::Words(words),
+    };
+    let number = |name, min, max| Rule {
+        name,
+        values: Values::Number {
+            min,
+            max,
+            default: 1.0,
+        },
+    };
+    let expected = [
+        words("shape", &["standard", "rounded-block", "circle"]),
+        words("size", &["thin", "half", "full"]),
+        words("fill", &["filled", "outline"]),
+        number("opacity", 0.0, 1.0),
+        words("effect", &["none", "glow", "shadow"]),
+        number("blink-rate", 0.1, 10.0),
+        words("blink-style", &["hard", "smooth"]),
+        words("animation", &["none", "pulse", "bounce"]),
+    ];
+    assert_eq!(RULES, expected);
+}
+
+#[test]
+fn a_reader_of_the_sequence_knows_each_value_of_the_rules_and_its_default() {
+    assert_eq!(RULES.len(), CursorSettings::default().all().count());
+    for (rule, default) in RULES.iter().zip(CursorSettings::default().all()) {
+        let values: Vec<String> = match rule.values {
+            Values::Words(words) => words.iter().map(ToString::to_string).collect(),
+            Values::Number { min, max, default } => [default, min, max]
+                .iter()
+                .map(ToString::to_string)
+                .collect(),
+        };
+        let settings: Vec<Setting> = values
+            .iter()
+            .map(|value| {
+                Setting::read(rule.name, value)
+                    .unwrap_or_else(|| panic!("{} has no value {value}", rule.name))
+            })
+            .collect();
+        assert_eq!(settings.first(), Some(&default), "{}", rule.name);
+    }
 }

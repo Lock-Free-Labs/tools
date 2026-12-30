@@ -7,6 +7,7 @@ use ab_glyph::PxScale;
 use termstate::cursor_settings::{CustomShape, Size};
 use termstate::{CursorLook, CursorShape};
 
+use crate::cursor_design;
 use crate::video::Grid;
 
 /// The number of pixels for one unit of the frame design. The frames are at 4
@@ -34,9 +35,6 @@ const UNDERLINE_HEIGHT: u32 = SCALE;
 
 /// The distance from the top of an underline to the bottom of its cell.
 const UNDERLINE_RISE: u32 = 2 * SCALE;
-
-/// The thickness of a thin underline cursor and of a thin bar cursor, in pixels.
-const CURSOR_LINE: u32 = SCALE;
 
 /// The space above and below the annotation box of a band, in pixels.
 const BAND_GAP: f64 = 5.0 * SCALE as f64;
@@ -349,7 +347,7 @@ impl FrameLayout {
 
     /// The thickness of a thin line of a cursor, in pixels. It is at least 1.
     pub fn cursor_line(&self) -> u32 {
-        to_pixels(f64::from(CURSOR_LINE) * self.scale).max(1)
+        to_pixels(cursor_design::LINE * TEXT_SIZE * self.scale).max(1)
     }
 
     /// The box of an annotation of `width` and `height` pixels at `place`. A

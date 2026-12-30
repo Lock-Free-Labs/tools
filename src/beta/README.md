@@ -305,9 +305,10 @@ A video shows the cursor that the recording sets:
 | `OSC 12`, `OSC 112` | A cursor of that color, or a cursor in the text color of its cell. |
 | `OSC 7990` | A cursor with a look that no standard sequence sets, for example a circle or a glow. [The private cursor sequence](#the-private-cursor-sequence) gives each setting. |
 
-For `OSC 12`, the video knows `#rrggbb`, `rgb:rr/gg/bb`, `rgb:rrrr/gggg/bbbb`,
-and a color name of X11 with no number in it, for example `orange`. Another
-value changes nothing.
+For `OSC 12`, the video knows `#` and `rgb:` with 1 to 4 hexadecimal digits for each
+channel, for example `#fc0`, `#ffcc00`, and `rgb:ffff/cccc/0000`. It also knows a
+color name of X11 with no number in it, for example `orange`. Another value changes
+nothing.
 
 A recording with none of these sequences has a steady block. A reset of the
 terminal (RIS, DECSTR, or DECSCL) also gives a visible, steady block with each
@@ -330,8 +331,8 @@ most 15 frames each second, thus its cursor stays on at each rate above 7.5.
 No standard escape sequence sets the blink rate, the opacity, or a round shape of
 a cursor. `beta` reads a private OSC sequence for these settings, and the
 [cursor filter of `nle`](../nle/README.md#the-cursor-filter) writes that sequence
-into a recording. The video export obeys each setting. The HTML player obeys only
-`blink-rate`. A terminal ignores the sequence, thus `beta play` shows the cursor
+into a recording. The video export and [the HTML player](#the-cursor-in-the-html-player)
+obey each setting. A terminal ignores the sequence, thus `beta play` shows the cursor
 of your terminal.
 
 | Sequence | Effect |
@@ -376,19 +377,42 @@ printf '\033[1 q\033]7990;shape=circle;effect=glow;blink-rate=2;blink-style=smoo
 - **The character of the cell**: the part below the cursor shows in the background
   color of the cell. When the opacity is below 0.75, also in the fade of a smooth
   blink, that part shows in the text color or in the background color of the cell:
-  the one with more contrast to the cursor. The underline of the character has the
-  same color as the character. A thin line and an outline go over the character,
-  which keeps its color.
+  the one with more contrast to the background color with the cursor mixed in. The
+  underline of the character has the same color as the character. A thin line and an
+  outline go over the character, which keeps its color.
 - **The animations**: each one takes 1 s, and each output event starts it again. A
   `pulse` decreases the size of the cursor to 0.6 around the center of the cell, and
   increases it again. A `bounce` gives the cursor 0.75 of its size, and moves it from
   the bottom of the cell to its top and back.
-- **The HTML player**: the cursor blinks only while the terminal of the page has
-  the focus. Click the terminal to give it the focus. Without the focus, the
-  player shows the outline of the cursor.
 
 The module `cursor_settings` of `src/termstate` holds the number, the fields, and
 the reset of the sequence.
+
+### The cursor in the HTML player
+
+The page of `beta export web` obeys each sequence of
+[the cursor in a video](#the-cursor-in-a-video) and each setting of
+[the private cursor sequence](#the-private-cursor-sequence), by the same rules. The
+shape, the size, the colors, the effect, the blink, and the animation of the cursor
+are the same as in a video. The cursor also looks the same with the focus and with no
+focus. After a jump to a different time, it has the look of the recording at that
+time.
+
+xterm.js only marks the cell of the cursor, and the style sheet of the page draws the
+cursor there. Thus the player is different from a video in these points:
+
+- **The effect**: a glow or a shadow goes below the background color of the cells near
+  it. It does not show over a cell that has a background color of its own.
+- **The smooth blink**: the character in the cell fades together with the cursor, from
+  the background color to the text color. In a video, it has one of the two colors.
+- **A wide character**: the cursor covers the two cells of the character, also when it
+  is on the second cell. In a video, it covers only its own cell.
+- **The rate**: the page shows a blink at each rate, because it has no `--fps`.
+- **The time**: the blink and the animation use the time of the browser. They continue
+  during a pause, and the playback speed does not change them.
+- **The browser**: an old browser that does not know `@property` shows each animation
+  in steps. An old browser that does not know `:has()` clips an effect at the top and
+  at the bottom of the row.
 
 ### Annotations in `beta play`
 

@@ -1,0 +1,187 @@
+
+/* The cursor. xterm.js only marks the cell of the cursor, and these rules draw the
+   cursor in that cell, with the focus and without it. The script gives each setting to
+   the element `#terminal`: a word as an attribute `data-cursor-…`, and a number as a
+   property `--cursor-…`. It gives the colors and the width to the cell.
+
+   The four sides of the shape are distances from the sides of the cell. A percentage
+   is a part of the cell, and an `em` is the size of the text. The browser can only
+   animate a property that it knows the type of. */
+@property --cursor-top { syntax: '<length-percentage>'; inherits: true; initial-value: 0%; }
+@property --cursor-right { syntax: '<length-percentage>'; inherits: true; initial-value: 0%; }
+@property --cursor-bottom { syntax: '<length-percentage>'; inherits: true; initial-value: 0%; }
+@property --cursor-left { syntax: '<length-percentage>'; inherits: true; initial-value: 0%; }
+/* How much of the cursor a blink shows: 1 is all of it. */
+@property --cursor-level { syntax: '<number>'; inherits: true; initial-value: 1; }
+
+/* The effect goes below the text. This element keeps it above the background of the
+   terminal. */
+#terminal .xterm-screen {
+    isolation: isolate;
+}
+#terminal .xterm-cursor {
+    /* The sides of a cursor with no animation: a block, which fills the cell. */
+    --cursor-rest-top: 0%;
+    --cursor-rest-right: 0%;
+    --cursor-rest-bottom: 0%;
+    --cursor-rest-left: 0%;
+    --cursor-top: var(--cursor-rest-top);
+    --cursor-right: var(--cursor-rest-right);
+    --cursor-bottom: var(--cursor-rest-bottom);
+    --cursor-left: var(--cursor-rest-left);
+    --cursor-radius: 0px;
+    --cursor-line: max(1px, {{ cursor_design.line }}em);
+    --cursor-thickness: var(--cursor-line);
+    --cursor-motion: none;
+    --cursor-fade: none;
+    position: relative;
+    box-shadow: none;
+}
+/* The script gives this attribute to the cell together with the width and the colors. An
+   animation that starts before that keeps the old width. The curve is half a period of a
+   sine wave. */
+#terminal .xterm-cursor[data-character] {
+    animation:
+        var(--cursor-motion) {{ cursor_design.animation_time }}s cubic-bezier(0.445, 0.05, 0.55, 0.95) infinite,
+        var(--cursor-fade) calc(1s / var(--cursor-blink-rate)) cubic-bezier(0.445, 0.05, 0.55, 0.95) infinite;
+}
+
+/* The size changes only the thickness of an underline and of a bar. */
+#terminal[data-cursor-size="half"] .xterm-cursor {
+    --cursor-thickness: 50%;
+}
+#terminal[data-cursor-size="full"] .xterm-cursor {
+    --cursor-thickness: 100%;
+}
+#terminal[data-cursor-shape="standard"][data-cursor-style="underline"] .xterm-cursor {
+    --cursor-rest-top: calc(100% - var(--cursor-thickness));
+}
+#terminal[data-cursor-shape="standard"][data-cursor-style="bar"] .xterm-cursor {
+    --cursor-rest-right: calc(100% - var(--cursor-thickness));
+}
+#terminal[data-cursor-shape="rounded-block"] .xterm-cursor {
+    --cursor-radius: {{ cursor_design.block_radius }}em;
+}
+/* A circle is as wide as the cell, and it is in the center of the cell. The browser
+   makes a radius that is too large half of the width. */
+#terminal[data-cursor-shape="circle"] .xterm-cursor {
+    --cursor-radius: 999px;
+    --cursor-rest-top: calc((100% - var(--cursor-width)) / 2);
+    --cursor-rest-bottom: calc((100% - var(--cursor-width)) / 2);
+}
+
+/* A pulse makes the cursor smaller around the center of the cell. */
+#terminal[data-cursor-animation="pulse"] .xterm-cursor {
+    --cursor-motion: cursor-pulse;
+}
+@keyframes cursor-pulse {
+    50% {
+        --cursor-top: calc(50% + (var(--cursor-rest-top) - 50%) * {{ cursor_design.pulse_size }});
+        --cursor-right: calc(50% + (var(--cursor-rest-right) - 50%) * {{ cursor_design.pulse_size }});
+        --cursor-bottom: calc(50% + (var(--cursor-rest-bottom) - 50%) * {{ cursor_design.pulse_size }});
+        --cursor-left: calc(50% + (var(--cursor-rest-left) - 50%) * {{ cursor_design.pulse_size }});
+    }
+}
+/* A bounce makes the cursor smaller, and it moves the cursor from the bottom of the
+   cell to the top and back. The cursor moves as a ball: fast at the bottom, and slow
+   at the top. */
+#terminal[data-cursor-animation="bounce"] .xterm-cursor {
+    --cursor-motion: cursor-bounce;
+    --cursor-room: calc(100% - (100% - var(--cursor-rest-top) - var(--cursor-rest-bottom)) * {{ cursor_design.bounce_size }});
+}
+@keyframes cursor-bounce {
+    0%, 50%, 100% {
+        --cursor-right: calc(50% + (var(--cursor-rest-right) - 50%) * {{ cursor_design.bounce_size }});
+        --cursor-left: calc(50% + (var(--cursor-rest-left) - 50%) * {{ cursor_design.bounce_size }});
+    }
+    0%, 100% {
+        --cursor-top: var(--cursor-room);
+        --cursor-bottom: 0%;
+        animation-timing-function: cubic-bezier(0.39, 0.575, 0.565, 1);
+    }
+    50% {
+        --cursor-top: 0%;
+        --cursor-bottom: var(--cursor-room);
+        animation-timing-function: cubic-bezier(0.47, 0, 0.745, 0.715);
+    }
+}
+
+#terminal[data-cursor-blink="true"] .xterm-cursor {
+    --cursor-fade: cursor-blink-hard;
+}
+@keyframes cursor-blink-hard {
+    0% { --cursor-level: 1; animation-timing-function: step-end; }
+    50% { --cursor-level: 0; animation-timing-function: step-end; }
+}
+#terminal[data-cursor-blink="true"][data-cursor-blink-style="smooth"] .xterm-cursor {
+    --cursor-fade: cursor-blink-smooth;
+}
+@keyframes cursor-blink-smooth {
+    50% { --cursor-level: 0; }
+}
+
+/* `::before` draws the effect below the text, and `::after` draws the shape. */
+#terminal .xterm-cursor::before,
+#terminal .xterm-cursor::after {
+    content: '';
+    position: absolute;
+    box-sizing: border-box;
+    inset: var(--cursor-top) var(--cursor-right) var(--cursor-bottom) var(--cursor-left);
+    border-radius: var(--cursor-radius);
+    opacity: calc(var(--cursor-level) * var(--cursor-opacity));
+}
+#terminal .xterm-cursor::before {
+    z-index: -1;
+    box-shadow: var(--cursor-halo);
+}
+#terminal[data-cursor-effect="none"] .xterm-cursor::before {
+    content: none;
+}
+/* The light of a glow decreases to 0 at its reach. The blur of CSS decreases in a
+   different way, and these factors put the two curves near each other. */
+#terminal[data-cursor-effect="glow"] .xterm-cursor::before {
+    --cursor-halo: 0 0 calc({{ cursor_design.glow_reach }}em * 0.6) calc({{ cursor_design.glow_reach }}em * 0.2) var(--cursor-color);
+    opacity: calc(var(--cursor-level) * var(--cursor-opacity) * {{ cursor_design.glow_opacity }} * 4 / 3);
+}
+#terminal[data-cursor-effect="shadow"] .xterm-cursor::before {
+    --cursor-halo: {{ cursor_design.shadow_offset }}em {{ cursor_design.shadow_offset }}em calc({{ cursor_design.shadow_blur }}em * 0.8) black;
+    opacity: calc(var(--cursor-level) * var(--cursor-opacity) * {{ cursor_design.shadow_opacity }});
+}
+/* An effect is outside the cell too, but xterm.js clips each row. */
+#terminal:not([data-cursor-effect="none"]) .xterm-rows > div:has(> .xterm-cursor) {
+    overflow: visible !important;
+}
+
+/* An outline is empty, thus it has the effect also on its inner side. */
+#terminal[data-cursor-fill="outline"] .xterm-cursor::before {
+    border: var(--cursor-line) solid transparent;
+    box-shadow: var(--cursor-halo), inset var(--cursor-halo);
+}
+#terminal[data-cursor-fill="outline"] .xterm-cursor::after {
+    border: var(--cursor-line) solid var(--cursor-color);
+}
+/* A filled cursor is a copy of the cell in its own colors, and the shape is the part of
+   the copy that shows. `--cursor-ground` has the opacity of the cursor in it. */
+#terminal[data-cursor-fill="filled"] .xterm-cursor::after {
+    content: attr(data-character);
+    inset: 0;
+    border-radius: 0;
+    clip-path: inset(var(--cursor-top) var(--cursor-right) var(--cursor-bottom) var(--cursor-left) round var(--cursor-radius));
+    color: var(--cursor-character);
+    background-color: var(--cursor-ground);
+    text-decoration: inherit;
+    text-decoration-color: currentcolor;
+    opacity: var(--cursor-level);
+}
+/* A thin line has no room for an outline, thus the two fills draw the same line. It hides
+   too little of the character to show a copy of it. */
+#terminal[data-cursor-shape="standard"][data-cursor-size="thin"]:not([data-cursor-style="block"]) .xterm-cursor::before {
+    border: none;
+    box-shadow: var(--cursor-halo);
+}
+#terminal[data-cursor-shape="standard"][data-cursor-size="thin"]:not([data-cursor-style="block"]) .xterm-cursor::after {
+    content: '';
+    border: none;
+    background-color: var(--cursor-color);
+    opacity: calc(var(--cursor-level) * var(--cursor-opacity));
+}

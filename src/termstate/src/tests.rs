@@ -1,7 +1,7 @@
 use crate::cursor_settings::{BlinkRate, CursorSettings, RESET};
 use crate::{
-    line_drawing_glyph, Cell, ColorSource, CursorLook, CursorShape, SavedCursor, TerminalState,
-    TerminalTheme,
+    line_drawing_glyph, parse_color_spec, Cell, ColorSource, CursorLook, CursorShape, SavedCursor,
+    TerminalState, TerminalTheme,
 };
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -127,32 +127,67 @@ fn test_insert_characters_large_count_no_panic() {
 }
 
 #[test]
-fn test_parse_color_spec_ascii_guard() {
-    let theme = TerminalTheme::auto();
-    let state = TerminalState::new(10, 5, theme);
+fn a_color_has_one_to_four_hexadecimal_digits_for_each_channel() {
+    // As XParseColor of X11: the digits after `#` are the high bits of a channel,
+    // and the digits after `rgb:` are a part of the largest value.
+    for (spec, color) in [
+        ("#fa0", (0xf0, 0xa0, 0x00)),
+        ("#ffaa01", (0xff, 0xaa, 0x01)),
+        ("#fffaaa012", (0xff, 0xaa, 0x01)),
+        ("#ffffaaaa0123", (0xff, 0xaa, 0x01)),
+        ("#FA0", (0xf0, 0xa0, 0x00)),
+        ("rgb:f/a/0", (0xff, 0xaa, 0x00)),
+        ("rgb:ff/aa/01", (0xff, 0xaa, 0x01)),
+        ("rgb:fff/aaa/012", (0xff, 0xaa, 0x01)),
+        ("rgb:ffff/aaaa/0123", (0xff, 0xaa, 0x01)),
+        ("rgb:f/aa/0123", (0xff, 0xaa, 0x01)),
+        ("RGB:FF/AA/01", (0xff, 0xaa, 0x01)),
+    ] {
+        assert_eq!(parse_color_spec(spec), Some(color), "{spec:?}");
+    }
+    for spec in [
+        "",
+        "#",
+        "#f",
+        "#ff",
+        "#ffff",
+        "#fffff",
+        "#fffffff",
+        "#fffffffffffff",
+        "#fffffffffffffff",
+        "#+f+f+f",
+        "#ggg",
+        "rgb:",
+        "rgb:ff/ff",
+        "rgb:ff/ff/",
+        "rgb:ff/ff/ff/ff",
+        "rgb:fffff/ff/ff",
+        "rgb:+f/ff/ff",
+        "rgb:é/ff/ff",
+        "#日本語",
+    ] {
+        assert_eq!(parse_color_spec(spec), None, "{spec:?}");
+    }
+}
 
+#[test]
+fn test_parse_color_spec_ascii_guard() {
     // Valid hex
-    assert_eq!(state.parse_color_spec_pub("#ff0000"), Some((255, 0, 0)));
-    assert_eq!(state.parse_color_spec_pub("#000000"), Some((0, 0, 0)));
+    assert_eq!(parse_color_spec("#ff0000"), Some((255, 0, 0)));
+    assert_eq!(parse_color_spec("#000000"), Some((0, 0, 0)));
 
     // Valid rgb:
-    assert_eq!(
-        state.parse_color_spec_pub("rgb:ff/00/ff"),
-        Some((255, 0, 255))
-    );
-    assert_eq!(
-        state.parse_color_spec_pub("rgb:ffff/0000/ffff"),
-        Some((255, 0, 255))
-    );
+    assert_eq!(parse_color_spec("rgb:ff/00/ff"), Some((255, 0, 255)));
+    assert_eq!(parse_color_spec("rgb:ffff/0000/ffff"), Some((255, 0, 255)));
 
     // Named
-    assert_eq!(state.parse_color_spec_pub("red"), Some((255, 0, 0)));
+    assert_eq!(parse_color_spec("red"), Some((255, 0, 0)));
 
     // Non-ASCII should return None, not panic
-    assert_eq!(state.parse_color_spec_pub("#ff\u{00e9}000"), None);
+    assert_eq!(parse_color_spec("#ff\u{00e9}000"), None);
 
     // Invalid
-    assert_eq!(state.parse_color_spec_pub("garbage"), None);
+    assert_eq!(parse_color_spec("garbage"), None);
 }
 
 #[test]
