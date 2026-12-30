@@ -483,7 +483,7 @@ const STDERR_TAIL_LINES: usize = 10;
 fn last_lines(s: &str, n: usize) -> String {
     let lines: Vec<&str> = s.lines().filter(|l| !l.trim().is_empty()).collect();
     let start = lines.len().saturating_sub(n);
-    lines[start..].join("\n")
+    lines.get(start..).unwrap_or_default().join("\n")
 }
 
 #[cfg(test)]

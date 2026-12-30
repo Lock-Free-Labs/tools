@@ -141,9 +141,9 @@ fn get_target_from_cross_toml() -> Result<String> {
     // Get all target architecture names
     let targets: Vec<String> = target_table.keys().map(|k| k.to_string()).collect();
 
-    match targets.len() {
-        0 => anyhow::bail!("No targets found in Cross.toml"),
-        1 => Ok(targets[0].clone()),
+    match targets.as_slice() {
+        [] => anyhow::bail!("No targets found in Cross.toml"),
+        [target] => Ok(target.clone()),
         _ => {
             eprintln!("Multiple targets found in Cross.toml:");
             for target in &targets {

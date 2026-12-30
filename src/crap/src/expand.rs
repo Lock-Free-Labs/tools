@@ -369,11 +369,14 @@ pub fn expand_transcript(transcript: &[u8], import_id: &str) -> Result<ExpandOut
         .filter(|l| !l.is_boundary() && !l.is_summary() && !l.is_dropped_type())
     {
         let relink = match line.value::<String>(KEY_PARENT_UUID) {
-            Some(parent) if removed.contains_key(&parent) => Some(Relink {
-                new_parent: resolve(&parent, &removed)?,
-                blame: removed[&parent].owner.clone(),
-            }),
-            _ => None,
+            Some(parent) => match removed.get(&parent) {
+                Some(entry) => Some(Relink {
+                    new_parent: resolve(&parent, &removed)?,
+                    blame: entry.owner.clone(),
+                }),
+                None => None,
+            },
+            None => None,
         };
         kept.push((line, relink));
     }

@@ -2588,10 +2588,11 @@ fn first_block_can_be_text(block: &[u8]) -> bool {
     match std::str::from_utf8(block) {
         Ok(text) => is_plain_text(text),
         // An error with no length is a character that the end of the block
-        // cuts. The bytes before `valid_up_to` are valid UTF-8.
-        Err(error) if error.error_len().is_none() => {
-            std::str::from_utf8(&block[..error.valid_up_to()]).is_ok_and(is_plain_text)
-        }
+        // cuts. The first chunk holds the valid UTF-8 before that character.
+        Err(error) if error.error_len().is_none() => block
+            .utf8_chunks()
+            .next()
+            .is_some_and(|chunk| is_plain_text(chunk.valid())),
         Err(_) => false,
     }
 }

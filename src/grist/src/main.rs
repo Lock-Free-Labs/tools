@@ -63,9 +63,8 @@ fn main() -> Result<()> {
 
     let ranked = simulator.evaluate(&branches)?;
 
-    let winner = ranked
-        .first()
-        .context("no orderings were evaluated")?
+    let best = ranked.first().context("no orderings were evaluated")?;
+    let winner = best
         .order()
         .iter()
         .map(BranchName::to_string)
@@ -86,7 +85,7 @@ fn main() -> Result<()> {
     // ranking key has to match: orderings can share a hunk count and still be
     // ranked apart on stops or files, and shrugging at a difference grist just
     // printed a winner for contradicts the line above.
-    let cheapest = ranked[0].cost_key();
+    let cheapest = best.cost_key();
     if ranked.iter().all(|score| score.cost_key() == cheapest) {
         println!("Every order costs the same, so pick whichever you prefer.");
     }

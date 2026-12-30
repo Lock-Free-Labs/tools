@@ -241,12 +241,15 @@ impl App {
     /// handled session, so the search skips them.
     fn focus_next_needs_you(&mut self) -> Action {
         let rows = self.board.rows();
-        let count = rows.len();
         let current = self.selected_index().unwrap_or(0);
-        let found = (1..=count)
-            .map(|offset| (current + offset) % count)
-            .find(|&index| rows[index].waits_for_you());
-        let Some(index) = found else {
+        let found = rows
+            .iter()
+            .enumerate()
+            .cycle()
+            .skip(current + 1)
+            .take(rows.len())
+            .find(|(_, session)| session.waits_for_you());
+        let Some((index, _)) = found else {
             self.status = Some("No session needs you".to_string());
             return Action::Nothing;
         };

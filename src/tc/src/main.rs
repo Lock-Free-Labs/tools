@@ -166,9 +166,8 @@ fn main() -> Result<()> {
     }
 
     // Output results
-    if cli.files.len() == 1 {
+    if let [file] = file_counts.as_slice() {
         // Single file: just show the count and filename
-        let file = &file_counts[0];
         println!("{} tokens  {}", format_count(file.token_count), file.path);
     } else if cli.per_file {
         // Multiple files with per-file flag: show each file and total
