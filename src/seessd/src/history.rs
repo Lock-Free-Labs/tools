@@ -15,6 +15,27 @@ use crate::smart::{Fault, Health};
 /// with the shortest interval of 250ms stays below it.
 const MOST_SAMPLES: u32 = 4096;
 
+/// The times whose bytes the live view shows, shortest first. They do not depend on the
+/// window.
+pub const SPANS: [Duration; 4] = [
+    Duration::from_mins(1),
+    Duration::from_mins(5),
+    Duration::from_mins(15),
+    Duration::from_hours(1),
+];
+
+/// The data that a disk moved in one of [`SPANS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    /// The length of the span.
+    pub length: Duration,
+    /// The bytes.
+    pub bytes: Transferred,
+    /// The run is as long as the span. For a shorter run, the bytes are those since its
+    /// start, and the disk moved as many bytes or more in the span.
+    pub is_whole: bool,
+}
+
 /// A source of the newest reading that failed.
 #[derive(Debug, Clone, Copy)]
 pub enum Problem<'a> {
@@ -226,6 +247,15 @@ impl DiskHistory {
                 sample.bytes_of_last(inside)
             })
             .sum()
+    }
+
+    /// The bytes of each of [`SPANS`].
+    pub fn spans(&self) -> [Span; SPANS.len()] {
+        SPANS.map(|length| Span {
+            length,
+            bytes: self.bytes(),
+            is_whole: true,
+        })
     }
 
     /// The reads in flight.
@@ -484,6 +514,105 @@ mod tests {
         }
         assert_eq!(only(&history).bytes(), moved(0, 6300));
         assert_eq!(only(&history).covered(), window);
+    }
+
+    /// The bytes of each span of the one disk of `history`.
+    fn bytes_of_spans(history: &History) -> [Transferred; 4] {
+        only(history).spans().map(|span| span.bytes)
+    }
+
+    /// A run of 70 minutes with a reading each 5 s. Each minute has a different count of
+    /// bytes, thus a span with a wrong start or a wrong end gives a wrong sum.
+    #[test]
+    fn each_span_has_the_bytes_of_its_own_time_for_each_window() {
+        const MINUTES: u64 = 70;
+        const READINGS_PER_MINUTE: u64 = 12;
+        let written_in = |minute: u64| (minute + 1) * (minute + 1) * READINGS_PER_MINUTE;
+        let written_in_last = |minutes: u64| (MINUTES - minutes..MINUTES).map(written_in).sum();
+        for window in [1, 15, 120].map(Duration::from_mins) {
+            let start = Instant::now();
+            let (mut read, mut written) = (0, 0);
+            let mut readings = (0..MINUTES * READINGS_PER_MINUTE).map(|count| {
+                let minute = count / READINGS_PER_MINUTE;
+                read += 3;
+                written += written_in(minute) / READINGS_PER_MINUTE;
+                reading(vec![good(after(start, (count + 1) * 5000), read, written)])
+            });
+            let disks = two_disks();
+            let mut history = History::new(
+                window,
+                disks.get(..1).expect("one disk"),
+                vec![counters(start, 0, 0)],
+                readings.next().expect("a second reading"),
+            )
+            .expect("a history");
+            readings.for_each(|reading| history.record(reading));
+
+            let expected = [1, 5, 15, 60].map(|minutes| Span {
+                length: Duration::from_mins(minutes),
+                bytes: moved(minutes * READINGS_PER_MINUTE * 3, written_in_last(minutes)),
+                is_whole: true,
+            });
+            assert_eq!(only(&history).spans(), expected, "{window:?}");
+        }
+    }
+
+    /// The run is one reading shorter than the span, and then exactly as long.
+    #[test]
+    fn a_span_longer_than_the_run_has_the_bytes_since_the_start_and_says_so() {
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        let whole = |history: &History| only(history).spans().map(|span| span.is_whole);
+        assert_eq!(whole(&history), [false; 4]);
+        assert_eq!(bytes_of_spans(&history), [moved(10, 100); 4]);
+        let mut written = 1100;
+        for (count, span) in SPANS.iter().enumerate() {
+            let end = start + *span;
+            for (at, complete) in [(end - Duration::from_millis(1), count), (end, count + 1)] {
+                written += 7;
+                record(&mut history, vec![good(at, 1010, written)]);
+                let expected: Vec<bool> = (0..4).map(|index| index < complete).collect();
+                assert_eq!(whole(&history).as_slice(), expected, "{span:?}");
+                // The run is not longer than this span, thus the span has all of the bytes.
+                let bytes = bytes_of_spans(&history);
+                assert_eq!(
+                    bytes.get(count),
+                    Some(&moved(10, written - 1000)),
+                    "{span:?}"
+                );
+            }
+        }
+    }
+
+    /// Some readings share a sample. The end of the oldest sample is in the span for some
+    /// time after its start is not, thus the test looks after each reading of 2 seconds.
+    #[test]
+    fn a_short_interval_gives_a_limited_count_of_samples_and_loses_no_byte() {
+        const PER_SECOND: u64 = 4;
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        let mut written = 1100;
+        let mut next = |history: &mut History, count: u64| {
+            written += 100;
+            record(
+                history,
+                vec![good(after(start, 1000 + count * 250), 1010, written)],
+            );
+        };
+        let of_the_longest_span = 3600 * PER_SECOND;
+        for count in 1..=of_the_longest_span {
+            next(&mut history, count);
+        }
+        for count in 1..=2 * PER_SECOND {
+            next(&mut history, of_the_longest_span + count);
+            assert_eq!(
+                bytes_of_spans(&history),
+                [60, 300, 900, 3600].map(|seconds| moved(0, seconds * PER_SECOND * 100)),
+                "{count}"
+            );
+            let samples = only(&history).samples.iter().count();
+            assert!(samples <= 4100, "{samples}");
+        }
     }
 
     /// The first sample holds three readings of 1.5 s together. At 4097 s, 0.5 s of it
