@@ -202,7 +202,18 @@ probe on `vfs_rename`, and not the probe on `vfs_link`.
    /var/lib/docker/rootfs/overlayfs/<container>/app/log
    ```
 
-   A layer with no mount, for example of a build that ended, keeps its first path.
+   A layer whose mount `seessd` did not see keeps its first path.
+4. **The text of `mountinfo`.** The kernel writes a space, a tab, a new line, and a backslash
+   of a path as octal text, for example `\040`, and in `upperdir` also a comma. The parser
+   divides a line into its fields and options first. Then it decodes the root, the mount
+   point, and `upperdir`. Without this step, each file below `/media/My Disk` gets a wrong
+   path and a wrong `(gone)`.
+5. **The mounts change during a run**, for example when a container starts. `seessd` reads
+   `mountinfo` at `attached_probes` and at each tick. One read took 86 µs on 99-ts, with 69
+   mounts. A new mount gives a new path to each file that it holds, also to a file whose
+   names came before it. A mount that goes away stays known for one window, thus each earlier
+   row of a container that ended keeps its path. If a new mount holds the same files, it
+   wins. A mount that came and went between two ticks is not known.
 
 **`path()` of `bpftrace` is not necessary.** The kernel permits it only in some
 functions, such as `filp_close`. A file that stays open, for example a log, gives no such
@@ -260,8 +271,8 @@ and the bytes of the two versions are in one row.
 Each row on the screen that has a path of the host gets one `lstat` for each new frame. If
 nothing is at the path, the row gets the mark `(gone)`, and it stays until its bytes leave
 the window. The word is `gone` and not `deleted`, because a rename of a parent directory
-also frees the path. A different inode at the path gets no mark, because it is a new
-version of the file.
+and an unmount also free the path. A different inode at the path gets no mark, because it is
+a new version of the file.
 
 A probe on each delete is not necessary, because the `lstat` finds the same fact.
 
@@ -373,8 +384,9 @@ parameter. `seessd` gives each map and each tick the time at which it read the l
   write goes first. Thus a directory with 100,000 small files keeps its bytes, and the
   memory has a bound of `--max-files` × 120 buckets for each disk. The rest of `/` never
   goes away, and it is not a row of the file list.
-- **A new path** of a file moves all of its bytes, because its buckets belong to the file and
-  not to the path. Bytes that are in the rest of a directory stay there.
+- **A new path** of a file, from a new name or from a change of the mounts, moves all of its
+  bytes, because its buckets belong to the file and not to the path. Bytes that are in the
+  rest of a directory stay there.
 - **The file list** has the paths with the most bytes, the largest first. A row is the sum of
   each file that has this path now. Thus the versions of one file are one row, but each
   version is one entry. Equal rows are in the order of their paths. A file with no name is a
@@ -455,6 +467,6 @@ Each part is one issue, below the size limit of one review:
 |---|---|---|
 | 1. Events | `writes.bt` moves to `src/seessd/src/`, and `measure.sh` reads it there. `events.jsonl` moves to the fixtures. The parser of the lines, and the start and the end of the child. | The parser reads `events.jsonl`. Two mixed paths, a later path, and a path with no end. A new link gives the later path. Each malformed line adds 1 to a count and causes no panic. A child with a killed reader ends. |
 | 2. Aggregation | The entries, the window, the bound, the new paths, the bytes of `/sys/block`, and the two lists. | Old events expire. A directory includes its subdirectories. The rule of 90%. Three versions of one file are one row. A rename to a different directory moves the bytes. The bound, and the invariant of `/`, also with a file that has no name and a file of a device with no mount. A tick with no map, where the counter of a disk increased, puts the bytes into its own part, and a later map does not get them. |
-| 3. Paths | `/proc/self/mountinfo`, the overlay rule, and the mark `(gone)`. The device numbers of the namespaces. | A fixture of `mountinfo` with `dm`, both kinds of loop device, overlay, and an unknown device. Each write counts for the correct disk one time, or for none. A path with nothing at it has the mark `(gone)`, and its row stays until its bytes leave the window. A path with a new inode has no mark, and a row with no path of the host has none. A disk with two namespaces has one column, and a multipath path counts at its disk. |
+| 3. Paths | `/proc/self/mountinfo`, the overlay rule, and the mark `(gone)`. The device numbers of the namespaces. | A fixture of `mountinfo` with `dm`, both kinds of loop device, overlay, and an unknown device. A mount point with a space, and an `upperdir` with a comma. An overlay mount that appears after the first bytes of its file gives the row its path, and the row keeps that path for one window after the mount goes away. Each write counts for the correct disk one time, or for none. A path with nothing at it has the mark `(gone)`, and its row stays until its bytes leave the window. A path with a new inode has no mark, and a row with no path of the host has none. A disk with two namespaces has one column, and a multipath path counts at its disk. |
 | 4. Screen | The columns, the lines without root and without `bpftrace`, the two options, and the README. It needs parts 1 to 3. | A render at a fixed width with 1, 2, and 3 disks, and the `sudo` line. A title where the child has fewer bytes than the disk, and one where it has more. A title with the counts of the malformed lines, of the lost writes, and of the lost names, each one above 0. A shortened path with a complete `(gone)`. |
 | 5. Check on 99-ts | A person compares the lists with a known write, a renamed file, a pack of `git clone`, and a write in a container, and runs `measure.sh` again for the cost of the two probes on names. It has the label `manual-verification`, and it needs part 4. | None. |
