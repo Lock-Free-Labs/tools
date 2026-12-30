@@ -62,7 +62,7 @@ pub fn assert_has_row(table: &str, protocol: &str, port: &str) {
         rows_of(table)
             .iter()
             .any(|row| row.port == port && row.protocol == protocol && row.address == LOOPBACK),
-        "{table}"
+        "no row has {protocol} {LOOPBACK}:{port}:\n{table}"
     );
 }
 
