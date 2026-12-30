@@ -13,7 +13,7 @@
 //! play` cannot scale a terminal, thus it uses only the dim of that view. The module
 //! [`cursor`] holds the rules of the cursor of a frame, which the video shares with the
 //! preview of `nle`. The module [`cursor_design`] holds the numbers of the look of the
-//! cursor, which the HTML player of `beta` also takes.
+//! cursor, which the HTML player of `beta` and the preview of `nle` also take.
 //!
 //! The crate does not read a recording file, and it writes nothing to stdout. It
 //! gives each step of the export to a callback as a [`Progress`], and the caller
