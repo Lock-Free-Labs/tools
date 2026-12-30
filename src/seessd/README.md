@@ -23,7 +23,7 @@ seessd --one-shot
 - `[DISK]...`: The disks, 3 at most, in the order of the screen. `nvme0`, `/dev/nvme0`, and `nvme0n1` all name the controller 0. A name such as `nvme0n1` works only when the host has that device, and with NVMe multipath it names the controller of its path. A disk that you name two times shows one time. The default is each NVMe disk. An unknown name and a fourth disk are errors, and the message lists the disks of the host. On a host with more than 3 disks, name the disks.
 - `--one-shot`: Print one frame and stop, also when standard output is a terminal.
 - `--interval <DURATION>`: The time between two readings, for example `500ms` or `1s`. The default is `1s`. A value below `250ms` is an error, because a shorter interval gives a rate with too much noise.
-- `--window <DURATION>`: The length of the history of the live view, for example `15m` or `2h`. The default is `15m`. A long window keeps at most about 4,096 samples, and it loses no byte and no peak. A window shorter than 10 intervals is an error. One frame has no history and no window, thus the default window does not limit its interval.
+- `--window <DURATION>`: The length of the history of the live view, for example `15m` or `2h`. The default is `15m`. A long window keeps at most about 4,096 samples, and it loses no byte and no peak. A window shorter than 10 intervals is an error. One frame has no history, thus the default window does not limit its interval.
 - `--units <UNITS>`: `iec` gives KiB, MiB, GiB, and TiB, and it is the default. `si` gives kB, MB, GB, and TB, which are the units of `smartctl` and of the TBW rating of a disk.
 - `-V`, `--version`: Print the version, the git hash, and whether the build was clean.
 - `-h`: Print the usage. `--help` also describes the block of a disk.
@@ -60,7 +60,7 @@ nvme0  Samsung SSD 990 PRO 4TB   43 °C   spare 100 % (threshold 10 %)   used 3 
 
 ## One frame
 
-With `--one-shot`, and when standard output is not a terminal, `seessd` takes two readings that are one interval apart. Thus it prints the true rates and the bytes between the two readings, with the measured time between them:
+With `--one-shot`, and when standard output is not a terminal, `seessd` takes two readings that are one interval apart. Thus it prints the true rates and the bytes of that interval:
 
 ```
 nvme0  Samsung SSD 990 PRO 4TB   SMART data needs root. Run: sudo "$(command -v seessd)" nvme0

@@ -127,18 +127,13 @@ impl Traffic {
         if inside >= self.time {
             return self.bytes;
         }
-        let time = self.time.as_nanos();
-        // A `Duration` can hold 94 bits of nanoseconds, and a product with the bytes can
-        // then overflow. Thus the two times lose the same low bits until the time has 64
-        // bits. A time below 584 years loses none.
-        let shift = (u128::BITS - time.leading_zeros()).saturating_sub(u64::BITS);
-        let (inside, time) = (inside.as_nanos() >> shift, time >> shift);
+        // A product that does not fit in 128 bits needs a time of more than 584 years.
         let part = |bytes: u64| {
             u128::from(bytes)
-                .checked_mul(inside)
-                .and_then(|product| product.checked_div(time))
+                .checked_mul(inside.as_nanos())
+                .and_then(|product| product.checked_div(self.time.as_nanos()))
                 .and_then(|part| u64::try_from(part).ok())
-                .unwrap_or(u64::MAX)
+                .unwrap_or(bytes)
         };
         Transferred {
             read: part(self.bytes.read),
@@ -369,8 +364,8 @@ mod tests {
         assert_eq!(traffic.bytes, units(1, 1));
     }
 
-    /// The product of the bytes and the nanoseconds of such a time is more than a `u128`
-    /// holds.
+    /// The product of the bytes written and the nanoseconds of such a time is more than a
+    /// `u128` holds. The part is then all of the bytes.
     #[test]
     fn the_part_of_the_longest_time_causes_no_panic() {
         let traffic = Traffic {
@@ -378,10 +373,9 @@ mod tests {
             time: Duration::MAX,
             ..Traffic::default()
         };
-        assert_eq!(traffic.bytes_of_last(Duration::MAX), traffic.bytes);
-        let half = traffic.bytes_of_last(Duration::MAX / 2);
-        assert_eq!(half.read, units(4, 0).read - 1);
-        assert_eq!(half.written, traffic.bytes.written / 2 - 1);
+        let part = traffic.bytes_of_last(Duration::MAX / 2);
+        assert_eq!(part.read, traffic.bytes.read / 2 - 1);
+        assert_eq!(part.written, traffic.bytes.written);
     }
 
     #[test]

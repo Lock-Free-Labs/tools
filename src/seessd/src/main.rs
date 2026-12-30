@@ -62,10 +62,6 @@ const DEFAULT_WINDOW: Duration = Duration::from_mins(15);
 /// readings to show a change.
 const MIN_INTERVALS_PER_WINDOW: u32 = 10;
 
-/// The window of one frame. One frame has no history, and it holds all of the bytes and
-/// all of the time between its two readings.
-const ONE_FRAME_WINDOW: Duration = Duration::MAX;
-
 /// The part of the long help about the block of one disk.
 const BLOCK_HELP: &str = "\
 The block of each disk:
@@ -75,7 +71,7 @@ The block of each disk:
   read     The bytes that the host read in the life of the disk.
   written  The bytes that the host wrote in the life of the disk.
   write    The write rate: its history, its value of now, and the bytes of the
-           window. One frame gives the bytes between its two readings.
+           window. The window of one frame is its interval.
   read     The same for the reads.
 
   The newest column of a history is at the right edge. A column shows the
@@ -166,7 +162,7 @@ fn at_least_the_minimum(interval: Duration) -> Result<Duration, String> {
 }
 
 /// The length of the history of a run of `cli` in the mode `mode`. For one frame, it is
-/// [`ONE_FRAME_WINDOW`].
+/// the interval, thus the bytes agree with the rate and with the time.
 ///
 /// A window that the person gave must hold [`MIN_INTERVALS_PER_WINDOW`] intervals in
 /// each mode. The default window must hold them only for the live view, because one
@@ -190,7 +186,7 @@ fn window_of(cli: &Cli, mode: Mode) -> Result<Duration, String> {
     }
     Ok(match mode {
         Mode::Live => window,
-        Mode::OneShot => ONE_FRAME_WINDOW,
+        Mode::OneShot => cli.interval,
     })
 }
 
@@ -469,8 +465,8 @@ mod tests {
     }
 
     /// The whole one-shot frame of a fixture. The wait takes 2 s of the clock of the
-    /// test, but the interval is 1 s. Thus the rate comes from the measured time.
-    /// The test gives the width, thus the terminal of the test run has no effect.
+    /// test, but the interval is 1 s. Thus the rate comes from the measured time, and the
+    /// bytes are one half of those of the wait. The test gives the width, thus the terminal of the test run has no effect.
     #[test]
     fn one_frame_has_the_true_rates_and_the_bytes_of_one_interval() {
         let tree = Tree::new();
