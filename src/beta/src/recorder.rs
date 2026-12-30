@@ -171,6 +171,21 @@ where
     )
 }
 
+/// Gives the default file name of a recording that starts at `at`, for example
+/// `beta_20261203_154512.json`. The time in the name is in the zone of `at`.
+fn default_output_path<Tz>(at: &chrono::DateTime<Tz>) -> PathBuf
+where
+    Tz: chrono::TimeZone,
+    Tz::Offset: std::fmt::Display,
+{
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "the text is a part of a file name"
+    )]
+    let timestamp = at.format("%Y%m%d_%H%M%S");
+    PathBuf::from(format!("beta_{timestamp}.json"))
+}
+
 /// Writes `recording` to `file`, as gzip when `compress` is true.
 ///
 /// # Errors
@@ -784,14 +799,7 @@ pub async fn record(
         anyhow::bail!("beta record must be run in a terminal");
     }
 
-    let output_path = output.unwrap_or_else(|| {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the text is a part of a file name"
-        )]
-        let timestamp = chrono::Local::now().format("%Y%m%d_%H%M%S");
-        PathBuf::from(format!("beta_{}.json", timestamp))
-    });
+    let output_path = output.unwrap_or_else(|| default_output_path(&chrono::Local::now()));
 
     if output_path.exists() {
         anyhow::bail!("Output file already exists: {}", output_path.display());
@@ -907,8 +915,8 @@ pub async fn record(
 #[cfg(test)]
 mod tests {
     use super::{
-        default_title, next_stop, read_part, record_input, recorded_size, write_recording,
-        EventType, InputEnd, RecordingSession, TextDecoder, GLANCE,
+        default_output_path, default_title, next_stop, read_part, record_input, recorded_size,
+        write_recording, EventType, InputEnd, RecordingSession, TextDecoder, GLANCE,
     };
     use chrono::{FixedOffset, TimeZone, Utc};
     use std::ffi::c_int;
@@ -938,6 +946,24 @@ mod tests {
             default_title(&at, &zone),
             "Terminal recording at 2026-12-03 3:45:12 PM"
         );
+    }
+
+    /// A program can read the name, thus it keeps the 24-hour format, and each part
+    /// keeps its two digits. The names of one zone then sort in the order of time.
+    #[test]
+    fn the_default_file_name_holds_the_time_to_the_second_in_24_hours() {
+        let zone = FixedOffset::west_opt(4 * 3600).expect("the offset is valid");
+        for (at, name) in [
+            ("2026-12-03T19:45:12.987Z", "beta_20261203_154512.json"),
+            ("2026-01-02T07:04:05Z", "beta_20260102_030405.json"),
+            ("2026-01-02T04:00:00Z", "beta_20260102_000000.json"),
+        ] {
+            let at: chrono::DateTime<Utc> = at.parse().expect("the text is RFC 3339");
+            assert_eq!(
+                default_output_path(&at.with_timezone(&zone)),
+                PathBuf::from(name)
+            );
+        }
     }
 
     /// A disk that takes `room` bytes and then is full.
