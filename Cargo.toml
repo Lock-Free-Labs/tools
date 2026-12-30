@@ -162,10 +162,10 @@ sysinfo = "0.36"
 libc = "0.2"
 signal-hook = "0.3"
 # Safe calls of the system for a crate that permits no unsafe code.
+rustix = "1.1"
 # `seessd` sends one ioctl with it. `rustix` drops the return value of an ioctl, and
 # there the NVMe driver gives the status of a command that failed.
 nix = { version = "0.32", default-features = false, features = ["ioctl"] }
-rustix = "1.1"
 which = "8.0"
 listeners = "0.6"
 if-addrs = "0.16"
