@@ -223,7 +223,11 @@ pub fn nvme_controller(name: &str) -> Option<u32> {
 
 /// The disk of an NVMe multipath path, from the name of the path: `nvme0n1` for
 /// `nvme0c1n1`. Each other name gives `None`.
-fn disk_of_path(name: &str) -> Option<String> {
+///
+/// [`Reader::physical_disks`] gives the path and not this disk. Use this name to find
+/// the path of a disk that a person names, because `lsblk` shows the disk.
+#[must_use]
+pub fn disk_of_path(name: &str) -> Option<String> {
     let NvmeName {
         first,
         controller,

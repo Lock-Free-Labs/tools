@@ -141,7 +141,7 @@ impl Reader {
             path: disks::directory(root),
             source,
         })?;
-        let selected = disks::select(&existing, picked)?;
+        let selected = disks::select(&existing, &[], picked)?;
         if selected.is_empty() {
             return Err(Error::NoDisk);
         }
@@ -414,6 +414,16 @@ mod tests {
             error(&Tree::new(), &[]),
             "this host has no NVMe disk, and seessd shows only NVMe disks\n\nTo see each disk of \
              this host, run this command:\n\n    lsblk --nodeps -o NAME,TRAN,MODEL"
+        );
+    }
+
+    /// The controller `nvme0` exists, and the device `nvme0n9` does not.
+    #[test]
+    fn a_name_of_a_device_that_the_host_does_not_have_is_an_error() {
+        let text = error(&host(), &["nvme0n9"]);
+        assert!(
+            text.starts_with("this host has no NVMe disk `nvme0n9`"),
+            "{text}"
         );
     }
 

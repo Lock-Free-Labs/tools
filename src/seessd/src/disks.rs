@@ -95,7 +95,7 @@ impl Controller {
 
     /// Tells if `text` names this controller: `nvme0`, `/dev/nvme0`, or the name of a
     /// namespace such as `nvme0n1`.
-    fn has_name(self, text: &str) -> bool {
+    fn has_name(self, text: &str, _devices: &[String]) -> bool {
         let name = text.strip_prefix(DEV).unwrap_or(text);
         Self::of_name(name) == Some(self) || self.has_namespace(name)
     }
@@ -165,7 +165,11 @@ pub fn existing(root: &Path) -> io::Result<Vec<Controller>> {
 ///
 /// Returns an [`enum@Error`] when a name is unknown, and when the result has more than 3
 /// disks.
-pub fn select(existing: &[Controller], picked: &[String]) -> Result<Vec<Controller>, Error> {
+pub fn select(
+    existing: &[Controller],
+    _devices: &[String],
+    picked: &[String],
+) -> Result<Vec<Controller>, Error> {
     if picked.is_empty() {
         return if existing.len() > MOST {
             Err(Error::TooManyExist {
@@ -177,7 +181,7 @@ pub fn select(existing: &[Controller], picked: &[String]) -> Result<Vec<Controll
     }
     let mut selected = Vec::new();
     for name in picked {
-        let Some(&controller) = existing.iter().find(|disk| disk.has_name(name)) else {
+        let Some(&controller) = existing.iter().find(|disk| disk.has_name(name, _devices)) else {
             return Err(Error::Unknown {
                 name: name.clone(),
                 existing: existing.to_vec(),
@@ -240,10 +244,26 @@ mod tests {
         names.iter().map(ToString::to_string).collect()
     }
 
-    /// The disks that `names` selects on a host with the controllers `numbers`.
+    /// The disks that `names` selects on a host with the controllers `numbers`, where
+    /// each controller has the device of its namespace 1.
     fn selected(numbers: &[u32], names: &[&str]) -> Result<Vec<Controller>, Error> {
+        let devices: Vec<String> = numbers
+            .iter()
+            .map(|number| format!("nvme{number}n1"))
+            .collect();
+        let devices: Vec<&str> = devices.iter().map(String::as_str).collect();
+        selected_from(numbers, &devices, names)
+    }
+
+    /// The disks that `names` selects on a host with the controllers `numbers` and the
+    /// block devices `devices`.
+    fn selected_from(
+        numbers: &[u32],
+        devices: &[&str],
+        names: &[&str],
+    ) -> Result<Vec<Controller>, Error> {
         let existing = existing(host(numbers).root()).expect("the list of the controllers");
-        select(&existing, &picked(names))
+        select(&existing, &picked(devices), &picked(names))
     }
 
     /// The text of the error of the same choice.
@@ -257,7 +277,7 @@ mod tests {
     fn the_three_names_of_a_disk_select_the_same_controller() {
         for name in ["nvme1", "/dev/nvme1", "nvme1n1", "/dev/nvme1n1", "nvme1n2"] {
             assert_eq!(
-                selected(&[0, 1], &[name]),
+                selected_from(&[0, 1], &["nvme0n1", "nvme1n1", "nvme1n2"], &[name]),
                 Ok(vec![Controller(1)]),
                 "{name}"
             );
@@ -290,6 +310,10 @@ mod tests {
             "nvme7",
             "nvme",
             "nvme0n1p1",
+            "nvme0n99",
+            "nvme00n1",
+            "/dev/nvme1n7",
+            "nvme0c1n1",
             "nvme00",
             "nvme+0",
             "sda",
@@ -303,6 +327,20 @@ mod tests {
                     "this host has no NVMe disk `{name}`\n\nThese disks exist: nvme0, nvme1\n\
                      Run: seessd nvme0 nvme1"
                 )
+            );
+        }
+    }
+
+    /// With NVMe multipath, the host has the path `nvme0c1n1` of controller 1, and
+    /// `lsblk` shows its disk `nvme0n1`. The first number of the disk is that of the
+    /// subsystem, and not that of a controller.
+    #[test]
+    fn the_name_of_a_multipath_disk_selects_the_controller_of_its_path() {
+        for name in ["nvme0n1", "nvme0c1n1", "/dev/nvme0n1"] {
+            assert_eq!(
+                selected_from(&[0, 1], &["nvme0c1n1"], &[name]),
+                Ok(vec![Controller(1)]),
+                "{name}"
             );
         }
     }
