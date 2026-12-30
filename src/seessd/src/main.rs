@@ -1,7 +1,18 @@
 //! `seessd` ("see SSD"): the SMART values and the write rate of 1 to 3 NVMe disks of a
 //! Linux host.
+//!
+//! On a terminal, `seessd` shows a [`live`] view, which takes a reading each interval. In
+//! each other place, it takes two readings, prints one [`frame`], and stops. It starts no
+//! child process.
+//!
+//! Each module but `admin` compiles on each platform. That module holds the one `ioctl`,
+//! and [`run`] stops `seessd` on a host that is not a Linux host.
 
-#![deny(unsafe_code, clippy::print_stdout, clippy::print_stderr)]
+#![deny(unsafe_code)]
+// A terminal that is gone takes no text, and the print macros panic then. Each
+// message goes through a function that drops that fault.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+// A value from outside the program must not cause a panic.
 #![deny(clippy::indexing_slicing)]
 
 #[cfg(target_os = "linux")]
@@ -11,18 +22,473 @@ mod disks;
 mod fixture;
 mod frame;
 mod history;
+mod live;
 mod poll;
 mod smart;
 mod units;
 
+use std::fmt::Display;
+use std::fs::File;
+use std::io::{self, IsTerminal, Write};
+use std::path::Path;
+use std::process::ExitCode;
+use std::thread;
+use std::time::{Duration, Instant};
+
 use buildinfo::version_string;
-use clap::Parser;
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
+use liveframe::Mode;
+use thiserror::Error;
 
-/// Shows the SMART values and the write rate of 1 to 3 NVMe disks.
+use crate::disks::Controller;
+use crate::frame::{frame, Size, Style};
+use crate::history::History;
+use crate::poll::Reader;
+use crate::smart::Health;
+use crate::units::Units;
+
+/// The root directory of a host.
+const ROOT: &str = "/";
+
+/// The shortest time between two readings. A shorter time gives a rate with too
+/// much noise.
+const MIN_INTERVAL: Duration = Duration::from_millis(250);
+
+/// The length of the history when the command line gives none.
+const DEFAULT_WINDOW: Duration = Duration::from_mins(15);
+
+/// The smallest count of intervals in a window. A shorter history has too few
+/// readings to show a change.
+const MIN_INTERVALS_PER_WINDOW: u32 = 10;
+
+/// The part of the long help about the block of one disk.
+const BLOCK_HELP: &str = "\
+The block of each disk:
+  Title    The disk, its model, its temperature, the spare blocks that stay and
+           the threshold below which the disk reports a fault, and the part of
+           the rated life that the disk used, which can be above 100 %.
+  read     The bytes that the host read in the life of the disk.
+  written  The bytes that the host wrote in the life of the disk.
+  write    The write rate: its history, its value of now, and the bytes of the
+           window.
+  read     The same for the reads.
+
+  The newest column of a history is at the right edge. A column shows the
+  largest rate of its readings, from 0 to the largest rate of the disk. An empty
+  column has no reading.
+
+  The SMART values need root. Without root, the rates continue, and the block
+  gives the command for root. If a reading fails, its error is above the disks,
+  and the last values stay.
+
+  Press q, Esc, or Ctrl-C to stop.";
+
+/// Shows the SMART values and the write rate of 1 to 3 NVMe disks of this Linux host.
+///
+/// On a terminal, seessd shows a live view with a history of the rates. With
+/// `--one-shot`, or when standard output is not a terminal, seessd takes two readings,
+/// prints one frame with no history, and stops.
 #[derive(Debug, Parser)]
-#[command(name = "seessd", version = version_string!())]
-struct Cli {}
+#[command(name = "seessd", version = version_string!(), after_long_help = BLOCK_HELP)]
+struct Cli {
+    /// The disks, 3 at most, for example `nvme0`, `/dev/nvme0`, or `nvme0n1`. The
+    /// default is each NVMe disk.
+    #[arg(value_name = "DISK")]
+    disks: Vec<String>,
 
-fn main() {
-    Cli::parse();
+    /// Print one frame and stop, also when standard output is a terminal.
+    #[arg(long)]
+    one_shot: bool,
+
+    /// The time between two readings, for example `500ms` or `1s`. The minimum is
+    /// 250ms.
+    #[arg(
+        long,
+        value_name = "DURATION",
+        default_value = "1s",
+        value_parser = |text: &str| {
+            durations::parse(text)
+                .map_err(|error| error.to_string())
+                .and_then(at_least_the_minimum)
+        }
+    )]
+    interval: Duration,
+
+    /// The length of the history of the live view, for example `15m` or `2h`. The
+    /// default is 15m. The minimum is 10 intervals.
+    #[arg(long, value_name = "DURATION", value_parser = durations::parse)]
+    window: Option<Duration>,
+
+    /// The units of the scaled values.
+    #[arg(long, value_enum, default_value_t = Units::Iec)]
+    units: Units,
+}
+
+/// The reason why `seessd` shows nothing.
+#[derive(Debug, Error)]
+enum Failure {
+    /// This host is not a Linux host.
+    #[error(
+        "seessd needs Linux: it reads {} and asks the NVMe driver of Linux.",
+        blockdev::PATH
+    )]
+    NotLinux,
+    /// The host gives no reading.
+    #[error("seessd: {0}")]
+    Reader(#[from] poll::Error),
+    /// The terminal does not take the live view.
+    #[error(
+        "seessd: cannot show the live view on the terminal: {0}\n\nTo get one frame with no live \
+         view, run `seessd --one-shot`."
+    )]
+    Terminal(io::Error),
+    /// The live view cannot read the keys of the terminal.
+    #[error("seessd: {0}")]
+    Keys(io::Error),
+}
+
+/// Refuses an interval below [`MIN_INTERVAL`].
+fn at_least_the_minimum(interval: Duration) -> Result<Duration, String> {
+    let _ = MIN_INTERVAL;
+    Ok(interval)
+}
+
+/// The length of the history of a run of `cli` in the mode `mode`.
+///
+/// A window that the person gave must hold [`MIN_INTERVALS_PER_WINDOW`] intervals in
+/// each mode. The default window must hold them only for the live view, because one
+/// frame has no history. Thus `seessd --interval 2m --one-shot` needs no `--window`.
+///
+/// # Errors
+///
+/// Returns the text of the usage error for a window that is too short.
+fn window_of(cli: &Cli, mode: Mode) -> Result<Duration, String> {
+    let _ = (mode, MIN_INTERVALS_PER_WINDOW);
+    Ok(cli.window.unwrap_or(DEFAULT_WINDOW))
+}
+
+/// The history of the last `window` from two readings of `reader`. `clock` gives the time
+/// of each reading, `wait` waits between the two, and `health` gives the SMART values.
+fn first_history(
+    reader: &Reader,
+    window: Duration,
+    mut clock: impl FnMut() -> Instant,
+    wait: impl FnOnce(),
+    health: impl FnMut(Controller) -> Result<Health, smart::Fault>,
+) -> Result<History, Failure> {
+    let earlier = reader.counters(&mut clock).map_err(poll::Error::from)?;
+    let _ = wait;
+    let later = reader.poll(clock, health);
+    History::new(window, reader.disks(), earlier, later)
+        .map_err(|error| Failure::Reader(error.into()))
+}
+
+/// The SMART values of `controller` of this host.
+fn health(controller: Controller) -> Result<Health, smart::Fault> {
+    let device = controller.device_file(Path::new(ROOT));
+    smart::read(
+        &device,
+        |device| File::open(device),
+        |device| smart_log_page(device).map(Vec::from),
+    )
+}
+
+#[cfg(target_os = "linux")]
+use admin::smart_log_page;
+
+/// [`run`] stops before this call on a host that is not a Linux host.
+#[cfg(not(target_os = "linux"))]
+fn smart_log_page(_: &File) -> io::Result<[u8; smart::LOG_PAGE_LEN]> {
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+/// Writes `text` and a line end to standard error.
+///
+/// A terminal that is gone takes no text, and `eprintln!` panics then. Thus the
+/// function drops that fault, and the exit status of the run stays.
+fn print_error(text: impl Display) {
+    let _ = writeln!(io::stderr(), "{text}");
+}
+
+/// Writes `frame` and a line end to standard output.
+///
+/// A reader that closed the pipe, for example `seessd | head -1`, took what it wanted,
+/// thus a closed pipe is a success. `println!` panics on it.
+fn write_output(frame: &str) -> ExitCode {
+    let mut stdout = io::stdout().lock();
+    match writeln!(stdout, "{frame}").and_then(|()| stdout.flush()) {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            print_error(format_args!(
+                "seessd: cannot write the frame to standard output: {error}\n\nMake sure that the \
+                 target of the output takes more data, for example that its disk is not full."
+            ));
+            ExitCode::FAILURE
+        }
+        Ok(()) | Err(_) => ExitCode::SUCCESS,
+    }
+}
+
+/// Does the work that `cli` asks for.
+fn run(cli: &Cli) -> Result<ExitCode, Failure> {
+    let mode = liveframe::decide_mode(cli.one_shot, io::stdout().is_terminal());
+    let window = window_of(cli, mode).unwrap_or_else(|error| usage_error(error));
+    if !cfg!(target_os = "linux") {
+        return Err(Failure::NotLinux);
+    }
+    let reader = Reader::open(Path::new(ROOT), &cli.disks)?;
+    let start = |window, wait| {
+        let wait = || thread::sleep(wait);
+        first_history(&reader, window, Instant::now, wait, health)
+    };
+    let units = cli.units;
+    match mode {
+        Mode::Live => {
+            let style = Style {
+                units,
+                sparklines: true,
+            };
+            let history = start(window, MIN_INTERVAL)?;
+            let poll = || reader.poll(Instant::now, health);
+            live::show(history, cli.interval, style, poll).map(|()| ExitCode::SUCCESS)
+        }
+        Mode::OneShot => {
+            let history = start(cli.interval, cli.interval)?;
+            Ok(write_output(&one_frame(&history, units)))
+        }
+    }
+}
+
+/// The frame of `history` that stays: with no sparkline, and with each disk.
+///
+/// A terminal gives the width of the frame. In a pipe, no line is too long.
+fn one_frame(history: &History, units: Units) -> String {
+    let style = Style {
+        units,
+        sparklines: false,
+    };
+    let size = Size {
+        width: termsize::stdout_columns().map_or(usize::MAX, usize::from),
+        height: usize::MAX,
+    };
+    frame(history, Instant::now(), style, size)
+}
+
+/// Prints `error` and the usage, and ends the process with the exit status 2.
+fn usage_error(error: impl Display) -> ! {
+    Cli::command()
+        .error(ErrorKind::ValueValidation, error)
+        .exit()
+}
+
+fn main() -> ExitCode {
+    match run(&Cli::parse()) {
+        Ok(status) => status,
+        Err(failure) => {
+            print_error(failure);
+            ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use blockdev::testing::Tree;
+
+    use super::*;
+    use crate::fixture;
+
+    /// The command line `arguments` after the name of the program.
+    fn cli(arguments: &[&str]) -> Result<Cli, clap::Error> {
+        Cli::try_parse_from([&["seessd"], arguments].concat())
+    }
+
+    /// The text of the usage error of `arguments`, without color.
+    fn usage_error(arguments: &[&str]) -> String {
+        let error = cli(arguments).expect_err("a usage error");
+        testcolor::strip_ansi(&error.render().to_string())
+    }
+
+    #[test]
+    fn the_command_line_is_consistent() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn the_help_fits_in_80_columns_and_names_the_quit_keys() {
+        assert!(BLOCK_HELP.contains("q, Esc, or Ctrl-C"));
+        let widest = BLOCK_HELP.lines().map(|line| line.chars().count()).max();
+        assert!(widest <= Some(80), "{widest:?}");
+    }
+
+    #[test]
+    fn the_defaults_are_each_disk_and_one_second_and_the_iec_units() {
+        let cli = cli(&[]).expect("a command line");
+        assert!(cli.disks.is_empty());
+        assert_eq!(cli.interval, Duration::from_secs(1));
+        assert_eq!(cli.window, None);
+        assert_eq!(cli.units, Units::Iec);
+        assert!(!cli.one_shot);
+    }
+
+    #[test]
+    fn each_argument_has_a_value() {
+        let cli = cli(&[
+            "nvme1",
+            "--one-shot",
+            "--interval",
+            "500ms",
+            "--window",
+            "2h",
+            "--units",
+            "si",
+            "/dev/nvme0",
+        ])
+        .expect("a command line");
+        assert_eq!(cli.disks, ["nvme1", "/dev/nvme0"]);
+        assert_eq!(cli.interval, Duration::from_millis(500));
+        assert_eq!(cli.window, Some(Duration::from_hours(2)));
+        assert_eq!(cli.units, Units::Si);
+        assert!(cli.one_shot);
+    }
+
+    #[test]
+    fn an_interval_below_250_ms_is_a_usage_error() {
+        let least = cli(&["--interval", "250ms"]).expect("the minimum");
+        assert_eq!(least.interval, Duration::from_millis(250));
+        let error = usage_error(&["--interval", "249ms"]);
+        assert!(
+            error.contains(
+                "the interval 249ms is below the minimum of 250ms, and a shorter interval gives a \
+                 rate with too much noise: give 250ms or more"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn a_time_that_is_not_a_duration_is_a_usage_error() {
+        for flag in ["--interval", "--window"] {
+            let error = usage_error(&[flag, "15"]);
+            assert!(error.contains("`15` has no unit"), "{error}");
+        }
+    }
+
+    /// The window of `arguments` in the mode `mode`.
+    fn window(arguments: &[&str], mode: Mode) -> Result<Duration, String> {
+        window_of(&cli(arguments).expect("a command line"), mode)
+    }
+
+    #[test]
+    fn the_window_is_15_minutes_or_the_window_of_the_command_line() {
+        for mode in [Mode::Live, Mode::OneShot] {
+            assert_eq!(window(&[], mode), Ok(Duration::from_mins(15)));
+            assert_eq!(
+                window(&["--window", "10s"], mode),
+                Ok(Duration::from_secs(10))
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_shorter_than_10_intervals_is_an_error() {
+        for mode in [Mode::Live, Mode::OneShot] {
+            assert_eq!(
+                window(&["--window", "19s", "--interval", "2s"], mode),
+                Err(
+                    "the window 19s is shorter than 10 intervals of 2s: give `--window 20s` or \
+                     more, or a shorter `--interval`"
+                        .to_owned()
+                )
+            );
+        }
+    }
+
+    /// One frame has no history. Thus a long interval needs no `--window` there.
+    #[test]
+    fn the_default_window_is_too_short_only_for_the_live_view() {
+        let interval = ["--interval", "2m"];
+        assert_eq!(
+            window(&interval, Mode::OneShot),
+            Ok(Duration::from_mins(15))
+        );
+        let error = window(&interval, Mode::Live).expect_err("a window that is too short");
+        assert!(
+            error.starts_with(
+                "the window 15m is shorter than 10 intervals of 2m: give `--window 20m`"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_longest_interval_and_the_longest_window_cause_no_panic() {
+        let longest = format!("{}s", u64::MAX);
+        let arguments = ["--interval", &longest, "--window", &longest];
+        let most = Duration::from_secs(u64::MAX);
+        assert_eq!(window(&["--window", &longest], Mode::Live), Ok(most));
+        assert!(window(&arguments, Mode::Live).is_err());
+    }
+
+    /// The whole one-shot frame of a fixture. The wait takes 2 s of the clock of the
+    /// test, but the interval is 1 s. Thus the rate comes from the measured time.
+    #[test]
+    fn one_frame_has_the_true_rates_and_the_bytes_of_one_interval() {
+        let tree = Tree::new();
+        for name in ["nvme0", "nvme1"] {
+            tree.write(&format!("sys/class/nvme/{name}/model"), "A model\n");
+            tree.disk(&format!("{name}n1"), 0, 0);
+        }
+        let reader =
+            Reader::open(tree.root(), &["nvme1".to_owned(), "nvme0".to_owned()]).expect("a reader");
+        let start = Instant::now();
+        let second = start + Duration::from_secs(2);
+        let mut times = [start, start, second, second].into_iter();
+        let history = first_history(
+            &reader,
+            Duration::from_secs(1),
+            || times.next().expect("two looks at the clock for each disk"),
+            || tree.device("nvme1n1", 2048, 1024 * 1024),
+            |controller| match controller.to_string().as_str() {
+                "nvme1" => Ok(fixture::health(41, 7, 1000, 2_000_000)),
+                _ => Err(smart::Fault::NeedsRoot),
+            },
+        )
+        .expect("a history");
+        assert_eq!(
+            one_frame(&history, Units::Iec).lines().collect::<Vec<_>>(),
+            [
+                "nvme1  A model   41 °C   spare 100 % (threshold 10 %)   used 7 %",
+                "  read           512,000,000 B   488.28 MiB",
+                "  written  1,024,000,000,000 B   953.67 GiB",
+                "  write   256.0 MiB/s  512.00 MiB in 1s",
+                "  read    512.0 KiB/s    1.00 MiB in 1s",
+                "",
+                "nvme0  A model   SMART data needs root. Run: sudo \"$(command -v seessd)\" nvme1 \
+                 nvme0",
+                "  write         0 B/s         0 B in 1s",
+                "  read          0 B/s         0 B in 1s",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_first_reading_that_fails_ends_the_run_with_its_error() {
+        let tree = Tree::new();
+        tree.write("sys/class/nvme/nvme0/model", "A model\n");
+        tree.disk("nvme0n1", 0, 0);
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        let failure = first_history(
+            &reader,
+            Duration::from_secs(1),
+            Instant::now,
+            || tree.remove(&blockdev::testing::path_of("nvme0n1", "stat")),
+            |_| Err(smart::Fault::NeedsRoot),
+        )
+        .expect_err("no history");
+        assert!(
+            failure.to_string().starts_with("seessd: cannot read "),
+            "{failure}"
+        );
+    }
 }

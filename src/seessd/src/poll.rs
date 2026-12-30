@@ -1,8 +1,7 @@
 //! The readings of the picked disks: the counters of sysfs, and the values of the SMART
 //! log page.
 
-use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
 use blockdev::Transferred;
@@ -17,20 +16,12 @@ pub enum Error {
     /// The names on the command line pick no correct set of disks.
     #[error(transparent)]
     Pick(#[from] disks::Error),
-    /// The list of the controllers cannot be read.
-    #[error("cannot read {}: {source}", directory.display())]
-    Controllers {
-        /// The directory of the controllers.
-        directory: PathBuf,
-        /// The error of the system.
-        source: io::Error,
-    },
     /// The command names no disk, and the host has none.
     #[error("this host has no NVMe disk, and seessd shows only NVMe disks")]
     NoDisk,
-    /// A counter cannot be read.
+    /// A list of disks or a counter cannot be read.
     #[error(transparent)]
-    BlockDevice(#[from] blockdev::Error),
+    Unreadable(#[from] blockdev::Error),
 }
 
 /// One picked disk.
@@ -121,8 +112,8 @@ impl Reader {
     /// Returns an [`Error`] when `picked` is not correct, when the host has no disk, and
     /// when a directory cannot be read.
     pub fn open(root: &Path, picked: &[String]) -> Result<Self, Error> {
-        let existing = disks::existing(root).map_err(|source| Error::Controllers {
-            directory: disks::directory(root),
+        let existing = disks::existing(root).map_err(|source| blockdev::Error::ReadDirectory {
+            path: disks::directory(root),
             source,
         })?;
         let selected = disks::select(&existing, picked)?;
@@ -380,13 +371,15 @@ mod tests {
         assert!(second.health.is_err());
     }
 
+    /// The text of the error of a reader of `names` on the host `tree`.
+    fn error(tree: &Tree, names: &[&str]) -> String {
+        Reader::open(tree.root(), &picked(names))
+            .expect_err("no reader")
+            .to_string()
+    }
+
     #[test]
     fn a_wrong_name_and_a_host_with_no_disk_are_errors() {
-        let error = |tree: &Tree, names: &[&str]| {
-            Reader::open(tree.root(), &picked(names))
-                .expect_err("no reader")
-                .to_string()
-        };
         let text = error(&host(), &["sda"]);
         assert!(
             text.starts_with("this host has no NVMe disk `sda`"),
@@ -394,21 +387,66 @@ mod tests {
         );
         assert_eq!(
             error(&Tree::new(), &[]),
-            "this host has no NVMe disk, and seessd shows only NVMe disks"
+            "this host has no NVMe disk, and seessd shows only NVMe disks\n\nTo see each disk of \
+             this host, run this command:\n\n    lsblk --nodeps -o NAME,TRAN,MODEL"
         );
     }
 
     #[test]
-    fn a_list_of_controllers_that_does_not_open_gives_its_path() {
+    fn a_list_of_controllers_that_does_not_open_gives_its_path_and_a_command() {
         let tree = Tree::new();
         tree.write("sys/class/nvme", "a file, and not a directory");
-        let text = Reader::open(tree.root(), &[])
-            .expect_err("no reader")
-            .to_string();
+        let text = error(&tree, &[]);
         let directory = tree.root().join("sys/class/nvme");
+        let directory = directory.display();
         assert!(
-            text.starts_with(&format!("cannot read {}: ", directory.display())),
+            text.starts_with(&format!("cannot read {directory}: ")),
             "{text}"
+        );
+        assert!(
+            text.ends_with(&format!(
+                "\n\nMake sure that /sys is mounted, and that this command works:\n\n    ls \
+                 '{directory}'"
+            )),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn a_counter_that_does_not_parse_or_open_gives_the_next_step() {
+        let tree = host();
+        let path = path_of("nvme1n1", "stat");
+        let file = tree.root().join(&path);
+        let file = file.display();
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        let text = || {
+            let error = reader.counters(Instant::now).expect_err("no counters");
+            Error::from(error).to_string()
+        };
+
+        tree.write(&path, "1 2\n");
+        let parse = text();
+        assert!(
+            parse.starts_with(&format!("cannot parse {file}: ")),
+            "{parse}"
+        );
+        assert!(
+            parse.ends_with(&format!(
+                "\n\nNo fix is known. Report this problem with the output of these commands:\n\n    \
+                 cat '{file}'\n    uname -r"
+            )),
+            "{parse}"
+        );
+
+        tree.remove(&path);
+        let read = text();
+        assert!(read.starts_with(&format!("cannot read {file}: ")), "{read}");
+        assert!(
+            read.ends_with(&format!(
+                "\n\nMake sure that /sys is mounted, and that this command works:\n\n    cat \
+                 '{file}'\n\nIf the disk went away, run seessd again."
+            )),
+            "{read}"
         );
     }
 }

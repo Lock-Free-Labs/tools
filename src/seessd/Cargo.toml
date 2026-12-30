@@ -11,13 +11,19 @@ name = "seessd"
 path = "src/main.rs"
 
 [dependencies]
+altscreen.workspace = true
 blockdev.workspace = true
 buildinfo.workspace = true
 clap.workspace = true
 colored.workspace = true
+crossterm.workspace = true
 durations.workspace = true
+liveframe.workspace = true
 num-format.workspace = true
+shellquote.workspace = true
 sparkline.workspace = true
+termsize.workspace = true
+termwindow.workspace = true
 textfit.workspace = true
 thiserror.workspace = true
 timeseries.workspace = true
@@ -29,8 +35,11 @@ nix.workspace = true
 
 [dev-dependencies]
 blockdev = { workspace = true, features = ["testing"] }
+childenv.workspace = true
+gitscratch = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 testcolor.workspace = true
+testwait.workspace = true
 
 [lints]
 workspace = true
