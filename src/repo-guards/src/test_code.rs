@@ -95,3 +95,74 @@ pub(crate) fn test_only_files(
     }
     Ok(found)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The root of the sources. No test reads a file below it.
+    const ROOT: &str = "/repo";
+
+    /// The result of [`test_only_files`] for `sources`, which are pairs of a path
+    /// relative to [`ROOT`] and the text of the file.
+    fn found(sources: &[(&str, &str)]) -> BTreeSet<PathBuf> {
+        let files: Vec<_> = sources
+            .iter()
+            .map(|(path, text)| {
+                let tree = syn::parse_file(text).expect("the fixture is Rust");
+                (PathBuf::from(path), tree)
+            })
+            .collect();
+        test_only_files(Path::new(ROOT), &files).expect("each path attribute parses")
+    }
+
+    /// The set of `paths`.
+    fn set(paths: &[&str]) -> BTreeSet<PathBuf> {
+        paths.iter().map(PathBuf::from).collect()
+    }
+
+    #[test]
+    fn a_file_in_a_tests_directory_is_test_code() {
+        let result = found(&[
+            ("src/one/tests/cli.rs", ""),
+            ("src/one/src/ui/tests/zoom.rs", ""),
+            ("src/one/src/lib.rs", ""),
+            ("src/one/src/tests.rs", ""),
+        ]);
+
+        assert_eq!(
+            result,
+            set(&["src/one/tests/cli.rs", "src/one/src/ui/tests/zoom.rs"])
+        );
+    }
+
+    #[test]
+    fn a_tests_directory_alone_does_not_make_a_declared_file_test_code() {
+        // An absolute path leaves the directory with no `..` in it.
+        let declaration = format!(r#"#[path = "{ROOT}/src/one/src/lib.rs"] mod lib;"#);
+
+        let result = found(&[
+            ("src/one/tests/cli.rs", &declaration),
+            ("src/one/src/lib.rs", ""),
+        ]);
+
+        assert_eq!(result, set(&["src/one/tests/cli.rs"]));
+    }
+
+    #[test]
+    fn a_declared_file_in_a_tests_directory_passes_on_to_its_modules() {
+        let root = r#"#[cfg(test)] #[path = "ui/tests/zoom.rs"] mod zoom;"#;
+        let declaration = format!(r#"#[path = "{ROOT}/src/one/src/more.rs"] mod more;"#);
+
+        let result = found(&[
+            ("src/one/src/lib.rs", root),
+            ("src/one/src/ui/tests/zoom.rs", &declaration),
+            ("src/one/src/more.rs", ""),
+        ]);
+
+        assert_eq!(
+            result,
+            set(&["src/one/src/ui/tests/zoom.rs", "src/one/src/more.rs"])
+        );
+    }
+}
