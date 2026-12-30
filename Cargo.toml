@@ -350,6 +350,7 @@ ghrest = { path = "src/ghrest" }
 gitscratch = { path = "src/gitscratch" }
 httpfile = { path = "src/httpfile" }
 liveframe = { path = "src/liveframe" }
+meminfo = { path = "src/meminfo" }
 modtree = { path = "src/modtree" }
 occ = { path = "src/occ" }
 portplz-core = { path = "src/portplz-core" }

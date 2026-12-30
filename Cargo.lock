@@ -7866,6 +7866,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "meminfo"
+version = "0.1.0"
+
+[[package]]
 name = "memmap2"
 version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
