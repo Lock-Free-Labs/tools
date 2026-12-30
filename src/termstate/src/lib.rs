@@ -1262,6 +1262,14 @@ impl TerminalState {
         self.height
     }
 
+    /// Tells if the state obeys the rule that each index of the emulator needs: the
+    /// grid has `height` rows of `width` cells, both are at least 1, and the cursor,
+    /// the two saved cursors and the margins are inside the grid.
+    #[cfg(any(test, kani))]
+    fn grid_invariant(&self) -> bool {
+        false
+    }
+
     /// Returns the cursor position as `(column, row)`, counted from zero.
     pub fn get_cursor_position(&self) -> (usize, usize) {
         (self.cursor_x, self.cursor_y)

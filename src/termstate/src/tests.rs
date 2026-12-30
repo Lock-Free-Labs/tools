@@ -909,6 +909,67 @@ fn decstbm_sets_the_scroll_region_counted_from_zero() {
     assert_eq!(state.scroll_region(), (1, 4));
 }
 
+/// The Kani proofs start from a terminal of at least one cell, and `new` must give
+/// one also when the caller asks for no cell.
+#[test]
+fn a_new_terminal_of_no_size_obeys_the_grid_invariant() {
+    let state = TerminalState::new(0, 0, TerminalTheme::black());
+
+    assert_eq!((state.get_width(), state.get_height()), (1, 1));
+    assert!(state.grid_invariant());
+}
+
+/// A proof of an invariant that is always true proves nothing. Thus each rule of
+/// the invariant must refuse a state that breaks only that rule.
+#[test]
+fn the_grid_invariant_refuses_a_state_that_breaks_one_of_its_rules() {
+    type Break = fn(&mut TerminalState);
+    let breaks: [(&str, Break); 13] = [
+        ("no column", |state| {
+            state.width = 0;
+            state.grid.iter_mut().for_each(Vec::clear);
+        }),
+        ("no row", |state| {
+            state.height = 0;
+            state.grid.clear();
+        }),
+        ("a missing row", |state| drop(state.grid.pop())),
+        ("one more row", |state| {
+            state.grid.push(state.grid[0].clone())
+        }),
+        ("a short row", |state| drop(state.grid[1].pop())),
+        ("a long row", |state| state.grid[1].push(Cell::default())),
+        ("the cursor after the last column", |state| {
+            state.cursor_x = state.width;
+        }),
+        ("the cursor after the last row", |state| {
+            state.cursor_y = state.height;
+        }),
+        ("the top margin below the bottom margin", |state| {
+            state.scroll_top = 2;
+            state.scroll_bottom = 1;
+        }),
+        ("the bottom margin after the last row", |state| {
+            state.scroll_bottom = state.height;
+        }),
+        ("the saved cursor after the last column", |state| {
+            state.saved[0].x = state.width;
+        }),
+        ("the saved cursor after the last row", |state| {
+            state.saved[0].y = state.height;
+        }),
+        ("the saved cursor of the alternate screen", |state| {
+            state.saved[1].x = state.width;
+        }),
+    ];
+    for (rule, break_it) in breaks {
+        let mut state = TerminalState::new(4, 3, TerminalTheme::black());
+        assert!(state.grid_invariant(), "a new terminal, before: {rule}");
+        break_it(&mut state);
+        assert!(!state.grid_invariant(), "{rule}");
+    }
+}
+
 #[test]
 fn a_new_terminal_has_the_saved_cursor_at_the_top_left() {
     let state = TerminalState::new(80, 24, TerminalTheme::auto());
