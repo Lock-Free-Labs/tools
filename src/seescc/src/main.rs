@@ -12,6 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use buildinfo::version_string;
 use clap::{Parser, ValueEnum};
+use jiff::{tz::TimeZone, Timestamp};
 use liveframe::{decide_mode, Mode};
 use termwindow::{effective_terminal_width, should_force_colors};
 
@@ -335,7 +336,7 @@ fn run_stats_process(bin: &str, timeout: Duration) -> Result<String> {
 fn render_oneshot(config: &config::Config, stats: &stats::Stats, width: usize) -> String {
     let languages_label = watch::languages_label(config);
     let rows = watch::build_rows(config, stats);
-    let clock = clocktext::clock_seconds(&chrono::Local::now(), &chrono::Local);
+    let clock = clocktext::clock_seconds(&Timestamp::now(), &TimeZone::system());
     render::build_human(&languages_label, &clock, width, &rows)
 }
 
