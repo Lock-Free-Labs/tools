@@ -46,6 +46,28 @@ pub const RESET: &str = "\x1b]7990\x1b\\";
 /// The name of the field that holds the [`BlinkRate`].
 pub const BLINK_RATE: &str = "blink-rate";
 
+/// The name and the values of one setting, for a reader of the sequence that is not
+/// in Rust.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rule {
+    /// The name of the field that holds the setting.
+    pub name: &'static str,
+    /// The values that the setting has.
+    pub values: Values,
+}
+
+/// The values that a setting has.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Values {
+    /// One of these words. The first one is the default.
+    Words(&'static [&'static str]),
+    /// A decimal number from `min` to `max`.
+    Number { min: f64, max: f64, default: f64 },
+}
+
+/// The rule of each setting, in the order of the fields of a sequence.
+pub const RULES: &[Rule] = &[];
+
 /// Defines a setting whose value is one of some words. The first word is the
 /// default.
 macro_rules! word_setting {
