@@ -141,7 +141,8 @@ impl WatchState {
 
     /// Fold a poll outcome into the state, timestamped at `at`.
     ///
-    /// - `Ok(stats)` is a successful poll: it becomes the new `last_good`, is
+    /// - `Ok(stats)` is a successful poll: it gets the count of the evictions from
+    ///   the [`EvictionCounter`], when there is one. It becomes the new `last_good`, is
     ///   *also* pushed into `history` at `at` (so the sparklines accumulate a
     ///   sample per successful poll), and clears any error banner (recovery — a
     ///   prior failure must not linger once the server is back). The stats are
@@ -156,7 +157,11 @@ impl WatchState {
     /// without sleeping.
     pub(crate) fn apply_poll(&mut self, outcome: anyhow::Result<crate::stats::Stats>, at: Instant) {
         match outcome {
-            Ok(stats) => {
+            Ok(mut stats) => {
+                stats.cache_evictions = self
+                    .evictions
+                    .as_mut()
+                    .and_then(|evictions| evictions.observe(&stats, at));
                 // Success: record the sample in the history ring (for the
                 // sparklines) and adopt the fresh numbers as last_good, then
                 // clear any banner — a recovered poll must not keep showing a
@@ -405,7 +410,8 @@ pub(crate) fn compose_watch_frame(
 /// metric's row gets `metric_sparkline(kind, metric_series(..))` — the
 /// kind-aware renderer that draws rate cells green/red by the direction the
 /// windowed rate moved (see [`crate::sparkline::metric_sparkline`]).
-/// `spark == false` rows keep the `None` that [`build_rows`] gave them.
+/// `spark == false` rows keep the `None` that [`build_rows`] gave them, and so does a
+/// metric that has no value in each bucket ([`crate::history::has_values`]).
 fn attach_sparklines(
     rows: &mut [crate::render::Row],
     state: &WatchState,
@@ -424,7 +430,7 @@ fn attach_sparklines(
     // the metric extracted from each bucket differs.
     let buckets = state.bucket_history(now, budget);
     for (spec, row) in config.metrics.iter().zip(rows.iter_mut()) {
-        if spec.spark {
+        if spec.spark && crate::history::has_values(spec.key, &buckets) {
             let series = crate::history::metric_series(spec.key, &buckets, &config.languages);
             row.spark = Some(crate::sparkline::metric_sparkline(spec.key.kind(), &series));
         }

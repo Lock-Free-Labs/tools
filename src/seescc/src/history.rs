@@ -76,6 +76,19 @@ pub(crate) fn metric_series(
     }
 }
 
+/// Tells if a sparkline of `key` over `buckets` has something to show.
+///
+/// Only the evictions can have no value in a snapshot. If no bucket holds a count,
+/// for example with a remote cache, a flat sparkline says that no eviction occurred,
+/// and seescc does not know that.
+pub(crate) fn has_values(key: MetricKey, buckets: &[Option<&Stats>]) -> bool {
+    key != MetricKey::CacheEvictions
+        || buckets
+            .iter()
+            .flatten()
+            .any(|stats| stats.cache_evictions.is_some())
+}
+
 /// The per-bucket cumulative value of the `Count` metric `key`, one `Option<u64>`
 /// per bucket: `Some(value)` when a sample landed in that slice, `None` for a gap.
 ///
