@@ -163,7 +163,7 @@ const FILE_CHECKOUT_FLAG: &str = "0";
 /// Runs `sidecar setup --hook`. The exit code is always 0. A checkout of a file and a
 /// run in CI do nothing. Each error and each refusal becomes a warning.
 fn run_setup_hook(hook_args: &[String]) -> ExitCode {
-    let file_checkout = hook_args.len() == 3 && hook_args[2] == FILE_CHECKOUT_FLAG;
+    let file_checkout = matches!(hook_args, [_, _, flag] if flag == FILE_CHECKOUT_FLAG);
     let in_ci = is_ci(std::env::var(CI_VARIABLE).ok().as_deref());
     if file_checkout || in_ci {
         return ExitCode::SUCCESS;

@@ -167,15 +167,12 @@ fn link_text(state: &LinkState) -> String {
 pub fn render(rows: &[Row]) -> String {
     let mut lines: Vec<[String; 3]> = vec![HEADER.map(str::to_string)];
     lines.extend(rows.iter().map(cells));
-    let widths: Vec<usize> = (0..HEADER.len())
-        .map(|column| {
-            lines
-                .iter()
-                .map(|line| line[column].width())
-                .max()
-                .unwrap_or(0)
-        })
-        .collect();
+    let mut widths = HEADER.map(|_| 0);
+    for line in &lines {
+        for (width, cell) in widths.iter_mut().zip(line) {
+            *width = cell.width().max(*width);
+        }
+    }
     let mut text = String::new();
     for line in &lines {
         let padded: Vec<String> = line
