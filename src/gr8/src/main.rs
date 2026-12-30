@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use buildinfo::version_string;
-use chrono::{Local, TimeZone, Utc};
 use comfy_table::{presets::UTF8_FULL, Cell, Color, ContentArrangement, Table};
+use jiff::{tz::TimeZone, Timestamp};
 use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 use std::fmt;
@@ -162,22 +162,25 @@ fn fetch_rate_limit_data() -> Result<String> {
 /// Converts a Unix epoch timestamp to a formatted local time string
 /// Returns format: YYYY-MM-DD H:MM:SS AM or PM (in `zone`, without timezone offset)
 /// Returns "Invalid" if the timestamp cannot be parsed
-fn format_reset_time<Tz>(epoch: i64, zone: &Tz) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: fmt::Display,
-{
-    match zone.timestamp_opt(epoch, 0).single() {
-        Some(datetime) => clocktext::date_clock_seconds(&datetime, zone),
-        None => "Invalid".to_string(),
+fn format_reset_time(epoch: i64, zone: &TimeZone) -> String {
+    match Timestamp::from_second(epoch) {
+        Ok(instant) => clocktext::date_clock_seconds(&instant, zone),
+        Err(_) => "Invalid".to_string(),
     }
+}
+
+/// Gives the seconds from the present time to the Unix timestamp `epoch`, or a
+/// negative count when `epoch` is past. `epoch` comes from the reply of GitHub,
+/// thus the count stops at the limits of `i64`.
+fn seconds_until(epoch: i64) -> i64 {
+    epoch.saturating_sub(Timestamp::now().as_second())
 }
 
 /// Calculates the time remaining until the reset timestamp and formats it as a human-readable string
 /// Returns None if the reset time is in the past or invalid
 /// Returns format like "1h 23m 45s" for times with hours, "5m 30s" for shorter durations
 fn format_time_until_reset(epoch: i64) -> Option<String> {
-    format_duration_seconds(epoch - Utc::now().timestamp())
+    format_duration_seconds(seconds_until(epoch))
 }
 
 /// Formats a duration in seconds as a human-readable string
@@ -212,8 +215,7 @@ const MIN_ELAPSED_FOR_RATE: i64 = 60;
 /// Returns None if not enough time has elapsed to calculate a meaningful rate,
 /// or if the rate limit data is invalid (e.g., reset time in the past).
 fn calculate_rate_per_minute(rate_limit: &RateLimit) -> Option<f64> {
-    let now = Utc::now().timestamp();
-    let time_until_reset = rate_limit.reset - now;
+    let time_until_reset = seconds_until(rate_limit.reset);
 
     // If reset time is in the past or at the edge, can't calculate meaningful rate
     if time_until_reset <= 0 {
@@ -276,8 +278,7 @@ fn predict_exhaustion(rate_limit: &RateLimit) -> ExhaustionPrediction {
     let time_to_exhaust_seconds =
         (time_to_exhaust_minutes * 60.0).clamp(0.0, i64::MAX as f64) as i64;
 
-    let now = Utc::now().timestamp();
-    let time_until_reset = rate_limit.reset - now;
+    let time_until_reset = seconds_until(rate_limit.reset);
 
     if time_to_exhaust_seconds < time_until_reset {
         ExhaustionPrediction::WillExhaust(time_to_exhaust_seconds)
@@ -373,13 +374,13 @@ fn build_rate_limit_row(named: &NamedRateLimit) -> Vec<Cell> {
 
     // Build reset time with optional time-until-reset for exhausted limits
     let reset_time = if rate_limit.remaining == 0 {
-        let base = format_reset_time(rate_limit.reset, &Local);
+        let base = format_reset_time(rate_limit.reset, &TimeZone::system());
         match format_time_until_reset(rate_limit.reset) {
             Some(t) => format!("{} ({})", base, t),
             None => base,
         }
     } else {
-        format_reset_time(rate_limit.reset, &Local)
+        format_reset_time(rate_limit.reset, &TimeZone::system())
     };
 
     let exhaustion_cell = match exhaustion_color {
@@ -446,7 +447,7 @@ fn main() -> Result<()> {
     let (available, exhausted) = partition_rate_limits(&response.resources)?;
 
     // Print header
-    let now = clocktext::date_clock_seconds(&Local::now(), &Local);
+    let now = clocktext::date_clock_seconds(&Timestamp::now(), &TimeZone::system());
     println!("\nGitHub API Rate Limits (as of {})\n", now);
 
     // Print available rate limits first (easier to scroll past)
@@ -466,24 +467,44 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::FixedOffset;
 
     #[test]
     fn a_reset_time_shows_in_the_zone_as_a_12_hour_clock() {
-        let east = FixedOffset::east_opt(3 * 3600).expect("a valid offset");
+        let east = TimeZone::fixed(jiff::tz::offset(3));
         assert_eq!(
             format_reset_time(1_700_000_000, &east),
             "2023-11-15 1:13:20 AM"
         );
         assert_eq!(
-            format_reset_time(1_700_000_000, &Utc),
+            format_reset_time(1_700_000_000, &TimeZone::UTC),
             "2023-11-14 10:13:20 PM"
         );
     }
 
     #[test]
     fn a_reset_time_out_of_range_shows_as_invalid() {
-        assert_eq!(format_reset_time(i64::MAX, &Utc), "Invalid");
+        assert_eq!(format_reset_time(i64::MAX, &TimeZone::UTC), "Invalid");
+    }
+
+    /// The reset time comes from the reply of GitHub, thus it can be each `i64`.
+    #[test]
+    fn a_reset_time_far_in_the_past_has_no_time_until_the_reset() {
+        assert_eq!(format_time_until_reset(i64::MIN), None);
+    }
+
+    #[test]
+    fn a_reset_time_far_in_the_past_gives_no_rate_and_no_prediction() {
+        let rate_limit = RateLimit {
+            limit: 5000,
+            used: 100,
+            remaining: 4900,
+            reset: i64::MIN,
+        };
+        assert_eq!(calculate_rate_per_minute(&rate_limit), None);
+        assert_eq!(
+            predict_exhaustion(&rate_limit),
+            ExhaustionPrediction::Unknown
+        );
     }
 
     /// The resources that the tests build a response from. gr8 reads whatever
@@ -521,7 +542,7 @@ mod tests {
             limit: 5000,
             used: 5000 - remaining,
             remaining,
-            reset: Utc::now().timestamp() + 3600,
+            reset: Timestamp::now().as_second() + 3600,
         }
     }
 
@@ -612,19 +633,19 @@ mod tests {
 
     #[test]
     fn test_format_time_until_reset_past_returns_none() {
-        let past_epoch = Utc::now().timestamp() - 100;
+        let past_epoch = Timestamp::now().as_second() - 100;
         assert_eq!(format_time_until_reset(past_epoch), None);
     }
 
     #[test]
     fn test_format_time_until_reset_zero_returns_none() {
-        let now_epoch = Utc::now().timestamp();
+        let now_epoch = Timestamp::now().as_second();
         assert_eq!(format_time_until_reset(now_epoch), None);
     }
 
     #[test]
     fn test_format_time_until_reset_seconds_only() {
-        let future_epoch = Utc::now().timestamp() + 45;
+        let future_epoch = Timestamp::now().as_second() + 45;
         assert_eq!(
             format_time_until_reset(future_epoch),
             Some("45s".to_string())
@@ -633,7 +654,7 @@ mod tests {
 
     #[test]
     fn test_format_time_until_reset_minutes_and_seconds() {
-        let future_epoch = Utc::now().timestamp() + 130; // 2m 10s
+        let future_epoch = Timestamp::now().as_second() + 130; // 2m 10s
         assert_eq!(
             format_time_until_reset(future_epoch),
             Some("2m 10s".to_string())
@@ -642,7 +663,7 @@ mod tests {
 
     #[test]
     fn test_format_time_until_reset_hours_minutes_seconds() {
-        let future_epoch = Utc::now().timestamp() + 3665; // 1h 1m 5s
+        let future_epoch = Timestamp::now().as_second() + 3665; // 1h 1m 5s
         assert_eq!(
             format_time_until_reset(future_epoch),
             Some("1h 1m 5s".to_string())
@@ -651,7 +672,7 @@ mod tests {
 
     #[test]
     fn test_format_time_until_reset_exact_hour() {
-        let future_epoch = Utc::now().timestamp() + 3600; // 1h 0m 0s
+        let future_epoch = Timestamp::now().as_second() + 3600; // 1h 0m 0s
         assert_eq!(
             format_time_until_reset(future_epoch),
             Some("1h 0m 0s".to_string())
@@ -660,7 +681,7 @@ mod tests {
 
     #[test]
     fn test_format_time_until_reset_exact_minute() {
-        let future_epoch = Utc::now().timestamp() + 60; // 1m 0s
+        let future_epoch = Timestamp::now().as_second() + 60; // 1m 0s
         assert_eq!(
             format_time_until_reset(future_epoch),
             Some("1m 0s".to_string())
@@ -707,7 +728,7 @@ mod tests {
             limit: used + remaining,
             used,
             remaining,
-            reset: Utc::now().timestamp() + seconds_until_reset,
+            reset: Timestamp::now().as_second() + seconds_until_reset,
         }
     }
 
@@ -737,7 +758,7 @@ mod tests {
             limit: 5000,
             used: 100,
             remaining: 4900,
-            reset: Utc::now().timestamp() - 100,
+            reset: Timestamp::now().as_second() - 100,
         };
         assert_eq!(calculate_rate_per_minute(&rate_limit), None);
     }

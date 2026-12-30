@@ -1928,6 +1928,8 @@ name = "clocktext"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "chrono-tz",
+ "jiff 1.1.1",
 ]
 
 [[package]]
@@ -5880,10 +5882,10 @@ dependencies = [
  "anyhow",
  "buildinfo",
  "childenv",
- "chrono",
  "clocktext",
  "comfy-table",
  "gitscratch",
+ "jiff 1.1.1",
  "serde",
  "serde_json",
  "tempfile",
@@ -11060,10 +11062,10 @@ dependencies = [
  "altscreen",
  "buildinfo",
  "childenv",
- "chrono",
  "clap",
  "clocktext",
  "crossterm",
+ "jiff 1.1.1",
  "ratatui",
 ]
 

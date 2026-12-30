@@ -114,7 +114,11 @@ trippy-dns = "0.13.0"
 trippy-privilege = "0.13.0"
 
 # Date/time
+#
+# `chrono` is unmaintained (RUSTSEC-2026-0543), and `jiff` replaces it. The two
+# are here side by side until each crate moves. Use `jiff` in a new crate.
 chrono = { version = "0.4", features = ["serde"] }
+jiff = { version = "1.1", features = ["serde"] }
 interim = { version = "0.2.3", features = ["chrono_0_4"] }
 # The IANA time zone database, for tests that need a zone with summer time
 # without a change to TZ for the whole process.
