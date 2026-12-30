@@ -82,27 +82,27 @@ const HELP_FOOTER_HEIGHT: u16 = 1;
 /// Renders the UI.
 pub fn render(frame: &mut Frame, state: &AppState) {
     // Reserve space for help footer at the bottom
-    let main_chunks = Layout::default()
+    let [main_area, help_area] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(HELP_FOOTER_HEIGHT)])
-        .split(frame.area());
+        .areas(frame.area());
 
     // Split main area into two panes - IOPS pane is smaller when not showing data
     let pane_constraints = if state.iops_mode.is_enabled() {
-        vec![Constraint::Percentage(50), Constraint::Percentage(50)]
+        [Constraint::Percentage(50), Constraint::Percentage(50)]
     } else {
         // Give most space to bandwidth, minimal space for IOPS message
-        vec![Constraint::Min(0), Constraint::Length(IOPS_MESSAGE_HEIGHT)]
+        [Constraint::Min(0), Constraint::Length(IOPS_MESSAGE_HEIGHT)]
     };
 
-    let pane_chunks = Layout::default()
+    let [bandwidth_area, iops_area] = Layout::default()
         .direction(Direction::Vertical)
         .constraints(pane_constraints)
-        .split(main_chunks[0]);
+        .areas(main_area);
 
-    render_bandwidth_pane(frame, pane_chunks[0], state);
-    render_iops_pane(frame, pane_chunks[1], state);
-    render_help_footer(frame, main_chunks[1]);
+    render_bandwidth_pane(frame, bandwidth_area, state);
+    render_iops_pane(frame, iops_area, state);
+    render_help_footer(frame, help_area);
 }
 
 /// Renders the help footer showing keyboard shortcuts.

@@ -347,13 +347,10 @@ async fn parse_fs_usage(
 
     while let Some(line) = lines.next_line().await? {
         // Parse the operation type and process info
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 2 {
+        let Some(operation) = line.split_whitespace().nth(1) else {
             stats.non_io_lines.fetch_add(1, Ordering::Relaxed);
             continue;
-        }
-
-        let operation = fields[1];
+        };
 
         // Only count actual disk I/O operations
         let is_read = operation.starts_with("Rd");
