@@ -16,6 +16,8 @@ use crossterm::event::Event as CtEvent;
 use liveframe::{is_quit_key, Forward, Painter};
 use termwindow::effective_terminal_width;
 
+use crate::evictions::EvictionCounter;
+
 /// An external event the watch loop reacts to between polls.
 ///
 /// Unlike `gsw` (which is filesystem-event driven), seescc's loop is
@@ -68,6 +70,8 @@ pub(crate) struct WatchState {
     /// sparkline columns by [`compose_watch_frame`]. Empty at launch and filled
     /// in over the first `window` of runtime.
     history: timeseries::History<crate::stats::Stats>,
+    /// Calculates the evictions, or `None` when no row shows them.
+    evictions: Option<EvictionCounter>,
 }
 
 impl WatchState {
@@ -87,6 +91,22 @@ impl WatchState {
             last_good: None,
             error: None,
             history: timeseries::History::new(window, epoch),
+            evictions: None,
+        }
+    }
+
+    /// Gives this state the counter of the evictions. Without one, no poll starts a
+    /// walk of the cache directory.
+    pub(crate) fn with_evictions(mut self, evictions: Option<EvictionCounter>) -> Self {
+        self.evictions = evictions;
+        self
+    }
+
+    /// Takes the result of the walk of the cache directory: the count of its entries,
+    /// or `None` when the walk failed. The next poll uses it.
+    fn finish_walk(&mut self, entries: Option<u64>) {
+        if let Some(evictions) = &mut self.evictions {
+            evictions.finish_walk(entries);
         }
     }
 
@@ -929,6 +949,111 @@ mod tests {
             has_above_baseline_glyph(hits_row),
             "the pre-outage activity must still light the spark above baseline; row: {hits_row:?}",
         );
+    }
+
+    /// A config with the row of the evictions and one other row with a sparkline.
+    fn evictions_config() -> crate::config::Config {
+        crate::config::Config::from_toml(
+            r#"
+languages = []
+metrics = [
+  { key = "cache_writes", spark = true },
+  { key = "cache_evictions", spark = true },
+]
+"#,
+        )
+        .expect("the config is correct")
+    }
+
+    /// The payload of the fixture with `writes` cache writes and a cache at `location`.
+    fn written(writes: u64, location: &str) -> crate::stats::Stats {
+        let mut stats = fixture_stats();
+        stats.stats.cache_writes = writes;
+        stats.cache_location = location.to_string();
+        stats
+    }
+
+    /// A state with a counter of evictions that starts no real walk.
+    fn state_with_evictions(epoch: Instant) -> WatchState {
+        WatchState::new(TEST_WINDOW, epoch).with_evictions(Some(EvictionCounter::new(
+            crate::evictions::WALK_INTERVAL,
+            |_directory| {},
+        )))
+    }
+
+    /// The glyphs of the sparkline in `line`.
+    fn glyphs(line: &str) -> String {
+        line.chars().filter(|c| GLYPHS.contains(c)).collect()
+    }
+
+    /// The bar of the evictions is in the column of the poll that saw them. The first
+    /// count and a new count after a restart draw no bar.
+    #[test]
+    fn the_row_of_the_evictions_shows_the_count_and_its_trend() {
+        const LOCATION: &str = r#"Local disk: "/cache""#;
+        let config = evictions_config();
+        let base = Instant::now();
+        let mut state = state_with_evictions(base);
+        let row = |state: &WatchState, now: Instant| {
+            let frame = compose_watch_frame(state, &config, 80, "12:34:56 PM", now);
+            row_line(&frame, "Cache evictions")
+                .expect("the row of the evictions")
+                .to_string()
+        };
+        // One poll starts the walk, and the next poll takes its result.
+        let mut round = |state: &mut WatchState, step: u32, writes: u64, entries: u64| {
+            let at = base + POLL_STEP * step;
+            state.apply_poll(Ok(written(writes, LOCATION)), at);
+            state.finish_walk(Some(entries));
+            state.apply_poll(Ok(written(writes, LOCATION)), at);
+            at
+        };
+
+        state.apply_poll(Ok(written(2000, LOCATION)), base);
+        assert!(row(&state, base).contains("  -"), "no walk ended yet");
+
+        let now = round(&mut state, 0, 2000, 50);
+        let first = row(&state, now);
+        assert!(first.contains("  0  "), "{first}");
+        assert!(!has_above_baseline_glyph(&first), "{first}");
+
+        let now = round(&mut state, 1, 3234, 50);
+        let full = row(&state, now);
+        assert!(full.contains("  1,234  "), "{full}");
+        assert!(has_above_baseline_glyph(&full), "{full}");
+        let bars = |line: &str| {
+            glyphs(line)
+                .chars()
+                .filter(|c| *c != BASELINE_GLYPH)
+                .count()
+        };
+        assert_eq!(bars(&full), 1, "{full}");
+
+        // The server starts again, and some writes find free space.
+        let now = round(&mut state, 2, 5, 40);
+        let now = now.max(round(&mut state, 3, 9, 44));
+        let restarted = row(&state, now);
+        assert!(restarted.contains("  0  "), "{restarted}");
+        assert_eq!(bars(&restarted), 1, "a false eviction: {restarted}");
+    }
+
+    /// A flat sparkline says that nothing occurred, and seescc does not know that.
+    #[test]
+    fn a_cache_with_no_directory_shows_no_count_and_no_trend() {
+        let config = evictions_config();
+        let base = Instant::now();
+        let mut state = state_with_evictions(base);
+        for (step, writes) in [(0, 100), (1, 200), (2, 250)] {
+            let stats = written(writes, "Redis: redis://localhost");
+            state.apply_poll(Ok(stats), base + POLL_STEP * step);
+        }
+        let now = base + POLL_STEP * 2;
+        let frame = compose_watch_frame(&state, &config, 80, "12:34:56 PM", now);
+
+        let row = row_line(&frame, "Cache evictions").expect("the row of the evictions");
+        assert!(row.ends_with(" -"), "{row}");
+        let writes = row_line(&frame, "Cache writes").expect("the row of the writes");
+        assert!(has_above_baseline_glyph(writes), "{writes}");
     }
 
     #[test]
