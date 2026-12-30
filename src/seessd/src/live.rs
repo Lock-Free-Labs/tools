@@ -4,7 +4,7 @@
 //! its terminal, and it does not read `COLUMNS`.
 
 use std::io::{self, Write};
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use crossterm::event::Event as TerminalEvent;
@@ -79,8 +79,13 @@ fn terminal_size() -> Size {
 /// The thread that reads the events stops after a quit key. Thus the keys that come
 /// after it stay for the shell.
 fn forward_input(event: TerminalEvent) -> Forward<Event> {
-    let _ = event;
-    Forward::Skip
+    match event {
+        TerminalEvent::Key(key) if liveframe::is_quit_key(&key) => {
+            Forward::SendAndStop(Event::Quit)
+        }
+        TerminalEvent::Resize(..) => Forward::Send(Event::Resize),
+        _ => Forward::Skip,
+    }
 }
 
 /// Draws the first frame, and then takes one reading each `interval` and draws the
@@ -101,9 +106,21 @@ fn event_loop(
     mut poll: impl FnMut() -> Vec<Poll>,
     mut draw: impl FnMut(&History, Instant) -> String,
 ) -> io::Result<()> {
-    let _ = (events, interval, &mut poll, Painter::new());
-    let _ = (draw(history, clock()), out);
-    Ok(())
+    let mut painter = Painter::new();
+    let mut last_reading = clock();
+    loop {
+        painter.paint(out, &draw(history, clock()))?;
+        let age = clock().saturating_duration_since(last_reading);
+        match events.recv_timeout(interval.saturating_sub(age)) {
+            Err(RecvTimeoutError::Timeout) => {
+                last_reading = clock();
+                history.record(poll());
+            }
+            // The terminal moved the text, thus an equal frame is wrong too.
+            Ok(Event::Resize) => painter.force_next(),
+            Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]

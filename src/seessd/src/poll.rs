@@ -5,23 +5,48 @@ use std::path::Path;
 use std::time::Instant;
 
 use blockdev::Transferred;
+use shellquote::shell_quote;
 use thiserror::Error;
 
 use crate::disks::{self, Controller};
 use crate::smart::{self, Health};
 
-/// The host gives no reader of the picked disks.
+/// The host gives no reader of the picked disks, or no first reading. Each message gives
+/// the fact, and then the next step.
 #[derive(Debug, Error)]
 pub enum Error {
     /// The names on the command line pick no correct set of disks.
     #[error(transparent)]
     Pick(#[from] disks::Error),
     /// The command names no disk, and the host has none.
-    #[error("this host has no NVMe disk, and seessd shows only NVMe disks")]
+    #[error(
+        "this host has no NVMe disk, and seessd shows only NVMe disks\n\nTo see each disk of this \
+         host, run this command:\n\n    lsblk --nodeps -o NAME,TRAN,MODEL"
+    )]
     NoDisk,
     /// A list of disks or a counter cannot be read.
-    #[error(transparent)]
+    #[error("{0}\n\n{step}", step = next_step(.0))]
     Unreadable(#[from] blockdev::Error),
+}
+
+/// What a person can do about `error`.
+fn next_step(error: &blockdev::Error) -> String {
+    let quoted = |path: &Path| shell_quote(&path.to_string_lossy());
+    let works = "Make sure that /sys is mounted, and that this command works:";
+    match error {
+        blockdev::Error::ReadDirectory { path, .. } => {
+            format!("{works}\n\n    ls {}", quoted(path))
+        }
+        blockdev::Error::ReadFile { path, .. } => format!(
+            "{works}\n\n    cat {}\n\nIf the disk went away, run seessd again.",
+            quoted(path)
+        ),
+        blockdev::Error::Parse { path, .. } => format!(
+            "No fix is known. Report this problem with the output of these commands:\n\n    cat \
+             {}\n    uname -r",
+            quoted(path)
+        ),
+    }
 }
 
 /// One picked disk.

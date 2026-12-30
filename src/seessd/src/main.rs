@@ -150,7 +150,14 @@ enum Failure {
 
 /// Refuses an interval below [`MIN_INTERVAL`].
 fn at_least_the_minimum(interval: Duration) -> Result<Duration, String> {
-    let _ = MIN_INTERVAL;
+    if interval < MIN_INTERVAL {
+        let minimum = durations::write(MIN_INTERVAL);
+        return Err(format!(
+            "the interval {} is below the minimum of {minimum}, and a shorter interval gives a \
+             rate with too much noise: give {minimum} or more",
+            durations::write(interval)
+        ));
+    }
     Ok(interval)
 }
 
@@ -164,8 +171,19 @@ fn at_least_the_minimum(interval: Duration) -> Result<Duration, String> {
 ///
 /// Returns the text of the usage error for a window that is too short.
 fn window_of(cli: &Cli, mode: Mode) -> Result<Duration, String> {
-    let _ = (mode, MIN_INTERVALS_PER_WINDOW);
-    Ok(cli.window.unwrap_or(DEFAULT_WINDOW))
+    let window = cli.window.unwrap_or(DEFAULT_WINDOW);
+    let least = cli.interval.saturating_mul(MIN_INTERVALS_PER_WINDOW);
+    let has_effect = cli.window.is_some() || mode == Mode::Live;
+    if has_effect && window < least {
+        return Err(format!(
+            "the window {} is shorter than {MIN_INTERVALS_PER_WINDOW} intervals of {}: give \
+             `--window {}` or more, or a shorter `--interval`",
+            durations::write(window),
+            durations::write(cli.interval),
+            durations::write(least)
+        ));
+    }
+    Ok(window)
 }
 
 /// The history of the last `window` from two readings of `reader`. `clock` gives the time
@@ -178,7 +196,7 @@ fn first_history(
     health: impl FnMut(Controller) -> Result<Health, smart::Fault>,
 ) -> Result<History, Failure> {
     let earlier = reader.counters(&mut clock).map_err(poll::Error::from)?;
-    let _ = wait;
+    wait();
     let later = reader.poll(clock, health);
     History::new(window, reader.disks(), earlier, later)
         .map_err(|error| Failure::Reader(error.into()))
@@ -284,6 +302,8 @@ fn usage_error(error: impl Display) -> ! {
 fn main() -> ExitCode {
     match run(&Cli::parse()) {
         Ok(status) => status,
+        // The names come from the command line.
+        Err(Failure::Reader(poll::Error::Pick(error))) => usage_error(error),
         Err(failure) => {
             print_error(failure);
             ExitCode::FAILURE
