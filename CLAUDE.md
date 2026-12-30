@@ -1218,8 +1218,9 @@ text of one instant is the same for the two crates.
 | `date_clock_seconds` | `2026-12-03 3:45:12 PM` | `DATE_CLOCK_SECONDS_WIDTH` |
 
 For a time that arrives as RFC 3339 text, give that text in place of the instant
-to `rfc3339_date_clock_seconds`. It writes the time as `date_clock_seconds` does,
-and other text stays unchanged.
+to `rfc3339_date_clock_seconds`. It writes the time as `date_clock_seconds` does.
+Text that the crate of the zone does not read as a time stays unchanged, and `jiff`
+reads more forms than `chrono`.
 
 The hour has no leading zero and no leading space, thus the width of a text
 changes with the hour. A column of times pads each text on the right to its width

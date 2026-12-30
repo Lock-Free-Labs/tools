@@ -131,7 +131,7 @@ impl At<jiff::tz::TimeZone> for jiff::ZonedDateTime {
 /// each zone of chrono conflicts with one for the zone of a different crate. The
 /// compiler finds `Instant` from the zone, thus a caller never names it.
 pub trait ReadsRfc3339<Instant> {
-    /// Reads `text`, or gives `None` when it is not an RFC 3339 time.
+    /// Reads `text`, or gives `None` when this crate does not read it as a time.
     fn read(text: &str) -> Option<Instant>;
 }
 
@@ -177,10 +177,13 @@ pub fn date_clock_seconds<Zone>(at: &impl At<Zone>, zone: &Zone) -> String {
 /// for example `2026-12-03 3:45:12 PM`. The offset that `text` carries does not
 /// reach the result.
 ///
-/// Text that is not an RFC 3339 time comes back unchanged. The crate of `zone` reads
-/// the text, and the two crates part company on some text. `jiff` also reads a time
-/// with no seconds, for example `2026-12-03T13:05Z`. It does not read a fraction of
-/// more than 9 digits, which `chrono` cuts.
+/// The crate of `zone` reads the text, and text that it does not read as a time comes
+/// back unchanged. The two crates part company on some text:
+///
+/// - `jiff` also reads the shorter forms of [`jiff::fmt::temporal`], for example
+///   `2026-12-03T13Z`, `20261203T130509Z` and `2026-12-03T13:05:09-05`.
+/// - `jiff` reads a second of 60 as 59, and `chrono` keeps the 60.
+/// - `jiff` does not read a fraction of more than 9 digits, which `chrono` cuts.
 #[must_use]
 pub fn rfc3339_date_clock_seconds<Zone, Instant>(text: &str, zone: &Zone) -> String
 where
@@ -429,7 +432,7 @@ mod tests {
             "2026-05-25 18:43:05Z",
             "2026-05-25T01:30:00+00:00",
             "2026-05-25T18:43:05+09:00",
-            // None of these is an RFC 3339 time, thus each one stays unchanged.
+            // Neither crate reads one of these as a time, thus each one stays unchanged.
             "2026-05-25T18:43:05",
             "2026-05-25",
             "not-a-timestamp",
@@ -438,6 +441,45 @@ mod tests {
             assert_eq!(
                 rfc3339_date_clock_seconds(text, &jiff_zone),
                 rfc3339_date_clock_seconds(text, &chrono_zone),
+                "{text}"
+            );
+        }
+    }
+
+    /// Each text that the documentation of [`rfc3339_date_clock_seconds`] names, with
+    /// the result for a zone of chrono and the result for a zone of jiff.
+    #[test]
+    fn the_two_crates_part_company_on_the_text_that_the_documentation_names() {
+        let (chrono_zone, jiff_zone) = fixed(-4 * 3600);
+        for (text, chrono_text, jiff_text) in [
+            ("2026-12-03T13Z", "2026-12-03T13Z", "2026-12-03 9:00:00 AM"),
+            (
+                "20261203T130509Z",
+                "20261203T130509Z",
+                "2026-12-03 9:05:09 AM",
+            ),
+            (
+                "2026-12-03T13:05:09-05",
+                "2026-12-03T13:05:09-05",
+                "2026-12-03 2:05:09 PM",
+            ),
+            (
+                "2026-12-03T13:05:60Z",
+                "2026-12-03 9:05:60 AM",
+                "2026-12-03 9:05:59 AM",
+            ),
+            (
+                "2026-12-03T13:05:09.1234567890Z",
+                "2026-12-03 9:05:09 AM",
+                "2026-12-03T13:05:09.1234567890Z",
+            ),
+        ] {
+            assert_eq!(
+                [
+                    rfc3339_date_clock_seconds(text, &chrono_zone),
+                    rfc3339_date_clock_seconds(text, &jiff_zone),
+                ],
+                [chrono_text, jiff_text],
                 "{text}"
             );
         }
