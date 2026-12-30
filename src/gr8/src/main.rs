@@ -481,6 +481,27 @@ mod tests {
         assert_eq!(format_reset_time(i64::MAX, &TimeZone::UTC), "Invalid");
     }
 
+    /// The reset time comes from the reply of GitHub, thus it can be each `i64`.
+    #[test]
+    fn a_reset_time_far_in_the_past_has_no_time_until_the_reset() {
+        assert_eq!(format_time_until_reset(i64::MIN), None);
+    }
+
+    #[test]
+    fn a_reset_time_far_in_the_past_gives_no_rate_and_no_prediction() {
+        let rate_limit = RateLimit {
+            limit: 5000,
+            used: 100,
+            remaining: 4900,
+            reset: i64::MIN,
+        };
+        assert_eq!(calculate_rate_per_minute(&rate_limit), None);
+        assert_eq!(
+            predict_exhaustion(&rate_limit),
+            ExhaustionPrediction::Unknown
+        );
+    }
+
     /// The resources that the tests build a response from. gr8 reads whatever
     /// set the response holds, so this is a sample and not the true set.
     const SAMPLE_RESOURCES: [&str; 4] = [CORE_RESOURCE, GRAPHQL_RESOURCE, "search", "code_search"];
