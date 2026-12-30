@@ -1139,6 +1139,12 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_day_at_each_end_of_the_calendar_has_its_months() {
+        assert_eq!(months_to_fetch(day("-009999-01-01")), [ym(-9999, 1)]);
+        assert_eq!(months_to_fetch(day("9999-12-31")), [ym(9999, 12)]);
+    }
+
     fn slug(text: &str) -> EnterpriseSlug {
         EnterpriseSlug::parse(text).expect("a valid slug")
     }

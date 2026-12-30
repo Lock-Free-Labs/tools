@@ -5038,6 +5038,40 @@ mod tests {
         assert!(off < chrono::TimeDelta::seconds(60), "off by {off}");
     }
 
+    /// The start of the run request and the start of the event request of one
+    /// cycle with the window `window`.
+    fn starts_with(window: Duration) -> [Vec<DateTime<Utc>>; 2] {
+        let fake = fake_with_queue();
+        let settings = Settings {
+            window,
+            ..settings(&["acme/a"])
+        };
+        let worker = spawn_with(Arc::clone(&fake), &settings, SLOW_CADENCE);
+        let _ = one_cycle(&worker);
+        let script = fake.script();
+        [script.since.clone(), script.events_since.clone()]
+    }
+
+    #[test]
+    fn a_window_that_is_longer_than_the_calendar_starts_at_its_smallest_time() {
+        let first: DateTime<Utc> = CALENDAR_ENDS[0].parse().expect("a valid time");
+        let thirteen_thousand_years = Duration::from_hours(13_000 * 366 * 24);
+        assert_eq!(starts_with(thirteen_thousand_years), [[first], [first]]);
+    }
+
+    /// `--window` has no maximum, thus a person can give each [`Duration`]. The
+    /// margins of the two starts must not overflow.
+    #[test]
+    fn the_longest_windows_do_not_stop_the_worker() {
+        let first: DateTime<Utc> = CALENDAR_ENDS[0].parse().expect("a valid time");
+        for window in [
+            Duration::from_millis(i64::MAX.unsigned_abs()),
+            Duration::MAX,
+        ] {
+            assert_eq!(starts_with(window), [[first], [first]], "{window:?}");
+        }
+    }
+
     // ---- Actions billing ----
 
     use crate::billing::{months_to_fetch, DailyUsage, EnterpriseSlug};
