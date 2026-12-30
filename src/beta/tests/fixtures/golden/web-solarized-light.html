@@ -498,10 +498,15 @@ class Cursor {
         const ground = mixColors(background, color, opacity);
         const keepsTextColor = opacity < CURSOR_RULES.text_color_opacity
             && colorDistance(text, ground) > colorDistance(background, ground);
+        let character = keepsTextColor ? text : background;
+        // A blank cell can have an underline, and the cursor goes over it. xterm.js
+        // writes such a cell as a no-break space.
+        if ([' ', '\u00a0'].includes(cell.textContent)) {
+            character = mixColors(text, color, opacity);
+        }
         cell.dataset.character = cell.textContent;
         cell.style.setProperty('--cursor-width', width);
-        const colors = { color, ground, character: keepsTextColor ? text : background };
-        for (const [name, channels] of Object.entries(colors)) {
+        for (const [name, channels] of Object.entries({ color, ground, character })) {
             cell.style.setProperty(`--cursor-${name}`, `rgb(${channels.map(Math.round).join(', ')})`);
         }
     }
