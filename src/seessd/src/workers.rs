@@ -350,18 +350,23 @@ mod tests {
         assert_eq!(held.asked.try_iter().count(), 0);
     }
 
+    /// The late fault holds the cause, for example the time limit of the driver.
     #[test]
-    fn a_late_fault_gives_no_values_and_a_new_request() {
+    fn a_late_fault_with_no_new_answer_shows_in_one_reading() {
         let mut held = unanswered();
         held.answer
             .send(Err(Fault::NeedsRoot))
             .expect("an open channel");
         let answer = held.workers.ask(Instant::now, Duration::ZERO)(held.disk);
+        assert!(matches!(answer, Err(Fault::NeedsRoot)), "{answer:?}");
+        assert_eq!(held.asked.try_iter().count(), 1);
+
+        let answer = held.workers.ask(Instant::now, Duration::ZERO)(held.disk);
         assert!(
             matches!(answer, Err(Fault::NoAnswer { late: None })),
             "{answer:?}"
         );
-        assert_eq!(held.asked.try_iter().count(), 1);
+        assert_eq!(held.asked.try_iter().count(), 0);
     }
 
     #[test]
