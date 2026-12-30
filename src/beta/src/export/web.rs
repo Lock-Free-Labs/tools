@@ -1351,6 +1351,8 @@ class Terminal {
             },
             registerEscHandler(id, fn) { handlers[id.final] = fn; },
         };
+        // The real terminal keeps the visibility of its cursor here.
+        this._core = { coreService: { isCursorHidden: false } };
         // The data of each write that the parser did not read yet.
         this.queue = [];
         this.unread = '';
@@ -1375,12 +1377,22 @@ class Terminal {
                 this.handlers[`]${Number(groups.ident)}`]?.(groups.payload);
             } else if (groups.final !== undefined) {
                 const id = `[${groups.prefix}${groups.intermediates}${groups.final}`;
-                this.handlers[id]?.(groups.params.split(';').map(Number));
+                const params = groups.params.split(';').map(Number);
+                if (!this.handlers[id]?.(params)) { this.showOrHideCursor(id, params); }
             } else {
                 this.handlers.c?.();
             }
         }
         this.unread = this.unread.slice(end);
+    }
+    // As the real terminal, change the visibility of the cursor only at DECTCEM and at
+    // DECSTR, and not at RIS or at DECSCL.
+    showOrHideCursor(id, params) {
+        const { coreService } = this._core;
+        if (id === '[!p') { coreService.isCursorHidden = false; }
+        if (['[?h', '[?l'].includes(id) && params.includes(25)) {
+            coreService.isCursorHidden = id === '[?l';
+        }
     }
 }
 // As the real addon does, `fit` gives the terminal the columns and the rows that

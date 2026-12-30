@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 use termstate::cursor_settings::{Values, RULES};
-use termstate::{CursorLook, CursorShape, TerminalState, TerminalTheme};
+use termstate::{CursorShape, TerminalState, TerminalTheme};
 use termvideo::{cursor_design, Event, EventType};
 
 use super::{css_rule, page, recording, run_node};
@@ -28,16 +28,21 @@ fn recording_with_outputs(outputs: &[&str]) -> Recording {
 }
 
 /// The sequences that give each part of the cursor a value that is not the default.
-const CHANGED: &str = "\x1b[3 q\x1b]12;#010203\x07\x1b]7990;shape=circle;size=half;fill=outline;\
+const CHANGED: &str =
+    "\x1b[?25l\x1b[3 q\x1b]12;#010203\x07\x1b]7990;shape=circle;size=half;fill=outline;\
      opacity=0.25;effect=shadow;blink-rate=3;blink-style=smooth;animation=bounce\x07";
 
 /// Defines `look()`. It parses each write that waits in the terminal of the player,
 /// and then it gives the cursor that the style sheet reads: each attribute
-/// `data-cursor-…` and each property `--cursor-…` of the terminal, and the color.
+/// `data-cursor-…` and each property `--cursor-…` of the terminal, the color, and the
+/// visibility.
 const LOOK: &str = r"const look = () => {
     player.terminal.parseQueue();
     const { attributes, style } = document.getElementById('terminal');
-    const found = { color: player.cursor?.color ?? null };
+    const found = {
+        color: player.cursor?.color ?? null,
+        visible: String(!player.terminal._core.coreService.isCursorHidden),
+    };
     for (const [name, value] of Object.entries({ ...attributes, ...style })) {
         const [, setting] = /^(?:data|-)-cursor-(.*)$/.exec(name) || [];
         if (setting) { found[setting] = String(value); }
@@ -45,10 +50,12 @@ const LOOK: &str = r"const look = () => {
     return JSON.stringify(found);
 };";
 
-/// The answer of `look()` for a cursor with `look`.
-fn look_json(look: CursorLook) -> Value {
+/// The answer of `look()` for the cursor of `terminal`.
+fn look_json(terminal: &TerminalState) -> Value {
+    let look = terminal.cursor_look();
     let settings = look.settings;
     json!({
+        "visible": terminal.is_cursor_visible().to_string(),
         "color": look.color.map(super::super::css_hex),
         "style": match look.shape {
             CursorShape::Block => "block",
@@ -71,7 +78,7 @@ fn look_json(look: CursorLook) -> Value {
 fn emulated_look(output: &str) -> Value {
     let mut terminal = TerminalState::new(80, 24, TerminalTheme::auto());
     terminal.process_output(output).expect("a feed");
-    look_json(terminal.cursor_look())
+    look_json(&terminal)
 }
 
 /// Runs the player of a recording of `outputs`, and then `epilogue`, which can call
@@ -142,6 +149,7 @@ fn the_player_reads_the_shape_and_the_blink_as_the_emulator_does_under_node() {
             "\x1b[?12;25l\x1b[?12h",
             "\x1b[12l",
             "\x1b[?25l",
+            "\x1b[?25h",
             "\x1b[2 q\x1b[?12h",
             "\x1b[1 q\x1b[?12l",
         ]
