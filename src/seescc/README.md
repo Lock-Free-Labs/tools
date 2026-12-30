@@ -35,7 +35,8 @@
   - seescc counts the files 10 seconds after the end of the last count, on a thread of its own.
     Thus an eviction appears some seconds late.
   - It is an estimate. A build that writes during a count can make it too low by some entries. A
-    write that replaces an entry with no forced recache makes it too high.
+    write that replaces an entry with no forced recache makes it too high, and so does a forced
+    recache whose write takes longer than the whole first count.
   - A cache file that a person deletes counts as an eviction.
   - It leaves out `preprocessor/`, which is a second cache with a limit of its own.
 - To install: `cargo install --git https://github.com/timmattison/tools seescc`

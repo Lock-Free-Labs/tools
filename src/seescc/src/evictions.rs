@@ -13,18 +13,21 @@
 //! the cache directory, which can be slow. [`EvictionCounter`] thus decides when a walk
 //! starts, and its owner runs [`count_entries`] on a different thread.
 //!
-//! # The errors of the measurement make the count too low
+//! # The errors of the measurement
 //!
 //! A build writes entries while seescc counts, thus the two sources do not agree
-//! exactly. [`EvictionCounter`] puts each error on the low side, because a false
+//! exactly. [`EvictionCounter`] puts these errors on the low side, because a false
 //! eviction in a cache with free space tells the user something wrong:
 //!
 //! - sccache writes the file of an entry first, and counts the write after that. A
 //!   later walk is thus compared with the counters from before it. Each write that
 //!   these counters hold has its file on the disk.
-//! - The first walk is compared with the counters from after it. Each entry that this
-//!   walk found is then in the counters already, and it cannot look like an eviction
-//!   later.
+//! - The first walk is compared with the `cache_writes` from after it. Each entry that
+//!   this walk found is then in the counters already, and it cannot look like an
+//!   eviction later.
+//! - The first walk is compared with the `forced_recaches` from before it, because
+//!   sccache counts a recache before its write. Only a recache whose write takes longer
+//!   than the whole first walk can look like an eviction later.
 //! - The calculated value can still go down by a small amount, when a walk finds
 //!   entries that no poll counted yet. The count then keeps its last value.
 //!
@@ -202,7 +205,10 @@ impl EvictionCounter {
                 (Some(entries), Some(count)) => count.update(before, entries),
                 (Some(entries), None) => {
                     self.count = Some(Count {
-                        counters,
+                        counters: Counters {
+                            forced_recaches: before.forced_recaches,
+                            ..counters
+                        },
                         entries,
                         evictions: 0,
                     });
