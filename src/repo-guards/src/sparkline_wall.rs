@@ -319,7 +319,9 @@ impl Walk {
 
 impl<'ast> Visit<'ast> for Walk {
     fn visit_item(&mut self, node: &'ast Item) {
-        self.item(attributes_of(node), |walk| visit::visit_item(walk, node));
+        self.item(test_code::attributes_of(node), |walk| {
+            visit::visit_item(walk, node)
+        });
     }
 
     fn visit_impl_item_fn(&mut self, node: &'ast syn::ImplItemFn) {
@@ -383,26 +385,9 @@ fn is_glyph(character: char) -> bool {
 }
 
 /// Tells if the group after a `#` is the group of a doc comment.
-fn is_doc(group: &Group) -> bool {
+pub(crate) fn is_doc(group: &Group) -> bool {
     matches!(
         group.stream().into_iter().next(),
         Some(TokenTree::Ident(name)) if name == "doc"
     )
-}
-
-/// The attributes of `item`.
-fn attributes_of(item: &Item) -> &[Attribute] {
-    match item {
-        Item::Const(item) => &item.attrs,
-        Item::Enum(item) => &item.attrs,
-        Item::Fn(item) => &item.attrs,
-        Item::Impl(item) => &item.attrs,
-        Item::Macro(item) => &item.attrs,
-        Item::Mod(item) => &item.attrs,
-        Item::Static(item) => &item.attrs,
-        Item::Struct(item) => &item.attrs,
-        Item::Trait(item) => &item.attrs,
-        // No other item holds a literal.
-        _ => &[],
-    }
 }

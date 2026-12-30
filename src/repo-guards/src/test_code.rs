@@ -1,7 +1,7 @@
 //! Which Rust of a crate only a test build compiles.
 //!
-//! Two guards ask this question: [`crate::wait_bounds`] and
-//! [`crate::sparkline_wall`]. An item is test code when its `cfg` needs `test`.
+//! Three guards ask this question: [`crate::wait_bounds`],
+//! [`crate::sparkline_wall`] and [`crate::meminfo_wall`]. An item is test code when its `cfg` needs `test`.
 //! A file is test code when such an item declares it, for example
 //! `#[cfg(test)] mod tests;`, or when a file of that kind declares it.
 //!
@@ -12,9 +12,28 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use syn::punctuated::Punctuated;
-use syn::{Attribute, Meta, Token};
+use syn::{Attribute, Item, Meta, Token};
 
 use crate::git_env_sweep::{self, Declarations, GitEnvSweepError};
+
+/// The attributes of `item`, for [`is_test_only`].
+pub(crate) fn attributes_of(item: &Item) -> &[Attribute] {
+    match item {
+        Item::Const(item) => &item.attrs,
+        Item::Enum(item) => &item.attrs,
+        Item::Fn(item) => &item.attrs,
+        Item::Impl(item) => &item.attrs,
+        Item::Macro(item) => &item.attrs,
+        Item::Mod(item) => &item.attrs,
+        Item::Static(item) => &item.attrs,
+        Item::Struct(item) => &item.attrs,
+        Item::Trait(item) => &item.attrs,
+        Item::Type(item) => &item.attrs,
+        Item::Use(item) => &item.attrs,
+        // No other item holds a literal or names a type of a different crate.
+        _ => &[],
+    }
+}
 
 /// Tells if only a test build compiles an item that has `attributes`.
 pub(crate) fn is_test_only(attributes: &[Attribute]) -> bool {
