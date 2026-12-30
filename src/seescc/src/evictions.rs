@@ -1,8 +1,36 @@
 //! The count of the entries that sccache removed from its full local cache.
 //!
 //! sccache deletes the oldest entries when its cache is full, and it keeps no count
-//! of them. This module calculates the count from the entry files that are on the
-//! disk.
+//! of them. This module calculates the count. A write adds one entry, but a forced
+//! recache replaces the entry that is there. Thus, from one point in time to a later
+//! one:
+//!
+//! ```text
+//! evictions = more cache_writes - more forced_recaches - more entry files
+//! ```
+//!
+//! sccache gives the first two numbers at each poll. The third one needs a walk of
+//! the cache directory, which can be slow. [`EvictionCounter`] thus decides when a walk
+//! starts, and its owner runs [`count_entries`] on a different thread.
+//!
+//! # The errors of the measurement make the count too low
+//!
+//! A build writes entries while seescc counts, thus the two sources do not agree
+//! exactly. [`EvictionCounter`] puts each error on the low side, because a false
+//! eviction in a cache with free space tells the user something wrong:
+//!
+//! - sccache writes the file of an entry first, and counts the write after that. A
+//!   later walk is thus compared with the counters from before it. Each write that
+//!   these counters hold has its file on the disk.
+//! - The first walk is compared with the counters from after it. Each entry that this
+//!   walk found is then in the counters already, and it cannot look like an eviction
+//!   later.
+//! - The calculated value can still go down by a small amount, when a walk finds
+//!   entries that no poll counted yet. The count then keeps its last value.
+//!
+//! The formula itself has two limits. A file that a person deletes looks like an
+//! eviction. So does a write that replaces an entry and is not a forced recache, for
+//! example when two builds miss the same entry at the same time.
 
 use std::fs;
 use std::io;
@@ -15,37 +43,203 @@ use crate::stats::Stats;
 
 /// The pause between the end of one walk of the cache directory and the start of the
 /// next one.
+///
+/// A walk of 17,016 files took approximately 90 ms, thus a walk at each poll costs too
+/// much.
 pub(crate) const WALK_INTERVAL: Duration = Duration::from_secs(10);
 
 /// Calculates how many entries sccache removed from its full local cache.
+///
+/// The [module documentation](self) gives the formula and its error.
+///
+/// Give each poll to [`observe`](Self::observe), and give the result of each walk to
+/// [`finish_walk`](Self::finish_walk). The counter reads no clock and no disk, and at
+/// most one of its walks runs at a time.
 pub(crate) struct EvictionCounter {
     /// The pause between two walks.
     interval: Duration,
-    /// Starts a walk of the directory that it gets.
+    /// Starts a walk of the directory that it gets, and does not wait for its end.
     start_walk: Box<dyn FnMut(PathBuf)>,
+    /// The server of the last poll, or `None` when that poll gave no directory.
+    server: Option<Server>,
+    /// The count for this server, or `None` until its first walk ended.
+    count: Option<Count>,
+    /// The state of the walk.
+    walk: Walk,
+}
+
+/// What one poll tells about the sccache server.
+#[derive(Clone)]
+struct Server {
+    /// The directory of its cache.
+    directory: PathBuf,
+    /// Its counters.
+    counters: Counters,
+}
+
+/// The counters of one poll that the calculation and the search for a restart need.
+#[derive(Clone, Copy)]
+struct Counters {
+    compile_requests: u64,
+    cache_writes: u64,
+    forced_recaches: u64,
+}
+
+/// The evictions of one run of the server.
+struct Count {
+    /// The counters at the start of the count.
+    counters: Counters,
+    /// The entries at the start of the count.
+    entries: u64,
+    /// The largest value that the calculation gave.
+    evictions: u64,
+}
+
+/// The state of the walk of the cache directory.
+#[derive(Clone, Copy)]
+enum Walk {
+    /// No walk runs. The next one starts one pause after `last_end`, or at once.
+    Idle { last_end: Option<Instant> },
+    /// A walk runs. It started when the counters were at `before`.
+    Running { before: Counters },
+    /// A walk runs for a server that is gone. Its result has no use.
+    Abandoned,
+    /// A walk ended, and no poll came after it.
+    Ended {
+        before: Counters,
+        entries: Option<u64>,
+    },
+}
+
+impl Counters {
+    /// The counters of `stats`.
+    fn of(stats: &Stats) -> Self {
+        Self {
+            compile_requests: stats.stats.compile_requests,
+            cache_writes: stats.stats.cache_writes,
+            forced_recaches: stats.stats.forced_recaches,
+        }
+    }
+
+    /// Tells if the server started again after `earlier`, or if a person set its
+    /// counters to zero. No other event decreases a counter.
+    fn restarted_since(self, earlier: Self) -> bool {
+        self.compile_requests < earlier.compile_requests
+            || self.cache_writes < earlier.cache_writes
+            || self.forced_recaches < earlier.forced_recaches
+    }
+}
+
+impl Server {
+    /// Tells if this poll and the `earlier` one saw the same run of the same server.
+    fn continues(&self, earlier: &Self) -> bool {
+        self.directory == earlier.directory && !self.counters.restarted_since(earlier.counters)
+    }
+}
+
+impl Count {
+    /// Calculates the evictions from the start of the count to a walk that found
+    /// `entries` when the counters were at `counters`.
+    ///
+    /// A value below the last one is an error of the measurement, and the count then
+    /// keeps the last one. The integers are `i128`, thus no input causes an overflow.
+    fn update(&mut self, counters: Counters, entries: u64) {
+        let increase = |now: u64, start: u64| i128::from(now) - i128::from(start);
+        let evictions = increase(counters.cache_writes, self.counters.cache_writes)
+            - increase(counters.forced_recaches, self.counters.forced_recaches)
+            - increase(entries, self.entries);
+        let evictions = u64::try_from(evictions.max(0)).unwrap_or(u64::MAX);
+        self.evictions = self.evictions.max(evictions);
+    }
 }
 
 impl EvictionCounter {
     /// Makes a counter that knows nothing, with a pause of `interval` between two
     /// walks.
+    ///
+    /// `start_walk` must start a walk of the directory that it gets and return at
+    /// once. The owner gives the result to [`finish_walk`](Self::finish_walk), also
+    /// when the walk did not start.
     pub(crate) fn new(interval: Duration, start_walk: impl FnMut(PathBuf) + 'static) -> Self {
         Self {
             interval,
             start_walk: Box::new(start_walk),
+            server: None,
+            count: None,
+            walk: Walk::Idle { last_end: None },
         }
     }
 
-    /// Takes the result of one poll at `at`, and gives the count of evictions, or
-    /// `None` when there is no count.
+    /// Takes the result of one poll at `at`, and gives the count of evictions.
+    ///
+    /// The count starts at 0 when the first walk of a server ends. It is `None` before
+    /// that, and also when the cache has no directory on this machine. A server that
+    /// started again gets a new count, and its first walk does not wait for the pause.
+    ///
+    /// This function starts a walk when it is time for one.
     pub(crate) fn observe(&mut self, stats: &Stats, at: Instant) -> Option<u64> {
-        let _ = (stats, at, self.interval, &mut self.start_walk);
-        None
+        let server = stats.local_cache_directory().map(|directory| Server {
+            directory,
+            counters: Counters::of(stats),
+        });
+        let is_same_server = matches!(
+            (&server, &self.server),
+            (Some(server), Some(earlier)) if server.continues(earlier)
+        );
+        if !is_same_server {
+            self.forget_server();
+        }
+        self.server.clone_from(&server);
+        let Server {
+            directory,
+            counters,
+        } = server?;
+
+        if let Walk::Ended { before, entries } = self.walk {
+            self.walk = Walk::Idle { last_end: Some(at) };
+            match (entries, &mut self.count) {
+                (None, _) => {}
+                (Some(entries), Some(count)) => count.update(before, entries),
+                (Some(entries), None) => {
+                    self.count = Some(Count {
+                        counters,
+                        entries,
+                        evictions: 0,
+                    });
+                }
+            }
+        }
+        if let Walk::Idle { last_end } = self.walk {
+            let is_due =
+                last_end.is_none_or(|end| at.saturating_duration_since(end) >= self.interval);
+            if is_due {
+                self.walk = Walk::Running { before: counters };
+                (self.start_walk)(directory);
+            }
+        }
+        self.count.as_ref().map(|count| count.evictions)
     }
 
     /// Takes the result of the walk that this counter started: the count of the
     /// entries, or `None` when the walk failed.
+    ///
+    /// The next [`observe`](Self::observe) uses the result, thus poll soon after this
+    /// call. A failed walk changes no count.
     pub(crate) fn finish_walk(&mut self, entries: Option<u64>) {
-        let _ = entries;
+        self.walk = match self.walk {
+            Walk::Running { before } => Walk::Ended { before, entries },
+            Walk::Abandoned => Walk::Idle { last_end: None },
+            other @ (Walk::Idle { .. } | Walk::Ended { .. }) => other,
+        };
+    }
+
+    /// Removes each number of the last server, and the result of its walk.
+    fn forget_server(&mut self) {
+        self.count = None;
+        self.walk = match self.walk {
+            Walk::Running { .. } | Walk::Abandoned => Walk::Abandoned,
+            Walk::Idle { .. } | Walk::Ended { .. } => Walk::Idle { last_end: None },
+        };
     }
 }
 
