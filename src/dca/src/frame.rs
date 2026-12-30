@@ -26,9 +26,9 @@ use sparkline::Scale;
 use textfit::{pad_right, truncate_to_budget};
 use unicode_width::UnicodeWidthStr;
 
-use crate::estimate::{Estimate, State, Trend, Writers};
+use crate::estimate::{Estimate, Trend, Writers};
 use crate::history::{Cell, Columns, History};
-use crate::report::{rate, size, state_name, trend_name};
+use crate::report::{drain_time, rate, size, state_name, trend_name};
 
 /// The label of the row of the dirty bytes.
 pub const DIRTY: &str = meminfo::Key::Dirty.name();
@@ -273,7 +273,10 @@ fn rows(history: &History, now: Instant, width: usize) -> Vec<String> {
         Row::new(WRITEBACK, size(estimate.writeback)),
         Row {
             note: format!("trend {}", trend(estimate.trend)),
-            ..Row::new(TIME_TO_DRAIN, time_to_drain(estimate.state))
+            ..Row::new(
+                TIME_TO_DRAIN,
+                drain_time(estimate.state).map_or_else(|| "none".to_owned(), durations::elapsed),
+            )
         },
     ];
     for device in &estimate.devices {
@@ -333,15 +336,6 @@ fn cells_of_each_row(columns: &Columns<'_>, devices: usize) -> Vec<Vec<Cell>> {
         cells.push(columns.writes(index));
     }
     cells
-}
-
-/// The time to drain of now. A backlog that does not drain has none.
-fn time_to_drain(state: State) -> String {
-    match state {
-        State::Clear => durations::elapsed(Duration::ZERO),
-        State::Draining(time) => durations::elapsed(time),
-        State::Held | State::Stalled => "none".to_owned(),
-    }
 }
 
 /// The time to drain at the trend, or the name of a trend that has no such time.
