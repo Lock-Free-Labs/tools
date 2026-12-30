@@ -367,6 +367,18 @@ mod tests {
         assert!(disk.errors().is_empty());
         assert_eq!(disk.rate(), moved(0, 5));
 
+        // The newest fault takes the place of the older one.
+        history.record(vec![Poll {
+            health: Err(Fault::Command {
+                device: "/dev/nvme0".into(),
+                source: std::io::Error::from_raw_os_error(5),
+            }),
+            ..good(after(start, 2500), 0, 5)
+        }]);
+        let disk = only(&history);
+        assert!(matches!(disk.smart(), Err(Fault::Command { .. })));
+        assert!(disk.errors().is_empty());
+
         history.record(vec![good(after(start, 3000), 0, 5)]);
         assert_eq!(only(&history).smart().expect("values"), &health(41));
     }
