@@ -137,8 +137,11 @@ impl History {
     /// A counter and a SMART value that failed keep their last good value, and the error
     /// shows until the next good one. A [`Level`] keeps no old value.
     pub fn record(&mut self, reading: Reading) {
-        for (disk, poll) in self.disks.iter_mut().zip(reading.disks) {
-            disk.record(poll);
+        let Reading { at, backlog, disks } = reading;
+        self.dirty.record(at, backlog.dirty);
+        self.writeback.record(at, backlog.writeback);
+        for (disk, poll) in self.disks.iter_mut().zip(disks) {
+            disk.record(at, poll);
         }
     }
 
@@ -164,8 +167,12 @@ impl History {
 }
 
 impl DiskHistory {
-    /// Takes one reading of the disk.
-    fn record(&mut self, poll: Poll) {
+    /// Takes one reading of the disk. `at` is the time of its requests in flight.
+    fn record(&mut self, at: Instant, poll: Poll) {
+        self.reads_in_flight
+            .record(at, poll.in_flight.map(|requests| requests.reads));
+        self.writes_in_flight
+            .record(at, poll.in_flight.map(|requests| requests.writes));
         self.error = match poll.counters {
             Ok(counters) => {
                 let traffic = Traffic::between(&self.last, &counters);
@@ -280,8 +287,15 @@ impl Level {
         level
     }
 
-    /// Takes the value of the reading at `at`.
-    fn record(&mut self, _at: Instant, _value: Option<u64>) {}
+    /// Takes the value of the reading at `at`. A reading with no value adds no sample, thus
+    /// its column is empty.
+    fn record(&mut self, at: Instant, value: Option<u64>) {
+        self.now = value;
+        if let Some(value) = value {
+            let keep_largest = |held: &mut u64, later: u64| *held = later.max(*held);
+            self.samples.push_merged(at, value, self.step, keep_largest);
+        }
+    }
 
     /// The value of the newest reading, or `None` when that reading has none.
     pub fn now(&self) -> Option<u64> {
