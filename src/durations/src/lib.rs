@@ -292,7 +292,8 @@ const HUNDRED_DAYS: u64 = 100 * DAY;
 /// `45s`, `12m 03s`, `2h 14m`, `3d 04h`. From 100 days, the text is `>99d`.
 ///
 /// The text is never wider than 7 columns, thus a column of times has a fixed
-/// width. A part below 1 second is lost. [`parse`] does not read the text back.
+/// width. A part below 1 second is lost. [`parse`] refuses `0s`, `>99d`, and each
+/// text of two units.
 #[must_use]
 pub fn elapsed(duration: Duration) -> String {
     let seconds = duration.as_secs();
