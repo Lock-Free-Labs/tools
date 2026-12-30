@@ -9,7 +9,7 @@
 //! screen through the crate `altscreen`, and it takes the size of its frame from
 //! the crate `termwindow`.
 
-use std::io::{self, Write};
+use std::io::{self, IsTerminal as _, Write};
 use std::ops::ControlFlow;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -243,7 +243,7 @@ fn read_events<E, F>(
     let resized = early.unregister_and_take();
     if let Err(error) = look {
         // The error is in its channel before `reader` sends the end event.
-        let _ = failed.send(cannot_read_keys(&error));
+        let _ = failed.send(cannot_read_keys(&error, io::stdin().is_terminal()));
         return;
     }
     if resized {
@@ -266,7 +266,7 @@ fn read_events<E, F>(
 /// Gives the error of a reader that cannot start, with the step for the person.
 ///
 /// Each tool that uses this crate has the flag `--one-shot`.
-fn cannot_read_keys(error: &io::Error) -> io::Error {
+fn cannot_read_keys(error: &io::Error, _stdin_is_terminal: bool) -> io::Error {
     io::Error::new(
         error.kind(),
         format!(
@@ -573,6 +573,33 @@ mod tests {
             1,
             "the first send that fails is the last read",
         );
+    }
+
+    #[test]
+    fn a_failed_start_names_a_cause_only_for_a_redirected_standard_input() {
+        let source = io::Error::new(io::ErrorKind::Unsupported, "the source of the test");
+        let redirected = cannot_read_keys(&source, false);
+        let on_terminal = cannot_read_keys(&source, true);
+
+        for error in [&redirected, &on_terminal] {
+            assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+            let text = error.to_string();
+            for part in [
+                "cannot read the keys of the terminal",
+                "the source of the test",
+                "--one-shot",
+            ] {
+                assert!(text.contains(part), "no {part:?} in {text:?}");
+            }
+        }
+        let text = redirected.to_string();
+        assert!(
+            text.contains("no redirect of its standard input"),
+            "{text:?}"
+        );
+        let text = on_terminal.to_string();
+        assert!(!text.contains("is not a terminal"), "{text:?}");
+        assert!(text.contains("the cause is not known"), "{text:?}");
     }
 
     /// Marks the child half of a test on a terminal.
