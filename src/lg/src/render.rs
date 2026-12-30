@@ -1,7 +1,7 @@
 //! The text that lg prints. Each function is pure: it takes values and gives
 //! a string, so a test needs no process and no terminal.
 
-use chrono::{DateTime, SecondsFormat, TimeZone};
+use jiff::{tz::TimeZone, Timestamp};
 use serde::Serialize;
 use unicode_width::UnicodeWidthStr;
 
@@ -99,27 +99,27 @@ struct Row {
 
 /// Gives a time in `zone` as RFC 3339 with milliseconds, or `None` when the
 /// milliseconds are out of range.
-fn rfc3339<Tz: TimeZone>(unix_ms: i64, zone: &Tz) -> Option<String>
-where
-    Tz::Offset: std::fmt::Display,
-{
-    zone.timestamp_millis_opt(unix_ms)
-        .single()
-        .map(|time| time.to_rfc3339_opts(SecondsFormat::Millis, false))
+fn rfc3339(unix_ms: i64, zone: &TimeZone) -> Option<String> {
+    let time = Timestamp::from_millisecond(unix_ms).ok()?;
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a program reads the times of the JSON document"
+    )]
+    let text = time
+        .to_zoned_datetime(zone.clone())
+        .strftime("%Y-%m-%dT%H:%M:%S%.3f%:z");
+    Some(text.to_string())
 }
 
 /// Gives the JSON document of `lg --json`. `list` is `None` when no daemon
 /// runs. Times are RFC 3339 with milliseconds in `zone`. `user_name` gives
 /// the name of a user.
 #[must_use]
-pub fn list_json<Tz: TimeZone>(
+pub fn list_json(
     list: Option<&ListReply>,
-    zone: &Tz,
+    zone: &TimeZone,
     user_name: &mut dyn FnMut(Uid) -> String,
-) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+) -> String {
     let document = match list {
         None => Document {
             load: 0,
@@ -161,14 +161,11 @@ const COLUMN_GAP: &str = "  ";
 /// Gives the time of day of `started_ms` in `zone`, with the date in front
 /// when its date is not the date of `now`. Gives `?` when the time is out of
 /// range.
-fn started_cell<Tz: TimeZone>(started_ms: i64, zone: &Tz, now: &DateTime<Tz>) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
-    let Some(started) = zone.timestamp_millis_opt(started_ms).single() else {
+fn started_cell(started_ms: i64, zone: &TimeZone, now: Timestamp) -> String {
+    let Ok(started) = Timestamp::from_millisecond(started_ms) else {
         return "?".to_owned();
     };
-    if started.date_naive() == now.with_timezone(zone).date_naive() {
+    if zone.to_datetime(started).date() == zone.to_datetime(now).date() {
         clocktext::clock_seconds(&started, zone)
     } else {
         clocktext::date_clock_seconds(&started, zone)
@@ -195,15 +192,12 @@ fn left_cell(seconds: u64) -> String {
 /// in display width. Two spaces divide the columns, and no line ends with a
 /// space.
 #[must_use]
-pub fn list_text<Tz: TimeZone>(
+pub fn list_text(
     list: Option<&ListReply>,
-    zone: &Tz,
-    now: DateTime<Tz>,
+    zone: &TimeZone,
+    now: Timestamp,
     user_name: &mut dyn FnMut(Uid) -> String,
-) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+) -> String {
     let Some(list) = list.filter(|list| !list.requests.is_empty()) else {
         return "lg: no load runs.\n".to_owned();
     };
@@ -216,7 +210,7 @@ where
             request
                 .pid
                 .map_or_else(|| "-".to_owned(), |pid| pid.to_string()),
-            started_cell(request.started_at_unix_ms, zone, &now),
+            started_cell(request.started_at_unix_ms, zone, now),
             left_cell(request.seconds_left),
         ]);
     }
@@ -256,7 +250,10 @@ where
 
 #[cfg(test)]
 mod tests {
-    use chrono::{DateTime, FixedOffset};
+    use jiff::{
+        tz::{offset, Offset, TimeZone},
+        Timestamp,
+    };
     use serde_json::{json, Value};
 
     use super::{
@@ -339,8 +336,8 @@ mod tests {
         assert_eq!(error_line("it broke"), "lg: it broke");
     }
 
-    fn zone() -> FixedOffset {
-        FixedOffset::west_opt(5 * 3600).unwrap()
+    fn zone() -> TimeZone {
+        TimeZone::fixed(offset(-5))
     }
 
     fn names(uid: Uid) -> String {
@@ -450,8 +447,8 @@ mod tests {
     }
 
     /// The zone `seconds` east of UTC.
-    fn east_of_utc(seconds: i32) -> FixedOffset {
-        FixedOffset::east_opt(seconds).unwrap()
+    fn east_of_utc(seconds: i32) -> TimeZone {
+        TimeZone::fixed(Offset::from_seconds(seconds).unwrap())
     }
 
     #[test]
@@ -468,10 +465,8 @@ mod tests {
     const STARTED: i64 = 1_796_244_312_123;
 
     /// 2026-12-02 3:50:00 PM in the test zone.
-    fn now() -> DateTime<FixedOffset> {
-        DateTime::from_timestamp_millis(1_796_244_600_000)
-            .unwrap()
-            .with_timezone(&zone())
+    fn now() -> Timestamp {
+        Timestamp::from_millisecond(1_796_244_600_000).unwrap()
     }
 
     fn row(name: &str, cores: u32, pid: Option<i32>, started: i64, left: u64) -> ListedRequest {

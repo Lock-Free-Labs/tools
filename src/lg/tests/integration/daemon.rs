@@ -270,10 +270,7 @@ fn the_json_of_one_request_has_each_field() {
     assert!(request["pid"].is_null(), "pid: {}", request["pid"]);
     for field in ["started_at", "expires_at"] {
         let text = request[field].as_str().expect("a string");
-        assert!(
-            chrono::DateTime::parse_from_rfc3339(text).is_ok(),
-            "{field} is {text}"
-        );
+        assert!(text.parse::<jiff::Timestamp>().is_ok(), "{field} is {text}");
     }
     let left = request["seconds_left"].as_u64().expect("a number");
     let timeout: u64 = REQUEST_TIMEOUT.parse().expect("a number of seconds");

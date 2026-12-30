@@ -4,6 +4,7 @@ use std::io::Write;
 use std::process::ExitCode;
 
 use clap::Parser;
+use jiff::{tz::TimeZone, Timestamp};
 
 use crate::cli::{Action, Cli, SetArgs, StopTarget};
 use crate::client::{self, Delivery};
@@ -184,16 +185,12 @@ fn list(json: bool) -> u8 {
             Some(_) => return None,
         };
         let mut name_of = user::name_or_number;
+        let zone = TimeZone::system();
         Some(if json {
-            render::list_json(list.as_ref(), &chrono::Local, &mut name_of)
+            render::list_json(list.as_ref(), &zone, &mut name_of)
         } else {
             // The text ends with a newline, and the print adds one more.
-            let text = render::list_text(
-                list.as_ref(),
-                &chrono::Local,
-                chrono::Local::now(),
-                &mut name_of,
-            );
+            let text = render::list_text(list.as_ref(), &zone, Timestamp::now(), &mut name_of);
             text.trim_end_matches('\n').to_owned()
         })
     })
