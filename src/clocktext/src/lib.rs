@@ -37,20 +37,27 @@
 
 use std::fmt::Display;
 
-use chrono::{DateTime, TimeZone};
+use chrono::{DateTime, FixedOffset, TimeZone};
 
-/// The chrono format of [`clock`]. `%-I` is the hour of the 12-hour clock with no
-/// padding.
-const CLOCK_FORMAT: &str = "%-I:%M %p";
+/// One of the four texts of this crate, as a format string. `%-I` is the hour of
+/// the 12-hour clock with no padding.
+///
+/// The field is private and no function gives a value. Thus no other crate can
+/// write a format of its own through [`At::text`], which the ban does not see.
+#[derive(Clone, Copy, Debug)]
+pub struct Form(&'static str);
 
-/// The chrono format of [`clock_seconds`].
-const CLOCK_SECONDS_FORMAT: &str = "%-I:%M:%S %p";
+/// The form of [`clock`].
+const CLOCK: Form = Form("%-I:%M %p");
 
-/// The chrono format of [`date_clock`].
-const DATE_CLOCK_FORMAT: &str = "%Y-%m-%d %-I:%M %p";
+/// The form of [`clock_seconds`].
+const CLOCK_SECONDS: Form = Form("%-I:%M:%S %p");
 
-/// The chrono format of [`date_clock_seconds`].
-const DATE_CLOCK_SECONDS_FORMAT: &str = "%Y-%m-%d %-I:%M:%S %p";
+/// The form of [`date_clock`].
+const DATE_CLOCK: Form = Form("%Y-%m-%d %-I:%M %p");
+
+/// The form of [`date_clock_seconds`].
+const DATE_CLOCK_SECONDS: Form = Form("%Y-%m-%d %-I:%M:%S %p");
 
 /// The columns of the longest text that [`clock`] gives, `12:45 PM`.
 pub const CLOCK_WIDTH: usize = 8;
@@ -66,46 +73,71 @@ pub const DATE_CLOCK_WIDTH: usize = 19;
 /// of four digits, `2026-12-03 12:45:12 PM`.
 pub const DATE_CLOCK_SECONDS_WIDTH: usize = 22;
 
+/// An instant that has a text in the time zone `Zone`.
+///
+/// A caller does not call [`At::text`]. It calls one of the functions of this
+/// crate, for example [`clock`], and the bound of that function finds the
+/// implementation.
+pub trait At<Zone> {
+    /// Gives this instant in `zone`, as `form` writes it.
+    fn text(&self, zone: &Zone, form: Form) -> String;
+}
+
+impl<T, Zone> At<Zone> for DateTime<T>
+where
+    T: TimeZone,
+    Zone: TimeZone,
+    Zone::Offset: Display,
+{
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this function is the one entrance that the ban of chrono points to"
+    )]
+    fn text(&self, zone: &Zone, form: Form) -> String {
+        self.with_timezone(zone).format(form.0).to_string()
+    }
+}
+
+/// A time zone whose crate reads RFC 3339 text as an `Instant`.
+///
+/// `Instant` tells the implementations apart. Without it, the implementation for
+/// each zone of chrono conflicts with one for the zone of a different crate. The
+/// compiler finds `Instant` from the zone, thus a caller never names it.
+pub trait ReadsRfc3339<Instant> {
+    /// Reads `text`, or gives `None` when it is not an RFC 3339 time.
+    fn read(text: &str) -> Option<Instant>;
+}
+
+impl<Zone: TimeZone> ReadsRfc3339<DateTime<FixedOffset>> for Zone {
+    fn read(text: &str) -> Option<DateTime<FixedOffset>> {
+        DateTime::parse_from_rfc3339(text).ok()
+    }
+}
+
 /// Gives the clock of `at` in `zone`, for example `3:45 PM`.
 #[must_use]
-pub fn clock<Tz>(at: &DateTime<impl TimeZone>, zone: &Tz) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: Display,
-{
-    text(at, zone, CLOCK_FORMAT)
+pub fn clock<Zone>(at: &impl At<Zone>, zone: &Zone) -> String {
+    at.text(zone, CLOCK)
 }
 
 /// Gives the clock of `at` in `zone` with the seconds, for example `3:45:12 PM`.
 #[must_use]
-pub fn clock_seconds<Tz>(at: &DateTime<impl TimeZone>, zone: &Tz) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: Display,
-{
-    text(at, zone, CLOCK_SECONDS_FORMAT)
+pub fn clock_seconds<Zone>(at: &impl At<Zone>, zone: &Zone) -> String {
+    at.text(zone, CLOCK_SECONDS)
 }
 
 /// Gives the date and the clock of `at` in `zone`, for example
 /// `2026-12-03 3:45 PM`.
 #[must_use]
-pub fn date_clock<Tz>(at: &DateTime<impl TimeZone>, zone: &Tz) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: Display,
-{
-    text(at, zone, DATE_CLOCK_FORMAT)
+pub fn date_clock<Zone>(at: &impl At<Zone>, zone: &Zone) -> String {
+    at.text(zone, DATE_CLOCK)
 }
 
 /// Gives the date and the clock of `at` in `zone` with the seconds, for example
 /// `2026-12-03 3:45:12 PM`.
 #[must_use]
-pub fn date_clock_seconds<Tz>(at: &DateTime<impl TimeZone>, zone: &Tz) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: Display,
-{
-    text(at, zone, DATE_CLOCK_SECONDS_FORMAT)
+pub fn date_clock_seconds<Zone>(at: &impl At<Zone>, zone: &Zone) -> String {
+    at.text(zone, DATE_CLOCK_SECONDS)
 }
 
 /// Gives the RFC 3339 time `text` in `zone`, as [`date_clock_seconds`] writes it,
@@ -114,32 +146,18 @@ where
 ///
 /// Text that is not an RFC 3339 time comes back unchanged.
 #[must_use]
-pub fn rfc3339_date_clock_seconds<Tz>(text: &str, zone: &Tz) -> String
+pub fn rfc3339_date_clock_seconds<Zone, Instant>(text: &str, zone: &Zone) -> String
 where
-    Tz: TimeZone,
-    Tz::Offset: Display,
+    Zone: ReadsRfc3339<Instant>,
+    Instant: At<Zone>,
 {
-    DateTime::parse_from_rfc3339(text)
-        .map_or_else(|_| text.to_string(), |at| date_clock_seconds(&at, zone))
-}
-
-/// Gives `at` in `zone`, as the chrono format `format` writes it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "this function is the one entrance that the ban points to"
-)]
-fn text<Tz>(at: &DateTime<impl TimeZone>, zone: &Tz, format: &str) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: Display,
-{
-    at.with_timezone(zone).format(format).to_string()
+    Zone::read(text).map_or_else(|| text.to_string(), |at| date_clock_seconds(&at, zone))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{FixedOffset, Utc};
+    use chrono::Utc;
 
     /// An instant of 2026-12-03 in UTC.
     fn at(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
@@ -149,11 +167,7 @@ mod tests {
     }
 
     /// The four texts of one instant, in the order of the functions above.
-    fn texts<Tz>(at: &DateTime<impl TimeZone>, zone: &Tz) -> [String; 4]
-    where
-        Tz: TimeZone,
-        Tz::Offset: Display,
-    {
+    fn texts<Zone>(at: &impl At<Zone>, zone: &Zone) -> [String; 4] {
         [
             clock(at, zone),
             clock_seconds(at, zone),
