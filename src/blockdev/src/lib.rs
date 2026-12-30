@@ -150,7 +150,10 @@ impl Transferred {
 /// largest count of bytes.
 impl Sum for Transferred {
     fn sum<I: Iterator<Item = Self>>(devices: I) -> Self {
-        devices.last().unwrap_or_default()
+        devices.fold(Self::default(), |sum, device| Self {
+            read: sum.read.saturating_add(device.read),
+            written: sum.written.saturating_add(device.written),
+        })
     }
 }
 
@@ -212,8 +215,10 @@ pub fn per_second(bytes: u64, elapsed: Duration) -> u64 {
 /// that of a controller. [`Reader::physical_disks`] does not give such a disk.
 #[must_use]
 pub fn nvme_controller(name: &str) -> Option<u32> {
-    let _ = name;
-    None
+    let NvmeName {
+        first, controller, ..
+    } = NvmeName::of(name)?;
+    controller.unwrap_or(first).parse().ok()
 }
 
 /// The disk of an NVMe multipath path, from the name of the path: `nvme0n1` for
