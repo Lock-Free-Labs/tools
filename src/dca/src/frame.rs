@@ -80,7 +80,7 @@ pub struct Size {
 /// last line has no newline, because a newline there moves the screen of a full
 /// terminal. [`fit`] gives the rows that a low terminal loses.
 pub fn frame(history: &History, now: Instant, clock: &str, size: Size) -> String {
-    let Size { width, height } = size;
+    let width = size.width;
     let estimate = history.newest();
     let mut rows = rows(history, now, width).into_iter();
     let parts = Parts {
@@ -93,7 +93,7 @@ pub fn frame(history: &History, now: Instant, clock: &str, size: Size) -> String
         devices: rows.collect(),
         footer: footer(estimate, history.window(), width),
     };
-    fit(parts, height).join("\n")
+    fit(parts, size).join("\n")
 }
 
 /// The parts of a frame, each one as its lines.
@@ -110,13 +110,14 @@ struct Parts {
     footer: Vec<String>,
 }
 
-/// The lines of a frame in a terminal with `height` rows.
+/// The lines of a frame in a terminal of the size `terminal`.
 ///
 /// A low terminal loses the rows of the last devices first, and one line gives their
 /// count. If no row stays for that line, the footer, the empty lines, and all but the
 /// first line of the banner go away too. Below that, the terminal shows the first
 /// lines.
-fn fit(parts: Parts, height: usize) -> Vec<String> {
+fn fit(parts: Parts, terminal: Size) -> Vec<String> {
+    let Size { width, height } = terminal;
     let Parts {
         header,
         mut banner,
@@ -142,14 +143,14 @@ fn fit(parts: Parts, height: usize) -> Vec<String> {
     lines.extend(banner);
     lines.extend(host);
     let room = height.saturating_sub(lines.len() + bottom.len());
-    lines.extend(device_lines(devices, room));
+    lines.extend(device_lines(devices, room, width));
     lines.extend(bottom);
     lines.truncate(height);
     lines
 }
 
 /// The rows of the devices that fit in `room` lines, and the count of the others.
-fn device_lines(mut rows: Vec<String>, room: usize) -> Vec<String> {
+fn device_lines(mut rows: Vec<String>, room: usize, width: usize) -> Vec<String> {
     if rows.len() <= room {
         return rows;
     }
@@ -157,7 +158,10 @@ fn device_lines(mut rows: Vec<String>, room: usize) -> Vec<String> {
     let hidden = rows.len() / ROWS_PER_DEVICE - shown;
     rows.truncate(shown * ROWS_PER_DEVICE);
     let noun = if hidden == 1 { "device" } else { "devices" };
-    rows.push(format!(" +{hidden} more {noun}"));
+    rows.push(truncate_to_budget(
+        &format!(" +{hidden} more {noun}"),
+        width,
+    ));
     rows
 }
 
