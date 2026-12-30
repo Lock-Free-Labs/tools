@@ -607,4 +607,60 @@ mod tests {
             panic!("{report}");
         }
     }
+
+    /// A closed terminal must end the reader, also when no `SIGHUP` arrives.
+    /// `crossterm` reads a closed terminal again and again, and that read never
+    /// returns. The loop of the tool sees the closed channel, and a guard in
+    /// `forward` sees its drop.
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_terminal_drops_the_sender_and_the_forward() {
+        use gitscratch::testing::{child_ran, run_child_half};
+
+        /// Sends when it is dropped.
+        struct SendOnDrop(Sender<()>);
+
+        impl Drop for SendOnDrop {
+            fn drop(&mut self) {
+                let _ = self.0.send(());
+            }
+        }
+
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            let keyboard = Keyboard::open();
+            let (tx, rx) = mpsc::channel();
+            let (dropped, at_drop) = mpsc::channel();
+            let guard = SendOnDrop(dropped);
+            spawn_event_reader(tx, move |event| {
+                let _held_until_the_end = &guard;
+                match event {
+                    Event::Key(key) => Forward::Send(key.code),
+                    _ => Forward::Skip,
+                }
+            });
+            keyboard.type_ahead(b"x");
+            assert_eq!(
+                rx.recv_timeout(testwait::EVENT_BOUND),
+                Ok(KeyCode::Char('x'))
+            );
+            drop(keyboard.master);
+            assert_eq!(
+                rx.recv_timeout(testwait::EVENT_BOUND),
+                Err(mpsc::RecvTimeoutError::Disconnected),
+                "the reader kept its sender"
+            );
+            assert_eq!(at_drop.recv_timeout(testwait::EVENT_BOUND), Ok(()));
+            child_ran();
+            return;
+        }
+        let outcome = run_child_half(
+            "tests::a_closed_terminal_drops_the_sender_and_the_forward",
+            |child| {
+                child.env(CHILD_MARKER, "1");
+            },
+        );
+        if let Err(report) = outcome {
+            panic!("{report}");
+        }
+    }
 }
