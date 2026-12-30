@@ -3016,10 +3016,15 @@ fn run_forks(
     exit(0);
 }
 
-/// Returns the time of now in RFC 3339 and UTC, to the second, for a fork
-/// record. Example: `2026-10-28T01:51:22Z`.
+/// Returns the time of now, as [`fork_time`] writes it.
 fn fork_time_now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    fork_time(chrono::Utc::now())
+}
+
+/// Returns `at` in RFC 3339 and UTC, to the second, for a fork record. Example:
+/// `2026-10-28T01:51:22Z`. A fraction of a second does not reach the text.
+fn fork_time(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// Handles `crap --status <id> [--user <name>]`: print the session's state to
@@ -7209,6 +7214,21 @@ mod tests {
             resolve_dir_statuses(projects.path(), sessions.path(), pwd, |pid| pid == 17041);
         assert_eq!(reports.len(), 1);
         assert_eq!(reports[0].state, "busy (live, pid 17041)");
+    }
+
+    /// The fork log is a file that `crap` reads again, thus the text of its time
+    /// must not change.
+    #[test]
+    fn the_time_of_a_fork_record_is_rfc_3339_in_utc_to_the_second() {
+        for (at, text) in [
+            ("2026-10-28T01:51:22Z", "2026-10-28T01:51:22Z"),
+            // The fraction goes away, and it does not move the second.
+            ("2026-10-28T01:51:22.999999999Z", "2026-10-28T01:51:22Z"),
+            ("2026-01-02T03:04:05.5+09:00", "2026-01-01T18:04:05Z"),
+        ] {
+            let at = at.parse().expect("the text is RFC 3339");
+            assert_eq!(fork_time(at), text);
+        }
     }
 
     /// The zone of the reader in the tests of the status table and of the fork
