@@ -104,6 +104,8 @@ body,
 
 .terminal {
   font-family: "JetBrains Mono", Monaco, Menlo, "Ubuntu Mono", "DejaVu Sans Mono", monospace;
+  /* A ligature changes to its characters while the cursor is on it. */
+  font-variant-ligatures: none;
   line-height: 1.2;
   white-space: pre;
   /* The layers of the cursor below stay in the terminal. */
