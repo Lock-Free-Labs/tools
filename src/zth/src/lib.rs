@@ -113,7 +113,8 @@ fn reader_is_all_zeroes(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result
         // the buffer still holds the previous read's data.
         let Some(read) = buffer.get(..filled) else {
             return Err(io::Error::other(format!(
-                "a read reported {filled} bytes for a buffer of {} bytes",
+                "a read reported {filled} bytes for a buffer of {} bytes. \
+                 This is a defect of zth or of the file system, and no fix is known.",
                 buffer.len()
             )));
         };
