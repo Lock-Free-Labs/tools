@@ -739,6 +739,14 @@ mod tests {
         assert_eq!(started(0, 5, &TimeZone::UTC), None);
     }
 
+    #[test]
+    fn started_gives_nothing_outside_the_calendar() {
+        // The first second after the calendar of jiff.
+        for seconds in [253_402_207_201, u64::MAX] {
+            assert_eq!(started(seconds, 5, &TimeZone::UTC), None, "{seconds}");
+        }
+    }
+
     /// The elapsed time has the shared form of [`durations::elapsed`]: two digits in
     /// the second unit, and a cap at 100 days.
     #[test]

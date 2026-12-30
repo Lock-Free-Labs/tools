@@ -367,7 +367,15 @@ mod tests {
 
     #[test]
     fn format_recorded_in_writes_unknown_for_a_bad_timestamp() {
-        for timestamp in [f64::NAN, f64::INFINITY, 1e300, -1e300] {
+        for timestamp in [
+            f64::NAN,
+            f64::INFINITY,
+            1e300,
+            -1e300,
+            // The first second after the calendar of jiff, and one before it.
+            253_402_207_201.0,
+            -377_705_023_202.0,
+        ] {
             assert_eq!(
                 format_recorded_in(timestamp, &TimeZone::UTC),
                 "unknown",

@@ -348,6 +348,18 @@ mod tests {
         assert_eq!(clock_time(at, &east), "3:17:45 PM");
     }
 
+    #[test]
+    fn clock_time_is_empty_outside_the_calendar() {
+        // The first second after the calendar of jiff, in milliseconds.
+        for millis in [253_402_207_201_000, u64::MAX] {
+            assert_eq!(
+                clock_time(EpochMillis::new(millis), &TimeZone::UTC),
+                "",
+                "{millis}"
+            );
+        }
+    }
+
     /// The change of one session at `at`.
     fn change_at(at: u64) -> Change {
         Change {

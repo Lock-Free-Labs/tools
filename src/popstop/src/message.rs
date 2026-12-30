@@ -623,9 +623,21 @@ mod tests {
 
     #[test]
     fn a_start_time_outside_the_calendar_shows_as_a_number() {
-        assert_eq!(
-            start_time_text_in(StartTime::from_unix_micros(u64::MAX), &TimeZone::UTC),
-            "18446744073709551615 microseconds after the Unix epoch"
-        );
+        for (micros, text) in [
+            // The first second after the calendar of jiff.
+            (
+                253_402_207_201_000_000,
+                "253402207201000000 microseconds after the Unix epoch",
+            ),
+            (
+                u64::MAX,
+                "18446744073709551615 microseconds after the Unix epoch",
+            ),
+        ] {
+            assert_eq!(
+                start_time_text_in(StartTime::from_unix_micros(micros), &TimeZone::UTC),
+                text
+            );
+        }
     }
 }
