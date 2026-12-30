@@ -116,7 +116,7 @@ pub fn text(estimate: &Estimate) -> String {
     }
     let wait = match estimate.writers {
         Writers::Run => "no",
-        Writers::Wait(_) => "yes",
+        Writers::Paused(_) => "yes",
     };
     rows.push(("Writers wait".to_owned(), wait.to_owned()));
     if let Some(time) = resume_time(estimate.writers) {
@@ -183,7 +183,7 @@ fn trend_time(trend: Trend) -> Option<Duration> {
 /// writes.
 fn resume_time(writers: Writers) -> Option<Duration> {
     match writers {
-        Writers::Wait(time) => time,
+        Writers::Paused(time) => time,
         Writers::Run => None,
     }
 }
@@ -338,9 +338,9 @@ mod tests {
     fn the_json_report_tells_if_programs_wait_and_for_how_long() {
         for (writers, wait, seconds) in [
             (Writers::Run, false, serde_json::Value::Null),
-            (Writers::Wait(None), true, serde_json::Value::Null),
+            (Writers::Paused(None), true, serde_json::Value::Null),
             (
-                Writers::Wait(Some(Duration::from_millis(3500))),
+                Writers::Paused(Some(Duration::from_millis(3500))),
                 true,
                 serde_json::json!(3.5),
             ),
@@ -409,7 +409,7 @@ nvme0n1 reads in flight   0
     fn the_text_of_a_disk_that_must_write_but_does_not() {
         let mut estimate = no_writes(State::Stalled, 6_442_450_944);
         estimate.trend = Trend::Growing;
-        estimate.writers = Writers::Wait(None);
+        estimate.writers = Writers::Paused(None);
         assert_eq!(
             text(&estimate),
             "\
@@ -436,7 +436,7 @@ nvme0n1 reads in flight   0
     #[test]
     fn the_text_gives_the_time_until_writes_resume() {
         let mut estimate = draining();
-        estimate.writers = Writers::Wait(Some(Duration::from_secs(65)));
+        estimate.writers = Writers::Paused(Some(Duration::from_secs(65)));
         let text = text(&estimate);
         let lines: Vec<&str> = text
             .lines()

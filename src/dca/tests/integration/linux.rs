@@ -167,12 +167,19 @@ fn an_unknown_device_is_a_usage_error_that_lists_the_devices() {
         error.contains("/sys/block has no device `no-such-disk`"),
         "{error}"
     );
-    let names: Vec<String> = devices_of_this_host()
-        .into_iter()
-        .map(|(name, _)| name)
-        .collect();
-    let list = format!("\nUse one of these names: {}\n", names.join(", "));
-    assert!(error.contains(&list), "{error}");
+    let list = error
+        .lines()
+        .find_map(|line| line.strip_prefix("Use one of these names: "))
+        .unwrap_or_else(|| panic!("no list of the devices in {error}"));
+    let listed: Vec<&str> = list.split(", ").collect();
+    // A `loop` device can appear between the two reads of the list, but a physical
+    // disk stays.
+    for (name, physical) in devices_of_this_host() {
+        assert!(
+            !physical || listed.contains(&name.as_str()),
+            "no {name} in {error}"
+        );
+    }
     assert!(error.contains("Usage: dca"), "{error}");
 }
 

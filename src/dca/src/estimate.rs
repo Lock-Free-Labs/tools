@@ -53,7 +53,7 @@ pub enum Writers {
     Run,
     /// B is above the freerun ceiling, thus the kernel pauses the program. The value
     /// is (B − ceiling) ÷ W, or `None` when W is 0.
-    Wait(Option<Duration>),
+    Paused(Option<Duration>),
 }
 
 /// The limits of the dirty memory of the whole host, in bytes.
@@ -185,7 +185,7 @@ impl Estimate {
         };
         let writers = match backlog.saturating_sub(limits.freerun_ceiling) {
             0 => Writers::Run,
-            above => Writers::Wait(write_speed.map(|speed| time_for(above, speed))),
+            above => Writers::Paused(write_speed.map(|speed| time_for(above, speed))),
         };
         Self {
             state,
@@ -390,18 +390,18 @@ mod tests {
         }
         assert_eq!(
             estimate(0, CEILING + 1, 1).writers,
-            Writers::Wait(Some(SECOND))
+            Writers::Paused(Some(SECOND))
         );
         assert_eq!(
             estimate(0, CEILING + 1000, 400).writers,
-            Writers::Wait(Some(Duration::from_millis(2500)))
+            Writers::Paused(Some(Duration::from_millis(2500)))
         );
     }
 
     #[test]
     fn programs_wait_with_no_known_end_when_the_disk_does_not_write() {
         let estimate = estimate(0, CEILING + 1, 0);
-        assert_eq!(estimate.writers, Writers::Wait(None));
+        assert_eq!(estimate.writers, Writers::Paused(None));
         assert_eq!(estimate.state, State::Stalled);
     }
 
