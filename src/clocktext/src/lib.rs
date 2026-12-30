@@ -148,8 +148,8 @@ impl ReadsRfc3339<jiff::Timestamp> for jiff::tz::TimeZone {
 }
 
 /// Gives the zone of the reader: the zone that `TZ` names, or the zone of the
-/// machine when `jiff` cannot read the value of `TZ`. A machine with no zone that
-/// `jiff` can read gives UTC.
+/// machine when `TZ` is not set or `jiff` cannot read its value. A machine with no
+/// zone that `jiff` can read gives UTC.
 ///
 /// `jiff` keeps its answer for 5 minutes. Thus a program that runs for a long time
 /// asks again at each frame.
