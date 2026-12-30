@@ -2,7 +2,7 @@
 
 use std::io::{Read, Write};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, ExitStatus, MasterPty, PtySize};
 
@@ -21,6 +21,10 @@ const LEAVE: &str = "\x1b[?1049l";
 /// The code that clears the screen before each frame.
 const CLEAR: &str = "\x1b[2J";
 
+/// The longest time from the start of `dca` to its end. A live view writes without end,
+/// thus a limit for each part of its output does not stop a test that hangs.
+const RUN_LIMIT: Duration = testwait::EVENT_BOUND;
+
 /// The size of a terminal.
 fn size(columns: u16) -> PtySize {
     PtySize {
@@ -37,6 +41,8 @@ struct Run {
     terminal: Box<dyn MasterPty + Send>,
     keys: Box<dyn Write + Send>,
     chunks: Receiver<Vec<u8>>,
+    /// The instant at which a run that did not end fails its test.
+    deadline: Instant,
     /// The output that [`Run::wait_for`] did not take.
     shown: Vec<u8>,
 }
@@ -84,13 +90,24 @@ impl Run {
             terminal: pair.master,
             keys,
             chunks,
+            deadline: Instant::now() + RUN_LIMIT,
             shown: Vec::new(),
         }
     }
 
+    /// Waits for more output, until the deadline of the run.
+    fn read_chunk(&mut self) -> Result<(), RecvTimeoutError> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        // `recv_timeout` gives a chunk that is there already, also with no time left.
+        if left.is_zero() {
+            return Err(RecvTimeoutError::Timeout);
+        }
+        self.shown.extend(self.chunks.recv_timeout(left)?);
+        Ok(())
+    }
+
     /// Reads the output up to and with `text`, and gives it.
     fn wait_for(&mut self, text: &str) -> String {
-        let deadline = Instant::now() + testwait::EVENT_BOUND;
         loop {
             let place = self
                 .shown
@@ -100,10 +117,8 @@ impl Run {
                 let taken: Vec<u8> = self.shown.drain(..place + text.len()).collect();
                 return String::from_utf8_lossy(&taken).into_owned();
             }
-            let left = deadline.saturating_duration_since(Instant::now());
-            match self.chunks.recv_timeout(left) {
-                Ok(chunk) => self.shown.extend(chunk),
-                Err(_) => self.fail(&format!("no {text:?}")),
+            if self.read_chunk().is_err() {
+                self.fail(&format!("no {text:?}"));
             }
         }
     }
@@ -132,8 +147,8 @@ impl Run {
     /// Reads the output to its end, and gives it with the exit status.
     fn finish(mut self) -> (String, ExitStatus) {
         loop {
-            match self.chunks.recv_timeout(testwait::EVENT_BOUND) {
-                Ok(chunk) => self.shown.extend(chunk),
+            match self.read_chunk() {
+                Ok(()) => {}
                 Err(RecvTimeoutError::Disconnected) => break,
                 Err(RecvTimeoutError::Timeout) => self.fail("no end of the output"),
             }
