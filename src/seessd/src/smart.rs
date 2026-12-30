@@ -100,7 +100,7 @@ pub enum Fault {
     },
     /// The command for the log page has no answer yet.
     #[error("the disk does not answer the command for its log page")]
-    NoAnswer,
+    NoAnswer { late: Option<Health> },
 }
 
 impl Fault {
@@ -117,7 +117,9 @@ impl Fault {
             Self::Open { device, .. } => {
                 format!("ls -l {}", shell_quote(&device.to_string_lossy()))
             }
-            Self::Command { .. } | Self::Page { .. } | Self::NoAnswer => DRIVER_MESSAGES.to_owned(),
+            Self::Command { .. } | Self::Page { .. } | Self::NoAnswer { .. } => {
+                DRIVER_MESSAGES.to_owned()
+            }
         }
     }
 }
@@ -269,7 +271,7 @@ mod tests {
     #[test]
     fn a_disk_that_does_not_answer_has_its_text() {
         assert_eq!(
-            Fault::NoAnswer.to_string(),
+            Fault::NoAnswer { late: None }.to_string(),
             "the disk does not answer the command for its log page"
         );
     }
@@ -308,7 +310,7 @@ mod tests {
                 },
                 "sudo dmesg",
             ),
-            (Fault::NoAnswer, "sudo dmesg"),
+            (Fault::NoAnswer { late: None }, "sudo dmesg"),
         ] {
             assert_eq!(fault.command(&screen), expected, "{fault}");
         }

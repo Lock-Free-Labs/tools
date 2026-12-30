@@ -420,6 +420,59 @@ mod tests {
         assert!(only(&history).errors().is_empty());
     }
 
+    /// A late answer comes with the fault of its reading: its values are on the screen,
+    /// and the fault is above the disks until the next good reading.
+    #[test]
+    fn late_values_show_together_with_the_problem() {
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        history.record(vec![Poll {
+            health: Err(Fault::NoAnswer {
+                late: Some(health(43)),
+            }),
+            ..good(after(start, 2000), 1010, 1200)
+        }]);
+        let disk = only(&history);
+        assert_eq!(disk.smart().expect("the late values"), &health(43));
+        assert!(matches!(
+            disk.errors()[..],
+            [Problem::Smart(Fault::NoAnswer { .. })]
+        ));
+
+        history.record(vec![good(after(start, 3000), 1010, 1200)]);
+        assert!(only(&history).errors().is_empty());
+    }
+
+    #[test]
+    fn late_values_are_the_first_values_of_a_disk_with_none() {
+        let start = Instant::now();
+        let no_answer = |poll, late| Poll {
+            health: Err(Fault::NoAnswer { late }),
+            ..poll
+        };
+        let disks = two_disks();
+        let mut history = History::new(
+            WINDOW,
+            disks.get(..1).expect("one disk"),
+            vec![counters(start, 0, 0)],
+            vec![no_answer(good(after(start, 1000), 0, 0), None)],
+        )
+        .expect("a history");
+        history.record(vec![no_answer(
+            good(after(start, 2000), 0, 5),
+            Some(health(43)),
+        )]);
+        let disk = only(&history);
+        assert_eq!(disk.smart().expect("the late values"), &health(43));
+        assert!(matches!(
+            disk.errors()[..],
+            [Problem::Smart(Fault::NoAnswer { .. })]
+        ));
+
+        history.record(vec![good(after(start, 3000), 0, 5)]);
+        assert!(only(&history).errors().is_empty());
+    }
+
     #[test]
     fn each_source_that_fails_gives_its_own_kind_of_problem() {
         let start = Instant::now();

@@ -250,7 +250,10 @@ fn summary(title: String, health: &Health, units: Units, width: usize) -> Vec<St
 fn without_smart(title: String, fault: &Fault, disks: &[Controller], width: usize) -> Vec<String> {
     let sentence = match fault {
         Fault::NeedsRoot => format!("{fault}."),
-        Fault::Open { .. } | Fault::Command { .. } | Fault::Page { .. } | Fault::NoAnswer => {
+        Fault::Open { .. }
+        | Fault::Command { .. }
+        | Fault::Page { .. }
+        | Fault::NoAnswer { .. } => {
             format!("No SMART data: {fault}.")
         }
     };
@@ -820,7 +823,7 @@ mod tests {
     #[test]
     fn a_disk_that_does_not_answer_says_so_and_keeps_its_rates() {
         let view = View::of(&[Load {
-            smart: || Err(Fault::NoAnswer),
+            smart: || Err(Fault::NoAnswer { late: None }),
             ..quiet()
         }]);
         let [_, _, _, write, read] = quiet_block();

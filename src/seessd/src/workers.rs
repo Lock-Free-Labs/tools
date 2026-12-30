@@ -91,7 +91,9 @@ impl Workers {
             self.workers
                 .iter_mut()
                 .find(|worker| worker.disk == disk)
-                .map_or(Err(Fault::NoAnswer), |worker| worker.answer(clock()))
+                .map_or(Err(Fault::NoAnswer { late: None }), |worker| {
+                    worker.answer(clock())
+                })
         }
     }
 }
@@ -138,11 +140,11 @@ impl Worker {
     /// the latest. `now` is the time of this call. With no request in flight, there is no
     /// answer.
     fn answer(&mut self, now: Instant) -> Answer {
-        let until = self.waits_until.ok_or(Fault::NoAnswer)?;
+        let until = self.waits_until.ok_or(Fault::NoAnswer { late: None })?;
         let answer = self
             .answers
             .recv_timeout(until.saturating_duration_since(now))
-            .map_err(|_| Fault::NoAnswer)?;
+            .map_err(|_| Fault::NoAnswer { late: None })?;
         self.waits_until = None;
         answer
     }
@@ -288,23 +290,27 @@ mod tests {
         let mut held = held();
         for _ in 0..2 {
             let answer = held.workers.ask(Instant::now, Duration::ZERO)(held.disk);
-            assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
+            assert!(matches!(answer, Err(Fault::NoAnswer { .. })), "{answer:?}");
         }
         assert_eq!(held.asked.try_iter().count(), 1);
     }
 
-    #[test]
-    fn the_read_after_a_late_answer_is_a_new_one() {
+    /// Makes [`Held`] with a request whose answer did not come in its reading.
+    fn unanswered() -> Held {
         let mut held = held();
         let answer = held.workers.ask(Instant::now, Duration::ZERO)(held.disk);
-        assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
+        assert!(
+            matches!(answer, Err(Fault::NoAnswer { late: None })),
+            "{answer:?}"
+        );
         assert_eq!(held.asked.try_iter().count(), 1);
+        held
+    }
 
+    #[test]
+    fn a_reading_after_a_late_answer_sends_a_new_request_and_gives_its_answer() {
+        let mut held = unanswered();
         held.answer.send(Ok(values(1))).expect("an open channel");
-        let late = held.workers.ask(Instant::now, Duration::ZERO)(held.disk);
-        assert_eq!(late.expect("the late values"), values(1));
-        assert_eq!(held.asked.try_iter().count(), 0);
-
         let mut reading = held.workers.ask(Instant::now, Duration::ZERO);
         assert_eq!(held.asked.try_iter().count(), 1);
         held.answer.send(Ok(values(2))).expect("an open channel");
@@ -312,13 +318,46 @@ mod tests {
     }
 
     #[test]
+    fn a_late_answer_with_no_new_one_is_no_answer_with_the_late_values() {
+        let mut held = unanswered();
+        held.answer.send(Ok(values(1))).expect("an open channel");
+        let answer = held.workers.ask(Instant::now, Duration::ZERO)(held.disk);
+        assert!(
+            matches!(answer, Err(Fault::NoAnswer { late: Some(late) }) if late == values(1)),
+            "{answer:?}"
+        );
+        assert_eq!(held.asked.try_iter().count(), 1);
+
+        let answer = held.workers.ask(Instant::now, Duration::ZERO)(held.disk);
+        assert!(
+            matches!(answer, Err(Fault::NoAnswer { late: None })),
+            "{answer:?}"
+        );
+        assert_eq!(held.asked.try_iter().count(), 0);
+    }
+
+    #[test]
+    fn a_late_fault_gives_no_values_and_a_new_request() {
+        let mut held = unanswered();
+        held.answer
+            .send(Err(Fault::NeedsRoot))
+            .expect("an open channel");
+        let answer = held.workers.ask(Instant::now, Duration::ZERO)(held.disk);
+        assert!(
+            matches!(answer, Err(Fault::NoAnswer { late: None })),
+            "{answer:?}"
+        );
+        assert_eq!(held.asked.try_iter().count(), 1);
+    }
+
+    #[test]
     fn a_request_of_an_earlier_reading_gets_no_second_wait() {
         let mut hung = hung(Second::Answers);
         let first = hung.workers.ask(Instant::now, Duration::ZERO)(hung.stuck);
-        assert!(matches!(first, Err(Fault::NoAnswer)), "{first:?}");
+        assert!(matches!(first, Err(Fault::NoAnswer { .. })), "{first:?}");
         let patience = testwait::EVENT_BOUND.saturating_mul(2);
         let second = hung.workers.ask(Instant::now, patience)(hung.stuck);
-        assert!(matches!(second, Err(Fault::NoAnswer)), "{second:?}");
+        assert!(matches!(second, Err(Fault::NoAnswer { .. })), "{second:?}");
         assert_eq!(hung.ended.try_recv(), Err(TryRecvError::Empty));
     }
 
@@ -340,7 +379,7 @@ mod tests {
         let mut reading = hung.workers.ask(clock, patience);
         for disk in [hung.stuck, hung.healthy] {
             let answer = reading(disk);
-            assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
+            assert!(matches!(answer, Err(Fault::NoAnswer { .. })), "{answer:?}");
         }
     }
 
@@ -351,7 +390,7 @@ mod tests {
             Workers::start([disk], |_| panic!("a read that panics")).expect("the workers");
         for _ in 0..2 {
             let answer = workers.ask(Instant::now, testwait::EVENT_BOUND)(disk);
-            assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
+            assert!(matches!(answer, Err(Fault::NoAnswer { .. })), "{answer:?}");
         }
     }
 
@@ -360,7 +399,7 @@ mod tests {
         let [first, second] = two_disks();
         let mut workers = Workers::start([first], |_| Ok(values(1))).expect("the workers");
         let answer = workers.ask(Instant::now, testwait::EVENT_BOUND)(second);
-        assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
+        assert!(matches!(answer, Err(Fault::NoAnswer { .. })), "{answer:?}");
     }
 
     /// The charts of the healthy disks continue: one reading has the counters of each
@@ -396,7 +435,10 @@ mod tests {
             first.counters.is_ok() && second.counters.is_ok(),
             "{polls:?}"
         );
-        assert!(matches!(first.health, Err(Fault::NoAnswer)), "{polls:?}");
+        assert!(
+            matches!(first.health, Err(Fault::NoAnswer { .. })),
+            "{polls:?}"
+        );
         assert_eq!(second.health.as_ref().ok(), Some(&values(HEALTHY)));
     }
 }
