@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use buildinfo::version_string;
-use clap::{Parser, Subcommand};
+use clap::{error::ErrorKind, CommandFactory, Parser, Subcommand};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{backend::CrosstermBackend, Terminal};
 
@@ -41,6 +41,10 @@ use ui::{AppState, KillConfirm};
 #[derive(Parser)]
 #[command(name = "portcul", version = version_string!())]
 struct Cli {
+    /// Only show processes on this port, for example 8080, or on the ports of this
+    /// range, for example 3000-3999, TCP and UDP
+    ports: Option<PortRange>,
+
     #[command(subcommand)]
     command: Option<Command>,
 
@@ -53,6 +57,33 @@ struct Cli {
         value_parser = |text: &str| durations::parse_seconds(text, MIN_REFRESH),
     )]
     refresh: Duration,
+}
+
+impl Cli {
+    /// Makes sure that no ports come before a subcommand.
+    ///
+    /// A subcommand does not read these ports. If it ignores them, `list`
+    /// shows the wrong rows, and `kill` can have a target that the ports exclude.
+    ///
+    /// `args_conflicts_with_subcommands` of clap is not the correct rule, because it
+    /// also refuses `portcul --refresh 1 list`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a usage error that gives the correct command line.
+    fn refuse_ports_before_a_subcommand(&self) -> Result<(), clap::Error> {
+        let (Some(ports), Some(command)) = (self.ports, &self.command) else {
+            return Ok(());
+        };
+        let correct = match command {
+            Command::List { .. } => format!("`portcul list {ports}`"),
+            Command::Kill { .. } => "`portcul kill <PORT>`, with one port".to_string(),
+        };
+        Err(Self::command().error(
+            ErrorKind::ArgumentConflict,
+            format!("the ports `{ports}` cannot come before a subcommand. Write {correct}"),
+        ))
+    }
 }
 
 /// The shortest refresh interval that the TUI accepts.
@@ -81,13 +112,16 @@ enum Command {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    if let Err(error) = cli.refuse_ports_before_a_subcommand() {
+        error.exit();
+    }
 
     match cli.command {
         Some(Command::Kill { port, yes }) => cmd_kill(port, yes),
         Some(Command::List { ports }) => cmd_list(ports),
         None if io::stdout().is_terminal() => cmd_tui(cli.refresh),
         // The TUI draws on standard output, thus only a terminal can show it.
-        None => cmd_list(None),
+        None => cmd_list(cli.ports),
     }
 }
 
