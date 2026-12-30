@@ -1,0 +1,227 @@
+//! `dca` on the real files of a Linux host.
+
+use std::fs;
+
+use serde_json::Value;
+
+use crate::support::{dca, plain};
+
+/// The shortest interval, thus the tests wait only a short time.
+const SHORT: [&str; 2] = ["--interval", "250ms"];
+
+/// Each entry of `/sys/block` of this host, sorted, and if it has a `device` link.
+fn devices_of_this_host() -> Vec<(String, bool)> {
+    let mut devices: Vec<(String, bool)> = fs::read_dir("/sys/block")
+        .expect("the list of the devices")
+        .map(|entry| {
+            let entry = entry.expect("a device");
+            let name = entry.file_name().to_string_lossy().into_owned();
+            (name, entry.path().join("device").exists())
+        })
+        .collect();
+    devices.sort();
+    devices
+}
+
+/// The JSON report of a run with `arguments`.
+fn json_report(arguments: &[&str]) -> Value {
+    let output = dca(&[&SHORT[..], &["--format", "json"], arguments].concat());
+    let error = plain(&output.stderr);
+    assert!(output.status.success(), "{error}");
+    assert!(error.is_empty(), "{error}");
+    serde_json::from_slice(&output.stdout).expect("one JSON object")
+}
+
+/// The count at `key` of `report`.
+fn count(report: &Value, key: &str) -> u64 {
+    report[key]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{key} is not a count in {report}"))
+}
+
+/// The keys of the object `value`, sorted.
+fn keys(value: &Value) -> Vec<&str> {
+    let mut keys: Vec<&str> = value
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    keys
+}
+
+/// The devices of `report`.
+fn devices(report: &Value) -> &[Value] {
+    report["devices"].as_array().expect("a list of devices")
+}
+
+#[test]
+fn the_json_report_has_each_key_and_its_values_agree() {
+    let report = json_report(&[]);
+    assert_eq!(
+        keys(&report),
+        [
+            "backlog_bytes",
+            "backlog_trend",
+            "background_limit_bytes",
+            "devices",
+            "dirty_bytes",
+            "drain_seconds",
+            "freerun_ceiling_bytes",
+            "hard_limit_bytes",
+            "read_bytes_per_second",
+            "seconds_until_writes_resume",
+            "state",
+            "trend_drain_seconds",
+            "write_bytes_per_second",
+            "writeback_bytes",
+            "writers_wait",
+        ]
+    );
+    let backlog = count(&report, "backlog_bytes");
+    let write_rate = count(&report, "write_bytes_per_second");
+    let background = count(&report, "background_limit_bytes");
+    let ceiling = count(&report, "freerun_ceiling_bytes");
+    let hard = count(&report, "hard_limit_bytes");
+    assert_eq!(
+        backlog,
+        count(&report, "dirty_bytes") + count(&report, "writeback_bytes")
+    );
+    assert!(background > 0, "{report}");
+    assert!(background <= ceiling && ceiling <= hard, "{report}");
+    assert_eq!(report["writers_wait"], backlog > ceiling, "{report}");
+
+    let state = match (backlog, write_rate) {
+        (0, _) => "clear",
+        (_, 1..) => "draining",
+        (_, 0) if backlog <= background => "held",
+        (_, 0) => "stalled",
+    };
+    assert_eq!(report["state"], state, "{report}");
+    assert_eq!(
+        report["drain_seconds"].is_null(),
+        ["held", "stalled"].contains(&state),
+        "{report}"
+    );
+    assert_eq!(
+        report["trend_drain_seconds"].is_null(),
+        report["backlog_trend"] != "falling",
+        "{report}"
+    );
+}
+
+#[test]
+fn the_default_report_holds_each_physical_disk_and_their_sum() {
+    let report = json_report(&[]);
+    let names: Vec<&str> = devices(&report)
+        .iter()
+        .map(|device| device["name"].as_str().expect("a name"))
+        .collect();
+    let host = devices_of_this_host();
+    let disks: Vec<&str> = host
+        .iter()
+        .filter(|(_, physical)| *physical)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(names, disks);
+
+    for key in ["read_bytes_per_second", "write_bytes_per_second"] {
+        let sum: u64 = devices(&report)
+            .iter()
+            .map(|device| count(device, key))
+            .sum();
+        assert_eq!(count(&report, key), sum, "{report}");
+    }
+    for device in devices(&report) {
+        assert_eq!(
+            keys(device),
+            [
+                "inflight_reads",
+                "inflight_writes",
+                "name",
+                "read_bytes_per_second",
+                "write_bytes_per_second",
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_device_that_is_picked_two_times_is_in_the_report_one_time() {
+    let host = devices_of_this_host();
+    let (name, _) = host.first().expect("a device");
+    let report = json_report(&["--device", name, "--device", name]);
+    let devices = devices(&report);
+    assert_eq!(devices.len(), 1, "{report}");
+    assert_eq!(devices[0]["name"], name.as_str());
+}
+
+#[test]
+fn an_unknown_device_is_a_usage_error_that_lists_the_devices() {
+    let output = dca(&["--device", "no-such-disk"]);
+    let error = plain(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{error}");
+    assert!(output.stdout.is_empty());
+    assert!(
+        error.contains("/sys/block has no device `no-such-disk`"),
+        "{error}"
+    );
+    let names: Vec<String> = devices_of_this_host()
+        .into_iter()
+        .map(|(name, _)| name)
+        .collect();
+    let list = format!("\nUse one of these names: {}\n", names.join(", "));
+    assert!(error.contains(&list), "{error}");
+    assert!(error.contains("Usage: dca"), "{error}");
+}
+
+#[test]
+fn the_text_report_has_one_value_on_each_line() {
+    let output = dca(&SHORT);
+    let error = plain(&output.stderr);
+    assert!(output.status.success(), "{error}");
+    let text = String::from_utf8(output.stdout).expect("UTF-8");
+    let mut lines = text.lines();
+    for label in [
+        "State",
+        "Dirty pages",
+        "Writeback pages",
+        "Backlog",
+        "Background limit",
+        "Freerun ceiling",
+        "Hard limit",
+        "Write rate",
+        "Read rate",
+        "Time to drain",
+        "Trend",
+    ] {
+        let line = lines.next().unwrap_or_default();
+        let value = line.strip_prefix(label).unwrap_or_default();
+        assert!(
+            value.starts_with("  ") && !value.trim().is_empty(),
+            "no value for {label} in {text}"
+        );
+    }
+    for (name, _) in devices_of_this_host()
+        .iter()
+        .filter(|(_, physical)| *physical)
+    {
+        assert!(text.contains(&format!("\n{name} write rate ")), "{text}");
+    }
+}
+
+/// A reader that stops early, for example `dca | head -1`, is not a failure.
+#[test]
+fn a_closed_pipe_is_not_an_error() {
+    let (reader, writer) = std::io::pipe().expect("a pipe");
+    drop(reader);
+    let output = childenv::fixture_command(env!("CARGO_BIN_EXE_dca"))
+        .args(SHORT)
+        .stdout(writer)
+        .output()
+        .expect("dca starts");
+    let error = plain(&output.stderr);
+    assert!(output.status.success(), "{error}");
+    assert!(error.is_empty(), "{error}");
+}
