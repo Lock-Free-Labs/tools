@@ -46,6 +46,7 @@ testwait.workspace = true
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The tests of the live view on a terminal.
 portable-pty.workspace = true
+rustix = { workspace = true, features = ["fs", "pty"] }
 
 [lints]
 workspace = true

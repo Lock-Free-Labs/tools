@@ -1,10 +1,13 @@
 //! `dca` on a pseudo-terminal, with the real files of a Linux host.
 
 use std::io::{Read, Write};
+use std::os::fd::OwnedFd;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use portable_pty::{native_pty_system, Child, CommandBuilder, ExitStatus, MasterPty, PtySize};
+use portable_pty::{native_pty_system, CommandBuilder, ExitStatus, MasterPty, PtySize};
+use rustix::fs::{Mode, OFlags};
+use rustix::pty::{grantpt, openpt, ptsname, unlockpt, OpenptFlags};
 
 use crate::linux::one_device;
 
@@ -25,6 +28,19 @@ const CLEAR: &str = "\x1b[2J";
 /// thus a limit for each part of its output does not stop a test that hangs.
 const RUN_LIMIT: Duration = testwait::EVENT_BOUND;
 
+/// The pause between two looks for the end of `dca`.
+const END_POLL: Duration = Duration::from_millis(20);
+
+/// A child that ends with its test.
+struct Child(std::process::Child);
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// The size of a terminal.
 fn size(columns: u16) -> PtySize {
     PtySize {
@@ -37,7 +53,7 @@ fn size(columns: u16) -> PtySize {
 
 /// A run of `dca` on a terminal.
 struct Run {
-    child: Box<dyn Child + Send + Sync>,
+    child: Box<dyn portable_pty::Child + Send + Sync>,
     terminal: Box<dyn MasterPty + Send>,
     keys: Box<dyn Write + Send>,
     chunks: Receiver<Vec<u8>>,
@@ -260,4 +276,68 @@ fn one_shot_and_json_give_the_report_on_a_terminal() {
     let text = report(&["--format", "json"]);
     let json: serde_json::Value = serde_json::from_str(&text).expect("one JSON object");
     assert!(json["state"].is_string(), "{json}");
+}
+
+/// The two ends of one pseudo-terminal, as files.
+fn terminal_pair() -> (OwnedFd, OwnedFd) {
+    let master = openpt(OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC)
+        .expect("a pseudo-terminal");
+    grantpt(&master).expect("the side of the terminal");
+    unlockpt(&master).expect("the side of the terminal");
+    let name = ptsname(&master, Vec::new()).expect("the name of the side");
+    let flags = OFlags::RDWR | OFlags::NOCTTY | OFlags::CLOEXEC;
+    let side = rustix::fs::open(name, flags, Mode::empty()).expect("the side opens");
+    (master, side)
+}
+
+/// The keys of `dca` can come from one terminal, and its frames can go to a second
+/// one. When the second one closes, no paint succeeds, and the message of that
+/// error has no terminal to go to.
+#[test]
+fn an_error_with_no_terminal_for_its_message_gives_the_status_1() {
+    // The first terminal stays open for the whole run.
+    let (_keys, input) = terminal_pair();
+    let (screen, output) = terminal_pair();
+    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_dca"));
+    command
+        .args(["--device", &one_device()])
+        .args(["--interval", "250ms", "--window", WINDOW])
+        .env("TERM", "xterm-256color")
+        .stdin(input)
+        .stdout(output.try_clone().expect("a copy of the side"))
+        .stderr(output);
+    let mut dca = Child(command.spawn().expect("dca starts"));
+    // The command holds copies of the sides.
+    drop(command);
+
+    let (sender, first_frame) = channel();
+    let mut screen = std::fs::File::from(screen);
+    std::thread::spawn(move || {
+        let mut shown = Vec::new();
+        let mut chunk = [0_u8; 4096];
+        while let Ok(read @ 1..) = screen.read(&mut chunk) {
+            shown.extend(chunk.iter().take(read).copied());
+            if String::from_utf8_lossy(&shown).contains(WINDOW) {
+                break;
+            }
+        }
+        // The terminal closes here, before the test gets this message.
+        drop(screen);
+        let _ = sender.send(shown);
+    });
+    let shown = first_frame
+        .recv_timeout(RUN_LIMIT)
+        .expect("the first frame");
+    let shown = String::from_utf8_lossy(&shown);
+    assert!(shown.contains(WINDOW), "no frame in {shown:?}");
+
+    let deadline = Instant::now() + RUN_LIMIT;
+    let status = loop {
+        if let Some(status) = dca.0.try_wait().expect("the status of dca") {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "dca did not end");
+        std::thread::sleep(END_POLL);
+    };
+    assert_eq!(status.code(), Some(1), "{status:?}");
 }
