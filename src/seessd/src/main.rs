@@ -5,6 +5,7 @@
 #![deny(clippy::indexing_slicing)]
 
 mod disks;
+mod poll;
 mod smart;
 mod units;
 

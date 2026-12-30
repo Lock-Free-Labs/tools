@@ -1,0 +1,372 @@
+//! The readings of the picked disks: the counters of sysfs, and the values of the SMART
+//! log page.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use blockdev::Transferred;
+use thiserror::Error;
+
+use crate::disks::{self, Controller};
+use crate::smart::{self, Health};
+
+/// The host gives no reader of the picked disks.
+#[derive(Debug, Error)]
+pub enum Error {
+    /// The names on the command line pick no correct set of disks.
+    #[error(transparent)]
+    Pick(#[from] disks::Error),
+    /// The list of the controllers cannot be read.
+    #[error("cannot read {}: {source}", directory.display())]
+    Controllers {
+        /// The directory of the controllers.
+        directory: PathBuf,
+        /// The error of the system.
+        source: io::Error,
+    },
+    /// The command names no disk, and the host has none.
+    #[error("this host has no NVMe disk, and seessd shows only NVMe disks")]
+    NoDisk,
+    /// A counter cannot be read.
+    #[error(transparent)]
+    BlockDevice(#[from] blockdev::Error),
+}
+
+/// One picked disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Disk {
+    /// The controller of the disk.
+    pub controller: Controller,
+    /// The model name.
+    pub model: String,
+    /// The block devices of the disk. They do not change in a run.
+    namespaces: Vec<String>,
+}
+
+/// The counters of one disk at one time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Counters {
+    /// The time of the reading.
+    pub at: Instant,
+    /// The bytes that each namespace moved since the start of the host.
+    namespaces: Vec<Transferred>,
+}
+
+/// The data that one disk moved between two readings, or in some such times.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Traffic {
+    /// The bytes.
+    pub bytes: Transferred,
+    /// The bytes for each second.
+    pub rate: Transferred,
+}
+
+/// One reading of one disk. The two sources fail independently.
+#[derive(Debug)]
+pub struct Poll {
+    /// The counters of sysfs.
+    pub counters: Result<Counters, blockdev::Error>,
+    /// The values of the SMART log page.
+    pub health: Result<Health, smart::Fault>,
+}
+
+/// The reader of the picked disks.
+#[derive(Debug)]
+pub struct Reader {
+    /// The reader of the block devices.
+    block: blockdev::Reader,
+    /// The picked disks, in the order of the command line.
+    disks: Vec<Disk>,
+}
+
+impl Traffic {
+    /// The data between the readings `earlier` and `later` of one disk.
+    ///
+    /// The difference comes first and the sum comes second. Thus a namespace whose
+    /// counter decreased counts as 0, and it takes nothing from a different namespace.
+    pub fn between(earlier: &Counters, later: &Counters) -> Self {
+        let _ = (earlier, later);
+        Self::default()
+    }
+}
+
+impl Reader {
+    /// The reader of the disks that `picked` names, or of each disk, on the host with
+    /// the root directory `root`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`Error`] when `picked` is not correct, when the host has no disk, and
+    /// when a directory cannot be read.
+    pub fn open(root: &Path, picked: &[String]) -> Result<Self, Error> {
+        let _ = picked;
+        Ok(Self {
+            block: blockdev::Reader::new(root),
+            disks: Vec::new(),
+        })
+    }
+
+    /// The picked disks, in the order of the command line.
+    pub fn disks(&self) -> &[Disk] {
+        &self.disks
+    }
+
+    /// The counters of each disk. `clock` gives the time of each reading.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first error of a disk.
+    pub fn counters(
+        &self,
+        mut clock: impl FnMut() -> Instant,
+    ) -> Result<Vec<Counters>, blockdev::Error> {
+        self.disks
+            .iter()
+            .map(|disk| self.counters_of(disk, clock()))
+            .collect()
+    }
+
+    /// One reading of each disk. `clock` gives the time of each reading, and `health`
+    /// gives the SMART values of a disk.
+    ///
+    /// The counters of all disks come first, because a slow disk can delay its SMART
+    /// values.
+    pub fn poll(
+        &self,
+        mut clock: impl FnMut() -> Instant,
+        mut health: impl FnMut(Controller) -> Result<Health, smart::Fault>,
+    ) -> Vec<Poll> {
+        self.disks
+            .iter()
+            .map(|disk| Poll {
+                counters: self.counters_of(disk, clock()),
+                health: health(disk.controller),
+            })
+            .collect()
+    }
+
+    /// The counters of `disk` at the time `at`.
+    fn counters_of(&self, disk: &Disk, at: Instant) -> Result<Counters, blockdev::Error> {
+        let _ = (disk, &self.block);
+        Ok(Counters {
+            at,
+            namespaces: Vec::new(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::time::Duration;
+
+    use blockdev::testing::{path_of, Tree};
+
+    use super::*;
+
+    /// The bytes of one unit of a counter in sysfs.
+    const UNIT: u64 = 512;
+
+    /// The files of one controller with the model `model`.
+    fn controller(tree: &Tree, name: &str, model: &str) {
+        tree.write(&format!("sys/class/nvme/{name}/model"), model);
+    }
+
+    /// The names that a test picks on the command line.
+    fn picked(names: &[&str]) -> Vec<String> {
+        names.iter().map(ToString::to_string).collect()
+    }
+
+    /// A host with the disks `nvme0`, which has two namespaces, and `nvme1`, and with a
+    /// device that is no NVMe disk.
+    fn host() -> Tree {
+        let tree = Tree::new();
+        controller(&tree, "nvme0", "First\n");
+        controller(&tree, "nvme1", "Second\n");
+        tree.disk("nvme0n1", 100, 1000);
+        tree.disk("nvme0n2", 10, 20);
+        tree.disk("nvme1n1", 7, 8);
+        tree.disk("sda", 1, 1);
+        tree
+    }
+
+    /// The seconds `seconds` after `start`, one for each look at the clock.
+    fn clock(start: Instant, seconds: &[u64]) -> impl FnMut() -> Instant {
+        let mut times: Vec<Instant> = seconds
+            .iter()
+            .rev()
+            .map(|second| start + Duration::from_secs(*second))
+            .collect();
+        move || {
+            times
+                .pop()
+                .expect("a look at the clock that the test expects")
+        }
+    }
+
+    /// The bytes or the rates of `read` and `written` units.
+    fn units(read: u64, written: u64) -> Transferred {
+        Transferred {
+            read: read * UNIT,
+            written: written * UNIT,
+        }
+    }
+
+    /// The rate comes from the measured time, and the two namespaces of `nvme0` sum.
+    #[test]
+    fn two_readings_give_the_bytes_and_the_rates_of_each_disk() {
+        let tree = host();
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        let start = Instant::now();
+        let earlier = reader.counters(clock(start, &[0, 0])).expect("counters");
+        tree.device("nvme0n1", 300, 9000);
+        tree.device("nvme0n2", 30, 60);
+        tree.device("nvme1n1", 7, 38);
+        let later = reader.counters(clock(start, &[4, 5])).expect("counters");
+
+        let traffic: Vec<Traffic> = earlier
+            .iter()
+            .zip(&later)
+            .map(|(earlier, later)| Traffic::between(earlier, later))
+            .collect();
+        assert_eq!(
+            traffic,
+            [
+                Traffic {
+                    bytes: units(220, 8040),
+                    rate: units(55, 2010),
+                },
+                Traffic {
+                    bytes: units(0, 30),
+                    rate: units(0, 6),
+                },
+            ]
+        );
+    }
+
+    /// The counter of one namespace decreased, for example after a reset. The other
+    /// namespace and the other counter keep their data.
+    #[test]
+    fn a_counter_that_decreases_gives_0() {
+        let tree = host();
+        let reader = Reader::open(tree.root(), &picked(&["nvme0"])).expect("a reader");
+        let start = Instant::now();
+        let earlier = reader.counters(clock(start, &[0])).expect("counters");
+        tree.device("nvme0n1", 104, 3);
+        tree.device("nvme0n2", 10, 28);
+        let later = reader.counters(clock(start, &[2])).expect("counters");
+        let traffic = Traffic::between(
+            earlier.first().expect("one disk"),
+            later.first().expect("one disk"),
+        );
+        assert_eq!(
+            traffic,
+            Traffic {
+                bytes: units(4, 8),
+                rate: units(2, 4),
+            }
+        );
+    }
+
+    #[test]
+    fn two_readings_at_the_same_time_cause_no_panic() {
+        let at = Instant::now();
+        let counters = |bytes| Counters {
+            at,
+            namespaces: vec![units(bytes, bytes)],
+        };
+        let traffic = Traffic::between(&counters(1), &counters(2));
+        assert_eq!(traffic.bytes, units(1, 1));
+    }
+
+    #[test]
+    fn the_disks_have_their_model_and_the_order_of_the_command_line() {
+        let tree = host();
+        for (names, expected) in [
+            (
+                &["nvme1", "nvme0n1"][..],
+                &["nvme1 Second", "nvme0 First"][..],
+            ),
+            (&[], &["nvme0 First", "nvme1 Second"]),
+        ] {
+            let reader = Reader::open(tree.root(), &picked(names)).expect("a reader");
+            let disks: Vec<String> = reader
+                .disks()
+                .iter()
+                .map(|disk| format!("{} {}", disk.controller, disk.model))
+                .collect();
+            assert_eq!(disks, expected);
+        }
+    }
+
+    /// Each source of each disk fails alone.
+    #[test]
+    fn a_disk_that_fails_does_not_stop_the_other_disk() {
+        let tree = host();
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        tree.remove(&path_of("nvme0n2", "stat"));
+        let start = Instant::now();
+        let order = RefCell::new(Vec::new());
+        let mut clock = clock(start, &[1, 2]);
+        let polls = reader.poll(
+            || {
+                order.borrow_mut().push("clock".to_owned());
+                clock()
+            },
+            |controller| {
+                order.borrow_mut().push(controller.to_string());
+                Err(smart::Fault::NeedsRoot)
+            },
+        );
+        assert_eq!(*order.borrow(), ["clock", "clock", "nvme0", "nvme1"]);
+
+        let [first, second] = &polls[..] else {
+            panic!("one poll for each disk: {polls:?}");
+        };
+        let error = first.counters.as_ref().expect_err("no counters");
+        let path = tree.root().join(path_of("nvme0n2", "stat"));
+        assert!(
+            error
+                .to_string()
+                .starts_with(&format!("cannot read {}: ", path.display())),
+            "{error}"
+        );
+        let counters = second.counters.as_ref().expect("counters");
+        assert_eq!(counters.at, start + Duration::from_secs(2));
+        assert_eq!(counters.namespaces, [units(7, 8)]);
+        assert!(second.health.is_err());
+    }
+
+    #[test]
+    fn a_wrong_name_and_a_host_with_no_disk_are_errors() {
+        let error = |tree: &Tree, names: &[&str]| {
+            Reader::open(tree.root(), &picked(names))
+                .expect_err("no reader")
+                .to_string()
+        };
+        let text = error(&host(), &["sda"]);
+        assert!(
+            text.starts_with("this host has no NVMe disk `sda`"),
+            "{text}"
+        );
+        assert_eq!(
+            error(&Tree::new(), &[]),
+            "this host has no NVMe disk, and seessd shows only NVMe disks"
+        );
+    }
+
+    #[test]
+    fn a_list_of_controllers_that_does_not_open_gives_its_path() {
+        let tree = Tree::new();
+        tree.write("sys/class/nvme", "a file, and not a directory");
+        let text = Reader::open(tree.root(), &[])
+            .expect_err("no reader")
+            .to_string();
+        let directory = tree.root().join("sys/class/nvme");
+        assert!(
+            text.starts_with(&format!("cannot read {}: ", directory.display())),
+            "{text}"
+        );
+    }
+}

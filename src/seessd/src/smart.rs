@@ -13,6 +13,9 @@
 //! | 32 to 47 | the data units read |
 //! | 48 to 63 | the data units written |
 
+use std::io;
+use std::path::{Path, PathBuf};
+
 use thiserror::Error;
 
 /// The bytes of the log page.
@@ -58,6 +61,59 @@ pub struct TooShort {
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{0} data units are too many: the count of the bytes does not fit in 128 bits")]
 pub struct TooLarge(u128);
+
+/// The reason why a disk gives no SMART values.
+#[derive(Debug, Error)]
+pub enum Fault {
+    /// Only root can open the device file.
+    #[error("SMART data needs root")]
+    NeedsRoot,
+    /// The device file does not open for a different reason.
+    #[error("No SMART data: cannot open {}: {source}", device.display())]
+    Open {
+        /// The device file.
+        device: PathBuf,
+        /// The error of the system.
+        source: io::Error,
+    },
+    /// The command for the log page failed.
+    #[error("No SMART data: cannot read the log page of {}: {source}", device.display())]
+    Command {
+        /// The device file.
+        device: PathBuf,
+        /// The error of the system.
+        source: io::Error,
+    },
+    /// The reply is not a complete log page.
+    #[error("No SMART data: cannot use the log page of {}: {source}", device.display())]
+    Page {
+        /// The device file.
+        device: PathBuf,
+        /// The fault of the reply.
+        source: TooShort,
+    },
+}
+
+/// The values of the disk with the device file `device`.
+///
+/// `open` opens the device file, and `command` gets the bytes of the log page from it.
+/// Both are parameters, thus a test reads no device.
+///
+/// # Errors
+///
+/// Returns [`Fault::NeedsRoot`] when `open` fails with a permission error, and a
+/// different [`Fault`] for each other failure.
+pub fn read<D>(
+    device: &Path,
+    open: impl FnOnce(&Path) -> io::Result<D>,
+    command: impl FnOnce(&D) -> io::Result<Vec<u8>>,
+) -> Result<Health, Fault> {
+    let device = device.to_owned();
+    match open(&device).and_then(|file| command(&file)) {
+        Ok(log) => Health::parse(&log).map_err(|source| Fault::Page { device, source }),
+        Err(source) => Err(Fault::Command { device, source }),
+    }
+}
 
 impl Health {
     /// The values of `log`, the bytes of one log page.
@@ -107,6 +163,73 @@ impl DataUnits {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The device file of the disk of the tests of [`read`]. No test opens it.
+    const DEVICE: &str = "/dev/nvme0";
+
+    /// The text of the fault of a disk whose open gives `open` and whose command gives
+    /// `command`.
+    fn fault(open: io::Result<()>, command: io::Result<Vec<u8>>) -> String {
+        read(Path::new(DEVICE), |_| open, |()| command)
+            .expect_err("a fault")
+            .to_string()
+    }
+
+    /// The error of the system with the number `errno`.
+    fn system_error<T>(errno: i32) -> io::Result<T> {
+        Err(io::Error::from_raw_os_error(errno))
+    }
+
+    #[test]
+    fn a_disk_that_opens_and_answers_gives_its_values() {
+        let mut opened = PathBuf::new();
+        let health = read(
+            Path::new(DEVICE),
+            |device| {
+                opened = device.to_owned();
+                Ok("the open device")
+            },
+            |device| {
+                assert_eq!(*device, "the open device");
+                Ok(vec![0; LOG_PAGE_LEN])
+            },
+        )
+        .expect("the values");
+        assert_eq!(health.spare, 0);
+        assert_eq!(opened, Path::new(DEVICE));
+    }
+
+    /// `EACCES` and `EPERM` are both a permission error.
+    #[test]
+    fn an_open_that_fails_with_a_permission_error_needs_root() {
+        for errno in [13, 1] {
+            assert_eq!(
+                fault(system_error(errno), Ok(Vec::new())),
+                "SMART data needs root"
+            );
+        }
+    }
+
+    #[test]
+    fn each_other_failure_gives_the_error_of_the_system() {
+        assert_eq!(
+            fault(system_error(2), Ok(Vec::new())),
+            "No SMART data: cannot open /dev/nvme0: No such file or directory (os error 2)"
+        );
+        assert_eq!(
+            fault(Ok(()), system_error(5)),
+            "No SMART data: cannot read the log page of /dev/nvme0: Input/output error (os error 5)"
+        );
+        assert_eq!(
+            fault(Ok(()), system_error(13)),
+            "No SMART data: cannot read the log page of /dev/nvme0: Permission denied (os error 13)"
+        );
+        assert_eq!(
+            fault(Ok(()), Ok(vec![0; 511])),
+            "No SMART data: cannot use the log page of /dev/nvme0: the reply has 511 bytes, and \
+             the SMART log page has 512"
+        );
+    }
 
     /// The log page of one real disk, with what two sources say about it.
     struct Disk {
