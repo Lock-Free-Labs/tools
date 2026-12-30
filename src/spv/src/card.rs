@@ -741,8 +741,8 @@ mod tests {
         assert_eq!(started(0, 5, &chrono::Utc), None);
     }
 
-    /// The elapsed time has the form that each tool of this workspace writes: two
-    /// digits in the second unit, and a cap at 100 days.
+    /// The elapsed time has the shared form of [`durations::elapsed`]: two digits in
+    /// the second unit, and a cap at 100 days.
     #[test]
     fn started_gives_the_elapsed_time_in_the_shared_form() {
         for (run_seconds, elapsed) in [

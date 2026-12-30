@@ -190,11 +190,10 @@ pub fn kibibytes(value: u64) -> String {
 /// Gives the age of a process that started at `started_at_epoch_secs`, at the
 /// time `now`, for example `3h 12m`.
 ///
-/// The form is the form of [`durations::elapsed`], thus each tool of this
-/// workspace prints an age the same way. A process with no start time gives
-/// [`ABSENT`]: `ps` does not list the kernel, so the row of PID 0 has no start
-/// time, and a guess there is a number that a reader cannot tell from a measured
-/// one.
+/// The form is the form of [`durations::elapsed`]. A process with no start time
+/// gives [`ABSENT`]: `ps` does not list the kernel, so the row of PID 0 has no
+/// start time, and a guess there is a number that a reader cannot tell from a
+/// measured one.
 ///
 /// A start time after `now` gives an age of no time. The clock of this Mac can
 /// move back between the read of the table and the read of `now`.

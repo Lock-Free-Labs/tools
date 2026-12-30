@@ -513,8 +513,8 @@ mod tests {
         assert!(working_line.contains("dir10"));
     }
 
-    /// The time of a row has the form that each tool of this workspace writes.
-    /// From 100 days, the text has no count.
+    /// The time of a row has the shared form of [`durations::elapsed`]. From 100
+    /// days, the text has no count.
     #[test]
     fn the_table_shows_the_time_in_the_shared_form() {
         for (elapsed, text) in [

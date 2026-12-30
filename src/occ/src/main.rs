@@ -307,8 +307,8 @@ mod tests {
         );
     }
 
-    /// The time has the form that each tool of this workspace writes: two digits in
-    /// the second unit, and a cap at 100 days.
+    /// The time has the shared form of [`durations::elapsed`]: two digits in the
+    /// second unit, and a cap at 100 days.
     #[test]
     fn the_table_shows_the_open_time_in_the_shared_form() {
         for (uptime_secs, text) in [

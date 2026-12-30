@@ -88,9 +88,8 @@ impl fmt::Display for SessionState {
     /// `idle 3h 12m`, `idle ?`, the text of another status as is, or
     /// `unknown`.
     ///
-    /// The idle time is in the form of [`durations::elapsed`], thus each tool of
-    /// this workspace prints an age the same way. That form drops the part of a
-    /// second.
+    /// The idle time is in the form of [`durations::elapsed`], which drops the part
+    /// of a second.
     ///
     /// The text obeys the width and the alignment of the format, the same as
     /// a bare `str`.
