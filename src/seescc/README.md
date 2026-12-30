@@ -27,7 +27,8 @@
   `cache_writes`, minus the new `forced_recaches`, minus the increase of the entry files on the
   disk. This method has limits:
   - The count starts at 0 when seescc starts, and again when the sccache server starts again or a
-    person runs `sccache --zero-stats`.
+    person runs `sccache --zero-stats`. seescc sees this only when a counter of sccache is lower
+    than at the last poll. Polls that are far apart can miss it, and the count is then too low.
   - It needs a cache directory on this machine. With a remote cache (S3, Redis, GHA), or with a
     cache location that seescc does not know, the row shows `-` and no sparkline.
   - It needs the live view. One poll is not sufficient, thus `--one-shot` shows `-`, and
