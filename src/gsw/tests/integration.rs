@@ -1798,7 +1798,7 @@ mod resize_during_the_first_walk {
     use std::io::{Read, Write};
     use std::os::unix::fs::symlink;
     use std::path::Path;
-    use std::sync::mpsc::{channel, Receiver};
+    use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
     use std::time::Instant;
 
     use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
@@ -2023,11 +2023,14 @@ mod resize_during_the_first_walk {
             .expect("the terminal takes the key");
         let deadline = Instant::now() + testwait::EVENT_BOUND;
         // The output ends when `gsw` ends.
-        while run
-            .chunks
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .is_ok()
-        {}
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match run.chunks.recv_timeout(left) {
+                Ok(_) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+                Err(RecvTimeoutError::Timeout) => panic!("gsw did not end after q"),
+            }
+        }
         let status = run.child.wait().expect("the status of gsw");
         assert!(status.success(), "{status:?}");
     }
