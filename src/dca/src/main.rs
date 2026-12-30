@@ -346,6 +346,28 @@ mod tests {
         assert!(widest <= Some(80), "{view}");
     }
 
+    /// The states in which no time applies come from the code, and not from the help.
+    #[test]
+    fn the_help_names_only_the_states_with_no_time_to_drain() {
+        let (_, rest) = LIVE_VIEW_HELP
+            .split_once(frame::TIME_TO_DRAIN)
+            .expect("the entry of the row");
+        let (entry, _) = rest.split_once("<NAME>").expect("the next entry");
+        for state in [
+            State::Clear,
+            State::Draining(Duration::ZERO),
+            State::Held,
+            State::Stalled,
+        ] {
+            let name = report::state_name(state);
+            assert_eq!(
+                entry.contains(name),
+                report::drain_time(state).is_none(),
+                "{name}: {entry}"
+            );
+        }
+    }
+
     #[test]
     fn the_defaults_are_one_second_and_the_text_for_a_person() {
         let cli = cli(&[]).expect("a command line");
