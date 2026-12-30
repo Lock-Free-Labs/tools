@@ -127,13 +127,35 @@ fn at_least_the_minimum(interval: Duration) -> Result<Duration, String> {
 }
 
 /// Tells if the run of `cli` prints one report or shows the live view.
-fn mode_of(_cli: &Cli, _stdout_is_tty: bool) -> Mode {
-    Mode::OneShot
+///
+/// JSON is for a program, thus it is always one report.
+fn mode_of(cli: &Cli, stdout_is_tty: bool) -> Mode {
+    liveframe::decide_mode(cli.one_shot || cli.format == Format::Json, stdout_is_tty)
 }
 
 /// The length of the history of a run of `cli` in the mode `mode`.
-fn window_of(_cli: &Cli, _mode: Mode) -> Result<Duration, String> {
-    Ok(Duration::ZERO)
+///
+/// A window that the person gave must hold [`MIN_INTERVALS_PER_WINDOW`] intervals in
+/// each mode. The default window must hold them only for the live view, because the
+/// report has no history. Thus `dca --interval 2m --one-shot` needs no `--window`.
+///
+/// # Errors
+///
+/// Returns the text of the usage error for a window that is too short.
+fn window_of(cli: &Cli, mode: Mode) -> Result<Duration, String> {
+    let window = cli.window.unwrap_or(DEFAULT_WINDOW);
+    let least = cli.interval.saturating_mul(MIN_INTERVALS_PER_WINDOW);
+    let has_effect = cli.window.is_some() || mode == Mode::Live;
+    if has_effect && window < least {
+        return Err(format!(
+            "the window {} is shorter than {MIN_INTERVALS_PER_WINDOW} intervals of {}: give \
+             `--window {}` or more, or a shorter `--interval`",
+            durations::write(window),
+            durations::write(cli.interval),
+            durations::write(least)
+        ));
+    }
+    Ok(window)
 }
 
 /// The bytes of one page of this host, or `None` when this host is not a Linux host.
