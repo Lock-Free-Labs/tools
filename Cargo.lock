@@ -8298,7 +8298,6 @@ version = "0.1.0"
 dependencies = [
  "buildinfo",
  "childenv",
- "chrono",
  "clap",
  "clocktext",
  "dioxus",
@@ -8306,6 +8305,7 @@ dependencies = [
  "dirs",
  "flate2",
  "gitscratch",
+ "jiff 1.1.1",
  "nle-plugins",
  "notify",
  "rcgen",
