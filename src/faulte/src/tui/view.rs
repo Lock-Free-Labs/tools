@@ -745,6 +745,15 @@ mod tests {
             .collect()
     }
 
+    /// The clock of the machine can be wrong by any amount, and the view must not stop.
+    #[test]
+    fn a_time_outside_the_calendar_shows_as_absent() {
+        let far = Duration::from_secs(1 << 60);
+        for at in [SystemTime::UNIX_EPOCH + far, SystemTime::UNIX_EPOCH - far] {
+            assert_eq!(clock(at, &Utc), render::ABSENT);
+        }
+    }
+
     /// With no frame, the banner says that it waits, and gives the reason of
     /// the newest gap.
     #[test]
