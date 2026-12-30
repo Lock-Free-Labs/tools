@@ -285,7 +285,8 @@ mod tests {
     }
 
     /// The rate is that of the two newest readings, and the bytes are those of the
-    /// window. The first sample, with 100 bytes at 1 s, leaves after 11 s.
+    /// window. At 11 s, the time of the first sample is outside the window. At 12 s,
+    /// half of the time of the second sample is outside it.
     #[test]
     fn the_bytes_are_those_of_the_window() {
         let start = Instant::now();
@@ -297,12 +298,62 @@ mod tests {
 
         history.record(vec![good(after(start, 11_000), 1010, 1500)]);
         assert_eq!(only(&history).rate(), moved(0, 0));
-        assert_eq!(only(&history).bytes(), moved(10, 500));
+        assert_eq!(only(&history).bytes(), moved(0, 400));
         assert_eq!(only(&history).covered(), WINDOW);
 
         history.record(vec![good(after(start, 12_000), 1012, 1500)]);
-        assert_eq!(only(&history).bytes(), moved(2, 400));
+        assert_eq!(only(&history).bytes(), moved(2, 200));
         assert_eq!(only(&history).covered(), WINDOW);
+    }
+
+    /// The counters fail, and the next good reading comes 40 s after the last good one.
+    /// The window holds a quarter of that time, thus a quarter of its bytes.
+    #[test]
+    fn a_gap_longer_than_the_window_gives_only_the_bytes_of_the_window() {
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        history.record(vec![Poll {
+            counters: Err(unreadable()),
+            health: Ok(health(41)),
+        }]);
+        history.record(vec![good(after(start, 41_000), 1410, 5100)]);
+        assert_eq!(only(&history).bytes(), moved(100, 1000));
+        assert_eq!(only(&history).covered(), WINDOW);
+    }
+
+    /// A window of 10.5 intervals of 1 minute holds 10.5 minutes of traffic, and not
+    /// the 11 readings that are not older than the window.
+    #[test]
+    fn a_window_that_is_no_multiple_of_the_interval_holds_only_its_time() {
+        let start = Instant::now();
+        let minute = |count: u64| after(start, count * 60_000);
+        let window = Duration::from_secs(630);
+        let disks = two_disks();
+        let mut history = History::new(
+            window,
+            disks.get(..1).expect("one disk"),
+            vec![counters(start, 0, 0)],
+            vec![good(minute(1), 0, 600)],
+        )
+        .expect("a history");
+        for count in 2..=12 {
+            history.record(vec![good(minute(count), 0, count * 600)]);
+        }
+        assert_eq!(only(&history).bytes(), moved(0, 6300));
+        assert_eq!(only(&history).covered(), window);
+    }
+
+    /// The first sample holds three readings of 1.5 s together. At 4097 s, 0.5 s of it
+    /// is inside the window of 4096 s, thus a third of its bytes.
+    #[test]
+    fn a_merged_sample_at_the_start_of_the_window_gives_the_part_of_its_time() {
+        let start = Instant::now();
+        let mut history = history(start, Duration::from_secs(4096));
+        history.record(vec![good(after(start, 1250), 1010, 1200)]);
+        history.record(vec![good(after(start, 1500), 1010, 1300)]);
+        history.record(vec![good(after(start, 4_097_000), 1010, 1300)]);
+        assert_eq!(only(&history).samples.iter().count(), 2);
+        assert_eq!(only(&history).bytes(), moved(3, 100));
     }
 
     /// The next good reading covers the time of the failed one, thus no byte is lost.

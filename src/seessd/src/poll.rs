@@ -2,7 +2,7 @@
 //! log page.
 
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use blockdev::Transferred;
 use shellquote::shell_quote;
@@ -76,6 +76,8 @@ pub struct Traffic {
     pub bytes: Transferred,
     /// The bytes for each second.
     pub rate: Transferred,
+    /// The measured time between the two readings, or the sum of such times.
+    pub time: Duration,
 }
 
 /// One reading of one disk. The two sources fail independently.
@@ -115,16 +117,18 @@ impl Traffic {
                 read: blockdev::per_second(bytes.read, time),
                 written: blockdev::per_second(bytes.written, time),
             },
+            time,
         }
     }
 
     /// Takes the traffic of `later`, a time that comes after this one.
     ///
-    /// The bytes sum. The rates keep the largest value, thus a merge hides no peak.
+    /// The bytes and the times sum. The rates keep the largest value, thus a merge hides no peak.
     pub fn merge(&mut self, later: Self) {
         self.bytes = [self.bytes, later.bytes].into_iter().sum();
         self.rate.read = self.rate.read.max(later.rate.read);
         self.rate.written = self.rate.written.max(later.rate.written);
+        self.time = self.time.saturating_add(later.time);
     }
 }
 
@@ -217,7 +221,6 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
-    use std::time::Duration;
 
     use blockdev::testing::{path_of, Tree};
 
@@ -294,10 +297,12 @@ mod tests {
                 Traffic {
                     bytes: units(220, 8040),
                     rate: units(55, 2010),
+                    time: Duration::from_secs(4),
                 },
                 Traffic {
                     bytes: units(0, 30),
                     rate: units(0, 6),
+                    time: Duration::from_secs(5),
                 },
             ]
         );
@@ -323,6 +328,7 @@ mod tests {
             Traffic {
                 bytes: units(4, 8),
                 rate: units(2, 4),
+                time: Duration::from_secs(2),
             }
         );
     }

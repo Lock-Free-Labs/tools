@@ -404,13 +404,21 @@ mod tests {
 
     #[test]
     fn the_window_is_15_minutes_or_the_window_of_the_command_line() {
-        for mode in [Mode::Live, Mode::OneShot] {
-            assert_eq!(window(&[], mode), Ok(Duration::from_mins(15)));
-            assert_eq!(
-                window(&["--window", "10s"], mode),
-                Ok(Duration::from_secs(10))
-            );
-        }
+        assert_eq!(window(&[], Mode::Live), Ok(Duration::from_mins(15)));
+        assert_eq!(
+            window(&["--window", "10s"], Mode::Live),
+            Ok(Duration::from_secs(10))
+        );
+    }
+
+    /// One frame holds the bytes between its two readings, thus no window limits them.
+    #[test]
+    fn one_frame_has_no_window() {
+        assert_eq!(window(&[], Mode::OneShot), Ok(Duration::MAX));
+        assert_eq!(
+            window(&["--window", "10s"], Mode::OneShot),
+            Ok(Duration::MAX)
+        );
     }
 
     #[test]
@@ -431,10 +439,7 @@ mod tests {
     #[test]
     fn the_default_window_is_too_short_only_for_the_live_view() {
         let interval = ["--interval", "2m"];
-        assert_eq!(
-            window(&interval, Mode::OneShot),
-            Ok(Duration::from_mins(15))
-        );
+        assert_eq!(window(&interval, Mode::OneShot), Ok(Duration::MAX));
         let error = window(&interval, Mode::Live).expect_err("a window that is too short");
         assert!(
             error.starts_with(
@@ -470,7 +475,7 @@ mod tests {
         let mut times = [start, start, second, second].into_iter();
         let history = first_history(
             &reader,
-            Duration::from_secs(1),
+            window(&[], Mode::OneShot).expect("a window"),
             || times.next().expect("two looks at the clock for each disk"),
             || tree.device("nvme1n1", 2048, 1024 * 1024),
             |controller| match controller.to_string().as_str() {
@@ -486,13 +491,13 @@ mod tests {
                 "nvme1  A model   41 °C   spare 100 % (threshold 10 %)   used 7 %",
                 "  read           512,000,000 B   488.28 MiB",
                 "  written  1,024,000,000,000 B   953.67 GiB",
-                "  write   256.0 MiB/s  512.00 MiB in 1s",
-                "  read    512.0 KiB/s    1.00 MiB in 1s",
+                "  write   256.0 MiB/s  512.00 MiB in 2s",
+                "  read    512.0 KiB/s    1.00 MiB in 2s",
                 "",
                 "nvme0  A model   SMART data needs root. Run: sudo \"$(command -v seessd)\" nvme1 \
                  nvme0",
-                "  write         0 B/s         0 B in 1s",
-                "  read          0 B/s         0 B in 1s",
+                "  write         0 B/s         0 B in 2s",
+                "  read          0 B/s         0 B in 2s",
             ]
         );
         let narrow = one_frame(&history, Units::Iec, 80);
