@@ -43,7 +43,7 @@ use liveframe::Mode;
 use thiserror::Error;
 
 use crate::disks::Controller;
-use crate::frame::{frame, Size, Style};
+use crate::frame::{frame, Form, Size, Style};
 use crate::history::History;
 use crate::poll::Reader;
 use crate::smart::Health;
@@ -271,7 +271,7 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
         Mode::Live => {
             let style = Style {
                 units,
-                sparklines: true,
+                form: Form::Live,
             };
             // A disk that hangs must not stop the keys and the other disks.
             let disks = reader.disks().iter().map(|disk| disk.controller);
@@ -291,7 +291,7 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
             let wait = || thread::sleep(cli.interval);
             let history = first_history(&reader, window, Instant::now, wait, health)?;
             let width = termsize::stdout_columns().map_or(usize::MAX, usize::from);
-            let frame = one_frame(&history, units, width);
+            let frame = one_frame(&history, cli.interval, units, width);
             Ok(write_output(io::stdout().lock(), &frame))
         }
     }
@@ -300,10 +300,10 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
 /// The frame of `history` that stays: with no sparkline, and with each disk.
 ///
 /// `width` is the width of the terminal. In a pipe, no line is too long.
-fn one_frame(history: &History, units: Units, width: usize) -> String {
+fn one_frame(history: &History, interval: Duration, units: Units, width: usize) -> String {
     let style = Style {
         units,
-        sparklines: false,
+        form: Form::Once { interval },
     };
     let size = Size {
         width,
@@ -506,7 +506,7 @@ mod tests {
             },
         )
         .expect("a history");
-        let frame = one_frame(&history, Units::Iec, usize::MAX);
+        let frame = one_frame(&history, Duration::from_secs(1), Units::Iec, usize::MAX);
         assert_eq!(
             frame.lines().collect::<Vec<_>>(),
             [
@@ -522,7 +522,7 @@ mod tests {
                 "  read          0 B/s         0 B in 1s",
             ]
         );
-        let narrow = one_frame(&history, Units::Iec, 80);
+        let narrow = one_frame(&history, Duration::from_secs(1), Units::Iec, 80);
         let reason = "\n  SMART data needs root. Run: sudo \"$(command -v seessd)\" nvme1 nvme0\n";
         assert!(narrow.contains(reason), "{narrow}");
     }

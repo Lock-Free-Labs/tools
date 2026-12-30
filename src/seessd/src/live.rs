@@ -125,6 +125,7 @@ fn event_loop(
 
 #[cfg(test)]
 mod tests {
+    use crate::frame::Form;
     use std::cell::Cell;
     use std::thread;
 
@@ -164,7 +165,7 @@ mod tests {
     /// The form of the view of each test on a terminal.
     const STYLE: Style = Style {
         units: Units::Iec,
-        sparklines: true,
+        form: Form::Live,
     };
 
     /// A reading of a disk that wrote `written` bytes since its start.

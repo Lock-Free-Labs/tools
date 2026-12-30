@@ -73,9 +73,21 @@ const NO_READING: char = ' ';
 pub struct Style {
     /// The units of the scaled values.
     pub units: Units,
-    /// The frame has a sparkline for each rate. One frame that stays has none, because
-    /// two readings are no history.
-    pub sparklines: bool,
+    /// The kind of the frame.
+    pub form: Form,
+}
+
+/// The kind of a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// A frame of the live view. It has a sparkline for each rate, and the bytes of the
+    /// window.
+    Live,
+    /// One frame that stays. It has no sparkline, because two readings are no history.
+    Once {
+        /// The time between the two readings.
+        interval: Duration,
+    },
 }
 
 /// The size of the area that a frame can use, in cells of the terminal.
@@ -327,7 +339,7 @@ fn rates(disk: &DiskHistory, now: Instant, style: Style, width: usize) -> [Strin
     let numbers_width = RATE_WIDTH + BYTES_WIDTH + IN.width() + time_width;
     let peaks = width
         .checked_sub(label_width + numbers_width)
-        .filter(|count| style.sparklines && *count >= MIN_SPARKLINE_WIDTH)
+        .filter(|count| style.form == Form::Live && *count >= MIN_SPARKLINE_WIDTH)
         .map(|count| disk.peaks(now, count));
     let written = row_values(peaks.as_deref(), |peak| peak.written);
     let read = row_values(peaks.as_deref(), |peak| peak.read);
@@ -406,13 +418,15 @@ mod tests {
     /// The form of the live view.
     const LIVE: Style = Style {
         units: Units::Iec,
-        sparklines: true,
+        form: Form::Live,
     };
 
     /// The form of one frame that stays.
     const ONE_SHOT: Style = Style {
         units: Units::Iec,
-        sparklines: false,
+        form: Form::Once {
+            interval: Duration::from_secs(34),
+        },
     };
 
     /// One disk of a test.
