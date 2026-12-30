@@ -789,10 +789,10 @@ fn a_character_has_its_text_color_below_a_light_cursor_of_a_different_color() {
 }
 
 #[test]
-fn a_character_in_the_background_color_of_its_cell_stays_below_the_cursor() {
-    // A 'g' in the cell of the cursor, with the background color as its text color.
-    let Rgb([red, green, blue]) = BACKGROUND;
-    let hidden = format!("\x1b[38;2;{red};{green};{blue}mg\x1b[2;3H");
+fn a_black_character_on_black_stays_below_the_cursor() {
+    // A black 'g' on black in the cell of the cursor. The terminal draws a character
+    // of each other background color in black or in white.
+    let hidden = "\x1b[38;2;0;0;0;48;2;0;0;0mg\x1b[2;3H";
     // A full block reaches out of its cell, thus the blocks around the cursor put
     // pixels into the cell of the cursor.
     let neighbor = '\u{2588}';
@@ -807,6 +807,11 @@ fn a_character_in_the_background_color_of_its_cell_stays_below_the_cursor() {
         .map(|(x, y, _)| (x, y))
         .collect();
     assert!(!reached.is_empty(), "no block reaches into the cell");
+    for (x, y, pixel) in blanks.enumerate_pixels() {
+        if is_in(cell(), x, y) {
+            assert_eq!(*pixel, Rgb([0, 0, 0]), "the 'g' shows at {x}, {y}");
+        }
+    }
     for opacity in [0.5, 1.0] {
         let look = format!("{hidden}{BLOCK}|opacity={opacity}");
         let frame = frame_at(&look, neighbor, 0.0, FPS);
