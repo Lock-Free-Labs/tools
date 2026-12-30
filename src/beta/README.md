@@ -448,11 +448,12 @@ until the last annotation ends, but not after the `duration` of the recording.
 For a recording that shows a text annotation or a zoom, `beta play` runs the output
 through the terminal emulator of the video export, and it draws the cells of that
 emulator. Thus a sequence that is not in the cells, for example a window title
-or a hyperlink, does not get to your terminal. If your terminal is smaller than
-the recording, it shows only the top-left part, and `beta play` says so before
-the start. Such a recording can have at most 1,000,000 cells. For each other
-recording, also one that has only highlights, `beta play` writes the recorded
-bytes directly.
+or a hyperlink, does not get to your terminal. Of the cursor, only the place and
+the visibility get there, and not the shape, the blink, or the color. If your
+terminal is smaller than the recording, it shows only the top-left part, and
+`beta play` says so before the start. Such a recording can have at most 1,000,000
+cells. For each other recording, also one that has only highlights, `beta play`
+writes the recorded bytes directly.
 
 The emulator does not do all that a real terminal does. Thus one annotation or one
 zoom can change how the recording looks, and a video has the same limits. For

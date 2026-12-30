@@ -979,9 +979,13 @@ open.
 The `cursor` filter sets how the cursor looks in the rendered recording. It
 rewrites the escape sequences that set the cursor in the output events. Thus
 `beta play` shows the visibility, the shape, the blink, and the color as your
-terminal shows them. No standard sequence sets the other options, thus `beta play`
-does not show them. The [preview pane](#the-cursor-in-the-preview), the web export, and
-the video export show each option. The README of `beta` gives the rules of the draw
+terminal shows them. For
+[a recording that shows a text annotation or a zoom](../beta/README.md#annotations-in-beta-play),
+it shows only the visibility. No standard sequence sets the other options, thus
+`beta play` does not show them.
+
+The [preview pane](#the-cursor-in-the-preview), the web export, and the video export
+show each option. The README of `beta` gives the rules of the draw
 [in a video](../beta/README.md#the-cursor-in-a-video) and
 [in the HTML player](../beta/README.md#the-cursor-in-the-html-player).
 
