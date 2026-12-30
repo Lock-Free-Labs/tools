@@ -11445,6 +11445,7 @@ dependencies = [
 name = "seessd"
 version = "0.1.0"
 dependencies = [
+ "blockdev",
  "buildinfo",
  "clap",
  "num-format",

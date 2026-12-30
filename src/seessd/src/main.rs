@@ -4,6 +4,7 @@
 #![deny(unsafe_code, clippy::print_stdout, clippy::print_stderr)]
 #![deny(clippy::indexing_slicing)]
 
+mod disks;
 mod smart;
 mod units;
 

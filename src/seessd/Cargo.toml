@@ -11,12 +11,14 @@ name = "seessd"
 path = "src/main.rs"
 
 [dependencies]
+blockdev.workspace = true
 buildinfo.workspace = true
 clap.workspace = true
 num-format.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+blockdev = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
 
 [lints]
