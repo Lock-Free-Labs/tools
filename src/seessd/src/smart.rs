@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::disks::Controller;
+
 /// The bytes of the log page.
 pub const LOG_PAGE_LEN: usize = 512;
 
@@ -92,6 +94,15 @@ pub enum Fault {
         /// The fault of the reply.
         source: TooShort,
     },
+}
+
+impl Fault {
+    /// The one command that a person runs next. `disks` holds each disk of the screen,
+    /// because the command for root names each of them.
+    pub fn command(&self, disks: &[Controller]) -> String {
+        let _ = disks;
+        String::new()
+    }
 }
 
 /// The values of the disk with the device file `device`.
@@ -236,6 +247,45 @@ mod tests {
             "cannot use the log page of /dev/nvme0: the reply has 511 bytes, and \
              the SMART log page has 512"
         );
+    }
+
+    #[test]
+    fn each_fault_has_its_command() {
+        let screen: Vec<Controller> = crate::fixture::disks(&[("nvme0", "A"), ("nvme1", "B")])
+            .iter()
+            .map(|disk| disk.controller)
+            .collect();
+        let device = || PathBuf::from(DEVICE);
+        let failed = || io::Error::from_raw_os_error(5);
+        for (fault, expected) in [
+            (
+                Fault::NeedsRoot,
+                "sudo \"$(command -v seessd)\" nvme0 nvme1",
+            ),
+            (
+                Fault::Open {
+                    device: device(),
+                    source: failed(),
+                },
+                "ls -l '/dev/nvme0'",
+            ),
+            (
+                Fault::Command {
+                    device: device(),
+                    source: failed(),
+                },
+                "sudo dmesg",
+            ),
+            (
+                Fault::Page {
+                    device: device(),
+                    source: TooShort { found: 1 },
+                },
+                "sudo dmesg",
+            ),
+        ] {
+            assert_eq!(fault.command(&screen), expected, "{fault}");
+        }
     }
 
     /// The log page of one real disk, with what two sources say about it.

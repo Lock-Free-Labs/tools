@@ -29,6 +29,12 @@ pub enum Error {
     Unreadable(#[from] blockdev::Error),
 }
 
+/// The one command that a person runs next for `error`.
+pub fn command_for(error: &blockdev::Error) -> String {
+    let _ = error;
+    String::new()
+}
+
 /// What a person can do about `error`.
 fn next_step(error: &blockdev::Error) -> String {
     let quoted = |path: &Path| shell_quote(&path.to_string_lossy());
@@ -507,6 +513,40 @@ mod tests {
             )),
             "{text}"
         );
+    }
+
+    #[test]
+    fn each_error_of_a_block_device_has_its_command() {
+        let path = || "/a dir/file".into();
+        let failed = || std::io::Error::from_raw_os_error(5);
+        for (error, expected) in [
+            (
+                blockdev::Error::ReadDirectory {
+                    path: path(),
+                    source: failed(),
+                },
+                "ls '/a dir/file'",
+            ),
+            (
+                blockdev::Error::ReadFile {
+                    path: path(),
+                    source: failed(),
+                },
+                "cat '/a dir/file'",
+            ),
+            (
+                blockdev::Error::Parse {
+                    path: path(),
+                    fault: blockdev::Fault::TooFewFields {
+                        found: 2,
+                        needed: 7,
+                    },
+                },
+                "cat '/a dir/file'",
+            ),
+        ] {
+            assert_eq!(command_for(&error), expected, "{error}");
+        }
     }
 
     #[test]

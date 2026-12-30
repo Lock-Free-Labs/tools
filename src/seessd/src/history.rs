@@ -15,6 +15,15 @@ use crate::smart::{Fault, Health};
 /// with the shortest interval of 250ms stays below it.
 const MOST_SAMPLES: u32 = 4096;
 
+/// A source of the newest reading that failed.
+#[derive(Debug, Clone, Copy)]
+pub enum Problem<'a> {
+    /// The counters failed.
+    Counters(&'a blockdev::Error),
+    /// The SMART values failed, after a reading that gave them.
+    Smart(&'a Fault),
+}
+
 /// The history of each disk of one run.
 #[derive(Debug)]
 pub struct History {
@@ -195,14 +204,10 @@ impl DiskHistory {
     }
 
     /// The errors of the newest reading. The values on the screen are then older.
-    pub fn errors(&self) -> Vec<String> {
-        let counters = self.error.as_ref().map(ToString::to_string);
-        let smart = self.smart.fault.as_ref().map(ToString::to_string);
-        counters
-            .into_iter()
-            .chain(smart)
-            .map(|error| format!("{}: {error}", self.disk.controller))
-            .collect()
+    pub fn errors(&self) -> Vec<Problem<'_>> {
+        let counters = self.error.as_ref().map(Problem::Counters);
+        let smart = self.smart.fault.as_ref().map(Problem::Smart);
+        counters.into_iter().chain(smart).collect()
     }
 }
 
@@ -385,7 +390,7 @@ mod tests {
         let disk = only(&history);
         assert_eq!(disk.rate(), moved(10, 100));
         assert_eq!(disk.bytes(), moved(10, 100));
-        assert_eq!(disk.errors(), [format!("nvme0: {}", unreadable())]);
+        assert!(matches!(disk.errors()[..], [Problem::Counters(_)]));
         assert_eq!(disk.smart().expect("values"), &health(43));
 
         history.record(vec![good(after(start, 5000), 1010, 1500)]);
@@ -405,11 +410,31 @@ mod tests {
         }]);
         let disk = only(&history);
         assert_eq!(disk.smart().expect("the last values"), &health(41));
-        assert_eq!(disk.errors(), ["nvme0: SMART data needs root"]);
+        assert!(matches!(
+            disk.errors()[..],
+            [Problem::Smart(Fault::NeedsRoot)]
+        ));
         assert_eq!(disk.bytes(), moved(10, 200));
 
         history.record(vec![good(after(start, 3000), 1010, 1200)]);
         assert!(only(&history).errors().is_empty());
+    }
+
+    #[test]
+    fn each_source_that_fails_gives_its_own_kind_of_problem() {
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        history.record(vec![Poll {
+            counters: Err(unreadable()),
+            health: Err(Fault::NeedsRoot),
+        }]);
+        assert!(matches!(
+            only(&history).errors()[..],
+            [
+                Problem::Counters(blockdev::Error::ReadFile { .. }),
+                Problem::Smart(Fault::NeedsRoot)
+            ]
+        ));
     }
 
     /// A disk that never gave SMART values has no old value to keep. The fault is then

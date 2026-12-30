@@ -24,7 +24,7 @@ use textfit::{pad_right, truncate_to_budget};
 use unicode_width::UnicodeWidthStr;
 
 use crate::disks::{self, Controller};
-use crate::history::{DiskHistory, History};
+use crate::history::{DiskHistory, History, Problem};
 use crate::smart::{DataUnits, Fault, Health};
 use crate::units::{exact, Units};
 
@@ -96,7 +96,13 @@ pub fn frame(history: &History, now: Instant, style: Style, size: Size) -> Strin
     let banner = history
         .disks()
         .iter()
-        .flat_map(DiskHistory::errors)
+        .flat_map(|disk| {
+            let controller = disk.disk().controller;
+            disk.errors().into_iter().map(move |problem| match problem {
+                Problem::Counters(error) => format!("{controller}: {error}"),
+                Problem::Smart(fault) => format!("{controller}: {fault}"),
+            })
+        })
         .flat_map(|error| banner_lines(&error, size.width))
         .collect();
     let names: Vec<Controller> = history
@@ -565,6 +571,11 @@ mod tests {
         }
     }
 
+    /// The file of the counters of a disk, with a short root.
+    fn counter_file() -> std::path::PathBuf {
+        std::path::Path::new("/x").join(blockdev::testing::path_of("nvme0n1", "stat"))
+    }
+
     /// The lines of `text`.
     fn lines(text: &str) -> Vec<&str> {
         text.lines().collect()
@@ -725,7 +736,31 @@ mod tests {
             [
                 "nvme1  T-FORCE TM8FGQ004T",
                 "  No SMART data: cannot read the log page of /dev/nvme1: Input/output error (os",
-                "  error 5)",
+                "  error 5). Run: sudo dmesg",
+                write,
+                read,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_device_file_that_does_not_open_gives_the_command_that_shows_it() {
+        let view = View::of(&[Load {
+            smart: || {
+                Err(Fault::Open {
+                    device: "/dev/nvme1".into(),
+                    source: std::io::Error::from_raw_os_error(2),
+                })
+            },
+            ..quiet()
+        }]);
+        let [_, _, _, write, read] = quiet_block();
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, TALL)),
+            [
+                "nvme1  T-FORCE TM8FGQ004T",
+                "  No SMART data: cannot open /dev/nvme1: No such file or directory (os error",
+                "  2). Run: ls -l '/dev/nvme1'",
                 write,
                 read,
             ]
@@ -878,9 +913,13 @@ mod tests {
     #[test]
     fn a_reading_that_fails_shows_a_red_error_and_the_last_numbers() {
         let view = View::of(&[busy()]).after_a_failure();
-        let error = format!("nvme0: {}", unreadable());
         let glyphs = view.glyphs(LIVE, 120, TALL);
-        assert_eq!(lines(&glyphs).get(..2), Some(&[error.as_str(), ""][..]));
+        let blockdev::Error::ReadFile { path, .. } = unreadable() else {
+            panic!("the error of a file");
+        };
+        let error = format!("nvme0: {}. Run: cat '{}'", unreadable(), path.display());
+        let banner = glyphs.split("\n\n").next().expect("a banner");
+        assert_eq!(banner.replace("\n  ", " "), error);
         assert!(
             glyphs.contains("  312.0 MiB/s   12.91 GiB in 34s\n"),
             "{glyphs}"
@@ -903,7 +942,7 @@ mod tests {
         });
         let banner = [
             "nvme0: cannot read the log page of /dev/nvme0: the controller refused the",
-            "  command with the NVMe status 0x4002",
+            "  command with the NVMe status 0x4002. Run: sudo dmesg",
         ];
         let glyphs = view.glyphs(LIVE, 80, TALL);
         assert_eq!(
@@ -914,6 +953,50 @@ mod tests {
         for (line, glyphs) in painted.lines().zip(banner) {
             assert!(line.starts_with(&format!("{RED}{glyphs}")), "{line:?}");
         }
+    }
+
+    #[test]
+    fn a_counter_that_fails_gives_its_command_in_one_piece() {
+        let mut view = View::of(&[busy()]);
+        view.history.record(vec![Poll {
+            counters: Err(blockdev::Error::ReadFile {
+                path: counter_file(),
+                source: std::io::Error::from_raw_os_error(2),
+            }),
+            health: Ok(health(43, 3, 0, 0)),
+        }]);
+        let file = counter_file();
+        let file = file.display();
+        let glyphs = view.glyphs(LIVE, 80, TALL);
+        assert_eq!(
+            lines(&glyphs).get(..4),
+            Some(
+                &[
+                    format!("nvme0: cannot read {file}: No such file or directory (os").as_str(),
+                    "  error 2).",
+                    &format!("  Run: cat '{file}'"),
+                    "",
+                ][..]
+            )
+        );
+    }
+
+    /// The command names each disk of the screen, also after good values.
+    #[test]
+    fn a_disk_that_needs_root_after_good_values_names_each_disk() {
+        let view = View::of(&[busy(), quiet()]).after_a_smart_fault(|| Fault::NeedsRoot);
+        let glyphs = view.glyphs(LIVE, 80, TALL);
+        let command = "Run: sudo \"$(command -v seessd)\" nvme0 nvme1";
+        assert_eq!(
+            lines(&glyphs).get(..3),
+            Some(
+                &[
+                    format!("nvme0: SMART data needs root. {command}").as_str(),
+                    &format!("nvme1: SMART data needs root. {command}"),
+                    "",
+                ][..]
+            )
+        );
     }
 
     /// A low terminal loses whole blocks from the bottom, and one line gives their count.
