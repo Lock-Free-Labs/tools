@@ -20,8 +20,8 @@ pub enum Error {
     Pick(#[from] disks::Error),
     /// The command names no disk, and the host has none.
     #[error(
-        "this host has no NVMe disk, and seessd shows only NVMe disks\n\nTo see each disk of this \
-         host, run this command:\n\n    lsblk --nodeps -o NAME,TRAN,MODEL"
+        "this host has no NVMe disk, and seessd shows only NVMe disks\n\n{}",
+        disks::LIST_EACH_DISK
     )]
     NoDisk,
     /// A list of disks or a counter cannot be read.

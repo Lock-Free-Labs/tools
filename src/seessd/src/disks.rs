@@ -31,6 +31,10 @@ const MOST: usize = 3;
 /// The model name of a controller that gives none.
 const UNKNOWN_MODEL: &str = "unknown model";
 
+/// The next step on a host with no NVMe disk.
+pub const LIST_EACH_DISK: &str = "To see each disk of this host, run this command:\n\n    \
+                                  lsblk --nodeps -o NAME,TRAN,MODEL";
+
 /// One NVMe controller. Its text is its name, for example `nvme0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Controller(u32);
@@ -192,7 +196,9 @@ pub fn select(existing: &[Controller], picked: &[String]) -> Result<Vec<Controll
 /// The disks that exist, and a command that shows the first ones of `command`.
 fn advice(existing: &[Controller], command: &[Controller]) -> String {
     if existing.is_empty() {
-        return "No NVMe disk exists, and seessd shows only NVMe disks.".to_owned();
+        return format!(
+            "No NVMe disk exists, and seessd shows only NVMe disks.\n\n{LIST_EACH_DISK}"
+        );
     }
     let command = command.get(..MOST).unwrap_or(command);
     format!(
