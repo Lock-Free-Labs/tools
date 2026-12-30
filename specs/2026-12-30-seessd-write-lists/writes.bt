@@ -1,0 +1,218 @@
+/*
+ * Counts the bytes that each file gives to a disk at page writeback.
+ *
+ * The spec `specs/2026-12-30-seessd-write-lists-design.md` describes the design.
+ * Run it with `-f json`. The program counts only the disks in the map `@disks`. Thus the
+ * caller adds a `begin` probe after this text, and that probe puts the kernel device
+ * number (`major << 20 | minor`) of each disk into the map:
+ *
+ *     begin { @disks[(uint32)271581184] = 1; @disks[(uint32)271581185] = 1; }
+ *
+ * Each second it prints one map, or nothing if the map is empty. The key of an entry is
+ *
+ *     disk, device of the file system, inode, generation
+ *
+ * and the value is the count of bytes since the last map. For bytes that belong to
+ * no file, the device and the generation are 0, and the inode is a class:
+ *
+ *     1  zeroes    a command that writes zeroes, and moves no data
+ *     2  kernel    a buffer of the kernel, for example the log of XFS
+ *     3  direct    the memory of a program, or a page that is not in writeback (O_DIRECT)
+ *     4  metadata  a page of the block device, for example the journal of ext4, or swap
+ *                  on a partition
+ *
+ * Before the first map that holds a file, it prints the names of the path of that
+ * file, from the file to the root of its file system, and then the line `end`. When a
+ * file that it counted gets a new name, it prints the new path in the same form. Each
+ * line of a path holds the time at which the program started to read the path. The path
+ * with the latest time is the correct one. After each second it prints the line `tick`,
+ * also when it printed no map.
+ */
+
+config = {
+  max_strlen = 1024;           /* see `print_path` */
+  perf_rb_pages = 8192;        /* 32 MiB: the names of 16,384 files at 12 levels */
+  print_maps_on_exit = false;
+  str_trunc_trailer = "";
+}
+
+/* `print` and `clear` are asynchronous, thus a write between them would get lost.
+ * The probe thus fills one map, and the interval prints and clears the other one. */
+let @even = percpuhash(16384);
+let @odd = percpuhash(16384);
+
+/* The files that the program counted. When the map is full, the kernel drops the files
+ * that had no use for the longest time. */
+let @counted = lruhash(65536);
+
+/* The kernel device numbers of the disks to count. The caller adds a `begin` probe that
+ * fills this map. */
+let @disks = hash(1024);
+
+/* Prints each name of the path from `$entry` to the root of its file system.
+ *
+ * Do not set `max_strlen` below 1024. `str` of bpftrace 0.25.0 then writes one byte after
+ * its buffer. On a host with 32 processors, that byte is after the last buffer, and the
+ * kernel refuses the program with the error -13. On a host with 6 processors it loads.
+ * Thus each `str` gives its own size. NAME_MAX is 255 bytes, and one byte ends the text. */
+macro print_path($file, $entry) {
+  let $time = nsecs;
+  let $name = $entry;
+  let $root = (uint64)$entry->d_sb->s_root;
+  for ($depth : 0..64) {
+    if ((uint64)$name == $root) {
+      print(("end", $time, $file, $depth, ""));
+      break;
+    }
+    /* An event holds the largest size of its text, thus a short name gets a short
+     * event. With one size, a `sync` of 8,000 files lost a third of the names. */
+    if ($name->__d_name.len < 48) {
+      print(("name", $time, $file, $depth, str($name->__d_name.name, 48)));
+    } else {
+      print(("name", $time, $file, $depth, str($name->__d_name.name, 256)));
+    }
+    if ((uint64)$name->d_parent == (uint64)$name) { break; }
+    $name = $name->d_parent;
+  }
+}
+
+macro count_file(@map, @counted, $disk, $inode, $bytes) {
+  let $file = ((uint32)$inode->i_sb->s_dev, (uint64)$inode->i_ino,
+               (uint32)$inode->i_generation);
+  let $key = ($disk, $file.0, $file.1, $file.2);
+  if (!has_key(@map, $key)) {
+    /* A rename or a new link after this line prints the new path. One before this line
+     * is in the path that the next lines read. Thus no new name gets lost. */
+    @counted[$file] = 1;
+    let $alias = (uint64)$inode->i_dentry.first;
+    if ($alias != 0) {
+      let $entry = (struct dentry *)($alias - offsetof(struct dentry, d_u.d_alias));
+      print_path($file, $entry);
+    }
+  }
+  @map[$key] = sum($bytes);
+}
+
+/* Prints the new path of a file, if the program counted the file. */
+macro print_new_path(@counted, $entry) {
+  let $inode = $entry->d_inode;
+  let $file = ((uint32)$inode->i_sb->s_dev, (uint64)$inode->i_ino,
+               (uint32)$inode->i_generation);
+  if (has_key(@counted, $file)) { print_path($file, $entry); }
+}
+
+macro count_class(@epoch, @even, @odd, $disk, class, $bytes) {
+  let $key = ($disk, (uint32)0, (uint64)class, (uint32)0);
+  if (@epoch & 1) { @odd[$key] = sum($bytes); } else { @even[$key] = sum($bytes); }
+}
+
+/* The kernel calls this tracepoint one time for each bio of each device. A device
+ * mapper and a loop device give a new bio to the disk below them, and the new bio
+ * holds the same pages. Thus the bio of the disk names the file, and each byte
+ * counts one time. */
+rawtracepoint:vmlinux:block_bio_queue
+{
+  $bio = args.bio;
+  $op = (uint64)$bio->bi_opf & 0xff;
+  /* REQ_OP_WRITE, REQ_OP_ZONE_APPEND, REQ_OP_WRITE_ZEROES: the operations that
+   * the kernel counts as written sectors. */
+  if ($op != 1 && $op != 7 && $op != 9) { return; }
+  $disk = (uint32)$bio->bi_bdev->bd_disk->part0->bd_dev;
+  if (!has_key(@disks, $disk)) { return; }
+  $left = (uint64)$bio->bi_iter.bi_size;
+  if ($left == 0) { return; }
+  if ($op == 9) { count_class(@epoch, @even, @odd, $disk, 1, $left); return; }
+
+  /* One bio of a loop device can hold the pages of more than one file. The size of a bio
+   * is a number of 32 bits, thus it holds at most 1,048,576 pages of 4 KiB. BIO_MAX_VECS
+   * does not limit a bio that takes a registered buffer of io_uring. */
+  $done = (uint64)$bio->bi_iter.bi_bvec_done;
+  $vector = (struct bio_vec *)$bio->bi_io_vec + $bio->bi_iter.bi_idx;
+  for ($i : 0..1048576) {
+    if ($left == 0) { break; }
+    $part = $vector + $i;
+    $bytes = (uint64)$part->bv_len - $done;
+    $done = 0;
+    if ($bytes > $left) { $bytes = $left; }
+    $left -= $bytes;
+
+    /* The first page of a folio holds the flags and the file. */
+    $page = $part->bv_page;
+    $head = (uint64)$page->compound_head;
+    if ($head & 1) { $page = (struct page *)($head - 1); }
+    $flags = (uint64)$page->flags.f;
+    $type = (uint64)$page->page_type >> 24;
+    $mapping = (uint64)$page->mapping;
+    let $inode = (struct inode *)0;
+
+    if ($type >= PGTY_buddy && $type < PGTY_mapcount_underflow && $type != PGTY_hugetlb) {
+      /* The page has a type, for example a slab, and its other fields are different. A huge
+       * page (`hugetlb`) also has a type, but its address space is that of a usual page. */
+      count_class(@epoch, @even, @odd, $disk, 2, $bytes);
+      continue;
+    } else if (($flags >> PG_swapcache) & ($flags >> PG_swapbacked) & 1) {
+      /* The entry of a page in the swap cache holds the number of the swap area. Its
+       * inode is the swap file, or the block device of a swap partition. */
+      $slot = ((struct folio *)$page)->swap.val >> 58;
+      $swap = *(struct swap_info_struct **)(kaddr("swap_info") + $slot * 8);
+      $inode = $swap->swap_file->f_mapping->host;
+    } else if ($mapping == 0) {
+      count_class(@epoch, @even, @odd, $disk, 2, $bytes);
+      continue;
+    } else if ($mapping & 3) {
+      count_class(@epoch, @even, @odd, $disk, 3, $bytes);
+      continue;
+    } else {
+      $inode = ((struct address_space *)$mapping)->host;
+    }
+
+    if (((uint64)$inode->i_mode & 0xf000) != 0x8000) {
+      count_class(@epoch, @even, @odd, $disk, 4, $bytes);
+    } else if ((($flags >> PG_writeback) & 1) == 0) {
+      count_class(@epoch, @even, @odd, $disk, 3, $bytes);
+    } else if (@epoch & 1) {
+      count_file(@odd, @counted, $disk, $inode, $bytes);
+    } else {
+      count_file(@even, @counted, $disk, $inode, $bytes);
+    }
+  }
+}
+
+/* Many programs write a file with a temporary name, give it to the disk with `fsync`, and
+ * then give it its real name. A rename moves the entry of the file, thus the entry has
+ * its new name at the end of this function. */
+fexit:vfs_rename
+{
+  if (retval != 0) { return; }
+  $moved = args.rd->old_dentry;
+  print_new_path(@counted, $moved);
+  if (args.rd->flags & 2) {  /* RENAME_EXCHANGE: the two files change their names */
+    $other = args.rd->new_dentry;
+    print_new_path(@counted, $other);
+  }
+}
+
+/* A program can also give a file its real name with a new link, and then remove the
+ * temporary name. Git does this for a pack, and a file from `O_TMPFILE` has no other way.
+ * The new entry holds the file at the end of this function. */
+fexit:vfs_link
+{
+  if (retval != 0) { return; }
+  $linked = args.new_dentry;
+  print_new_path(@counted, $linked);
+}
+
+interval:s:1
+{
+  if (@epoch & 1) {
+    @epoch = 0;
+    print(@odd);
+    clear(@odd);
+  } else {
+    @epoch = 1;
+    print(@even);
+    clear(@even);
+  }
+  /* When the reader is gone, this line ends bpftrace, also when no disk gets data. */
+  print(("tick", @epoch));
+}
