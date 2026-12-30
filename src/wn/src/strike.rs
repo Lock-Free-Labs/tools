@@ -123,21 +123,18 @@ impl<'a> Strikes<'a> {
             }
             let class = closer.run.marks % RULE_OF_THREE;
             let floor = floors.get(class).copied().unwrap_or(0);
-            let opener = delimiters
-                .iter()
-                .zip(&live)
-                .enumerate()
-                .take(at)
-                .skip(floor)
-                .rev()
-                .find(|(_, (opener, live))| {
-                    **live
-                        && opener.can_open
-                        && (!(closer.can_open || opener.can_close)
-                            || class == 0
-                            || !(opener.run.marks + closer.run.marks).is_multiple_of(RULE_OF_THREE))
-                });
-            if let Some((index, (opener, _))) = opener {
+            // Each side ends in front of the closer before the zip, because a
+            // `Zip` steps back over each later item one at a time.
+            let openers = delimiters.iter().enumerate().take(at).skip(floor);
+            let alive = live.iter().take(at).skip(floor);
+            let opener = openers.zip(alive).rfind(|((_, opener), live)| {
+                **live
+                    && opener.can_open
+                    && (!(closer.can_open || opener.can_close)
+                        || class == 0
+                        || !(opener.run.marks + closer.run.marks).is_multiple_of(RULE_OF_THREE))
+            });
+            if let Some(((index, opener), _)) = opener {
                 if opener.run.marks == closer.run.marks {
                     strikes.push(Strike {
                         opener: opener.run,
