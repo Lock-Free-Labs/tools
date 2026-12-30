@@ -3,7 +3,7 @@
 //! A run holds one or more jobs. The statuses of a job are a subset of the
 //! statuses of a run, thus a job uses [`RunState`] for its state.
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::run::{span, RunState};
 
@@ -55,14 +55,14 @@ pub struct Job {
     pub labels: Vec<String>,
     /// When GitHub created the job. A job that waits, waits from this time.
     /// The value is `None` when GitHub gives none.
-    pub created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<Timestamp>,
     /// When a runner started the job. The value is `None` while the job waits,
     /// also when GitHub gives a start time for it. A job that does not wait and
     /// has no start time takes its creation time. The value is `None` when
     /// GitHub gives neither time.
-    pub started_at: Option<DateTime<Utc>>,
+    pub started_at: Option<Timestamp>,
     /// When the job finished. The value is `None` while the job is active.
-    pub completed_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<Timestamp>,
     /// The address of the job page on GitHub. The text is empty when GitHub
     /// gives none.
     pub url: String,
@@ -84,7 +84,7 @@ impl Job {
     /// whole minutes for its cost, and calls this function rather than a copy
     /// of the rule.
     #[must_use]
-    pub fn runner_time(&self, now: DateTime<Utc>) -> Option<std::time::Duration> {
+    pub fn runner_time(&self, now: Timestamp) -> Option<std::time::Duration> {
         if self.state == RunState::Queued {
             return None;
         }
@@ -101,20 +101,15 @@ impl Job {
 mod tests {
     use std::time::Duration;
 
-    use chrono::TimeZone;
-
     use super::*;
 
-    fn at(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 6, hour, minute, second)
+    fn at(hour: u32, minute: u32, second: u32) -> Timestamp {
+        format!("2026-11-06T{hour:02}:{minute:02}:{second:02}Z")
+            .parse()
             .unwrap()
     }
 
-    fn job(
-        state: RunState,
-        started_at: Option<DateTime<Utc>>,
-        completed_at: Option<DateTime<Utc>>,
-    ) -> Job {
+    fn job(state: RunState, started_at: Option<Timestamp>, completed_at: Option<Timestamp>) -> Job {
         Job {
             labels: Vec::new(),
             id: JobId(1),

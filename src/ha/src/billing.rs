@@ -14,7 +14,9 @@ use std::hash::{Hash, Hasher};
 use std::iter::Sum;
 use std::ops::{Add, AddAssign};
 
-use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan};
 
 use crate::cost::{PriceBook, Prices, Sku};
 use crate::github::SourceError;
@@ -29,7 +31,7 @@ pub const BILLED_PRODUCT: &str = "actions";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageItem {
     /// The moment of the usage. Its UTC date picks the day.
-    pub date: DateTime<Utc>,
+    pub date: Timestamp,
     /// The product, for example `actions` or `copilot`.
     pub product: String,
     /// The amount at list price, before any discount.
@@ -54,6 +56,12 @@ impl UsageItem {
             list_price: self.gross,
         }
     }
+}
+
+/// The UTC day that holds `at`. Each window of the box counts these days.
+#[must_use]
+pub fn utc_day(at: Timestamp) -> Date {
+    TimeZone::UTC.to_datetime(at).date()
 }
 
 /// Whether the box counts the item: its product is [`BILLED_PRODUCT`].
@@ -93,7 +101,7 @@ pub struct MissingOrganization;
 /// and the `pricePerUnit` of each runner SKU that its items name.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DailyUsage {
-    days: BTreeMap<NaiveDate, Amounts>,
+    days: BTreeMap<Date, Amounts>,
     prices: Prices,
 }
 
@@ -151,10 +159,10 @@ impl DailyUsage {
     /// SKU comes from its newest billed item that has a price.
     #[must_use]
     pub fn from_items(items: &[UsageItem]) -> DailyUsage {
-        let mut days: BTreeMap<NaiveDate, Amounts> = BTreeMap::new();
-        let mut newest: BTreeMap<Sku, (DateTime<Utc>, Usd)> = BTreeMap::new();
+        let mut days: BTreeMap<Date, Amounts> = BTreeMap::new();
+        let mut newest: BTreeMap<Sku, (Timestamp, Usd)> = BTreeMap::new();
         for item in items.iter().filter(|item| is_billed(item)) {
-            *days.entry(item.date.date_naive()).or_default() += item.amounts();
+            *days.entry(utc_day(item.date)).or_default() += item.amounts();
             let (Some(sku), Some(price)) = (Sku::of_billing_name(&item.sku), item.price_per_unit)
             else {
                 continue;
@@ -203,11 +211,10 @@ impl DailyUsage {
 
     /// Sums the days into the four windows of the box.
     #[must_use]
-    pub fn windows(&self, today: NaiveDate) -> Windows {
+    pub fn windows(&self, today: Date) -> Windows {
         let sum_of = |days_back: i64| -> Amounts {
-            let first = today
-                .checked_sub_signed(Duration::days(days_back))
-                .unwrap_or(NaiveDate::MIN);
+            // At the start of the calendar, the window holds fewer days.
+            let first = today.saturating_sub(days_back.days());
             self.days
                 .range(first..=today)
                 .map(|(_, amounts)| *amounts)
@@ -216,7 +223,8 @@ impl DailyUsage {
         Windows {
             today: sum_of(0),
             yesterday: today
-                .pred_opt()
+                .yesterday()
+                .ok()
                 .and_then(|day| self.days.get(&day).copied())
                 .unwrap_or_default(),
             last_7_days: sum_of(6),
@@ -229,9 +237,9 @@ impl DailyUsage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct YearMonth {
     /// The year, for example `2026`.
-    pub year: i32,
+    pub year: i16,
     /// The month from 1 (January) to 12 (December).
-    pub month: u32,
+    pub month: i8,
 }
 
 /// The months that the 30 days `today - 29 ..= today` touch, oldest first.
@@ -239,11 +247,9 @@ pub struct YearMonth {
 /// The usage endpoints take one month for each request. The result holds one
 /// month or two.
 #[must_use]
-pub fn months_to_fetch(today: NaiveDate) -> Vec<YearMonth> {
-    let first = today
-        .checked_sub_signed(Duration::days(29))
-        .unwrap_or(NaiveDate::MIN);
-    let of = |date: NaiveDate| YearMonth {
+pub fn months_to_fetch(today: Date) -> Vec<YearMonth> {
+    let first = today.saturating_sub(29.days());
+    let of = |date: Date| YearMonth {
         year: date.year(),
         month: date.month(),
     };
@@ -617,7 +623,7 @@ impl BillingBoard {
 
     /// The rows and the totals for the UTC day `today`.
     #[must_use]
-    pub fn view(&self, today: NaiveDate) -> BillingView {
+    pub fn view(&self, today: Date) -> BillingView {
         let mut sum = Windows::default();
         let mut partial = false;
         let accounts = self
@@ -671,7 +677,6 @@ impl BillingBoard {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::run::CALENDAR_ENDS;
 
     #[test]
     fn the_missing_scope_text_names_the_variable_or_the_login() {
@@ -727,11 +732,11 @@ mod tests {
         assert_eq!(needed_scope(&[]), "");
     }
 
-    fn day(text: &str) -> NaiveDate {
+    fn day(text: &str) -> Date {
         text.parse().expect("a date")
     }
 
-    fn today() -> NaiveDate {
+    fn today() -> Date {
         day("2026-11-06")
     }
 
@@ -825,14 +830,14 @@ mod tests {
 
     #[test]
     fn a_day_at_each_end_of_the_calendar_has_its_windows() {
-        let [first, last] = CALENDAR_ENDS;
+        let [first, last] = [Timestamp::MIN, Timestamp::MAX].map(|at| at.to_string());
         let one = |billed: f64| Amounts {
             billed: amount(billed),
             list_price: amount(billed),
         };
         let usage = DailyUsage::from_items(&[
-            item_at(first, "actions", 1.0, 1.0),
-            item_at(last, "actions", 2.0, 2.0),
+            item_at(&first, "actions", 1.0, 1.0),
+            item_at(&last, "actions", 2.0, 2.0),
         ]);
         for (today, windows) in [
             ("-009999-01-01", [0.0, 0.0, 0.0, 0.0]),
@@ -1083,7 +1088,7 @@ mod tests {
         assert_eq!(usage.prices().get(Sku::Linux), Some(amount(0.006)));
     }
 
-    fn ym(year: i32, month: u32) -> YearMonth {
+    fn ym(year: i16, month: i8) -> YearMonth {
         YearMonth { year, month }
     }
 

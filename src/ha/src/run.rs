@@ -6,20 +6,25 @@
 use std::collections::HashSet;
 use std::hash::Hash;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::target::RepoName;
-
-/// The first and the last second of the calendar of `jiff`, for the tests of the
-/// ends of the calendar.
-#[cfg(test)]
-pub(crate) const CALENDAR_ENDS: [&str; 2] = ["-009999-01-02T01:59:59Z", "9999-12-30T22:00:00Z"];
 
 /// The time from one instant to a later one. A clock that runs behind makes
 /// a negative span, and that gives zero.
 #[must_use]
-pub fn span(from: DateTime<Utc>, to: DateTime<Utc>) -> std::time::Duration {
-    std::time::Duration::from_secs(u64::try_from((to - from).num_seconds()).unwrap_or(0))
+pub fn span(from: Timestamp, to: Timestamp) -> std::time::Duration {
+    std::time::Duration::from_secs(u64::try_from(to.duration_since(from).as_secs()).unwrap_or(0))
+}
+
+/// The time `lookback` before `now`.
+///
+/// `--window` has no maximum, and `jiff` holds no time before the year -9999. A
+/// lookback that goes past that end gives the smallest time, [`Timestamp::MIN`],
+/// and no time that `ha` can hold is before it.
+#[must_use]
+pub fn time_before(now: Timestamp, lookback: std::time::Duration) -> Timestamp {
+    now.checked_sub(lookback).unwrap_or(Timestamp::MIN)
 }
 
 /// The database ID that GitHub gives to one workflow run.
@@ -154,16 +159,16 @@ pub struct Run {
     /// What the run is doing now, or how it ended.
     pub state: RunState,
     /// When the run started. The creation time is the fallback.
-    pub started_at: DateTime<Utc>,
+    pub started_at: Timestamp,
     /// When GitHub made the run. A re-run does not change it.
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     /// When the run last changed at GitHub. This is not the end of a finished
     /// run, because GitHub can change it after the last job of the run ended.
     /// On 2026-11-06, 4 of 29 finished runs of one repository had an update
     /// from 59 s to 18 minutes after their last job ended. The board gives the
     /// end of a finished run from its jobs, and uses this time only when the
     /// jobs do not give an end.
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
     /// The address of the run page on GitHub.
     pub url: String,
 }
@@ -184,7 +189,7 @@ mod tests {
     use super::*;
 
     fn run_with(id: u64, title: &str) -> Run {
-        let time = DateTime::<Utc>::UNIX_EPOCH;
+        let time = Timestamp::UNIX_EPOCH;
         Run {
             head_sha: None,
             visibility: crate::run::Visibility::Private,

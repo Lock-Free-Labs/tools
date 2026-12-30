@@ -9,7 +9,6 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use chrono::{Local, Utc};
 use clap::{CommandFactory, FromArgMatches, Parser};
 use ha::action::GhActionSender;
 use ha::app::{App, RunError, TerminalEvents};
@@ -20,6 +19,8 @@ use ha::github::GhSource;
 use ha::settings::{self, CommandLine, Settings};
 use ha::status::{RateLimit, Status};
 use ha::worker::{self, Worker};
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 
 /// The exit status of a run that `ha` refuses because of its settings.
 const EXIT_USAGE: u8 = 2;
@@ -147,8 +148,8 @@ fn run_view(settings: &Settings, rate: RateLimit, worker: &Worker) -> Result<(),
         &opener,
         &actions,
         worker,
-        &Utc::now,
-        &|| Local,
+        &Timestamp::now,
+        &TimeZone::system,
         settings
             .billing
             .then(|| BillingBoard::new(accounts_of(&settings.targets))),

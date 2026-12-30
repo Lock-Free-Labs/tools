@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::github::SourceError;
 use crate::suspect::Suspicion;
@@ -18,7 +18,7 @@ pub struct RateLimit {
     /// The number of requests that remain in this window.
     pub remaining: u64,
     /// When the window ends and the count resets.
-    pub reset: DateTime<Utc>,
+    pub reset: Timestamp,
 }
 
 impl RateLimit {
@@ -42,7 +42,7 @@ pub struct Message {
     /// The text that the status line shows.
     pub text: String,
     /// When the message was posted. The message ages from this instant.
-    pub posted_at: DateTime<Utc>,
+    pub posted_at: Timestamp,
 }
 
 /// Why the repository list of one owner is not whole.
@@ -75,19 +75,19 @@ impl std::fmt::Display for OwnerProblem {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Status {
     /// When the last refresh cycle ended. `None` before the first cycle ends.
-    pub last_refresh: Option<DateTime<Utc>>,
+    pub last_refresh: Option<Timestamp>,
     /// True while a refresh cycle runs.
     pub refreshing: bool,
     /// The last rate limit that GitHub stated.
     pub rate: Option<RateLimit>,
     /// When the worker stops to slow down. `Some` while it slows down.
-    pub backoff_until: Option<DateTime<Utc>>,
+    pub backoff_until: Option<Timestamp>,
     /// The owners whose repository list failed, was cut, or was suspect, with the problem of
     /// each. The status line shows the text of the problem.
     pub owner_errors: Vec<(OwnerName, OwnerProblem)>,
     /// The time of the last good list of each owner that has one. The status
     /// line uses it to say since when an owner is stale.
-    pub owner_listed_at: BTreeMap<OwnerName, DateTime<Utc>>,
+    pub owner_listed_at: BTreeMap<OwnerName, Timestamp>,
     /// The error of the last check for merge queues, when a check failed.
     pub queue_error: Option<String>,
     /// A one-off message, for example the address after a failed open. It
@@ -104,10 +104,9 @@ impl Status {
     /// future of `now` is live. Every reader of the message uses this method,
     /// so the rule for the end of its life is in one place.
     #[must_use]
-    pub fn message_at(&self, now: DateTime<Utc>) -> Option<&Message> {
+    pub fn message_at(&self, now: Timestamp) -> Option<&Message> {
         self.message.as_ref().filter(|message| {
-            (now - message.posted_at)
-                .to_std()
+            std::time::Duration::try_from(now.duration_since(message.posted_at))
                 .map_or(true, |age| age < MESSAGE_LIFETIME)
         })
     }
@@ -121,7 +120,7 @@ mod tests {
         RateLimit {
             limit,
             remaining,
-            reset: DateTime::<Utc>::UNIX_EPOCH,
+            reset: Timestamp::UNIX_EPOCH,
         }
     }
 

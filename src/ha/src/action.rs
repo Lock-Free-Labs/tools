@@ -430,7 +430,7 @@ mod tests {
 
     #[test]
     fn a_confirm_copies_what_the_box_shows_from_the_run_and_the_job() {
-        let time = chrono::DateTime::<chrono::Utc>::UNIX_EPOCH;
+        let time = jiff::Timestamp::UNIX_EPOCH;
         let run = Run {
             head_sha: None,
             visibility: crate::run::Visibility::Private,

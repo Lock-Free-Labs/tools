@@ -185,7 +185,7 @@ mod tests {
         RateLimit {
             limit: 5000,
             remaining,
-            reset: chrono::DateTime::UNIX_EPOCH,
+            reset: jiff::Timestamp::UNIX_EPOCH,
         }
     }
 
