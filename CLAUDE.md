@@ -2690,6 +2690,97 @@ fn test_truncate_utf8_safety() {
 }
 ```
 
+## Indexes and Slices
+
+Code outside the tests **must not** use an index or a slice that can panic.
+`clippy::indexing_slicing` is `warn` in the workspace lint set, and each check
+runs clippy with `-D warnings`. Thus a new site fails the build.
+
+### Why
+
+An index past the end is a panic, also in a release build. The length often comes
+from outside the program: a file, a line that a different tool prints, a read of a
+terminal, or the width of a window. Before issue #732, this workspace had 315
+such sites. A check in a different line made each one safe, and the compiler does
+not compare the check with the index. A later change of the check then gives a
+panic, and no build step reports it.
+
+### Usage
+
+Use the first of these forms that fits:
+
+1. **A form that cannot panic.**
+
+   | In place of | Use |
+   | --- | --- |
+   | `fields[1]` behind a check of the length | a slice pattern (`let [_, second, ..] = fields.as_slice() else { … }`), or `nth(1)` on the iterator |
+   | `&command[1..]` | `split_first` |
+   | `&buffer[..count]` behind a read | `buffer.get(..count)` |
+   | `&line[..place]` and `&line[place + 1..]` | `split_once` for text, and `split_at_checked` for a slice |
+   | `rows[index]` in a loop over `index` | `iter().enumerate()`, `zip`, `windows`, or `as_chunks` |
+   | `layout.split(area)[0]` of ratatui | `let [table, footer] = layout.areas(area)` |
+
+2. **A type that holds the bound.** For example, `run_go` of `goup` takes the
+   arguments only, and not a list whose first item is the program. `FontManager`
+   of `termvideo` holds its first font in a field of its own, thus "no font" is
+   not possible.
+3. **An exemption**, only if 1 and 2 do not work. Put it on the smallest item. Its
+   reason names the check that bounds the index:
+
+   ```rust
+   #[expect(
+       clippy::indexing_slicing,
+       reason = "the type invariant holds `start` below the length of a full ring, and Verus proves the bound of the index"
+   )]
+   ```
+
+- **Handle the `None`.** `unwrap_or_default` is wrong where an empty value gives a
+  wrong result with no message. For example, a read can report more bytes than the
+  buffer holds only when the reader is defective. A tool that copies or hashes these
+  bytes gives an error, as `bm` and `dirhash` do. A live view stops its loop.
+- **If a real input reaches the panic, the site is a defect.** Write the failing
+  test first, and then fix the site.
+
+### Tests
+
+A panic in a test is a failed test. `allow-indexing-slicing-in-tests` in
+`clippy.toml` thus excuses each `#[test]` function and each `#[cfg(test)]` module.
+It does not excuse a helper function of an integration test. The root of such a
+test target, for example `tests/integration/main.rs`, states the allowance:
+
+```rust
+#![allow(
+    clippy::indexing_slicing,
+    reason = "a panic in a test helper is a failed test"
+)]
+```
+
+The module `gitscratch::testing` states it too, because it holds only helpers of
+tests.
+
+### What the Lint Does Not Prove
+
+- An index through a reference to a map or to a `VecDeque`, for example
+  `owners[&name]` when `owners` is a `&HashMap`. The lint reports the same index
+  when the function owns the map.
+- A method that panics out of bounds: `split_at`, `copy_from_slice`, `drain`,
+  `remove`, and `Layout::areas` of ratatui. `areas` panics when the count of the
+  names is not the count of the constraints. Both counts are in the source, thus
+  the first draw of a test finds the defect.
+- A slice of a `str`. `clippy::string_slice` reports it, as
+  [UTF-8 String Safety](#utf-8-string-safety) says.
+- Code for a different platform, because clippy compiles only the code of its own
+  platform. CI runs clippy on Linux and on macOS. Read a `#[cfg(windows)]` site by
+  hand.
+
+### Guards Enforcing This
+
+- `indexing_slicing` in `[workspace.lints.clippy]` of the root `Cargo.toml` — a new
+  site fails clippy.
+- `repo_guards::clippy_superset` — a crate with a `clippy.toml` of its own, such as
+  `ufa`, repeats `allow-indexing-slicing-in-tests`. Clippy reads only the nearest
+  file.
+
 ## Platform-Specific Code
 
 When writing code that differs across platforms (Unix vs Windows), follow these guidelines to avoid dead code and ensure maintainability.
