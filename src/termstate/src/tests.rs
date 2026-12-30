@@ -920,7 +920,8 @@ fn a_new_terminal_of_no_size_obeys_the_grid_invariant() {
 }
 
 /// A proof of an invariant that is always true proves nothing. Thus each rule of
-/// the invariant must refuse a state that breaks only that rule.
+/// the invariant must refuse a state that breaks only that rule. A grid of no size
+/// breaks more than one rule, because no cursor is inside it.
 #[test]
 fn the_grid_invariant_refuses_a_state_that_breaks_one_of_its_rules() {
     type Break = fn(&mut TerminalState);
