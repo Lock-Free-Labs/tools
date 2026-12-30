@@ -21,7 +21,7 @@ const REPLACED: [&str; 2] = ["chrono", "chrono-tz"];
 /// The crates that moved.
 const MOVED: &[&str] = &[
     "beta", "cctop", "chf", "crap", "dca", "faulte", "lg", "nle", "op-cache", "popstop", "seescc",
-    "spv", "subito",
+    "spv", "subito", "ufa",
 ];
 
 /// The `packages` list of `cargo metadata` for this workspace.
