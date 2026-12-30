@@ -236,7 +236,8 @@ fn column_widths(cells: &[Cells]) -> [usize; COLUMN_COUNT] {
         }
     }
     for (place, width) in widths.iter_mut().enumerate() {
-        if OPTIONAL_COLUMNS.contains(&place) && cells.iter().all(|row| row[place].is_empty()) {
+        let is_empty = |row: &Cells| row.get(place).is_none_or(|cell| cell.is_empty());
+        if OPTIONAL_COLUMNS.contains(&place) && cells.iter().all(is_empty) {
             *width = 0;
         }
     }
@@ -270,7 +271,10 @@ const DIRECTORY_SHARE: usize = 4;
 fn fit_widths(wanted: [usize; COLUMN_COUNT], total: usize) -> [usize; COLUMN_COUNT] {
     let visible = wanted.iter().filter(|width| **width > 0).count();
     let gaps = visible.saturating_sub(1) * display_width(COLUMN_GAP);
-    let fixed: usize = FIXED_COLUMNS.iter().map(|place| wanted[*place]).sum();
+    let fixed: usize = FIXED_COLUMNS
+        .iter()
+        .filter_map(|place| wanted.get(*place))
+        .sum();
     let free = total.saturating_sub(fixed + gaps);
     let mut widths = wanted;
     widths[SESSION_COLUMN] = wanted[SESSION_COLUMN].min(free / SESSION_SHARE);

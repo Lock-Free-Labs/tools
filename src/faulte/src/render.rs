@@ -162,13 +162,17 @@ const FIRST_UNIT_WITH_A_DECIMAL: usize = 3;
 /// whole number, because the decimal of a size in kilobytes says nothing.
 #[must_use]
 pub fn bytes(value: u64) -> String {
+    let [mut name, larger @ ..] = SIZE_UNITS;
     let mut unit = 0;
     let mut scale = 1_u64;
-    while value / scale >= SIZE_STEP && unit + 1 < SIZE_UNITS.len() {
+    for next in larger {
+        if value / scale < SIZE_STEP {
+            break;
+        }
         scale *= SIZE_STEP;
         unit += 1;
+        name = next;
     }
-    let name = SIZE_UNITS[unit];
     if unit < FIRST_UNIT_WITH_A_DECIMAL {
         // The loop stops at the last unit, so the whole part is below 1,024
         // under every other unit, and 16 under the last one. No such number
@@ -595,7 +599,10 @@ pub fn rows(
     now: SystemTime,
     width: Option<u16>,
 ) -> String {
-    let shown = limit.map_or(rows, |limit| &rows[..limit.min(rows.len())]);
+    // With no limit, and with a limit past the last row, each row shows.
+    let (shown, hidden) = limit
+        .and_then(|limit| rows.split_at_checked(limit))
+        .unwrap_or((rows, &[]));
     let mut table = Table::new();
     table
         .load_preset(presets::UTF8_FULL)
@@ -612,7 +619,6 @@ pub fn rows(
         table.add_row(row_cells(ranking, row, accounts, now));
     }
     let drawn = table.to_string();
-    let hidden = &rows[shown.len()..];
     let faults = hidden
         .iter()
         .fold(0_u64, |total, row| total.saturating_add(row.faults));

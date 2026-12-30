@@ -376,12 +376,21 @@ impl Reading {
 /// The newest row of one identity in a span.
 #[derive(Debug, Clone, Copy)]
 struct Newest {
-    /// The place of the frame in the list of frames, newest first.
-    frame: usize,
+    /// The time of the frame that holds the row.
+    as_of: SystemTime,
     /// The resident memory in KiB.
     rss_kib: u32,
     /// What the row said about Claude Code.
     state: CompactState,
+}
+
+/// What the frames of a span say about one identity.
+#[derive(Debug, Clone, Copy, Default)]
+struct Sum {
+    /// The faults of all of its rows.
+    faults: u64,
+    /// Its newest row. `None` for an identity with no row in the span.
+    newest: Option<Newest>,
 }
 
 /// What one entry says to a row of cells.
@@ -424,7 +433,9 @@ fn cells_of(samples: &[Sample], cells: usize) -> Vec<Cell> {
     let used = cells.min(total);
     (0..used)
         .map(|index| {
-            let slice = &samples[index * total / used..(index + 1) * total / used];
+            let slice = samples
+                .get(index * total / used..(index + 1) * total / used)
+                .unwrap_or_default();
             let mut best: Option<f64> = None;
             let mut holds_gap = false;
             let mut holds_frame = false;
@@ -587,6 +598,11 @@ struct Identities {
 }
 
 impl Identities {
+    /// Gives the record of `slot`, or `None` for a slot that holds none.
+    fn record(&self, slot: u32) -> Option<&Identity> {
+        self.slab.get(slot as usize)?.as_ref()
+    }
+
     /// Points one more row at the record of `row`, and makes the record when
     /// it is new. The newest command wins, a session detail that is present
     /// wins, and `own` can only turn on.
@@ -607,8 +623,12 @@ impl Identities {
                     own: false,
                     rows: 0,
                 };
-                let slot = if let Some(slot) = self.free.pop() {
-                    self.slab[slot as usize] = Some(fresh);
+                let freed = self
+                    .free
+                    .pop()
+                    .and_then(|slot| Some((slot, self.slab.get_mut(slot as usize)?)));
+                let slot = if let Some((slot, place)) = freed {
+                    *place = Some(fresh);
                     slot
                 } else {
                     self.slab.push(Some(fresh));
@@ -618,8 +638,10 @@ impl Identities {
                 slot
             }
         };
-        let record = self.slab[slot as usize]
-            .as_mut()
+        let record = self
+            .slab
+            .get_mut(slot as usize)
+            .and_then(Option::as_mut)
             .expect("an indexed slot is live");
         let before = record.text_bytes();
         record.rows += 1;
@@ -659,7 +681,10 @@ impl Identities {
 
     /// Takes one row away from the record `slot`. A record with no row leaves.
     fn release(&mut self, slot: u32) {
-        let Some(record) = self.slab[slot as usize].as_mut() else {
+        let Some(place) = self.slab.get_mut(slot as usize) else {
+            return;
+        };
+        let Some(record) = place.as_mut() else {
             return;
         };
         record.rows -= 1;
@@ -667,9 +692,8 @@ impl Identities {
             return;
         }
         self.text_bytes -= record.text_bytes();
-        let key = record.key();
-        self.index.remove(&key);
-        self.slab[slot as usize] = None;
+        self.index.remove(&record.key());
+        *place = None;
         self.free.push(slot);
     }
 
@@ -731,6 +755,16 @@ enum Entry {
     Frame(Frame),
     /// A time with no sample.
     Gap(Gap),
+}
+
+impl Entry {
+    /// Gives the time of the entry.
+    fn at(&self) -> SystemTime {
+        match self {
+            Self::Frame(frame) => frame.at,
+            Self::Gap(gap) => gap.at,
+        }
+    }
 }
 
 /// The compact history. See the module doc.
@@ -918,7 +952,7 @@ impl History {
     /// Gives the gap `id`, or `None` for a frame or an unknown name.
     #[must_use]
     pub fn gap(&self, id: EntryId) -> Option<&Gap> {
-        match &self.entries[self.position(id)?] {
+        match self.entry(id)? {
             Entry::Gap(gap) => Some(gap),
             Entry::Frame(_) => None,
         }
@@ -927,19 +961,15 @@ impl History {
     /// Gives the time of the entry `id`.
     #[must_use]
     pub fn at(&self, id: EntryId) -> Option<SystemTime> {
-        Some(self.entry_at(self.position(id)?))
+        self.entry(id).map(Entry::at)
     }
 
     /// Gives the counts and the times of the whole history.
     #[must_use]
     pub fn extent(&self) -> Extent {
         let mut extent = Extent {
-            oldest_at: (!self.entries.is_empty()).then(|| self.entry_at(0)),
-            newest_at: self
-                .entries
-                .len()
-                .checked_sub(1)
-                .map(|last| self.entry_at(last)),
+            oldest_at: self.entries.front().map(Entry::at),
+            newest_at: self.entries.back().map(Entry::at),
             ..Extent::default()
         };
         for entry in &self.entries {
@@ -978,15 +1008,14 @@ impl History {
     #[must_use]
     pub fn back_by(&self, id: EntryId, by: Duration) -> Option<EntryId> {
         let position = self.position(id)?;
-        let limit = self.entry_at(position);
-        (0..position)
-            .rev()
-            .find(|earlier| {
-                self.entry_at(*earlier)
-                    .checked_add(by)
-                    .is_some_and(|reach| reach <= limit)
-            })
-            .map(|earlier| self.id_at(earlier))
+        let limit = self.entries.get(position)?.at();
+        let earlier = self.entries.iter().take(position).rposition(|entry| {
+            entry
+                .at()
+                .checked_add(by)
+                .is_some_and(|reach| reach <= limit)
+        })?;
+        Some(self.id_at(earlier))
     }
 
     /// Gives the oldest entry after `id` that is at least `by` newer than it,
@@ -994,10 +1023,14 @@ impl History {
     #[must_use]
     pub fn forward_by(&self, id: EntryId, by: Duration) -> Option<EntryId> {
         let position = self.position(id)?;
-        let limit = self.entry_at(position).checked_add(by)?;
-        (position + 1..self.entries.len())
-            .find(|later| self.entry_at(*later) >= limit)
-            .map(|later| self.id_at(later))
+        let limit = self.entries.get(position)?.at().checked_add(by)?;
+        let (later, _) = self
+            .entries
+            .iter()
+            .enumerate()
+            .skip(position + 1)
+            .find(|(_, entry)| entry.at() >= limit)?;
+        Some(self.id_at(later))
     }
 
     /// Tells whether a push would double the capacity of the deque of the
@@ -1019,18 +1052,16 @@ impl History {
             + self.identities.bytes()
     }
 
-    /// Gives the time of the entry at `position`.
-    fn entry_at(&self, position: usize) -> SystemTime {
-        match &self.entries[position] {
-            Entry::Frame(frame) => frame.at,
-            Entry::Gap(gap) => gap.at,
-        }
+    /// Gives the entry `id`, or `None` for an unknown name.
+    fn entry(&self, id: EntryId) -> Option<&Entry> {
+        self.entries.get(self.position(id)?)
     }
 
     /// Makes the row of `slot` as the history stored it, with `faults`.
     fn decode(&self, slot: u32, faults: u64, rss_kib: u32, state: CompactState) -> RankedRow {
-        let identity = self.identities.slab[slot as usize]
-            .as_ref()
+        let identity = self
+            .identities
+            .record(slot)
             .expect("a stored row points at a live identity");
         let detail = identity.session.as_ref();
         let session = |state: SessionState| match detail {
@@ -1085,21 +1116,21 @@ impl History {
             return self.frame(end);
         }
         let end_position = self.position(end)?;
-        let end_at = self.entry_at(end_position);
-        let mut start = end_position;
-        while start > 0 {
-            let earlier = start - 1;
-            if let Some(reach) = width.reach() {
-                let ends = self.entry_at(earlier).checked_add(reach);
-                if ends.is_some_and(|ends| ends <= end_at) {
-                    break;
-                }
-            }
-            start = earlier;
-        }
+        let end_at = self.entries.get(end_position)?.at();
+        let reach = width.reach();
+        let is_too_old = |entry: &Entry| {
+            reach
+                .and_then(|reach| entry.at().checked_add(reach))
+                .is_some_and(|ends| ends <= end_at)
+        };
         let mut frames: Vec<&Frame> = Vec::new();
         let mut gaps = 0;
-        for entry in self.entries.range(start..=end_position).rev() {
+        // The end is in the span of each width. The span stops at the first
+        // earlier entry that is too old.
+        for (back, entry) in self.entries.range(..=end_position).rev().enumerate() {
+            if back > 0 && is_too_old(entry) {
+                break;
+            }
             match entry {
                 Entry::Frame(frame) => frames.push(frame),
                 Entry::Gap(_) => gaps += 1,
@@ -1108,16 +1139,17 @@ impl History {
         let newest = *frames.first()?;
         // The sums use a vector indexed by the slab. A whole-history span
         // visits about three million rows, and a hash map costs more there.
-        let mut faults = vec![0_u64; self.identities.slab.len()];
-        let mut latest: Vec<Option<Newest>> = vec![None; self.identities.slab.len()];
+        let mut sums = vec![Sum::default(); self.identities.slab.len()];
         let mut touched: Vec<u32> = Vec::new();
-        for (place, frame) in frames.iter().enumerate() {
+        for frame in &frames {
             for row in frame.rows.iter() {
-                let slot = row.identity as usize;
-                faults[slot] = faults[slot].saturating_add(row.faults);
-                if latest[slot].is_none() {
-                    latest[slot] = Some(Newest {
-                        frame: place,
+                let Some(sum) = sums.get_mut(row.identity as usize) else {
+                    continue;
+                };
+                sum.faults = sum.faults.saturating_add(row.faults);
+                if sum.newest.is_none() {
+                    sum.newest = Some(Newest {
+                        as_of: frame.at,
                         rss_kib: row.rss_kib,
                         state: row.state,
                     });
@@ -1128,13 +1160,15 @@ impl History {
         let mut ranked: Vec<(RankedRow, RowExtra)> = touched
             .iter()
             .filter_map(|&slot| {
-                let seen = latest[slot as usize]?;
-                let row = self.decode(slot, faults[slot as usize], seen.rss_kib, seen.state);
-                let own = self.identities.slab[slot as usize]
-                    .as_ref()
+                let sum = sums.get(slot as usize)?;
+                let seen = sum.newest?;
+                let row = self.decode(slot, sum.faults, seen.rss_kib, seen.state);
+                let own = self
+                    .identities
+                    .record(slot)
                     .is_some_and(|identity| identity.own);
                 let extra = RowExtra {
-                    as_of: frames[seen.frame].at,
+                    as_of: seen.as_of,
                     own,
                 };
                 Some((row, extra))
@@ -1147,19 +1181,16 @@ impl History {
                 .then(left.pid.cmp(&right.pid))
                 .then(left.started_at_epoch_secs.cmp(&right.started_at_epoch_secs))
         });
+        let states = || {
+            sums.iter()
+                .filter_map(|sum| Some(sum.newest.as_ref()?.state))
+        };
         let claude = ClaudeTotal {
-            processes: touched
-                .iter()
-                .filter(|&&slot| {
-                    latest[slot as usize].is_some_and(|seen| seen.state != CompactState::NotClaude)
-                })
+            processes: states()
+                .filter(|state| *state != CompactState::NotClaude)
                 .count(),
-            other_account: touched
-                .iter()
-                .filter(|&&slot| {
-                    latest[slot as usize]
-                        .is_some_and(|seen| seen.state == CompactState::OtherAccount)
-                })
+            other_account: states()
+                .filter(|state| *state == CompactState::OtherAccount)
                 .count(),
             faults: frames
                 .iter()
@@ -1276,7 +1307,7 @@ impl History {
         selected: Option<EntryId>,
     ) -> Option<Series> {
         let slot = *self.identities.index.get(&key)?;
-        let identity = self.identities.slab[slot as usize].as_ref()?;
+        let identity = self.identities.record(slot)?;
         let mut first_at = None;
         let mut last_at = None;
         let mut frames_with_faults = 0;
@@ -1334,7 +1365,7 @@ impl History {
     /// header can state the full count.
     #[must_use]
     pub fn frame(&self, id: EntryId) -> Option<Reading> {
-        let Entry::Frame(frame) = &self.entries[self.position(id)?] else {
+        let Entry::Frame(frame) = self.entry(id)? else {
             return None;
         };
         let (rows, extras): (Vec<RankedRow>, Vec<RowExtra>) = frame
@@ -1342,8 +1373,9 @@ impl History {
             .iter()
             .map(|row| {
                 let ranked = self.decode(row.identity, row.faults, row.rss_kib, row.state);
-                let own = self.identities.slab[row.identity as usize]
-                    .as_ref()
+                let own = self
+                    .identities
+                    .record(row.identity)
                     .is_some_and(|identity| identity.own);
                 (
                     ranked,
