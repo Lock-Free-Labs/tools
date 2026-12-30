@@ -6,6 +6,7 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use meminfo::Key;
 use shellquote::shell_quote;
@@ -43,6 +44,9 @@ pub struct Reading {
     /// Each device that the reader reads.
     pub devices: Vec<Device>,
 }
+
+/// One reading and the instant of it.
+pub type Timed = (Instant, Reading);
 
 /// The counters of one device.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,6 +235,25 @@ impl Reader {
                 .map(|name| self.read_device(name))
                 .collect::<Result<_, _>>()?,
         })
+    }
+
+    /// Takes one reading, waits with `wait`, and takes a second reading. `clock` gives
+    /// the instant of each reading.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of [`Reader::read`].
+    pub fn read_twice(
+        &self,
+        mut clock: impl FnMut() -> Instant,
+        wait: impl FnOnce(),
+    ) -> Result<(Timed, Timed), Error> {
+        let start = clock();
+        let earlier = self.read()?;
+        wait();
+        let end = clock();
+        let later = self.read()?;
+        Ok(((start, earlier), (end, later)))
     }
 
     /// Reads the counters of the device `name`.

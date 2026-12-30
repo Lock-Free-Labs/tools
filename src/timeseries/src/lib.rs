@@ -34,6 +34,10 @@
 //! minutes gives approximately 900 samples, and a picture of 40 columns or of 200
 //! columns shows the same 15 minutes.
 //!
+//! A long window with a short interval gives many samples.
+//! [`History::push_merged`] then puts samples that are close into one, and the
+//! window stays the same.
+//!
 //! # A grid that an epoch anchors
 //!
 //! If the columns started at `now - window`, their edges would move with each
@@ -60,7 +64,8 @@ use std::time::{Duration, Instant};
 
 /// The samples of the last `window` of time, oldest first.
 ///
-/// [`push`](Self::push) adds a sample, and [`columns`](Self::columns) and
+/// [`push`](Self::push) adds a sample, [`push_merged`](Self::push_merged) limits
+/// the count of the samples, and [`columns`](Self::columns) and
 /// [`bucket_last`](Self::bucket_last) read the samples as the columns of a
 /// picture. The [crate documentation](crate) gives the reasons for the rules.
 #[derive(Debug)]
@@ -97,6 +102,11 @@ impl<T> History<T> {
     /// also when no one reads it. A sample that is exactly one window old stays.
     pub fn push(&mut self, at: Instant, value: T) {
         self.samples.push_back((at, value));
+        self.remove_old(at);
+    }
+
+    /// Removes each sample older than the window that ends at `at`.
+    fn remove_old(&mut self, at: Instant) {
         // With no such instant, the window is longer than the clock can go back,
         // and no sample is older than it.
         let Some(oldest) = at.checked_sub(self.window) else {
@@ -109,6 +119,34 @@ impl<T> History<T> {
         {
             self.samples.pop_front();
         }
+    }
+
+    /// Adds a sample as [`push`](Self::push) does, but puts it into the newest
+    /// sample when less than `step` is between the two.
+    ///
+    /// `merge` gets the newest sample and `value`. The sample keeps its instant,
+    /// thus a group of merged values never becomes longer than `step`. A step of
+    /// zero never merges. Each push of a history must use the same method and
+    /// step for this limit: for a window and a step above zero, the history never
+    /// holds more than `window / step + 1` samples.
+    ///
+    /// A merged value shows at the instant of the first sample of its group, which
+    /// is less than `step` too early. It also leaves the window that much early.
+    /// Thus give a step that is much shorter than the window.
+    pub fn push_merged(
+        &mut self,
+        at: Instant,
+        value: T,
+        step: Duration,
+        merge: impl FnOnce(&mut T, T),
+    ) {
+        match self.samples.back_mut() {
+            Some((newest_at, newest)) if at.saturating_duration_since(*newest_at) < step => {
+                merge(newest, value);
+            }
+            _ => self.samples.push_back((at, value)),
+        }
+        self.remove_old(at);
     }
 
     /// The samples of each of `columns` equal parts of the window, oldest column
@@ -278,6 +316,97 @@ mod tests {
             tags(&buckets),
             vec![Some(1), None, None, Some(2)],
             "a sample at `at - window` is not older than the window, thus it stays",
+        );
+    }
+
+    #[test]
+    fn push_merged_limits_the_count_of_samples() {
+        // 1,000 samples in 99.9 s, with a step of 10 s in a window of 100 s.
+        let base = Instant::now();
+        let mut history = History::new(Duration::from_secs(100), base);
+
+        for tenth in 0..1_000 {
+            history.push_merged(
+                base + Duration::from_millis(tenth * 100),
+                Sample(tenth),
+                Duration::from_secs(10),
+                |_, _| {},
+            );
+        }
+
+        let count = history.samples.len();
+        assert!(
+            count <= 11,
+            "a window of 100 s holds at most 11 samples that are 10 s apart, got {count}",
+        );
+    }
+
+    /// Puts `later` behind the digits of `held`, thus a test sees each merge and
+    /// its order.
+    fn append(held: &mut Sample, later: Sample) {
+        held.0 = held.0 * 10 + later.0;
+    }
+
+    /// The number of each sample of `history`, with its time after `base`.
+    fn held(history: &History<Sample>, base: Instant) -> Vec<(Duration, u64)> {
+        history
+            .samples
+            .iter()
+            .map(|(at, sample)| (at.duration_since(base), sample.0))
+            .collect()
+    }
+
+    /// A history with a window of `window`, after a `push_merged` of each sample
+    /// with its second.
+    fn merged(base: Instant, window: u64, step: u64, samples: &[(u64, u64)]) -> History<Sample> {
+        let mut history = History::new(Duration::from_secs(window), base);
+        for &(second, tag) in samples {
+            history.push_merged(
+                base + Duration::from_secs(second),
+                Sample(tag),
+                Duration::from_secs(step),
+                append,
+            );
+        }
+        history
+    }
+
+    #[test]
+    fn a_sample_a_full_step_after_the_newest_one_is_a_new_sample() {
+        let base = Instant::now();
+        let history = merged(base, 100, 10, &[(0, 1), (10, 2)]);
+        assert_eq!(
+            held(&history, base),
+            [(Duration::ZERO, 1), (Duration::from_secs(10), 2)]
+        );
+    }
+
+    #[test]
+    fn a_merged_group_keeps_the_instant_of_its_first_sample() {
+        // Each sample is less than a step after the one before it. A group that
+        // took the instant of its last sample would merge without end.
+        let base = Instant::now();
+        let history = merged(base, 100, 10, &[(0, 1), (6, 2), (12, 3)]);
+        assert_eq!(
+            held(&history, base),
+            [(Duration::ZERO, 12), (Duration::from_secs(12), 3)]
+        );
+    }
+
+    #[test]
+    fn a_push_that_merges_removes_the_old_samples() {
+        let base = Instant::now();
+        let history = merged(base, 10, 5, &[(0, 1), (8, 2), (12, 3)]);
+        assert_eq!(held(&history, base), [(Duration::from_secs(8), 23)]);
+    }
+
+    #[test]
+    fn a_step_of_zero_never_merges() {
+        let base = Instant::now();
+        let history = merged(base, 10, 0, &[(1, 1), (1, 2)]);
+        assert_eq!(
+            held(&history, base),
+            [(Duration::from_secs(1), 1), (Duration::from_secs(1), 2)]
         );
     }
 

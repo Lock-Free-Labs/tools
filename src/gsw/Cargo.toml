@@ -43,6 +43,7 @@ libc.workspace = true
 # `m` key in `src/conflicts.rs`. The feature is on for the test targets only,
 # so the shipped binary has no way to state a cost that no replay measured.
 gitscratch = { workspace = true, features = ["testing"] }
+portable-pty.workspace = true
 testcolor.workspace = true
 testwait.workspace = true
 

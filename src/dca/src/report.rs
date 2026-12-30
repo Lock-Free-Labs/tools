@@ -67,11 +67,7 @@ pub fn json(estimate: &Estimate) -> serde_json::Result<String> {
         freerun_ceiling_bytes: estimate.limits.freerun_ceiling,
         write_bytes_per_second: estimate.write_rate,
         read_bytes_per_second: estimate.read_rate,
-        drain_seconds: match estimate.state {
-            State::Clear => Some(0.0),
-            State::Draining(time) => Some(seconds(time)),
-            State::Held | State::Stalled => None,
-        },
+        drain_seconds: drain_time(estimate.state).map(seconds),
         backlog_trend: trend_name(estimate.trend),
         trend_drain_seconds: trend_time(estimate.trend).map(seconds),
         writers_wait: estimate.writers != Writers::Run,
@@ -99,11 +95,12 @@ pub fn text(estimate: &Estimate) -> String {
         ("Read rate".to_owned(), rate(estimate.read_rate)),
         (
             "Time to drain".to_owned(),
-            match estimate.state {
-                State::Clear => durations::elapsed(Duration::ZERO),
-                State::Draining(time) => durations::elapsed(time),
-                State::Held => "none: the kernel writes these pages when they expire".to_owned(),
-                State::Stalled => "none: the disk must write, but it does not".to_owned(),
+            match drain_time(estimate.state) {
+                Some(time) => durations::elapsed(time),
+                None if estimate.state == State::Stalled => {
+                    "none: the disk must write, but it does not".to_owned()
+                }
+                None => "none: the kernel writes these pages when they expire".to_owned(),
             },
         ),
         ("Trend".to_owned(), trend_name(estimate.trend).to_owned()),
@@ -152,8 +149,8 @@ pub fn text(estimate: &Estimate) -> String {
         .collect()
 }
 
-/// The name of a state, in both reports.
-fn state_name(state: State) -> &'static str {
+/// The name of a state, in both reports and in the live view.
+pub fn state_name(state: State) -> &'static str {
     match state {
         State::Clear => "clear",
         State::Draining(_) => "draining",
@@ -162,12 +159,22 @@ fn state_name(state: State) -> &'static str {
     }
 }
 
-/// The name of a trend, in both reports.
-fn trend_name(trend: Trend) -> &'static str {
+/// The name of a trend, in both reports and in the live view.
+pub fn trend_name(trend: Trend) -> &'static str {
     match trend {
         Trend::Falling(_) => "falling",
         Trend::Steady => "steady",
         Trend::Growing => "growing",
+    }
+}
+
+/// The time to drain, in both reports and in the live view. A backlog that does not
+/// drain has none.
+pub fn drain_time(state: State) -> Option<Duration> {
+    match state {
+        State::Clear => Some(Duration::ZERO),
+        State::Draining(time) => Some(time),
+        State::Held | State::Stalled => None,
     }
 }
 
@@ -198,12 +205,12 @@ fn seconds(time: Duration) -> f64 {
     clippy::cast_precision_loss,
     reason = "the text has one decimal, thus the lost digits do not show"
 )]
-fn size(bytes: u64) -> String {
+pub fn size(bytes: u64) -> String {
     human_bytes(bytes as f64)
 }
 
 /// A rate for a person, for example `138 MiB/s`.
-fn rate(bytes_per_second: u64) -> String {
+pub fn rate(bytes_per_second: u64) -> String {
     format!("{}/s", size(bytes_per_second))
 }
 

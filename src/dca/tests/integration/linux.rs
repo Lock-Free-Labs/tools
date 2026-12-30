@@ -42,7 +42,7 @@ fn devices_of_this_host() -> Vec<(String, bool)> {
 /// test then passes on a host with no physical disk too. A physical disk comes
 /// first, because a different process can remove a `loop` or a `dm` device before
 /// `dca` reads it.
-fn one_device() -> String {
+pub fn one_device() -> String {
     let mut host = devices_of_this_host();
     // The sort is stable and `false` comes first, thus a physical disk leads.
     host.sort_by_key(|(_, physical)| !physical);

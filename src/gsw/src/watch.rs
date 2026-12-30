@@ -734,7 +734,8 @@ enum Event {
     /// a fast `p` then `y` could be read while the flag still said
     /// [`InputMode::Normal`], and the `y` would be silently dropped.
     Key(KeyEvent),
-    /// The user asked to quit (`q` or Ctrl-C).
+    /// The user asked to quit (`q` or Ctrl-C), or the reader of the terminal
+    /// stopped.
     Quit,
     /// The user asked to force an immediate refresh (`r`), bypassing the
     /// throttle cooldown.
@@ -1841,7 +1842,7 @@ fn listed_paths(watched: &RefCell<Watched>) -> Vec<WorktreePath> {
 /// Run the live watch loop: take over the alternate screen, seed the snapshot
 /// cache with one git walk, paint the first frame, then re-render on filesystem
 /// changes, terminal resizes, timed refreshes, and decay-timer ticks until the
-/// user quits with `q` or Ctrl-C.
+/// user quits with `q` or Ctrl-C, or the reader of the terminal stops.
 ///
 /// Filesystem changes and timed refreshes [`walk`] git — re-opening the
 /// repository so config changed in another pane takes effect — and re-seed the
@@ -1853,6 +1854,9 @@ fn listed_paths(watched: &RefCell<Watched>) -> Vec<WorktreePath> {
 /// resize reads nothing when the cached log is complete
 /// ([`Snapshot::log_complete`]) or has no start.
 /// The `altscreen` session restores the main screen and cursor on every exit path.
+///
+/// The run gives an error when the reader of the keys cannot start
+/// ([`liveframe::EventReader::finish`]).
 ///
 /// Takes the [`RepoHandle`] **by value**: watch mode owns the repository for
 /// the rest of the process. The handle moves into the [`Watched`] of the home
@@ -1885,6 +1889,13 @@ pub(crate) fn run(
         branch: StartBranch::read(handle.repo()),
     };
     let _session = altscreen::Session::enter(altscreen::Options::default())?;
+
+    // The reader starts before the first walk reads the size of the terminal.
+    // A resize during that walk then waits in the channel for the loop.
+    let (tx, rx) = mpsc::channel();
+    let keys = liveframe::spawn_event_reader(tx.clone(), Event::Quit, |event| {
+        forward_input(event).map_or(Forward::Skip, Forward::Send)
+    });
 
     // Seed the cache with one git walk and paint the first frame at offset 0,
     // byte-identical to a one-shot render of the same state. That frame's
@@ -1935,11 +1946,6 @@ pub(crate) fn run(
         collected_at,
         dims,
     };
-
-    let (tx, rx) = mpsc::channel();
-    liveframe::spawn_event_reader(tx.clone(), |event| {
-        forward_input(event).map_or(Forward::Skip, Forward::Send)
-    });
 
     // The push thread reports back on the loop's own channel, so its outcome
     // re-enters the loop exactly like a filesystem event — applied between
@@ -2221,7 +2227,10 @@ pub(crate) fn run(
         let _ = painter.paint(&mut io::stdout(), &textfit::truncate_right(notice, width));
     });
 
-    result
+    // The error of the loop wins.
+    result?;
+    keys.finish()?;
+    Ok(())
 }
 
 /// Whether the work tree at `path` is on `branch`: the question of the second

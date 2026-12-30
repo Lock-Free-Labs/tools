@@ -13,7 +13,7 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
-use crate::reader::{Device, Reading};
+use crate::reader::{Device, Reading, Timed};
 use crate::sources::{Thresholds, Transferred};
 
 /// The nanoseconds of one second.
@@ -156,6 +156,11 @@ impl Trend {
 }
 
 impl Estimate {
+    /// The estimate from two readings and the instant of each one.
+    pub fn between_timed((start, earlier): &Timed, (end, later): &Timed) -> Self {
+        Self::between(earlier, later, end.saturating_duration_since(*start))
+    }
+
     /// The estimate from two readings that are `elapsed` apart.
     ///
     /// Give the measured time and not the interval that the person asked for. A

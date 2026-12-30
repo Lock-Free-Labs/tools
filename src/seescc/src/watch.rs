@@ -36,7 +36,8 @@ pub(crate) enum Event {
     /// re-render at the new size and repaint **unconditionally**, bypassing the
     /// byte-compare suppression that would otherwise swallow an identical frame.
     Resize,
-    /// The user asked to quit (`q`, `Esc`, or Ctrl-C). The loop returns cleanly.
+    /// The user asked to quit (`q`, `Esc`, or Ctrl-C), or the reader of the
+    /// terminal stopped. The loop returns cleanly.
     Quit,
     /// A walk of the cache directory ended. It holds the count of the entries, or
     /// `None` when the walk failed.
@@ -471,6 +472,9 @@ fn attach_sparklines(
 /// The `altscreen` session restores the main screen, cursor, and cooked mode on
 /// every exit path — normal return, propagated error, or panic — so the terminal
 /// can never be left wedged. The `poll_interval` comes from the resolved config.
+///
+/// The run gives an error when the reader of the keys cannot start
+/// ([`liveframe::EventReader::finish`]).
 pub(crate) fn run(
     config: &crate::config::Config,
     poll: impl FnMut() -> Result<crate::stats::Stats>,
@@ -478,7 +482,7 @@ pub(crate) fn run(
     let _session = altscreen::Session::enter(altscreen::Options::default())?;
 
     let (tx, rx) = mpsc::channel();
-    liveframe::spawn_event_reader(tx.clone(), forward_until_the_end(tx.clone()));
+    let keys = liveframe::spawn_event_reader(tx.clone(), Event::Quit, forward_input);
 
     // Anchor the sparkline slice grid once, here at watch startup, so every frame
     // buckets against the same grid and completed columns never shift under the
@@ -506,7 +510,9 @@ pub(crate) fn run(
             painter.paint(&mut io::stdout(), frame)?;
             Ok(())
         },
-    )
+    )?;
+    keys.finish()?;
+    Ok(())
 }
 
 /// The width the watch frame should lay out for, from the live terminal size.
@@ -558,30 +564,6 @@ fn start_walk(
         });
     if walk.is_err() {
         let _ = events.send(Event::WalkEnded(None));
-    }
-}
-
-/// Sends [`Event::Quit`] when it is dropped.
-struct QuitOnDrop(Sender<Event>);
-
-impl Drop for QuitOnDrop {
-    fn drop(&mut self) {
-        // The send fails when the loop ended already.
-        let _ = self.0.send(Event::Quit);
-    }
-}
-
-/// [`forward_input`] for the reader thread, which also ends the loop when that thread
-/// ends.
-///
-/// The thread ends when the terminal is gone. It drops this function then, and the
-/// drop sends [`Event::Quit`]. The loop cannot see a closed channel in its place,
-/// because the counter of the evictions holds a sender for the whole run.
-fn forward_until_the_end(events: Sender<Event>) -> impl Fn(CtEvent) -> Forward<Event> + Send {
-    let end = QuitOnDrop(events);
-    move |event| {
-        let _held_until_the_end = &end;
-        forward_input(event)
     }
 }
 
@@ -1655,22 +1637,6 @@ metrics = [
         let (tx, _rx) = mpsc::channel();
         assert!(eviction_counter(&crate::config::Config::default(), tx.clone()).is_none());
         assert!(eviction_counter(&evictions_config(), tx).is_some());
-    }
-
-    /// The counter of the evictions holds a sender for the whole run. Thus the loop
-    /// gets no disconnect when the reader of a closed terminal ends.
-    #[test]
-    fn the_end_of_the_reader_quits_while_a_sender_stays() {
-        let (tx, rx) = mpsc::channel();
-        let sender_of_the_walks = tx.clone();
-        let forward = forward_until_the_end(tx.clone());
-        assert_eq!(
-            forward(CtEvent::Resize(80, 24)),
-            Forward::Send(Event::Resize)
-        );
-        forward_events(|| Err(io::ErrorKind::BrokenPipe.into()), &tx, forward);
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Event::Quit]);
-        drop(sender_of_the_walks);
     }
 
     #[test]

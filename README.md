@@ -103,18 +103,18 @@ A shared Rust library that draws a series of numbers as one row of block glyphs.
 
 The guard `repo_guards::sparkline_wall` refuses a second glyph table in this workspace.
 
-Used by `faulte`, `krt`, and `seescc`.
+Used by `dca`, `faulte`, `krt`, and `seescc`.
 
 ### liveframe
 A shared Rust library for a tool that shows a text frame and draws it again. It gives:
 - `decide_mode()`, which decides between one frame and a live view
 - `Painter`, which paints a frame in place of the last one, and which skips a frame that did not change
 - `is_quit_key()`, which knows a press of `q`, `Esc` or Ctrl-C
-- `spawn_event_reader()`, a thread that sends the keys and the resizes to the loop of the tool
+- `spawn_event_reader()`, a thread that sends the keys and the resizes to the loop of the tool, and an end event when it stops. It tells the tool why it could not read the keys
 
 The guard `repo_guards::liveframe_wall` refuses a second copy of the paint in this workspace.
 
-Used by `gsw` and `seescc`.
+Used by `dca`, `gsw`, and `seescc`.
 
 ### durations
 A shared Rust library that reads a duration from the text of a flag or of a setting, writes it back, and writes an
@@ -144,11 +144,12 @@ Used by `dca`, `drun`, `glance`, and `repo-guards`.
 A shared Rust library that keeps the samples of a time window for a live view, and puts them into the columns of a
 picture. It gives:
 - `History`, which holds samples of each type. A push removes each sample older than the window
+- `History::push_merged`, which merges close samples, thus a long window holds a limited count
 - Columns on a grid that an epoch anchors, thus a sample stays in its column from one frame to the next
 - `History::columns`, which gives each sample of a column, and `History::bucket_last`, which gives only the last one
 - No clock of its own: the caller gives each instant, thus a test needs no sleep
 
-Used by `seescc`.
+Used by `dca` and `seescc`.
 
 ### termvideo
 A shared Rust library that makes an MP4 or a GIF of a terminal recording. It gives:
@@ -189,7 +190,7 @@ The guest side of a plugin of `nle`: the crate that the author of a plugin uses.
 - [clipboard-random](src/clipboard-random/README.md) — Generates random binary or Zalgo text data and copies it to the clipboard.
 - [crap](src/crap/README.md) — Claude, Resume Anywhere Please — resumes a Claude Code session from its original directory, or with `--here` forks it where you stand.
 - [cwt](src/cwt/README.md) — Change Worktree — navigate, cycle, or jump between the git worktrees of a repository and of the repositories inside it.
-- [dca](src/dca/README.md) — Draining Cache Analyzer — tells how much data waits in the RAM of a Linux host for its disks, and how long they need.
+- [dca](src/dca/README.md) — Draining Cache Analyzer — shows how much data waits in the RAM of a Linux host for its disks, and how long they need.
 - [dirc](src/dirc/README.md) — Copies the current directory to the clipboard, or emits a `cd` from a clipboard path.
 - [dirhash](src/dirhash/README.md) — SHA256 hash of a directory tree's contents to compare directories for equality.
 - [diskhog](src/diskhog/README.md) — Live terminal UI of per-process disk I/O on macOS (IOPS with sudo).

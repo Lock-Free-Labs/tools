@@ -269,6 +269,7 @@ list of exemptions.
 
 ### Tools Currently Using sparkline
 
+- `dca` - each row of the live view, from zero
 - `faulte` - the timeline of `faulte tui`, from zero
 - `krt` - the `Recent` column of the table and of the live view, and the image of
   `--graphics`, on the scale of the window
@@ -355,7 +356,8 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `crap` - the tests of the `--expand` notes
 - `cwt` - family render tests, and the end-to-end helpers that read the output
   of the binary
-- `dca` - the usage-error tests of the binary
+- `dca` - the usage-error tests and the help test, the golden frames and the
+  colors of the live view, and the end-to-end tests of that view on a terminal
 - `faulte` - the help and usage-error tests of the binary
 - `gitscratch` - render and paint tests of the halt diffs
 - `glance` - the usage-error tests of the binary
@@ -911,6 +913,7 @@ nothing is reported, so a stale entry fails too. The list holds eight entries:
 - `beta` - the player of a recording
 - `cctop` - the full-screen view, through the ratatui session
 - `chf` - the picker, through the ratatui session
+- `dca` - the live view
 - `diskhog` - the full-screen view, through the ratatui session
 - `faulte` - the view of `faulte tui`, through the ratatui session
 - `gitrdun` - the progress view, through the ratatui session
@@ -957,10 +960,13 @@ then its loop uses these parts:
 ```rust
 let _session = altscreen::Session::enter(altscreen::Options::default())?;
 let (tx, rx) = mpsc::channel();
-liveframe::spawn_event_reader(tx, forward_input);
+let keys = liveframe::spawn_event_reader(tx, Event::Quit, forward_input);
 
 let mut painter = liveframe::Painter::new();
 painter.paint(&mut io::stdout(), &frame)?;
+
+// After the loop of the tool ended:
+keys.finish()?;
 ```
 
 - `Painter::paint` goes home, clears the screen, changes each `\n` to `\r\n`,
@@ -970,7 +976,16 @@ painter.paint(&mut io::stdout(), &frame)?;
   the screen when its size changes, thus an equal frame is wrong too.
 - `spawn_event_reader` takes a function that gives `Forward::Skip`,
   `Forward::Send(event)` or `Forward::SendAndStop(event)` for each event of
-  crossterm. The tool keeps its own type of event.
+  crossterm. The tool keeps its own type of event. **Call it before the first
+  frame.** It registers the signal of a resize before it returns, thus a resize
+  after the call is never lost. No call waits for the terminal on the thread of
+  the caller. When the reader stops, it sends its end event, here `Event::Quit`,
+  and it drops its sender and its function. It also stops when the terminal
+  closes, also when the parent set SIGHUP to ignore. Thus the loop ends also when
+  the tool holds more senders.
+  A reader that cannot start also sends its end event, thus keep the value that
+  the call gives, and call `finish` on it after the loop. It gives an error only
+  for such a reader, and the tool then ends with a message and the status 1.
 - `is_quit_key` is true for a press of `q`, `Esc` or Ctrl-C, and never for a
   release. `gsw` does not use it, because the meaning of its keys changes with
   its mode.
@@ -1023,6 +1038,8 @@ is reported, so a stale entry fails too. The list holds two entries:
 
 ### Tools Currently Using liveframe
 
+- `dca` - the mode, the paint of the live view, the quit keys, and the event
+  reader
 - `gsw` - the mode, the paint of the watch view, and the event reader
 - `seescc` - the mode, the paint of the watch view, the quit keys, and the event
   reader
@@ -1225,6 +1242,7 @@ signature, or the prompt of a model. Such a call says so at its site with
 - `chf` - the date and the clock of each row
 - `crap` - the `STARTED` and `LAST` columns of `crap --status`, and the times of
   `crap --forks`
+- `dca` - the clock of the header of the live view
 - `faulte` - the clock of each watch line, and the clocks of `faulte tui`
 - `gitrdun` - the clock after the long date of the start and of the end
 - `gr8` - the reset times, and the time of the report
@@ -1365,7 +1383,8 @@ units moves to `durations::elapsed`.
 
 - `cctop` - the `TIME` column of the table
 - `cwt` - the time limits `CWT_PR_TIMEOUT` and `CWT_STATUS_TIMEOUT`, in seconds
-- `dca` - `--interval`, and each time of the text report
+- `dca` - `--interval` and `--window`, the window in the footer, and each time of
+  the text report and of the live view
 - `diskhog` - `--refresh`, in seconds
 - `faulte` - each flag of a `Span`, which also reads a bare number as seconds, and
   each age, each idle time, and the length of the history
@@ -1653,6 +1672,8 @@ the workspace lint set:
 A site that registers a different signal states its exemption with
 `#[expect(clippy::disallowed_methods, reason = "...")]`:
 
+- `liveframe` - SIGWINCH, for a resize that comes before `crossterm` has its
+  handler
 - `termbar` - SIGWINCH, which reports a new size of the terminal
 - `wb` - SIGTSTP and SIGCONT, which suspend and continue a run, and SIGQUIT.
   `wb` registers SIGQUIT also when its parent set it to ignore, because
@@ -1824,6 +1845,7 @@ entry that matches nothing fails too.
 - `gsw` - the shell that runs each command of the person, and the `git` children
   of a push, of an abort, and of a switch of the branch
 - `ic` - the children of the tests, on a pseudo-terminal or with no terminal
+- `liveframe` - the test of a reader that cannot start
 - `portcul` - the test that a run with no terminal gives the list
 - `prcp` - the tests of the limit of open files and of the stop signals
 - `wdid` - the shell that reads the functions and the aliases of the person
@@ -1942,6 +1964,7 @@ Each crate but `repo-guards` takes `testwait` as a dev-dependency.
 - `ccviz`
 - `chf`
 - `cwt`
+- `dca`
 - `drun`
 - `faulte`
 - `gitscratch`
@@ -1952,6 +1975,7 @@ Each crate but `repo-guards` takes `testwait` as a dev-dependency.
 - `ic`
 - `krt`
 - `lg`
+- `liveframe`
 - `msgs`
 - `nle`
 - `nle-plugins`
