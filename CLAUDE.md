@@ -1180,8 +1180,8 @@ that finds no owner proves nothing.
 
 Every tool in this repository that shows a time to a person **must** write it
 with the `clocktext` library crate at `src/clocktext/`. A person reads a time in
-their own time zone and in the 12-hour format. A private format of a chrono time
-fails clippy.
+their own time zone and in the 12-hour format. A private format of a chrono time or
+of a jiff time fails clippy.
 
 ### Why
 
@@ -1190,15 +1190,25 @@ gave the 24-hour format, `gitrdun` gave the 12-hour format with two spaces befor
 an hour of one digit, `crap` and `ufa` gave UTC with no label, and `op-cache`
 gave the raw RFC 3339 text in UTC.
 
+### Two Time Crates
+
+`chrono` is unmaintained (RUSTSEC-2026-0543), and `jiff` replaces it. The crates that
+use `chrono` move in five issues, and issue #1113 is the first one. Until the last
+one, `clocktext` and the ban serve the two time crates. **A new crate uses `jiff`.**
+
 ### Usage
 
 Take the crate with `clocktext.workspace = true`. Each function of the table takes
-the instant and the time zone of the reader. A tool gives `chrono::Local`, and a
-test gives a fixed zone:
+the instant and the time zone of the reader. A tool gives the zone of the system,
+and a test gives a fixed zone:
 
 ```rust
-let text = clocktext::clock_seconds(&at, &chrono::Local);
+let text = clocktext::clock_seconds(&at, &jiff::tz::TimeZone::system());
 ```
+
+The instant is a `jiff::Timestamp` or a `jiff::ZonedDateTime`. A crate that uses
+`chrono` gives a `chrono::DateTime` and `chrono::Local` to the same functions. The
+text of one instant is the same for the two crates.
 
 | Function | Text | Width constant |
 | --- | --- | --- |
@@ -1215,14 +1225,20 @@ The hour has no leading zero and no leading space, thus the width of a text
 changes with the hour. A column of times pads each text on the right to its width
 constant.
 
-A date with no clock goes through `date_naive()`, for example
+A date with no clock goes through `date()` of `jiff`, for example
+`at.date().strftime("%m-%d")`, or through `date_naive()` of `chrono`, for example
 `at.date_naive().format("%m-%d")`.
 
 ### The Ban
 
-`clippy.toml` bans `chrono::DateTime::format`, `chrono::NaiveDateTime::format` and
-`chrono::NaiveTime::format` in `disallowed-methods`. `chrono::NaiveDate::format`
-stays open, because a date has no clock.
+`clippy.toml` bans these methods in `disallowed-methods`:
+
+- `strftime` of `jiff::Timestamp`, `jiff::ZonedDateTime`, `jiff::civil::DateTime` and
+  `jiff::civil::Time`
+- `format` of `chrono::DateTime`, `chrono::NaiveDateTime` and `chrono::NaiveTime`
+
+`jiff::civil::Date::strftime` and `chrono::NaiveDate::format` stay open, because a
+date has no clock.
 
 A format that a program reads stays as it is: a file name, an API parameter, a
 signature, or the prompt of a model. Such a call says so at its site with
@@ -1230,18 +1246,19 @@ signature, or the prompt of a model. Such a call says so at its site with
 
 ### What the Ban Does Not Prove
 
-- A `DateTime` that a tool prints with `{}`.
+- A `DateTime`, a `Timestamp` or a `ZonedDateTime` that a tool prints with `{}`.
 - A format that a tool writes by hand, for example `format!("{hour:02}:{minute:02}")`.
 - A text that an API or a file gave and a tool prints as it is. The `Field` and
   `Value` table of `ufa clients get` shows the API document in this way.
-- The other methods of chrono that write a time, for example `format_with_items`
-  and `to_rfc2822`.
+- The other functions that write a time, for example `format_with_items` and
+  `to_rfc2822` of `chrono`, and the module `jiff::fmt`.
 
 ### Guards Enforcing This
 
-- `clippy.toml` `disallowed-methods` — a raw `format` of a chrono time fails the
-  build. `src/repo-guards/tests/integration/chrono_format_ban.rs` runs clippy on a fixture of
-  each form and reads the real `clippy.toml`.
+- `clippy.toml` `disallowed-methods` — a raw `format` of a chrono time and a raw
+  `strftime` of a jiff time fail the build. `chrono_format_ban.rs` and
+  `jiff_format_ban.rs` in `src/repo-guards/tests/integration/` run clippy on a fixture
+  of each form, and they read the real `clippy.toml`.
 
 ### Tools Currently Using clocktext
 
