@@ -282,9 +282,9 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
                 window,
                 Instant::now,
                 || thread::sleep(MIN_INTERVAL),
-                |disk| workers.ask(disk, PATIENCE),
+                workers.ask(Instant::now, PATIENCE),
             )?;
-            let poll = || reader.poll(Instant::now, |disk| workers.ask(disk, PATIENCE));
+            let poll = || reader.poll(Instant::now, workers.ask(Instant::now, PATIENCE));
             live::show(history, cli.interval, style, poll).map(|()| ExitCode::SUCCESS)
         }
         Mode::OneShot => {

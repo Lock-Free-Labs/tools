@@ -10,7 +10,7 @@
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::disks::Controller;
 use crate::smart::{Fault, Health};
@@ -62,23 +62,48 @@ impl Workers {
         Ok(Self { workers })
     }
 
-    /// The values of `disk`, after a wait of at most `patience`.
+    /// Starts one reading of all disks: it sends one request to each disk that has no
+    /// request in flight.
     ///
-    /// A disk has at most one read at a time. Thus a later call takes the late answer of
-    /// an earlier read.
+    /// The function that this call gives takes the answer of one disk, after a wait of
+    /// at most `patience`. `clock` gives the time, as in
+    /// [`Reader::poll`](crate::poll::Reader::poll).
+    ///
+    /// A disk has at most one read at a time. Thus a later reading takes the late answer
+    /// of an earlier read.
     ///
     /// # Errors
     ///
-    /// Returns the fault of the read, or [`Fault::NoAnswer`] when no answer is there.
-    pub fn ask(&mut self, disk: Controller, patience: Duration) -> Answer {
-        self.workers
-            .iter_mut()
-            .find(|worker| worker.disk == disk)
-            .map_or(Err(Fault::NoAnswer), |worker| worker.ask(patience))
+    /// The function gives the fault of the read, or [`Fault::NoAnswer`] when no answer
+    /// is there.
+    pub fn ask<'a>(
+        &'a mut self,
+        _clock: impl FnMut() -> Instant + 'a,
+        patience: Duration,
+    ) -> impl FnMut(Controller) -> Answer + 'a {
+        for worker in &mut self.workers {
+            worker.request();
+        }
+        move |disk| {
+            self.workers
+                .iter_mut()
+                .find(|worker| worker.disk == disk)
+                .map_or(Err(Fault::NoAnswer), |worker| worker.answer(patience))
+        }
     }
 }
 
 impl Worker {
+    /// The worker of `disk`, whose thread gets `requests` and sends `answers`.
+    fn new(disk: Controller, requests: Sender<()>, answers: Receiver<Answer>) -> Self {
+        Self {
+            disk,
+            requests,
+            answers,
+            in_flight: false,
+        }
+    }
+
     /// Starts the thread of `disk`.
     fn start(
         disk: Controller,
@@ -95,20 +120,22 @@ impl Worker {
                     }
                 }
             })?;
-        Ok(Self {
-            disk,
-            requests,
-            answers,
-            in_flight: false,
-        })
+        Ok(Self::new(disk, requests, answers))
     }
 
-    /// [`Workers::ask`] for the disk of this worker. A thread that is gone gives no
-    /// answer.
-    fn ask(&mut self, patience: Duration) -> Answer {
+    /// Asks the thread for one read, if no request is in flight. A thread that is gone
+    /// takes no request.
+    fn request(&mut self) {
         if !self.in_flight {
-            self.requests.send(()).map_err(|_| Fault::NoAnswer)?;
-            self.in_flight = true;
+            self.in_flight = self.requests.send(()).is_ok();
+        }
+    }
+
+    /// The answer of the request in flight, after a wait of at most `patience`. With no
+    /// request in flight, there is no answer.
+    fn answer(&mut self, patience: Duration) -> Answer {
+        if !self.in_flight {
+            return Err(Fault::NoAnswer);
         }
         let answer = self
             .answers
@@ -123,7 +150,6 @@ impl Worker {
 mod tests {
     use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
     use std::sync::{Arc, Mutex, PoisonError};
-    use std::time::Instant;
 
     use blockdev::testing::Tree;
 
@@ -206,7 +232,7 @@ mod tests {
         })
         .expect("the workers");
         for (disk, temperature) in [(second, 2), (first, 1), (second, 2)] {
-            let health = workers.ask(disk, testwait::EVENT_BOUND).expect("values");
+            let health = workers.ask(Instant::now, testwait::EVENT_BOUND)(disk).expect("values");
             assert_eq!(health, values(temperature));
         }
     }
@@ -217,15 +243,15 @@ mod tests {
     fn a_disk_that_does_not_answer_gets_one_read_and_delays_no_other_disk() {
         let mut hung = hung();
         for _ in 0..2 {
-            let answer = hung.workers.ask(hung.stuck, Duration::ZERO);
+            let answer = hung.workers.ask(Instant::now, Duration::ZERO)(hung.stuck);
             assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
         }
-        let health = hung.workers.ask(hung.healthy, testwait::EVENT_BOUND);
+        let health = hung.workers.ask(Instant::now, testwait::EVENT_BOUND)(hung.healthy);
         assert_eq!(health.expect("values"), values(HEALTHY));
         assert_eq!(hung.ended.try_recv(), Err(TryRecvError::Empty));
 
         hung.release.send(1).expect("a read that waits");
-        let late = hung.workers.ask(hung.stuck, testwait::EVENT_BOUND);
+        let late = hung.workers.ask(Instant::now, testwait::EVENT_BOUND)(hung.stuck);
         assert_eq!(late.expect("the late values"), values(1));
         assert_eq!(hung.started.try_recv(), Ok(()));
         assert_eq!(
@@ -237,11 +263,11 @@ mod tests {
     #[test]
     fn the_read_after_a_late_answer_is_a_new_one() {
         let mut hung = hung();
-        let answer = hung.workers.ask(hung.stuck, Duration::ZERO);
+        let answer = hung.workers.ask(Instant::now, Duration::ZERO)(hung.stuck);
         assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
         for temperature in [1, 2] {
             hung.release.send(temperature).expect("an open channel");
-            let health = hung.workers.ask(hung.stuck, testwait::EVENT_BOUND);
+            let health = hung.workers.ask(Instant::now, testwait::EVENT_BOUND)(hung.stuck);
             assert_eq!(health.expect("values"), values(temperature));
         }
     }
@@ -252,7 +278,7 @@ mod tests {
         let mut workers =
             Workers::start([disk], |_| panic!("a read that panics")).expect("the workers");
         for _ in 0..2 {
-            let answer = workers.ask(disk, testwait::EVENT_BOUND);
+            let answer = workers.ask(Instant::now, testwait::EVENT_BOUND)(disk);
             assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
         }
     }
@@ -261,7 +287,7 @@ mod tests {
     fn a_disk_with_no_worker_gives_no_answer() {
         let [first, second] = two_disks();
         let mut workers = Workers::start([first], |_| Ok(values(1))).expect("the workers");
-        let answer = workers.ask(second, testwait::EVENT_BOUND);
+        let answer = workers.ask(Instant::now, testwait::EVENT_BOUND)(second);
         assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
     }
 
@@ -282,7 +308,7 @@ mod tests {
             } else {
                 testwait::EVENT_BOUND
             };
-            hung.workers.ask(disk, patience)
+            hung.workers.ask(Instant::now, patience)(disk)
         });
         let [first, second] = &polls[..] else {
             panic!("one poll for each disk: {polls:?}");
