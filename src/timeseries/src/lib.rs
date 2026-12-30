@@ -155,7 +155,7 @@ impl<T> History<T> {
     /// method for a value of the whole window, for example a sum. A merged value is
     /// one sample.
     pub fn iter(&self) -> impl Iterator<Item = &T> {
-        self.samples.iter().map(|(_, value)| value).take(0)
+        self.samples.iter().map(|(_, value)| value)
     }
 
     /// The samples of each of `columns` equal parts of the window, oldest column
