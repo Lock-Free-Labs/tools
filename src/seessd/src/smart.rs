@@ -98,6 +98,13 @@ pub enum Fault {
         /// The fault of the reply.
         source: TooShort,
     },
+    /// The command for the log page has no answer yet.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the live view does not make this fault yet")
+    )]
+    #[error("the disk does not answer the command for its log page")]
+    NoAnswer,
 }
 
 impl Fault {
@@ -114,7 +121,7 @@ impl Fault {
             Self::Open { device, .. } => {
                 format!("ls -l {}", shell_quote(&device.to_string_lossy()))
             }
-            Self::Command { .. } | Self::Page { .. } => DRIVER_MESSAGES.to_owned(),
+            Self::Command { .. } | Self::Page { .. } | Self::NoAnswer => DRIVER_MESSAGES.to_owned(),
         }
     }
 }
@@ -264,6 +271,14 @@ mod tests {
     }
 
     #[test]
+    fn a_disk_that_does_not_answer_has_its_text() {
+        assert_eq!(
+            Fault::NoAnswer.to_string(),
+            "the disk does not answer the command for its log page"
+        );
+    }
+
+    #[test]
     fn each_fault_has_its_command() {
         let screen: Vec<Controller> = crate::fixture::disks(&[("nvme0", "A"), ("nvme1", "B")])
             .iter()
@@ -297,6 +312,7 @@ mod tests {
                 },
                 "sudo dmesg",
             ),
+            (Fault::NoAnswer, "sudo dmesg"),
         ] {
             assert_eq!(fault.command(&screen), expected, "{fault}");
         }

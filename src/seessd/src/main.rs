@@ -26,6 +26,11 @@ mod live;
 mod poll;
 mod smart;
 mod units;
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "the live view does not use the module yet")
+)]
+mod workers;
 
 use std::fmt::Display;
 use std::fs::File;

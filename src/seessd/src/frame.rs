@@ -227,7 +227,7 @@ fn summary(title: String, health: &Health, units: Units, width: usize) -> Vec<St
 fn without_smart(title: String, fault: &Fault, disks: &[Controller], width: usize) -> Vec<String> {
     let sentence = match fault {
         Fault::NeedsRoot => format!("{fault}."),
-        Fault::Open { .. } | Fault::Command { .. } | Fault::Page { .. } => {
+        Fault::Open { .. } | Fault::Command { .. } | Fault::Page { .. } | Fault::NoAnswer => {
             format!("No SMART data: {fault}.")
         }
     };
@@ -765,6 +765,25 @@ mod tests {
                 "nvme1  T-FORCE TM8FGQ004T",
                 "  No SMART data: cannot open /dev/nvme1: No such file or directory (os error 2).",
                 "  Run: ls -l '/dev/nvme1'",
+                write,
+                read,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_disk_that_does_not_answer_says_so_and_keeps_its_rates() {
+        let view = View::of(&[Load {
+            smart: || Err(Fault::NoAnswer),
+            ..quiet()
+        }]);
+        let [_, _, _, write, read] = quiet_block();
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, TALL)),
+            [
+                "nvme1  T-FORCE TM8FGQ004T",
+                "  No SMART data: the disk does not answer the command for its log page.",
+                "  Run: sudo dmesg",
                 write,
                 read,
             ]
