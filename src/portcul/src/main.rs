@@ -1254,14 +1254,6 @@ mod tests {
     }
 
     #[test]
-    fn test_the_table_refuses_a_text_that_is_not_a_port_or_a_range() {
-        for text in ["3000-", "65536", "lst"] {
-            let message = refusal(&[text]);
-            assert!(message.contains("3000-3999"), "{text:?}: {message}");
-        }
-    }
-
-    #[test]
     fn test_list_gives_the_correct_form_of_a_range_that_starts_at_its_end() {
         for arguments in [&["list", "9001-9000"][..], &["9001-9000"]] {
             let message = refusal(arguments);
@@ -1272,7 +1264,7 @@ mod tests {
 
     #[test]
     fn test_a_mistyped_word_gets_a_message_with_the_word_and_the_subcommands() {
-        let cases: [(&[&str], &str); 7] = [
+        let cases: [(&[&str], &str); 8] = [
             (&["lst"], "lst"),
             (&["kil", "8080"], "kil"),
             (&["kil", "8080", "--yes"], "kil"),
@@ -1280,6 +1272,7 @@ mod tests {
             (&["--refresh", "1", "kil", "8080"], "kil"),
             (&["lst", "list"], "lst"),
             (&["3000-"], "3000-"),
+            (&["65536"], "65536"),
         ];
         for (arguments, word) in cases {
             let message = refusal(arguments);
