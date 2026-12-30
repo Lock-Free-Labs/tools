@@ -125,7 +125,6 @@ fn event_loop(
 
 #[cfg(test)]
 mod tests {
-    use crate::frame::Form;
     use std::cell::Cell;
     use std::thread;
 
@@ -136,6 +135,7 @@ mod tests {
 
     use super::*;
     use crate::fixture::{counters, disks, health, unreadable};
+    use crate::frame::Form;
     use crate::units::Units;
 
     /// An interval that does not end in a test.

@@ -45,7 +45,7 @@ use thiserror::Error;
 use crate::disks::Controller;
 use crate::frame::{frame, Form, Size, Style};
 use crate::history::History;
-use crate::poll::Reader;
+use crate::poll::{Poll, Reader};
 use crate::smart::Health;
 use crate::units::Units;
 use crate::workers::{Workers, PATIENCE};
@@ -221,6 +221,36 @@ fn first_history(
         .map_err(|error| Failure::Reader(error.into()))
 }
 
+/// The readings of the live view of `reader`: the first history, and the function that
+/// takes each next reading.
+///
+/// `read` gives the SMART values of a disk on a thread of that disk, because a disk that
+/// hangs must not stop the keys and the other disks. `wait` gets the time between the
+/// first two readings.
+///
+/// # Errors
+///
+/// Returns [`Failure::Thread`] for a thread that does not start, and the errors of
+/// [`first_history`].
+fn live_readings<'a>(
+    reader: &'a Reader,
+    window: Duration,
+    wait: impl FnOnce(Duration),
+    read: impl Fn(Controller) -> Result<Health, smart::Fault> + Clone + Send + 'static,
+) -> Result<(History, impl FnMut() -> Vec<Poll> + 'a), Failure> {
+    let disks = reader.disks().iter().map(|disk| disk.controller);
+    let mut workers = Workers::start(disks, read).map_err(Failure::Thread)?;
+    let history = first_history(
+        reader,
+        window,
+        Instant::now,
+        || wait(MIN_INTERVAL),
+        workers.ask(Instant::now, PATIENCE),
+    )?;
+    let poll = move || reader.poll(Instant::now, workers.ask(Instant::now, PATIENCE));
+    Ok((history, poll))
+}
+
 /// The SMART values of `controller` of this host.
 fn health(controller: Controller) -> Result<Health, smart::Fault> {
     let device = controller.device_file(Path::new(ROOT));
@@ -280,17 +310,7 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
                 units,
                 form: Form::Live,
             };
-            // A disk that hangs must not stop the keys and the other disks.
-            let disks = reader.disks().iter().map(|disk| disk.controller);
-            let mut workers = Workers::start(disks, health).map_err(Failure::Thread)?;
-            let history = first_history(
-                &reader,
-                window,
-                Instant::now,
-                || thread::sleep(MIN_INTERVAL),
-                workers.ask(Instant::now, PATIENCE),
-            )?;
-            let poll = || reader.poll(Instant::now, workers.ask(Instant::now, PATIENCE));
+            let (history, poll) = live_readings(&reader, window, thread::sleep, health)?;
             live::show(history, cli.interval, style, poll).map(|()| ExitCode::SUCCESS)
         }
         Mode::OneShot => {
@@ -340,7 +360,11 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+    use std::sync::{Arc, Mutex, PoisonError};
+
     use blockdev::testing::Tree;
+    use blockdev::Transferred;
 
     use super::*;
     use crate::fixture;
@@ -483,16 +507,22 @@ mod tests {
         assert!(window(&arguments, Mode::Live).is_err());
     }
 
+    /// The tree of a host with the disks `names`, whose counters are 0.
+    fn tree_with(names: &[&str]) -> Tree {
+        let tree = Tree::new();
+        for name in names {
+            tree.write(&format!("sys/class/nvme/{name}/model"), "A model\n");
+            tree.disk(&format!("{name}n1"), 0, 0);
+        }
+        tree
+    }
+
     /// The history of one frame of a host with the disks `nvme0` and `nvme1`, which the
     /// command line names in the reverse order. Between the two readings, `wait` passes
     /// on the clock of the test, and `nvme1` reads and writes the sectors `read` and
     /// `written`. The interval is the default of 1 s.
     fn history_of_one_frame(wait: Duration, read: u64, written: u64) -> History {
-        let tree = Tree::new();
-        for name in ["nvme0", "nvme1"] {
-            tree.write(&format!("sys/class/nvme/{name}/model"), "A model\n");
-            tree.disk(&format!("{name}n1"), 0, 0);
-        }
+        let tree = tree_with(&["nvme0", "nvme1"]);
         let reader =
             Reader::open(tree.root(), &["nvme1".to_owned(), "nvme0".to_owned()]).expect("a reader");
         let start = Instant::now();
@@ -561,11 +591,77 @@ mod tests {
         assert_eq!(write_output(&mut [][..], "a frame"), ExitCode::FAILURE);
     }
 
+    /// Each read waits for the test, as the command of a disk that hangs does. A read on
+    /// the thread of the test ends only at its limit, and then it gives a different fault.
+    #[test]
+    fn the_readings_of_the_live_view_wait_for_no_disk() {
+        let tree = tree_with(&["nvme0", "nvme1"]);
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        // One channel for each disk, thus no read waits for the lock of the other one.
+        let (_release_first, released_first) = mpsc::channel::<()>();
+        let (_release_second, released_second) = mpsc::channel::<()>();
+        let released_first = Arc::new(Mutex::new(released_first));
+        let released_second = Arc::new(Mutex::new(released_second));
+        let read = move |controller: Controller| {
+            let released = if controller.to_string() == "nvme0" {
+                &released_first
+            } else {
+                &released_second
+            };
+            let released = released.lock().unwrap_or_else(PoisonError::into_inner);
+            let _ = released.recv_timeout(testwait::EVENT_BOUND);
+            Err(smart::Fault::NeedsRoot)
+        };
+        let mut waits = Vec::new();
+        let (history, mut poll) = live_readings(
+            &reader,
+            DEFAULT_WINDOW,
+            |time| {
+                waits.push(time);
+                tree.device("nvme1n1", 2048, 4096);
+            },
+            read,
+        )
+        .expect("the readings");
+
+        for disk in history.disks() {
+            let smart = disk.smart();
+            assert!(
+                matches!(smart, Err(smart::Fault::NoAnswer { late: None })),
+                "{smart:?}"
+            );
+        }
+        assert_eq!(
+            history
+                .disks()
+                .iter()
+                .map(|disk| disk.bytes())
+                .collect::<Vec<_>>(),
+            [
+                Transferred::default(),
+                Transferred {
+                    read: 2048 * 512,
+                    written: 4096 * 512
+                }
+            ]
+        );
+
+        let polls = poll();
+        assert_eq!(polls.len(), 2);
+        for disk in &polls {
+            assert!(disk.counters.is_ok(), "{polls:?}");
+            assert!(
+                matches!(disk.health, Err(smart::Fault::NoAnswer { late: None })),
+                "{polls:?}"
+            );
+        }
+        drop(poll);
+        assert_eq!(waits, [MIN_INTERVAL]);
+    }
+
     #[test]
     fn a_first_reading_that_fails_ends_the_run_with_its_error() {
-        let tree = Tree::new();
-        tree.write("sys/class/nvme/nvme0/model", "A model\n");
-        tree.disk("nvme0n1", 0, 0);
+        let tree = tree_with(&["nvme0"]);
         let reader = Reader::open(tree.root(), &[]).expect("a reader");
         let failure = first_history(
             &reader,
