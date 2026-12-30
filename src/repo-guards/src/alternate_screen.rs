@@ -469,20 +469,18 @@ fn collect_modes(value: &[char], found: &mut BTreeSet<String>) {
             CSI_8_BIT => index + 1,
             _ => continue,
         };
-        if value.get(after_introducer) != Some(&'?') {
+        let Some(['?', parameters @ ..]) = value.get(after_introducer..) else {
             continue;
-        }
-
-        let parameters = &value[after_introducer + 1..];
+        };
         let length = parameters
             .iter()
             .take_while(|c| c.is_ascii_digit() || **c == ';')
             .count();
-        if parameters.get(length) != Some(&'h') {
+        let Some((text, ['h', ..])) = parameters.split_at_checked(length) else {
             continue;
-        }
+        };
 
-        let text: String = parameters[..length].iter().collect();
+        let text: String = text.iter().collect();
         for mode in text.split(';').filter_map(|part| part.parse::<u32>().ok()) {
             if MODES.contains(&mode) {
                 found.insert(format!("CSI ?{mode} h"));
