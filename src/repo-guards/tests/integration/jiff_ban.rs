@@ -1,9 +1,13 @@
-//! Mutation test of the clippy ban on the `strftime` methods of jiff.
+//! Mutation test of the clippy bans on calls of jiff.
 //!
 //! `clippy.toml` bans `strftime` of `jiff::Timestamp`, `jiff::ZonedDateTime`,
 //! `jiff::civil::DateTime` and `jiff::civil::Time` in `disallowed-methods`. A time
 //! that a person reads goes through `clocktext`. `jiff::civil::Date::strftime`
 //! stays open, because a date has no clock.
+//!
+//! `clippy.toml` also bans each raw read of the system zone:
+//! `jiff::tz::TimeZone::system`, `jiff::tz::TimeZone::try_system` and
+//! `jiff::ZonedDateTime::now`. A tool calls `clocktext::system_zone` instead.
 //!
 //! The module [`support`](crate::support) runs the real clippy on one file for
 //! each syntactic form, as `chrono_format_ban` does for chrono. A method call, a
@@ -13,6 +17,8 @@
 //!
 //! The stand-in cannot tell that jiff gave a type a new name. The `#[expect]` of
 //! `clocktext` holds the path of `jiff::civil::DateTime` against the real jiff.
+//! The `#[expect]` of `clocktext` at `try_system` does the same for the path of
+//! `jiff::tz::TimeZone`.
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -46,7 +52,29 @@ mod zoned {
         pub fn date(&self) -> crate::civil::Date {
             crate::civil::Date
         }
+
+        pub fn now() -> ZonedDateTime {
+            ZonedDateTime
+        }
     }
+}
+
+pub mod tz {
+    mod timezone {
+        pub struct TimeZone;
+
+        impl TimeZone {
+            pub fn system() -> TimeZone {
+                TimeZone
+            }
+
+            pub fn try_system() -> Result<TimeZone, ()> {
+                Ok(TimeZone)
+            }
+        }
+    }
+
+    pub use self::timezone::TimeZone;
 }
 
 pub mod civil {
@@ -112,6 +140,26 @@ const FORMS: &[Form] = &[
         "pub fn f(at: &calendar::ZonedDateTime) -> String {\n    at.strftime(\"%H:%M\")\n}\n",
     ),
     (
+        "system_zone.rs",
+        Some(METHODS_LINT),
+        "pub fn f() -> jiff::tz::TimeZone {\n    jiff::tz::TimeZone::system()\n}\n",
+    ),
+    (
+        "try_system_zone.rs",
+        Some(METHODS_LINT),
+        "pub fn f() -> bool {\n    jiff::tz::TimeZone::try_system().is_ok()\n}\n",
+    ),
+    (
+        "now_in_the_system_zone.rs",
+        Some(METHODS_LINT),
+        "pub fn f() -> jiff::ZonedDateTime {\n    jiff::ZonedDateTime::now()\n}\n",
+    ),
+    (
+        "system_zone_value.rs",
+        Some(METHODS_LINT),
+        "pub const ZONE: fn() -> jiff::tz::TimeZone = jiff::tz::TimeZone::system;\n",
+    ),
+    (
         "exempt.rs",
         None,
         "#[expect(clippy::disallowed_methods, reason = \"the fixture of an exemption\")]\npub fn f(at: &jiff::Timestamp) -> String {\n    at.strftime(\"%H%M%S\")\n}\n",
@@ -147,7 +195,7 @@ fn ban_diagnostics() -> &'static BTreeSet<(String, String)> {
 }
 
 #[test]
-fn clippy_bans_the_strftime_of_a_jiff_time_in_each_syntactic_form() {
+fn clippy_refuses_each_banned_call_of_jiff_in_each_syntactic_form() {
     let found = ban_diagnostics();
     let expected = expected_bans(FORMS);
     assert!(

@@ -1264,7 +1264,7 @@ signature, or the prompt of a model. Such a call says so at its site with
 
 - `clippy.toml` `disallowed-methods` — a raw `format` of a chrono time and a raw
   `strftime` of a jiff time fail the build. `chrono_format_ban.rs` and
-  `jiff_format_ban.rs` in `src/repo-guards/tests/integration/` run clippy on a fixture
+  `jiff_ban.rs` in `src/repo-guards/tests/integration/` run clippy on a fixture
   of each form, and they read the real `clippy.toml`.
 
 ### Tools Currently Using clocktext
