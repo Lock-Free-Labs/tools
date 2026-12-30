@@ -428,6 +428,34 @@ mod tests {
     }
 
     #[test]
+    fn a_date_with_parts_of_one_digit_keeps_two_digits_and_no_fraction() {
+        // 2026-01-02T03:04:05.987Z
+        let now = SystemTime::UNIX_EPOCH + Duration::from_millis(1_767_323_045_987);
+        let url = presign_websocket_url(ENDPOINT, REGION, &permanent_credentials(), now)
+            .expect("the moment is a valid date");
+
+        assert_eq!(query_value(&url, "X-Amz-Date"), Some("20260102T030405Z"));
+        assert_eq!(
+            query_value(&url, "X-Amz-Credential"),
+            Some("AKIDEXAMPLE%2F20260102%2Fus-east-1%2Fiotdevicegateway%2Faws4_request")
+        );
+    }
+
+    #[test]
+    fn a_clock_outside_the_calendar_is_an_error() {
+        for now in [
+            SystemTime::UNIX_EPOCH - Duration::from_secs(1),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 60),
+        ] {
+            let result = presign_websocket_url(ENDPOINT, REGION, &permanent_credentials(), now);
+            assert!(
+                matches!(result, Err(PresignError::ClockOutOfRange(at)) if at == now),
+                "{result:?}"
+            );
+        }
+    }
+
+    #[test]
     fn another_region_gives_another_signature_and_another_scope() {
         let url = presign_websocket_url(
             ENDPOINT,
