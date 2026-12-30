@@ -95,8 +95,8 @@ The backlog and the requests in flight need no root. When the host does not give
 
 | Text | What to do |
 | --- | --- |
-| `n/a` in the row `Dirty` or `Writeback` | Run `cat /proc/meminfo`. The command shows if the file has a line for the value. The next reading that finds the line shows the value. |
-| `n/a` in a row of the requests in flight | Run `cat /sys/block/nvme0n1/inflight` with the name of your device. The file gives the count of the reads and the count of the writes. |
+| `n/a` in the row `Dirty` or `Writeback` | Run `cat /proc/meminfo`. If the file has no line for the value, the kernel does not give it. If the line is there and the row stays `n/a`, report the problem with the output of the command and of `uname -r`. |
+| `n/a` in a row of the requests in flight | Run `cat /sys/block/nvme0n1/inflight` with the name of each namespace of the disk. The file gives the count of the reads and the count of the writes. If each file has the two counts and the row stays `n/a`, report the problem with the output of the command and of `uname -r`. |
 | `SMART data needs root. Run: …` | Run the command that the text gives. |
 | `No SMART data: cannot open /dev/nvme0: …. Run: ls -l '/dev/nvme0'` | The device file did not open. The command shows if it exists. |
 | `No SMART data: cannot read the log page of /dev/nvme0: …. Run: sudo dmesg` | The driver or the disk refused the command. Before `Run:`, the text gives the error of the system or the NVMe status. The command shows the messages of the driver. |
