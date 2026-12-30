@@ -734,7 +734,8 @@ enum Event {
     /// a fast `p` then `y` could be read while the flag still said
     /// [`InputMode::Normal`], and the `y` would be silently dropped.
     Key(KeyEvent),
-    /// The user asked to quit (`q` or Ctrl-C).
+    /// The user asked to quit (`q` or Ctrl-C), or the reader of the terminal
+    /// stopped.
     Quit,
     /// The user asked to force an immediate refresh (`r`), bypassing the
     /// throttle cooldown.
@@ -1841,7 +1842,7 @@ fn listed_paths(watched: &RefCell<Watched>) -> Vec<WorktreePath> {
 /// Run the live watch loop: take over the alternate screen, seed the snapshot
 /// cache with one git walk, paint the first frame, then re-render on filesystem
 /// changes, terminal resizes, timed refreshes, and decay-timer ticks until the
-/// user quits with `q` or Ctrl-C.
+/// user quits with `q` or Ctrl-C, or the reader of the terminal stops.
 ///
 /// Filesystem changes and timed refreshes [`walk`] git — re-opening the
 /// repository so config changed in another pane takes effect — and re-seed the
@@ -1889,7 +1890,7 @@ pub(crate) fn run(
     // The reader starts before the first walk reads the size of the terminal.
     // A resize during that walk then waits in the channel for the loop.
     let (tx, rx) = mpsc::channel();
-    liveframe::spawn_event_reader(tx.clone(), |event| {
+    liveframe::spawn_event_reader(tx.clone(), Event::Quit, |event| {
         forward_input(event).map_or(Forward::Skip, Forward::Send)
     });
 

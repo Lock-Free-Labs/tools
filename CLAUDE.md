@@ -960,7 +960,7 @@ then its loop uses these parts:
 ```rust
 let _session = altscreen::Session::enter(altscreen::Options::default())?;
 let (tx, rx) = mpsc::channel();
-liveframe::spawn_event_reader(tx, forward_input);
+liveframe::spawn_event_reader(tx, Event::Quit, forward_input);
 
 let mut painter = liveframe::Painter::new();
 painter.paint(&mut io::stdout(), &frame)?;
@@ -976,8 +976,10 @@ painter.paint(&mut io::stdout(), &frame)?;
   crossterm. The tool keeps its own type of event. **Call it before the first
   frame.** It registers the signal of a resize before it returns, thus a resize
   after the call is never lost. No call waits for the terminal on the thread of
-  the caller. The reader drops its sender and its function when the terminal
-  closes, also when the parent set SIGHUP to ignore.
+  the caller. When the reader stops, it sends its end event, here `Event::Quit`,
+  and it drops its sender and its function. It also stops when the terminal
+  closes, also when the parent set SIGHUP to ignore. Thus the loop ends also when
+  the tool holds more senders.
 - `is_quit_key` is true for a press of `q`, `Esc` or Ctrl-C, and never for a
   release. `gsw` does not use it, because the meaning of its keys changes with
   its mode.

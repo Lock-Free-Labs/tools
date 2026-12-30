@@ -83,6 +83,7 @@
   and pushes it, `M` merges the base into the branch and pushes it, `m` measures a rebase and
   a merge against the default branch, and the arrow keys move the watch between the worktrees
   of the repository. Ctrl-C quits from anywhere, including while a push is in flight.
+  A closed terminal also ends `gsw`, also when the parent set SIGHUP to ignore, as `nohup` does.
 - `p` always asks first, and the question names the branch, the remote, and how much is going —
   so what you confirm is what runs. If the checkout moves in another pane between the question
   and your answer, the push is refused rather than redirected at the branch that is there now:

@@ -134,42 +134,49 @@ pub enum Forward<E> {
 /// No call of this function waits for the terminal on the thread of the caller.
 /// Thus typed-ahead bytes that give no event do not delay the first frame.
 ///
-/// The thread stops as [`forward_events`] does. It drops `tx` and `forward` then.
-/// It also drops them when the terminal closes, also when the parent set `SIGHUP`
-/// to ignore. A second thread looks for that close each second. Thus the loop of
-/// the tool sees a closed channel, if it holds no other sender.
+/// The thread stops as [`forward_events`] does. It also stops when the terminal
+/// closes, also when the parent set `SIGHUP` to ignore. A second thread looks for
+/// that close each second. When the reader stops, it sends `end` to `tx` one time,
+/// and then it drops `tx` and `forward`. Thus the loop of the tool gets `end`, also
+/// when the tool holds more senders.
 pub fn spawn_event_reader<E: Send + 'static>(
     tx: Sender<E>,
+    end: E,
     forward: impl Fn(Event) -> Forward<E> + Send + 'static,
 ) {
     let early = EarlyResize::register();
-    thread::spawn(move || read_events(early, tx, forward));
+    thread::spawn(move || read_events(early, tx, end, forward));
 }
 
-/// The sender and the `forward` of a reader, or `None` after the end of the reader.
+/// The sender, the `forward`, and the end event of a reader, or `None` after the end
+/// of the reader.
 ///
 /// The thread that reads and the thread that looks for a closed terminal share it.
 /// Each of the two can end the reader.
-struct Outlet<E, F>(Mutex<Option<(Sender<E>, F)>>);
+struct Outlet<E, F>(Mutex<Option<(Sender<E>, F, E)>>);
 
 impl<E, F: Fn(Event) -> Forward<E>> Outlet<E, F> {
-    fn lock(&self) -> MutexGuard<'_, Option<(Sender<E>, F)>> {
+    fn lock(&self) -> MutexGuard<'_, Option<(Sender<E>, F, E)>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Does the step of the reader for `event`, and tells if the reader goes on.
     fn forward(&self, event: Event) -> ControlFlow<()> {
         match &*self.lock() {
-            Some((tx, forward)) => forward_one(event, tx, forward),
+            Some((tx, forward, _)) => forward_one(event, tx, forward),
             None => ControlFlow::Break(()),
         }
     }
 
-    /// Drops the sender and the `forward`.
+    /// Sends the end event, and drops the sender and the `forward`. Only the first
+    /// call does this.
     fn close(&self) {
-        // The drop of `forward` runs after the lock is free.
-        let end = self.lock().take();
-        drop(end);
+        // The send and the drop of `forward` run after the lock is free.
+        let parts = self.lock().take();
+        if let Some((tx, _forward, end)) = parts {
+            // The send fails when the loop ended already.
+            let _ = tx.send(end);
+        }
     }
 }
 
@@ -184,12 +191,12 @@ impl<E, F: Fn(Event) -> Forward<E>> Drop for CloseOnDrop<E, F> {
 
 /// The work of the thread of [`spawn_event_reader`]. `early` saw each resize from
 /// the call of that function.
-fn read_events<E, F>(early: EarlyResize, tx: Sender<E>, forward: F)
+fn read_events<E, F>(early: EarlyResize, tx: Sender<E>, end: E, forward: F)
 where
     E: Send + 'static,
     F: Fn(Event) -> Forward<E> + Send + 'static,
 {
-    let reader = CloseOnDrop(Arc::new(Outlet(Mutex::new(Some((tx, forward))))));
+    let reader = CloseOnDrop(Arc::new(Outlet(Mutex::new(Some((tx, forward, end))))));
     // This thread can be in a read of `crossterm` that never returns, thus a second
     // thread looks for the close. It gets its terminal before the first read.
     if let Ok(terminal) = Terminal::open() {
@@ -459,6 +466,9 @@ mod tests {
     /// The columns of a resize that ends the reader.
     const STOP: u16 = 2;
 
+    /// The end event of a reader of columns.
+    const END: u16 = 3;
+
     /// Gives the columns of a resize to the loop, by the rule of the two constants.
     fn columns_of(event: Event) -> Forward<u16> {
         match event {
@@ -532,7 +542,7 @@ mod tests {
 
         if std::env::var_os(CHILD_MARKER).is_some() {
             let (tx, _rx) = mpsc::channel();
-            spawn_event_reader(tx, columns_of);
+            spawn_event_reader(tx, END, columns_of);
             let status = std::fs::read_to_string("/proc/self/status").expect("the status");
             let handled = status
                 .lines()
@@ -620,7 +630,7 @@ mod tests {
             let (returned, caller) = mpsc::channel();
             thread::spawn(move || {
                 let (tx, _rx) = mpsc::channel();
-                spawn_event_reader(tx, columns_of);
+                spawn_event_reader(tx, END, columns_of);
                 returned.send(()).expect("the test waits");
             });
             assert_eq!(
@@ -656,7 +666,7 @@ mod tests {
             let early = EarlyResize::register();
             signal_hook::low_level::raise(signal_hook::consts::SIGWINCH).expect("the signal");
             let (tx, rx) = mpsc::channel();
-            thread::spawn(move || read_events(early, tx, columns_of));
+            thread::spawn(move || read_events(early, tx, END, columns_of));
             assert_eq!(rx.recv_timeout(testwait::EVENT_BOUND), Ok(80));
             child_ran();
             return;
@@ -676,11 +686,11 @@ mod tests {
 
     /// A closed terminal must end the reader, also when no `SIGHUP` arrives.
     /// `crossterm` reads a closed terminal again and again, and that read never
-    /// returns. The loop of the tool sees the closed channel, and a guard in
-    /// `forward` sees its drop.
+    /// returns. The loop of the tool gets the end event and then sees the closed
+    /// channel, and a guard in `forward` sees its drop.
     #[cfg(unix)]
     #[test]
-    fn a_closed_terminal_drops_the_sender_and_the_forward() {
+    fn a_closed_terminal_sends_the_end_event_and_drops_the_sender_and_the_forward() {
         use gitscratch::testing::{child_ran, run_child_half};
 
         /// Sends when it is dropped.
@@ -697,7 +707,7 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             let (dropped, at_drop) = mpsc::channel();
             let guard = SendOnDrop(dropped);
-            spawn_event_reader(tx, move |event| {
+            spawn_event_reader(tx, KeyCode::Esc, move |event| {
                 let _held_until_the_end = &guard;
                 match event {
                     Event::Key(key) => Forward::Send(key.code),
@@ -710,6 +720,7 @@ mod tests {
                 Ok(KeyCode::Char('x'))
             );
             drop(keyboard.master);
+            assert_eq!(rx.recv_timeout(testwait::EVENT_BOUND), Ok(KeyCode::Esc));
             assert_eq!(
                 rx.recv_timeout(testwait::EVENT_BOUND),
                 Err(mpsc::RecvTimeoutError::Disconnected),
@@ -720,7 +731,7 @@ mod tests {
             return;
         }
         let outcome = run_child_half(
-            "tests::a_closed_terminal_drops_the_sender_and_the_forward",
+            "tests::a_closed_terminal_sends_the_end_event_and_drops_the_sender_and_the_forward",
             |child| {
                 child.env(CHILD_MARKER, "1");
             },

@@ -27,7 +27,8 @@ const WIDTH_OFFSET: usize = 0;
 enum Event {
     /// The terminal has a new size.
     Resize,
-    /// The person pressed `q`, `Esc`, or Ctrl-C.
+    /// The person pressed `q`, `Esc`, or Ctrl-C, or the reader of the terminal
+    /// stopped.
     Quit,
 }
 
@@ -50,7 +51,7 @@ pub fn show(reader: &Reader, interval: Duration, window: Duration) -> Result<(),
     let _session =
         altscreen::Session::enter(altscreen::Options::default()).map_err(Failure::Terminal)?;
     let (sender, events) = mpsc::channel();
-    liveframe::spawn_event_reader(sender, forward_input);
+    liveframe::spawn_event_reader(sender, Event::Quit, forward_input);
     event_loop(
         &events,
         interval,
