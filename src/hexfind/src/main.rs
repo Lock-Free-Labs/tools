@@ -148,10 +148,9 @@ fn find_pattern(
 
         matches.push(Match {
             offset: match_offset,
-            // A context outside the haystack leaves the match alone.
             data: haystack
                 .get(context_start..context_end)
-                .unwrap_or(window)
+                .unwrap_or_default()
                 .to_vec(),
         });
 
