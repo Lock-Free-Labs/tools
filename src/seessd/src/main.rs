@@ -57,6 +57,12 @@ const ROOT: &str = "/";
 /// much noise.
 const MIN_INTERVAL: Duration = Duration::from_millis(250);
 
+// A reading that waits longer than the interval delays the charts and the keys.
+const _: () = assert!(
+    PATIENCE.as_millis() < MIN_INTERVAL.as_millis(),
+    "PATIENCE must be shorter than MIN_INTERVAL"
+);
+
 /// The length of the history when the command line gives none.
 const DEFAULT_WINDOW: Duration = Duration::from_mins(15);
 

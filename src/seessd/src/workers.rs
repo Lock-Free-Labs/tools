@@ -4,8 +4,8 @@
 //! driver. Only the live view uses this module, because its loop also reads the keys and
 //! draws the charts.
 //!
-//! The thread of a disk waits for the driver, and the loop waits only [`PATIENCE`] for
-//! the thread.
+//! The thread of a disk waits for the driver. Each reading of the loop waits at most
+//! [`PATIENCE`] for all threads together, and only for the commands that it sent.
 
 use std::io;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -15,10 +15,10 @@ use std::time::{Duration, Instant};
 use crate::disks::Controller;
 use crate::smart::{Fault, Health};
 
-/// The longest wait of one reading for the answer of one disk.
+/// The longest wait of one reading for the answers of all disks together.
 ///
-/// Each reading waits at most this time for each disk that does not answer. That is
-/// below the shortest interval of 250 ms.
+/// A reading waits for a command only if it sent that command. Thus a disk that does not
+/// answer delays one reading only. This time is below the shortest interval of 250 ms.
 pub const PATIENCE: Duration = Duration::from_millis(200);
 
 /// What one read of a disk gives.
@@ -41,8 +41,9 @@ struct Worker {
     requests: Sender<()>,
     /// The results of the reads.
     answers: Receiver<Answer>,
-    /// A request has no answer yet.
-    in_flight: bool,
+    /// The end of the wait for the answer of the request in flight. `None` when no
+    /// request is in flight.
+    waits_until: Option<Instant>,
 }
 
 impl Workers {
@@ -65,8 +66,9 @@ impl Workers {
     /// Starts one reading of all disks: it sends one request to each disk that has no
     /// request in flight.
     ///
-    /// The function that this call gives takes the answer of one disk, after a wait of
-    /// at most `patience`. `clock` gives the time, as in
+    /// The function that this call gives takes the answer of one disk. The waits of this
+    /// reading for all disks end together, `patience` after this call. A request of an
+    /// earlier reading keeps the end of its wait. `clock` gives the time, as in
     /// [`Reader::poll`](crate::poll::Reader::poll).
     ///
     /// A disk has at most one read at a time. Thus a later reading takes the late answer
@@ -78,17 +80,18 @@ impl Workers {
     /// is there.
     pub fn ask<'a>(
         &'a mut self,
-        _clock: impl FnMut() -> Instant + 'a,
+        mut clock: impl FnMut() -> Instant + 'a,
         patience: Duration,
     ) -> impl FnMut(Controller) -> Answer + 'a {
+        let until = clock() + patience;
         for worker in &mut self.workers {
-            worker.request();
+            worker.request(until);
         }
         move |disk| {
             self.workers
                 .iter_mut()
                 .find(|worker| worker.disk == disk)
-                .map_or(Err(Fault::NoAnswer), |worker| worker.answer(patience))
+                .map_or(Err(Fault::NoAnswer), |worker| worker.answer(clock()))
         }
     }
 }
@@ -100,7 +103,7 @@ impl Worker {
             disk,
             requests,
             answers,
-            in_flight: false,
+            waits_until: None,
         }
     }
 
@@ -123,32 +126,32 @@ impl Worker {
         Ok(Self::new(disk, requests, answers))
     }
 
-    /// Asks the thread for one read, if no request is in flight. A thread that is gone
-    /// takes no request.
-    fn request(&mut self) {
-        if !self.in_flight {
-            self.in_flight = self.requests.send(()).is_ok();
+    /// Asks the thread for one read, if no request is in flight, and keeps `until` as the
+    /// end of the wait for its answer. A thread that is gone takes no request.
+    fn request(&mut self, until: Instant) {
+        if self.waits_until.is_none() && self.requests.send(()).is_ok() {
+            self.waits_until = Some(until);
         }
     }
 
-    /// The answer of the request in flight, after a wait of at most `patience`. With no
-    /// request in flight, there is no answer.
-    fn answer(&mut self, patience: Duration) -> Answer {
-        if !self.in_flight {
-            return Err(Fault::NoAnswer);
-        }
+    /// The answer of the request in flight, after a wait until the end of its wait at
+    /// the latest. `now` is the time of this call. With no request in flight, there is no
+    /// answer.
+    fn answer(&mut self, now: Instant) -> Answer {
+        let until = self.waits_until.ok_or(Fault::NoAnswer)?;
         let answer = self
             .answers
-            .recv_timeout(patience)
+            .recv_timeout(until.saturating_duration_since(now))
             .map_err(|_| Fault::NoAnswer)?;
-        self.in_flight = false;
+        self.waits_until = None;
         answer
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
+    use std::cell::Cell;
+    use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
     use std::sync::{Arc, Mutex, PoisonError};
 
     use blockdev::testing::Tree;
@@ -159,9 +162,6 @@ mod tests {
 
     /// The temperature of the disk that answers at once.
     const HEALTHY: i32 = 30;
-
-    /// The time in which no second read of the stuck disk must start.
-    const QUIET: Duration = Duration::from_millis(200);
 
     /// The disks `nvme0` and `nvme1`.
     fn two_disks() -> [Controller; 2] {
@@ -177,7 +177,7 @@ mod tests {
         fixture::health(temperature, 1, 1, 1)
     }
 
-    /// Workers for two disks. Each read of the first one waits for the test, as a
+    /// Workers for two disks. Each read of the first one waits until the test ends, as a
     /// command of a controller that hangs does.
     struct Hung {
         /// The workers under test.
@@ -186,12 +186,8 @@ mod tests {
         stuck: Controller,
         /// The second disk. It answers at once, unless it hangs too.
         healthy: Controller,
-        /// Ends one read of the stuck disk, which then gives this temperature.
-        release: Sender<i32>,
-        /// Keeps the reads of a second disk that hangs in their wait.
-        _release_second: Sender<i32>,
-        /// One message for each read of the stuck disk that started.
-        started: Receiver<()>,
+        /// Keeps the reads of the disks that hang in their wait.
+        _releases: [Sender<()>; 2],
         /// One message for each read of the stuck disk that ended.
         ended: Receiver<()>,
     }
@@ -213,7 +209,6 @@ mod tests {
         let (release_second, released_second) = mpsc::channel();
         let released = Arc::new(Mutex::new(released));
         let released_second = Arc::new(Mutex::new(released_second));
-        let (start, started) = mpsc::channel();
         let (end, ended) = mpsc::channel();
         let workers = Workers::start([stuck, healthy], move |disk| {
             if disk != stuck && second == Second::Answers {
@@ -224,23 +219,47 @@ mod tests {
             } else {
                 &released_second
             };
-            // The test can end before these sends.
-            let _ = start.send(());
             // The limit ends a test whose `ask` runs this read on its own thread.
             let released = released.lock().unwrap_or_else(PoisonError::into_inner);
-            let answer = released.recv_timeout(testwait::EVENT_BOUND);
+            let _ = released.recv_timeout(testwait::EVENT_BOUND);
+            // The test can end before this send.
             let _ = end.send(());
-            answer.map(values).map_err(|_| Fault::NeedsRoot)
+            Err(Fault::NeedsRoot)
         })
         .expect("the workers");
         Hung {
             workers,
             stuck,
             healthy,
-            release,
-            _release_second: release_second,
-            started,
+            _releases: [release, release_second],
             ended,
+        }
+    }
+
+    /// A worker whose other channel ends the test holds. Thus the test plays the thread.
+    struct Held {
+        /// The workers under test.
+        workers: Workers,
+        /// The disk of the worker.
+        disk: Controller,
+        /// One message for each request of the worker.
+        asked: Receiver<()>,
+        /// Gives the worker the answer of one request.
+        answer: Sender<Answer>,
+    }
+
+    /// Makes [`Held`].
+    fn held() -> Held {
+        let [disk, _] = two_disks();
+        let (requests, asked) = mpsc::channel();
+        let (answer, answers) = mpsc::channel();
+        Held {
+            workers: Workers {
+                workers: vec![Worker::new(disk, requests, answers)],
+            },
+            disk,
+            asked,
+            answer,
         }
     }
 
@@ -262,34 +281,34 @@ mod tests {
     #[test]
     fn a_disk_that_does_not_answer_gets_one_read_and_delays_no_other_disk() {
         let mut hung = hung(Second::Answers);
-        for _ in 0..2 {
-            let answer = hung.workers.ask(Instant::now, Duration::ZERO)(hung.stuck);
-            assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
-        }
         let health = hung.workers.ask(Instant::now, testwait::EVENT_BOUND)(hung.healthy);
         assert_eq!(health.expect("values"), values(HEALTHY));
         assert_eq!(hung.ended.try_recv(), Err(TryRecvError::Empty));
 
-        hung.release.send(1).expect("a read that waits");
-        let late = hung.workers.ask(Instant::now, testwait::EVENT_BOUND)(hung.stuck);
-        assert_eq!(late.expect("the late values"), values(1));
-        assert_eq!(hung.started.try_recv(), Ok(()));
-        assert_eq!(
-            hung.started.recv_timeout(QUIET),
-            Err(RecvTimeoutError::Timeout)
-        );
+        let mut held = held();
+        for _ in 0..2 {
+            let answer = held.workers.ask(Instant::now, Duration::ZERO)(held.disk);
+            assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
+        }
+        assert_eq!(held.asked.try_iter().count(), 1);
     }
 
     #[test]
     fn the_read_after_a_late_answer_is_a_new_one() {
-        let mut hung = hung(Second::Answers);
-        let answer = hung.workers.ask(Instant::now, Duration::ZERO)(hung.stuck);
+        let mut held = held();
+        let answer = held.workers.ask(Instant::now, Duration::ZERO)(held.disk);
         assert!(matches!(answer, Err(Fault::NoAnswer)), "{answer:?}");
-        for temperature in [1, 2] {
-            hung.release.send(temperature).expect("an open channel");
-            let health = hung.workers.ask(Instant::now, testwait::EVENT_BOUND)(hung.stuck);
-            assert_eq!(health.expect("values"), values(temperature));
-        }
+        assert_eq!(held.asked.try_iter().count(), 1);
+
+        held.answer.send(Ok(values(1))).expect("an open channel");
+        let late = held.workers.ask(Instant::now, Duration::ZERO)(held.disk);
+        assert_eq!(late.expect("the late values"), values(1));
+        assert_eq!(held.asked.try_iter().count(), 0);
+
+        let mut reading = held.workers.ask(Instant::now, Duration::ZERO);
+        assert_eq!(held.asked.try_iter().count(), 1);
+        held.answer.send(Ok(values(2))).expect("an open channel");
+        assert_eq!(reading(held.disk).expect("values"), values(2));
     }
 
     #[test]
@@ -355,13 +374,20 @@ mod tests {
         }
         let reader = Reader::open(tree.root(), &[]).expect("a reader");
         let mut hung = hung(Second::Answers);
-        let polls = reader.poll(Instant::now, |disk| {
-            let patience = if disk == hung.stuck {
-                Duration::ZERO
+        // The clock of the test: the wait is over only while the stuck disk has its turn.
+        let start = Instant::now();
+        let stuck_turn = Cell::new(false);
+        let clock = || {
+            if stuck_turn.get() {
+                start + testwait::EVENT_BOUND
             } else {
-                testwait::EVENT_BOUND
-            };
-            hung.workers.ask(Instant::now, patience)(disk)
+                start
+            }
+        };
+        let mut reading = hung.workers.ask(clock, testwait::EVENT_BOUND);
+        let polls = reader.poll(Instant::now, |disk| {
+            stuck_turn.set(disk == hung.stuck);
+            reading(disk)
         });
         let [first, second] = &polls[..] else {
             panic!("one poll for each disk: {polls:?}");
