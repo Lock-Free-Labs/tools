@@ -64,7 +64,7 @@ impl Disk {
     /// Tells if the disk has a block device. A disk with none has no counter, thus its
     /// readings have no rate.
     pub fn has_block_device(&self) -> bool {
-        true
+        !self.namespaces.is_empty()
     }
 }
 

@@ -58,6 +58,12 @@ const ELAPSED_WIDTH: usize = 7;
 /// The smallest count of columns of a sparkline. A shorter one shows no shape.
 const MIN_SPARKLINE_WIDTH: usize = 8;
 
+/// Why the block of a disk with no block device has no rates.
+const NO_BLOCK_DEVICE: &str = "No rates: the disk has no block device.";
+
+/// The command that shows the messages of the driver.
+const DRIVER_MESSAGES: &str = "sudo dmesg";
+
 /// The glyph of a column with no reading.
 const NO_READING: char = ' ';
 
@@ -136,7 +142,8 @@ fn fit(mut banner: Vec<String>, blocks: &[Vec<String>], size: Size) -> Vec<Strin
     lines
 }
 
-/// The lines of one disk: its summary, and then its rates.
+/// The lines of one disk: its summary, and then its rates. A disk with no block device
+/// has a text in the place of its rates.
 ///
 /// `disks` holds each disk of the frame, for the command that starts `seessd` as root.
 fn block(
@@ -151,7 +158,14 @@ fn block(
         Ok(health) => summary(title, health, style.units, width),
         Err(fault) => without_smart(title, fault, disks, width),
     };
-    lines.extend(rates(disk, now, style, width));
+    if disk.disk().has_block_device() {
+        lines.extend(rates(disk, now, style, width));
+    } else {
+        lines.extend(indented(
+            &with_command(NO_BLOCK_DEVICE, DRIVER_MESSAGES),
+            width,
+        ));
+    }
     lines
         .iter()
         .map(|line| truncate_to_budget(line, width))
@@ -198,10 +212,27 @@ fn without_smart(title: String, fault: &Fault, disks: &[Controller], width: usiz
         return vec![whole];
     }
     let mut lines = vec![title];
-    if let Some((first, others)) = parts.split_first() {
-        lines.extend(flow(format!("{INDENT}{first}"), others, " ", width));
-    }
+    lines.extend(indented(&parts, width));
     lines
+}
+
+/// The parts for [`flow`] of `sentence` and of the command that a person runs next.
+/// Each word of the sentence is one part. The command is one part, because a person
+/// copies it.
+fn with_command(sentence: &str, command: &str) -> Vec<String> {
+    sentence
+        .split(' ')
+        .map(str::to_owned)
+        .chain([format!("Run: {command}")])
+        .collect()
+}
+
+/// The lines of `parts` with one space between them, each line with the indent.
+fn indented(parts: &[String], width: usize) -> Vec<String> {
+    match parts.split_first() {
+        Some((first, others)) => flow(format!("{INDENT}{first}"), others, " ", width),
+        None => Vec::new(),
+    }
 }
 
 /// `start` and `parts` with `separator` between them. A part that does not fit in
