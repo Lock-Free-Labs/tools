@@ -33,8 +33,11 @@
 //! terminal as escape sequences.
 
 mod color_names;
+mod color_spec;
 pub mod cursor_settings;
 pub mod paint;
+
+pub use color_spec::parse_color_spec;
 
 use anyhow::Result;
 use cursor_settings::CursorSettings;
@@ -1934,55 +1937,6 @@ impl TerminalState {
             self.current_bg_source = source;
         }
     }
-
-    /// Public wrapper for testing parse_color_spec.
-    #[cfg(test)]
-    pub fn parse_color_spec_pub(&self, color_spec: &str) -> Option<(u8, u8, u8)> {
-        self.parse_color_spec(color_spec)
-    }
-
-    #[expect(
-        clippy::string_slice,
-        reason = "every byte-level index below is guarded by an `is_ascii()` check on the whole spec, so no index can land inside a multi-byte character"
-    )]
-    fn parse_color_spec(&self, color_spec: &str) -> Option<(u8, u8, u8)> {
-        let spec = color_spec.trim();
-        if spec.starts_with('#') && spec.len() == 7 && spec.is_ascii() {
-            // Hex format: #RRGGBB
-            if let (Ok(r), Ok(g), Ok(b)) = (
-                u8::from_str_radix(&spec[1..3], 16),
-                u8::from_str_radix(&spec[3..5], 16),
-                u8::from_str_radix(&spec[5..7], 16),
-            ) {
-                return Some((r, g, b));
-            }
-        } else if spec.starts_with("rgb:") && spec.is_ascii() {
-            // X11 RGB format: rgb:RRRR/GGGG/BBBB or rgb:RR/GG/BB
-            let rgb_part = &spec[4..];
-            let parts: Vec<&str> = rgb_part.split('/').collect();
-            if parts.len() == 3 {
-                let parse_component = |s: &str| -> Option<u8> {
-                    match s.len() {
-                        2 => u8::from_str_radix(s, 16).ok(),
-                        4 => u8::from_str_radix(&s[..2], 16).ok(),
-                        _ => None,
-                    }
-                };
-
-                if let (Some(r), Some(g), Some(b)) = (
-                    parse_component(parts[0]),
-                    parse_component(parts[1]),
-                    parse_component(parts[2]),
-                ) {
-                    return Some((r, g, b));
-                }
-            }
-        } else {
-            return color_names::named_color(spec);
-        }
-
-        None
-    }
 }
 
 // The five callbacks of the parser. They are private, so that the parser of vte
@@ -2043,7 +1997,7 @@ impl TerminalState {
                 let (pairs, _) = params.get(1..).unwrap_or_default().as_chunks::<2>();
                 for [index, color_spec] in pairs {
                     let color_spec = std::str::from_utf8(color_spec).unwrap_or("");
-                    let color = self.parse_color_spec(color_spec);
+                    let color = parse_color_spec(color_spec);
                     let entry = parse_palette_index(index)
                         .and_then(|index| self.dynamic_palette.get_mut(usize::from(index)));
                     if let (Some(entry), Some(color)) = (entry, color) {
@@ -2055,7 +2009,7 @@ impl TerminalState {
                 // OSC 10 ; color_spec ST - Set text foreground color
                 if params.len() >= 2 => {
                     let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
-                    if let Some(color) = self.parse_color_spec(color_spec) {
+                    if let Some(color) = parse_color_spec(color_spec) {
                         self.override_fg = Some(color);
                     }
                 }
@@ -2063,7 +2017,7 @@ impl TerminalState {
                 // OSC 11 ; color_spec ST - Set text background color
                 if params.len() >= 2 => {
                     let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
-                    if let Some(color) = self.parse_color_spec(color_spec) {
+                    if let Some(color) = parse_color_spec(color_spec) {
                         self.override_bg = Some(color);
                     }
                 }
@@ -2071,7 +2025,7 @@ impl TerminalState {
                 // OSC 12 ; color_spec ST - Set cursor color
                 if params.len() >= 2 => {
                     let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
-                    if let Some(color) = self.parse_color_spec(color_spec) {
+                    if let Some(color) = parse_color_spec(color_spec) {
                         self.cursor_look.color = Some(color);
                     }
                 }
@@ -2079,7 +2033,7 @@ impl TerminalState {
                 // OSC 17 ; color_spec ST - Set selection background color
                 if params.len() >= 2 => {
                     let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
-                    if let Some(color) = self.parse_color_spec(color_spec) {
+                    if let Some(color) = parse_color_spec(color_spec) {
                         self.selection_bg = Some(color);
                     }
                 }
@@ -2087,7 +2041,7 @@ impl TerminalState {
                 // OSC 19 ; color_spec ST - Set selection foreground color
                 if params.len() >= 2 => {
                     let color_spec = std::str::from_utf8(params[1]).unwrap_or("");
-                    if let Some(color) = self.parse_color_spec(color_spec) {
+                    if let Some(color) = parse_color_spec(color_spec) {
                         self.selection_fg = Some(color);
                     }
                 }
