@@ -226,6 +226,9 @@ const DATE_TIME_FORMATS: [&str; 3] = ["%Y-%m-%dT%H:%M:%S", "%Y-%m-%d %H:%M:%S", 
 /// The formats of a clock time with no date.
 const TIME_FORMATS: [&str; 2] = ["%H:%M:%S", "%H:%M"];
 
+/// The distance between a clock time and the same time in the opposite half of the day.
+const HALF_DAY: SignedDuration = SignedDuration::from_hours(12);
+
 /// Reads the time that a person wrote. `now` is the present time, in the time zone
 /// of that person.
 ///
@@ -271,33 +274,37 @@ fn local_time(local: civil::DateTime, zone: &TimeZone) -> Result<ZonedDateTime, 
 
 /// Gives the closest future time that a person can mean with the clock time `time`.
 ///
+/// Each step goes from one clock time to a different one, and not over a number of
+/// elapsed hours, because a day with a clock change does not have 24 hours. If the
+/// clocks skip the time of a step, the result is the time after the change. If that
+/// time occurs two times, the result is the first one.
+///
 /// # Errors
 ///
-/// Gives an error when a clock change of today skips or repeats `time`.
+/// Gives an error when a clock change skips or repeats `time` today.
 fn next_at(time: civil::Time, now: &ZonedDateTime) -> Result<ZonedDateTime, Box<dyn Error>> {
-    let today = local_time(now.date().to_datetime(time), now.time_zone())?;
+    let zone = now.time_zone();
+    let mut local = now.date().to_datetime(time);
+    let mut target = local_time(local, zone)?;
 
-    // Choose the closest future time
-    let chosen = if today > *now {
-        // Time hasn't passed today, use it
-        today
-    } else {
+    if target <= *now {
         // Time has passed today, use tomorrow
-        today.checked_add(SignedDuration::from_hours(24))?
-    };
+        local = local.tomorrow()?;
+        target = local.to_zoned_datetime(zone.clone())?;
+    }
 
-    // For 12-hour ambiguity: if the chosen time is more than 12 hours away,
+    // For 12-hour ambiguity: if the target is more than 12 hours away on the clock,
     // check if the opposite AM/PM would be closer and still in the future
-    if chosen.duration_since(now).as_hours() > 12 {
-        // Try the opposite AM/PM (subtract 12 hours)
-        let alternative = chosen.checked_sub(SignedDuration::from_hours(12))?;
+    if local.duration_since(now.datetime()).as_hours() > HALF_DAY.as_hours() {
+        let opposite = local.checked_sub(HALF_DAY)?;
+        let alternative = opposite.to_zoned_datetime(zone.clone())?;
         if alternative > *now {
             // The alternative is in the future and closer, use it
             return Ok(alternative);
         }
     }
 
-    Ok(chosen)
+    Ok(target)
 }
 
 #[cfg(test)]
@@ -618,6 +625,16 @@ mod tests {
                 "2026-03-08T03:30:00-04:00",
             ),
         ]);
+    }
+
+    /// At Troll station, the clocks go back two hours, from 3:00 AM to 1:00 AM. At the
+    /// second 1:10 AM, the first 2:30 AM is past.
+    #[test]
+    fn an_opposite_half_of_the_day_that_is_past_is_no_target() {
+        assert_eq!(
+            target_in("Antarctica/Troll", "2026-10-25T01:10:00+00:00", "14:30").as_deref(),
+            Ok("2026-10-25T14:30:00+00:00")
+        );
     }
 
     /// The clock time from the present time to the target, for a present time of
