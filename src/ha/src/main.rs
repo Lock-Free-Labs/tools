@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use clap::{CommandFactory, FromArgMatches, Parser};
 use ha::action::GhActionSender;
-use ha::app::{zone_or_machine, App, RunError, TerminalEvents};
+use ha::app::{App, RunError, TerminalEvents};
 use ha::billing::{accounts_of, BillingBoard};
 use ha::board::Board;
 use ha::browser::BrowserOpener;
@@ -19,7 +19,6 @@ use ha::github::GhSource;
 use ha::settings::{self, CommandLine, Settings};
 use ha::status::{RateLimit, Status};
 use ha::worker::{self, Worker};
-use jiff::tz::TimeZone;
 use jiff::Timestamp;
 
 /// The exit status of a run that `ha` refuses because of its settings.
@@ -149,7 +148,7 @@ fn run_view(settings: &Settings, rate: RateLimit, worker: &Worker) -> Result<(),
         &actions,
         worker,
         &Timestamp::now,
-        &|| zone_or_machine(TimeZone::try_system()),
+        &clocktext::system_zone,
         settings
             .billing
             .then(|| BillingBoard::new(accounts_of(&settings.targets))),

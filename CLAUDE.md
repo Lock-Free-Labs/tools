@@ -1203,8 +1203,13 @@ the instant and the time zone of the reader. A tool gives the zone of the system
 and a test gives a fixed zone:
 
 ```rust
-let text = clocktext::clock_seconds(&at, &jiff::tz::TimeZone::system());
+let text = clocktext::clock_seconds(&at, &clocktext::system_zone());
 ```
+
+`system_zone` gives the zone that `TZ` names. It gives the zone of the machine when
+`jiff` cannot read the value of `TZ`. For such a value, `TimeZone::system()` and
+`ZonedDateTime::now()` of `jiff` give UTC, with no message. The present time in the
+zone of the reader is `Timestamp::now().to_zoned_datetime(clocktext::system_zone())`.
 
 The instant is a `jiff::Timestamp` or a `jiff::ZonedDateTime`. A crate that uses
 `chrono` gives a `chrono::DateTime` and `chrono::Local` to the same functions. The

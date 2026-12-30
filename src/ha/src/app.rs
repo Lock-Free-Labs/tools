@@ -133,15 +133,6 @@ pub enum RunError {
     NoTargetRead(#[from] NoTargetRead),
 }
 
-/// Gives `zone`, the answer of [`TimeZone::try_system`], or the zone of the
-/// machine when `jiff` cannot read the value of `TZ`. A machine with no zone
-/// that `jiff` can read gives UTC.
-#[must_use]
-pub fn zone_or_machine(zone: Result<TimeZone, jiff::Error>) -> TimeZone {
-    zone.or_else(|_| TimeZone::try_system_with_tz_env(None))
-        .unwrap_or(TimeZone::UTC)
-}
-
 impl<'a, O: Opener, A: ActionSender> App<'a, O, A> {
     /// Builds the state of a run. `now` gives the current time and `tz` gives
     /// the time zone for the clock times on screen. The app asks for both at
@@ -1957,14 +1948,6 @@ mod tests {
             frame.iter().any(|line| line.contains("8:55:00 PM")),
             "{frame:?}"
         );
-    }
-
-    #[test]
-    fn a_tz_value_that_names_no_zone_gives_the_zone_of_the_machine() {
-        let zone = |tz: Option<&[u8]>| zone_or_machine(TimeZone::try_system_with_tz_env(tz));
-        assert_eq!(zone(Some(b"JST-9")).to_offset(now()), jiff::tz::offset(9));
-        assert_eq!(zone(Some(b"")), TimeZone::UTC);
-        assert_eq!(zone(Some(b"America/New_Yrok")), zone(None));
     }
 
     #[test]

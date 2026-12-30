@@ -374,13 +374,13 @@ fn build_rate_limit_row(named: &NamedRateLimit) -> Vec<Cell> {
 
     // Build reset time with optional time-until-reset for exhausted limits
     let reset_time = if rate_limit.remaining == 0 {
-        let base = format_reset_time(rate_limit.reset, &TimeZone::system());
+        let base = format_reset_time(rate_limit.reset, &clocktext::system_zone());
         match format_time_until_reset(rate_limit.reset) {
             Some(t) => format!("{} ({})", base, t),
             None => base,
         }
     } else {
-        format_reset_time(rate_limit.reset, &TimeZone::system())
+        format_reset_time(rate_limit.reset, &clocktext::system_zone())
     };
 
     let exhaustion_cell = match exhaustion_color {
@@ -447,7 +447,7 @@ fn main() -> Result<()> {
     let (available, exhausted) = partition_rate_limits(&response.resources)?;
 
     // Print header
-    let now = clocktext::date_clock_seconds(&Timestamp::now(), &TimeZone::system());
+    let now = clocktext::date_clock_seconds(&Timestamp::now(), &clocktext::system_zone());
     println!("\nGitHub API Rate Limits (as of {})\n", now);
 
     // Print available rate limits first (easier to scroll past)

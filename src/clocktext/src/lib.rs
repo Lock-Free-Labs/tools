@@ -20,7 +20,7 @@
 //!
 //! | The crate | The instant | The zone of the system |
 //! | --- | --- | --- |
-//! | `jiff` | [`jiff::Timestamp`] or [`jiff::ZonedDateTime`] | [`jiff::tz::TimeZone::system`] |
+//! | `jiff` | [`jiff::Timestamp`] or [`jiff::ZonedDateTime`] | [`system_zone`] |
 //! | `chrono` | [`chrono::DateTime`] | [`chrono::Local`] |
 //!
 //! # Columns
@@ -147,16 +147,22 @@ impl ReadsRfc3339<jiff::Timestamp> for jiff::tz::TimeZone {
     }
 }
 
-/// Gives the zone of the system, as [`jiff::tz::TimeZone::system`] does.
+/// Gives the zone of the reader: the zone that `TZ` names, or the zone of the
+/// machine when `jiff` cannot read the value of `TZ`. A machine with no zone that
+/// `jiff` can read gives UTC.
+///
+/// `jiff` keeps its answer for 5 minutes. Thus a program that runs for a long time
+/// asks again at each frame.
 #[must_use]
 pub fn system_zone() -> jiff::tz::TimeZone {
     zone_or_machine(jiff::tz::TimeZone::try_system())
 }
 
-/// Gives `zone`, the answer of [`jiff::tz::TimeZone::try_system`], or the unknown
-/// zone, which shows each time as UTC.
+/// Gives `zone`, the answer of [`jiff::tz::TimeZone::try_system`], or the zone of
+/// the machine when that answer is an error. The last choice is UTC.
 fn zone_or_machine(zone: Result<jiff::tz::TimeZone, jiff::Error>) -> jiff::tz::TimeZone {
-    zone.unwrap_or_else(|_| jiff::tz::TimeZone::unknown())
+    zone.or_else(|_| jiff::tz::TimeZone::try_system_with_tz_env(None))
+        .unwrap_or(jiff::tz::TimeZone::UTC)
 }
 
 /// Gives the clock of `at` in `zone`, for example `3:45 PM`.
