@@ -982,4 +982,27 @@ mod tests {
             "a missing file must surface as an error, not as a false negative"
         );
     }
+
+    /// A reader that reports one byte more than its buffer holds.
+    struct DefectiveReader;
+
+    impl Read for DefectiveReader {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            Ok(buffer.len() + 1)
+        }
+    }
+
+    #[test]
+    fn a_read_that_reports_more_bytes_than_the_buffer_holds_is_an_error() {
+        let mut buffer = [0_u8; 4];
+
+        let error = reader_is_all_zeroes(&mut DefectiveReader, &mut buffer)
+            .expect_err("the read reports more bytes than the buffer holds");
+
+        assert_eq!(
+            error.to_string(),
+            "a read reported 5 bytes for a buffer of 4 bytes. \
+             This is a defect of zth or of the file system, and no fix is known."
+        );
+    }
 }
