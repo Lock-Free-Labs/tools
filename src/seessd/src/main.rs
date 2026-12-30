@@ -2,7 +2,7 @@
 //! Linux host.
 //!
 //! On a terminal, `seessd` shows a [`live`] view, which takes a reading each interval. In
-//! each other place, it takes two readings, prints one [`frame`], and stops. It starts no
+//! each other place, it takes two readings, prints one [`mod@frame`], and stops. It starts no
 //! child process.
 //!
 //! Each module but `admin` compiles on each platform. That module holds the one `ioctl`,

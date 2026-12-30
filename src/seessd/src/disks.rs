@@ -156,7 +156,7 @@ pub fn existing(root: &Path) -> io::Result<Vec<Controller>> {
 ///
 /// # Errors
 ///
-/// Returns an [`Error`] when a name is unknown, and when the result has more than 3
+/// Returns an [`enum@Error`] when a name is unknown, and when the result has more than 3
 /// disks.
 pub fn select(existing: &[Controller], picked: &[String]) -> Result<Vec<Controller>, Error> {
     if picked.is_empty() {

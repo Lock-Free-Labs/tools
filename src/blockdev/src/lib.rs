@@ -26,7 +26,7 @@
 //! - **The root directory.** [`Reader::new`] takes it. The root of a host is `/`, and
 //!   a test gives a tree in a temporary directory, thus this crate compiles on each
 //!   platform.
-//! - **The next step in an error.** [`Error`] names the file and the fault. The
+//! - **The next step in an error.** [`enum@Error`] names the file and the fault. The
 //!   caller knows its own name and its flags.
 //! - **The clock.** [`per_second`] takes the measured time between two readings.
 //!

@@ -134,7 +134,7 @@ impl Reader {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`] when `picked` is not correct, when the host has no disk, and
+    /// Returns an [`enum@Error`] when `picked` is not correct, when the host has no disk, and
     /// when a directory cannot be read.
     pub fn open(root: &Path, picked: &[String]) -> Result<Self, Error> {
         let existing = disks::existing(root).map_err(|source| blockdev::Error::ReadDirectory {
