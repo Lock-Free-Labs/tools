@@ -2898,6 +2898,7 @@ dependencies = [
  "buildinfo",
  "childenv",
  "clap",
+ "colored",
  "durations",
  "human_bytes",
  "liveframe",
@@ -2906,10 +2907,13 @@ dependencies = [
  "serde",
  "serde_json",
  "shellquote",
+ "sparkline",
  "tempfile",
  "testcolor",
+ "textfit",
  "thiserror 2.0.21",
  "timeseries",
+ "unicode-width",
 ]
 
 [[package]]

@@ -12,6 +12,7 @@
 mod estimate;
 #[cfg(test)]
 mod fixture;
+mod frame;
 mod history;
 mod reader;
 mod report;

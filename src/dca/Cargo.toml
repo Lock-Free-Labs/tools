@@ -13,6 +13,7 @@ path = "src/main.rs"
 [dependencies]
 buildinfo.workspace = true
 clap.workspace = true
+colored.workspace = true
 durations.workspace = true
 human_bytes.workspace = true
 liveframe.workspace = true
@@ -20,8 +21,11 @@ meminfo.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shellquote.workspace = true
+sparkline.workspace = true
+textfit.workspace = true
 thiserror.workspace = true
 timeseries.workspace = true
+unicode-width.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The page size of the host.
