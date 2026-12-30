@@ -9,22 +9,32 @@ use crate::support::{dca, plain};
 /// The shortest interval, thus the tests wait only a short time.
 const SHORT: [&str; 2] = ["--interval", "250ms"];
 
-/// Each entry of `/sys/block` of this host, sorted, and if it is a physical disk:
-/// it has a `device` link, and its file `hidden` does not hold 1. A missing file
-/// means that the device is not hidden.
+/// Each entry of `/sys/block` of this host, sorted, and if it is in the default
+/// list: it has a `device` link, and no other entry is an NVMe multipath path to
+/// it.
 fn devices_of_this_host() -> Vec<(String, bool)> {
-    let mut devices: Vec<(String, bool)> = fs::read_dir("/sys/block")
+    let mut entries: Vec<(String, bool)> = fs::read_dir("/sys/block")
         .expect("the list of the devices")
         .map(|entry| {
             let entry = entry.expect("a device");
             let name = entry.file_name().to_string_lossy().into_owned();
-            let hidden = fs::read_to_string(entry.path().join("hidden"))
-                .is_ok_and(|flag| flag.trim() == "1");
-            (name, entry.path().join("device").exists() && !hidden)
+            (name, entry.path().join("device").exists())
         })
         .collect();
-    devices.sort();
-    devices
+    entries.sort();
+    entries
+        .iter()
+        .map(|(name, linked)| {
+            let has_path = name.rsplit_once('n').is_some_and(|(subsystem, namespace)| {
+                let start = format!("{subsystem}c");
+                let end = format!("n{namespace}");
+                entries
+                    .iter()
+                    .any(|(other, _)| other.starts_with(&start) && other.ends_with(&end))
+            });
+            (name.clone(), *linked && !has_path)
+        })
+        .collect()
 }
 
 /// The name of a device for a test that does not examine the default list: the

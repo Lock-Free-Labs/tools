@@ -301,6 +301,12 @@ fn is_hidden(directory: &Path) -> Result<bool, Error> {
     }
 }
 
+/// The disk of an NVMe multipath path, from the name of the path: `nvme0n1` for
+/// `nvme0c1n1`. Each other name gives `None`.
+fn disk_of_path(_name: &str) -> Option<String> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,28 +406,95 @@ mod tests {
     }
 
     #[test]
-    fn the_default_leaves_out_each_hidden_device() {
-        let fixture = Fixture::new();
-        fixture.disk("nvme0n1", 1, 2);
-        fixture.write("sys/block/nvme0n1/hidden", "0\n");
-        fixture.disk("nvme0c0n1", 1, 2);
-        fixture.write("sys/block/nvme0c0n1/hidden", "1\n");
-        // An old kernel has no file `hidden`.
-        fixture.disk("sda", 10, 20);
-        let reader = open(&fixture, &[]).expect("a reader");
-        assert_eq!(reader.devices(), ["nvme0n1", "sda"]);
+    fn the_name_of_a_path_gives_the_name_of_its_disk() {
+        for (path, disk) in [
+            ("nvme0c0n1", "nvme0n1"),
+            ("nvme0c1n1", "nvme0n1"),
+            ("nvme10c0n1", "nvme10n1"),
+            ("nvme1c10n12", "nvme1n12"),
+        ] {
+            assert_eq!(disk_of_path(path).as_deref(), Some(disk), "{path}");
+        }
     }
 
     #[test]
-    fn a_hidden_device_can_be_picked() {
-        let fixture = Fixture::new();
-        // The reader does not read the file `hidden` of a picked device.
-        for (name, text) in [("nvme0c0n1", "1\n"), ("nvme0c1n1", "x\n")] {
-            fixture.disk(name, 1, 2);
-            fixture.write(&format!("sys/block/{name}/hidden"), text);
+    fn a_name_that_is_not_a_path_gives_no_disk() {
+        for name in [
+            "nvme0n1",
+            "nvme10n1",
+            "sda",
+            "loop0",
+            "nvmec0n1",
+            "nvme0cn1",
+            "nvme0c0n",
+            "nvme0c0",
+            "nvme0c0n1p1",
+            "nvme0cxn1",
+            "nvme0c+1n1",
+            "xnvme0c0n1",
+            "nvme日c0n1",
+            "",
+        ] {
+            assert_eq!(disk_of_path(name), None, "{name}");
         }
-        let reader = open(&fixture, &["nvme0c0n1", "nvme0c1n1"]).expect("a reader");
-        assert_eq!(reader.devices(), ["nvme0c0n1", "nvme0c1n1"]);
+    }
+
+    #[test]
+    fn the_default_reads_each_path_and_not_its_disk() {
+        let fixture = Fixture::new();
+        for name in [
+            "nvme0n1",
+            "nvme0c0n1",
+            "nvme0c1n1",
+            "nvme10n1",
+            "nvme10c0n1",
+            "nvme1n1",
+            "sda",
+        ] {
+            fixture.disk(name, 1, 2);
+        }
+        let reader = open(&fixture, &[]).expect("a reader");
+        assert_eq!(
+            reader.devices(),
+            ["nvme0c0n1", "nvme0c1n1", "nvme10c0n1", "nvme1n1", "sda"]
+        );
+    }
+
+    #[test]
+    fn a_write_to_a_multipath_disk_counts_one_time_on_each_kernel() {
+        // Before Linux 6.2 the disk counts nothing. From Linux 6.2 it counts each
+        // write of its paths too.
+        for disk_written in [0, 20 + 30] {
+            let fixture = Fixture::new();
+            for (name, written, hidden) in [
+                ("nvme0n1", disk_written, "0\n"),
+                ("nvme0c0n1", 20, "1\n"),
+                ("nvme0c1n1", 30, "1\n"),
+            ] {
+                fixture.disk(name, 0, written);
+                fixture.write(&format!("sys/block/{name}/hidden"), hidden);
+            }
+            let reading = open(&fixture, &[])
+                .expect("a reader")
+                .read()
+                .expect("a reading");
+            let written: u64 = reading
+                .devices
+                .iter()
+                .map(|device| device.transferred.written)
+                .sum();
+            assert_eq!(written, (20 + 30) * 512, "the disk counts {disk_written}");
+        }
+    }
+
+    #[test]
+    fn a_path_can_be_picked_together_with_its_disk() {
+        let fixture = Fixture::new();
+        for name in ["nvme0c0n1", "nvme0n1"] {
+            fixture.disk(name, 1, 2);
+        }
+        let reader = open(&fixture, &["nvme0c0n1", "nvme0n1"]).expect("a reader");
+        assert_eq!(reader.devices(), ["nvme0c0n1", "nvme0n1"]);
     }
 
     #[test]
@@ -462,20 +535,13 @@ mod tests {
     }
 
     #[test]
-    fn a_host_where_each_disk_is_hidden_is_an_error() {
+    fn a_path_with_no_disk_is_in_the_default_list() {
         let fixture = Fixture::new();
         fixture.disk("nvme0c0n1", 1, 2);
         fixture.write("sys/block/nvme0c0n1/hidden", "1\n");
         fixture.device("loop0", 5, 6);
-        let error = open(&fixture, &[]).expect_err("no disk");
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "no visible entry of {} has a `device` link, thus dca finds no physical disk\n\n\
-                 Name each device with `--device <NAME>`. These devices exist: loop0, nvme0c0n1",
-                fixture.root().join("sys/block").display()
-            )
-        );
+        let reader = open(&fixture, &[]).expect("a reader");
+        assert_eq!(reader.devices(), ["nvme0c0n1"]);
     }
 
     #[test]
@@ -518,7 +584,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "no visible entry of {} has a `device` link, thus dca finds no physical disk\n\n\
+                "no entry of {} has a `device` link, thus dca finds no physical disk\n\n\
                  Name each device with `--device <NAME>`. These devices exist: loop0, zram0",
                 fixture.root().join("sys/block").display()
             )

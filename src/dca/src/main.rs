@@ -276,7 +276,7 @@ mod tests {
         )
         .expect_err("a host with no disk");
         assert!(
-            failure.to_string().starts_with("dca: no visible entry of "),
+            failure.to_string().starts_with("dca: no entry of "),
             "{failure}"
         );
     }
