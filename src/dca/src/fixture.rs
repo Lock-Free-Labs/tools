@@ -70,7 +70,7 @@ impl Fixture {
         );
     }
 
-    /// Writes the files of a physical disk: a device with a `device` link. The
+    /// Writes the files of a device with a `device` link. The
     /// target of the link does not exist in the tree.
     pub fn disk(&self, name: &str, read: u64, written: u64) {
         self.device(name, read, written);

@@ -9,7 +9,6 @@
 //! | the two thresholds | `nr_dirty_background_threshold` and `nr_dirty_threshold` of `/proc/vmstat`, in pages |
 //! | bytes read and written | fields 3 and 7 of `/sys/block/<dev>/stat`, in units of 512 bytes |
 //! | requests in flight | the two fields of `/sys/block/<dev>/inflight`: the reads, then the writes |
-//! | a hidden device | the one field of `/sys/block/<dev>/hidden` |
 
 use meminfo::Key;
 use thiserror::Error;
@@ -157,17 +156,6 @@ pub fn in_flight(inflight: &str) -> Result<InFlight, Fault> {
         reads: reads.count()?,
         writes: writes.count()?,
     })
-}
-
-/// Tells if the kernel hides a device, from the text of `/sys/block/<dev>/hidden`.
-/// Each count but 0 means that the device is hidden.
-///
-/// # Errors
-///
-/// Returns a [`Fault`] when line 1 has no field, or when the field holds no count.
-pub fn hidden(hidden: &str) -> Result<bool, Fault> {
-    let [flag] = fields(hidden)?;
-    Ok(flag.count()? != 0)
 }
 
 /// One field of line 1.

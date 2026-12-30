@@ -23,10 +23,6 @@ const BLOCK: &str = "sys/block";
 /// `md`, `zram`, and `ram` have no such link.
 const HARDWARE_LINK: &str = "device";
 
-/// The file of a device that tells if the kernel hides it. With NVMe multipath,
-/// each path to a disk is a hidden device.
-const HIDDEN_FILE: &str = "hidden";
-
 /// The program that shows the content of a file.
 const SHOW_FILE: &str = "cat";
 
@@ -108,7 +104,7 @@ pub enum Error {
     /// The person picked no device, and no device is a physical disk. A report has a
     /// write rate of 0 then, which is false.
     #[error(
-        "no visible entry of {} has a `{HARDWARE_LINK}` link, thus dca finds no physical \
+        "no entry of {} has a `{HARDWARE_LINK}` link, thus dca finds no physical \
          disk\n\nName each device with `--device <NAME>`. These devices exist: {}",
         directory.display(),
         listed(entries)
@@ -151,16 +147,19 @@ impl Reader {
     ///
     /// The reader reads the devices `picked`, each one time. If `picked` is empty,
     /// the reader reads each physical disk: each entry of `/sys/block` with a
-    /// `device` link that the kernel does not hide. A write to a `dm` device also
-    /// arrives at its disk, thus a sum over both counts that write two times. The
-    /// same is true for a hidden device and its disk.
+    /// `device` link. A write to a `dm` device also arrives at its disk, thus a sum
+    /// over both counts that write two times.
+    ///
+    /// The default list does not hold a disk with an NVMe multipath path in the
+    /// list. A path counts each write on each kernel, and the disk counts it only
+    /// from Linux 6.2.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Read`] when the list of the devices or a file `hidden`
-    /// cannot be read, [`Error::Parse`] when a file `hidden` does not parse,
-    /// [`Error::UnknownDevice`] when a name of `picked` is not in the list, and
-    /// [`Error::NoDisk`] when `picked` is empty and the host has no physical disk.
+    /// Returns [`Error::Read`] when the list of the devices or a `device` link
+    /// cannot be read, [`Error::UnknownDevice`] when a name of `picked` is not in
+    /// the list, and [`Error::NoDisk`] when `picked` is empty and the host has no
+    /// physical disk.
     pub fn open(root: &Path, page_size: u64, picked: &[String]) -> Result<Self, Error> {
         let directory = root.join(BLOCK);
         let entries = names_in(&directory)?;
@@ -181,11 +180,15 @@ impl Reader {
         }
         if picked.is_empty() {
             for name in &entries {
-                let path = directory.join(name);
-                if has_hardware(&path)? && !is_hidden(&path)? {
+                if has_hardware(&directory.join(name))? {
                     devices.push(name.clone());
                 }
             }
+            let disks_with_a_path: Vec<String> = devices
+                .iter()
+                .filter_map(|name| disk_of_path(name))
+                .collect();
+            devices.retain(|name| !disks_with_a_path.contains(name));
         }
         if devices.is_empty() {
             return Err(Error::NoDisk { directory, entries });
@@ -279,7 +282,7 @@ fn names_in(directory: &Path) -> Result<Vec<String>, Error> {
     Ok(names)
 }
 
-/// Tells if the device in `directory` is a physical disk: it has a `device` link.
+/// Tells if the device in `directory` has a `device` link.
 fn has_hardware(directory: &Path) -> Result<bool, Error> {
     match fs::symlink_metadata(directory.join(HARDWARE_LINK)) {
         Ok(_) => Ok(true),
@@ -292,19 +295,15 @@ fn has_hardware(directory: &Path) -> Result<bool, Error> {
     }
 }
 
-/// Tells if the kernel hides the device in `directory`. An old kernel has no file
-/// for this, and it hides no device.
-fn is_hidden(directory: &Path) -> Result<bool, Error> {
-    match parse_file(directory.join(HIDDEN_FILE), sources::hidden) {
-        Err(Error::Read { source, .. }) if source.kind() == io::ErrorKind::NotFound => Ok(false),
-        result => result,
-    }
-}
-
 /// The disk of an NVMe multipath path, from the name of the path: `nvme0n1` for
 /// `nvme0c1n1`. Each other name gives `None`.
-fn disk_of_path(_name: &str) -> Option<String> {
-    None
+fn disk_of_path(name: &str) -> Option<String> {
+    let (subsystem, rest) = name.strip_prefix("nvme")?.split_once('c')?;
+    let (controller, namespace) = rest.split_once('n')?;
+    [subsystem, controller, namespace]
+        .iter()
+        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+        .then(|| format!("nvme{subsystem}n{namespace}"))
 }
 
 #[cfg(test)]
@@ -495,43 +494,6 @@ mod tests {
         }
         let reader = open(&fixture, &["nvme0c0n1", "nvme0n1"]).expect("a reader");
         assert_eq!(reader.devices(), ["nvme0c0n1", "nvme0n1"]);
-    }
-
-    #[test]
-    fn a_hidden_file_that_does_not_parse_is_named_with_the_next_step() {
-        let fixture = host();
-        fixture.write("sys/block/sda/hidden", "x\n");
-        let error = open(&fixture, &[]).expect_err("a file that does not parse");
-        let full = fixture
-            .root()
-            .join("sys/block/sda/hidden")
-            .display()
-            .to_string();
-        assert_eq!(
-            error.to_string(),
-            format!(
-                "cannot parse {full}: field 1 of line 1 holds \"x\", which is not a count\n\nNo \
-                 fix is known. Report this problem with the output of these commands:\n\n    cat \
-                 '{full}'\n    uname -r"
-            )
-        );
-    }
-
-    #[test]
-    fn a_hidden_file_that_cannot_be_read_is_named_with_the_next_step() {
-        let fixture = host();
-        let path = fixture.root().join("sys/block/sda/hidden");
-        // A read of a directory fails, and not because the file is missing.
-        std::fs::create_dir_all(&path).expect("a directory");
-        let error = open(&fixture, &[])
-            .expect_err("a file that cannot be read")
-            .to_string();
-        let full = path.display().to_string();
-        assert!(
-            error.starts_with(&format!("cannot read {full}: ")),
-            "{error}"
-        );
-        assert!(error.contains(&format!("cat '{full}'")), "{error}");
     }
 
     #[test]
