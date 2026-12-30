@@ -43,8 +43,8 @@
 //!
 //! A time that a program reads keeps the format of that program: a file name, an
 //! API parameter, a signature, or a log field. The `clippy.toml` of the workspace
-//! bans the `format` methods of `chrono`, and such a call states its reason with an
-//! `#[expect]`.
+//! bans the `format` methods of `chrono` and the `strftime` methods of `jiff`, and
+//! such a call states its reason with an `#[expect]`.
 
 use std::fmt::Display;
 
@@ -110,6 +110,10 @@ where
 }
 
 impl At<jiff::tz::TimeZone> for jiff::Timestamp {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "this function is the one entrance that the ban of jiff points to"
+    )]
     fn text(&self, zone: &jiff::tz::TimeZone, form: Form) -> String {
         zone.to_datetime(*self).strftime(form.0).to_string()
     }
