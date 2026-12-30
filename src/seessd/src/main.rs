@@ -337,6 +337,8 @@ mod tests {
 
     #[test]
     fn the_help_fits_in_80_columns_and_names_the_quit_keys() {
+        let help = testcolor::strip_ansi(&Cli::command().render_long_help().to_string());
+        assert!(help.contains(BLOCK_HELP), "{help}");
         assert!(BLOCK_HELP.contains("q, Esc, or Ctrl-C"));
         let widest = BLOCK_HELP.lines().map(|line| line.chars().count()).max();
         assert!(widest <= Some(80), "{widest:?}");
