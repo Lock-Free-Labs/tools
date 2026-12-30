@@ -136,8 +136,9 @@ rawtracepoint:vmlinux:block_bio_queue
     $mapping = (uint64)$page->mapping;
     let $inode = (struct inode *)0;
 
-    if ($type >= 0xf0 && $type < 0xff) {
-      /* The page has a type, for example a slab, and its other fields are different. */
+    if ($type >= PGTY_buddy && $type < PGTY_mapcount_underflow && $type != PGTY_hugetlb) {
+      /* The page has a type, for example a slab, and its other fields are different. A huge
+       * page (`hugetlb`) also has a type, but its address space is that of a usual page. */
       count_class(@epoch, @even, @odd, $disk, 2, $bytes);
       continue;
     } else if (($flags >> PG_swapcache) & ($flags >> PG_swapbacked) & 1) {

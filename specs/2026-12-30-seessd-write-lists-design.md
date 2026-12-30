@@ -151,7 +151,7 @@ both probes.
 
 - Each of 1,000 small files on the direct loop device had its correct size.
 - One `O_DIRECT` write of 16 MiB from a registered buffer of `io_uring` has 4,096 pages, and
-  each byte of it is in the class `direct`.
+  each byte of it is in the class `direct`. The same is true for `O_DIRECT` from huge pages.
 - The swap file got 147,574,784 bytes, which is the count of the kernel (`pswpout`).
 - The `sync` of 8,000 files lost no name. Each file had 12 names in its path.
 - Each renamed file had its new path: in the same directory, with fewer and with more
@@ -373,10 +373,9 @@ directories                               directories
 - **More than 16,384 files in one second** fill the map. The title gives the count of the
   lost writes. The measurement had at most 4,050.
 - **A file with more than one hard link** shows one of its names.
-- **Three numbers are not in the type data of the kernel:** the shift of the swap entry
-  (58), the range of the page types (`0xf0` to `0xfe`), and the two low bits of the address
-  space. If a new kernel changes one of them, the bytes go to a wrong class, and
-  `measure.sh` finds it.
+- **Two numbers are not in the type data of the kernel:** the shift of the swap entry (58),
+  and the two low bits of the address space. If a new kernel changes one of them, the bytes
+  go to a wrong class, and `measure.sh` finds it.
 - **A confidential kernel lockdown** stops each read of `bpftrace`. 99-ts has the level
   `integrity`, which permits it.
 
