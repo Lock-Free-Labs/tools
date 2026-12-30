@@ -369,6 +369,18 @@ mod tests {
         assert_eq!(Controller(1).model(tree.root()), UNKNOWN_MODEL);
     }
 
+    /// The name comes from the firmware of the disk. A control character in it acts on
+    /// the terminal.
+    #[test]
+    fn the_model_has_no_control_character() {
+        let tree = host(&[0]);
+        let model = format!("{CLASS}/nvme0/{MODEL}");
+        tree.write(&model, "\x1b[2JA\rfast\nSSD\u{9b}4TB \x07\n");
+        assert_eq!(Controller(0).model(tree.root()), "[2JA fast SSD 4TB");
+        tree.write(&model, "\x1b\r\n");
+        assert_eq!(Controller(0).model(tree.root()), UNKNOWN_MODEL);
+    }
+
     #[test]
     fn the_device_file_is_below_the_root() {
         assert_eq!(
