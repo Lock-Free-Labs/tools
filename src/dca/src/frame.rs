@@ -114,8 +114,8 @@ struct Parts {
 ///
 /// A low terminal loses the rows of the last devices first, and one line gives their
 /// count. If no row stays for that line, the footer, the empty lines, and all but the
-/// first line of the banner go away too. Below that, the terminal shows the first
-/// lines.
+/// first line of the banner go away too. If the header and the rows of the host then
+/// need each row, the banner goes away. Below that, the terminal shows the first lines.
 fn fit(parts: Parts, terminal: Size) -> Vec<String> {
     let Size { width, height } = terminal;
     let Parts {
@@ -137,8 +137,10 @@ fn fit(parts: Parts, terminal: Size) -> Vec<String> {
         }
         bottom.push(String::new());
         bottom.extend(footer);
-    } else {
+    } else if height > 1 + host.len() {
         banner.truncate(1);
+    } else {
+        banner.clear();
     }
     lines.extend(banner);
     lines.extend(host);

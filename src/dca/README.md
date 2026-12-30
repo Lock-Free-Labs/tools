@@ -71,7 +71,7 @@ After its value, each row draws its history. All of the columns together cover t
 - **The first frame** comes after two readings that are 250 ms apart, also when the interval is longer.
 - **If a reading fails**, its error is in red above the rows, and the last good values stay. The next good reading removes the error.
 - **On a narrow terminal**, the sparklines go away when fewer than 8 columns stay for them. The header loses its clock when its other text needs the columns.
-- **On a low terminal**, the last devices go away first, and a line such as `+2 more devices` gives their count. Then the footer goes away.
+- **On a low terminal**, the last devices go away first, and a line such as `+2 more devices` gives their count. Then the footer goes away, and last the error of a reading that failed. The header and the first three rows stay.
 
 ## The report
 
