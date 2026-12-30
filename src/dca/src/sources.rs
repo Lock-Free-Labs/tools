@@ -1,15 +1,13 @@
-//! The parsers of the memory files that `dca` reads. The crate `blockdev` reads the
-//! files of the devices.
+//! The parser of the limits of the dirty memory. The crate `meminfo` reads the memory
+//! values, and the crate `blockdev` reads the files of the devices.
 //!
-//! Each function takes the text of one file and reads no file. Thus this module
+//! The parser takes the text of the file and reads no file. Thus this module
 //! compiles on each platform, and its tests also run on macOS.
 //!
 //! | Value | Source |
 //! | --- | --- |
-//! | dirty and writeback bytes | `/proc/meminfo`, through the crate `meminfo` |
 //! | the two thresholds | `nr_dirty_background_threshold` and `nr_dirty_threshold` of `/proc/vmstat`, in pages |
 
-use meminfo::Key;
 use thiserror::Error;
 
 /// The reason why the text of a file gives no value.
@@ -67,24 +65,11 @@ pub struct Thresholds {
     pub hard: u64,
 }
 
-/// The bytes of one kB of `/proc/meminfo`.
-const BYTES_PER_KIB: u64 = 1024;
-
 /// The name of the line of the background threshold in `/proc/vmstat`.
 const BACKGROUND_LINE: &str = "nr_dirty_background_threshold";
 
 /// The name of the line of the hard threshold in `/proc/vmstat`.
 const HARD_LINE: &str = "nr_dirty_threshold";
-
-/// The value of the line `key` of the text of `/proc/meminfo`, in bytes. A value
-/// that does not fit in 64 bits gives the largest count of bytes.
-///
-/// # Errors
-///
-/// Returns [`Fault::Memory`] when the text has no such line, or no size in it.
-pub fn memory_bytes(meminfo: &str, key: Key) -> Result<u64, Fault> {
-    Ok(meminfo::kib(meminfo, key)?.saturating_mul(BYTES_PER_KIB))
-}
 
 /// The two thresholds of the text of `/proc/vmstat`.
 ///
@@ -130,31 +115,6 @@ pgpgin 1234
     /// The text of the error of `result`.
     fn message<T: std::fmt::Debug>(result: Result<T, Fault>) -> String {
         result.expect_err("the text does not parse").to_string()
-    }
-
-    #[test]
-    fn a_memory_value_is_in_bytes() {
-        let text = "Dirty:            114524 kB\nWriteback:           484 kB\n";
-        assert_eq!(memory_bytes(text, Key::Dirty), Ok(114_524 * 1024));
-        assert_eq!(memory_bytes(text, Key::Writeback), Ok(484 * 1024));
-    }
-
-    #[test]
-    fn a_memory_value_that_is_too_large_gives_the_largest_count() {
-        let text = format!("Dirty: {} kB\n", u64::MAX);
-        assert_eq!(memory_bytes(&text, Key::Dirty), Ok(u64::MAX));
-    }
-
-    #[test]
-    fn a_memory_value_that_is_missing_or_wrong_names_its_line() {
-        assert_eq!(
-            message(memory_bytes("Dirty: 1 kB\n", Key::Writeback)),
-            "the file has no line Writeback"
-        );
-        assert_eq!(
-            message(memory_bytes("Dirty: x kB\n", Key::Dirty)),
-            "the line Dirty holds \"x\", which is not a size"
-        );
     }
 
     #[test]

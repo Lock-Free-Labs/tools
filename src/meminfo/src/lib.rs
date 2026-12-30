@@ -26,6 +26,9 @@
 
 use std::fmt;
 
+/// The bytes of one kB of the file.
+const BYTES_PER_KIB: u64 = 1024;
+
 /// The path of the file on a Linux host.
 pub const PATH: &str = "/proc/meminfo";
 
@@ -114,6 +117,16 @@ pub fn kib(text: &str, key: Key) -> Result<u64, ParseError> {
     })
 }
 
+/// The value of the line `key` of `text`, in bytes. A value that does not fit in 64
+/// bits gives the largest count of bytes.
+///
+/// # Errors
+///
+/// Returns the [`ParseError`] of [`kib`].
+pub fn bytes(text: &str, key: Key) -> Result<u64, ParseError> {
+    Ok(kib(text, key)?.saturating_mul(BYTES_PER_KIB))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -136,6 +149,25 @@ WritebackTmp:         12 kB
             values,
             [Ok(62_258_444), Ok(8_138_256), Ok(114_524), Ok(484)]
         );
+    }
+
+    #[test]
+    fn a_value_in_bytes_is_1024_for_each_kib() {
+        assert_eq!(bytes(TEXT, Key::Dirty), Ok(114_524 * 1024));
+        assert_eq!(bytes(TEXT, Key::Writeback), Ok(484 * 1024));
+    }
+
+    #[test]
+    fn a_count_of_bytes_that_is_too_large_gives_the_largest_count() {
+        let text = format!("Dirty: {} kB\n", u64::MAX);
+        assert_eq!(bytes(&text, Key::Dirty), Ok(u64::MAX));
+    }
+
+    #[test]
+    fn a_count_of_bytes_has_the_errors_of_kib() {
+        for text in ["", "Dirty: x kB\n"] {
+            assert_eq!(bytes(text, Key::Dirty), kib(text, Key::Dirty), "{text}");
+        }
     }
 
     /// `WritebackTmp` starts with `Writeback`, and it is a different value.
