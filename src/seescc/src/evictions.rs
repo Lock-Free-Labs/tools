@@ -416,6 +416,16 @@ mod tests {
         assert_eq!(bench.round(105, 0, 53), Some(2));
     }
 
+    /// sccache counts a forced recache when its compile ends, and counts its write later.
+    #[test]
+    fn a_recache_in_flight_at_the_first_walk_is_not_an_eviction() {
+        let mut bench = Bench::new();
+        bench.poll(100, 7);
+        bench.counter.finish_walk(Some(50));
+        assert_eq!(bench.poll(100, 11), Some(0), "four writes did not end");
+        assert_eq!(bench.round(104, 11, 50), Some(0), "the four writes ended");
+    }
+
     #[test]
     fn a_restart_of_the_server_starts_a_new_count_at_once() {
         let mut bench = Bench::new();
