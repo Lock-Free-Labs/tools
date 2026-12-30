@@ -1337,14 +1337,11 @@ mod tests {
     fn a_narrow_terminal_moves_the_spans_that_do_not_fit_to_the_next_line() {
         let spans = |width| {
             let glyphs = View::of(&[busy()]).disks(LIVE, width, TALL);
-            let start = |line: &&str| line.starts_with("  written  1m");
-            let rows = lines(&glyphs);
-            let first = rows.iter().position(|line| start(&line)).expect("a span");
-            let is_of_a_span = |line: &&&str| !line.contains("in flight");
-            rows.iter()
-                .skip(first)
-                .take_while(is_of_a_span)
-                .map(|line| (*line).to_owned())
+            glyphs
+                .lines()
+                .skip_while(|line| !line.starts_with("  written  1m"))
+                .take_while(|line| !line.contains("in flight"))
+                .map(str::to_owned)
                 .collect::<Vec<_>>()
         };
         assert_eq!(spans(78), busy_block()[5..7]);
