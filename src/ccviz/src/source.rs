@@ -40,12 +40,15 @@ pub struct SourceArgs {
 
 /// Reads a date of the command line.
 ///
-/// jiff reads `26-12-01` as a day of the year 26. Thus a date counts only when
-/// its own text is `text`.
+/// jiff reads `26-12-01` as a day of the year 26, and it reads a year with a sign.
+/// Thus a date counts only when its own text is `text`, and when `text` starts
+/// with a digit. Such a text has 10 characters, because no year of jiff has more
+/// than four digits.
 fn parse_date(text: &str) -> Result<Date, String> {
     let date = Date::strptime(DATE_FORMAT, text).map_err(|error| error.to_string());
     date.and_then(|date| {
-        (date.strftime(DATE_FORMAT).to_string() == text)
+        let starts_with_a_digit = text.starts_with(|first: char| first.is_ascii_digit());
+        (starts_with_a_digit && date.strftime(DATE_FORMAT).to_string() == text)
             .then_some(date)
             .ok_or_else(|| "the form of the date is wrong".to_owned())
     })

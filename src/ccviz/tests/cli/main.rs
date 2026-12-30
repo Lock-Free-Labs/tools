@@ -331,6 +331,7 @@ fn a_date_with_a_sign_or_with_white_space_is_a_usage_error() {
         "--until=+10000-01-01",
         "--since= 2026-12-1",
         "--until=2026-12- 1",
+        "--since=10000-01-01",
     ] {
         let output = run(&mut fixture.stream(&[argument]));
 
