@@ -104,6 +104,15 @@ pub struct Poll {
     pub health: Result<Health, smart::Fault>,
 }
 
+/// One reading of the host and of each picked disk.
+#[derive(Debug)]
+pub struct Reading {
+    /// The time of each value that is not a counter. A counter has a time of its own.
+    pub at: Instant,
+    /// The readings of the disks, in the order of the command line.
+    pub disks: Vec<Poll>,
+}
+
 /// The reader of the picked disks.
 #[derive(Debug)]
 pub struct Reader {
@@ -217,8 +226,8 @@ impl Reader {
             .collect()
     }
 
-    /// One reading of each disk. `clock` gives the time of each reading, and `health`
-    /// gives the SMART values of a disk.
+    /// One reading of the host. `clock` gives the time of the reading, and then the time
+    /// of the counters of each disk. `health` gives the SMART values of a disk.
     ///
     /// The counters of all disks come first, because a slow disk can delay its SMART
     /// values.
@@ -226,20 +235,22 @@ impl Reader {
         &self,
         mut clock: impl FnMut() -> Instant,
         mut health: impl FnMut(Controller) -> Result<Health, smart::Fault>,
-    ) -> Vec<Poll> {
+    ) -> Reading {
+        let at = clock();
         let counters: Vec<_> = self
             .disks
             .iter()
             .map(|disk| self.counters_of(disk, clock()))
             .collect();
-        counters
+        let disks = counters
             .into_iter()
             .zip(&self.disks)
             .map(|(counters, disk)| Poll {
                 counters,
                 health: health(disk.controller),
             })
-            .collect()
+            .collect();
+        Reading { at, disks }
     }
 
     /// The counters of `disk` at the time `at`.
@@ -421,8 +432,8 @@ mod tests {
         tree.remove(&path_of("nvme0n2", "stat"));
         let start = Instant::now();
         let order = RefCell::new(Vec::new());
-        let mut clock = clock(start, &[1, 2]);
-        let polls = reader.poll(
+        let mut clock = clock(start, &[0, 1, 2]);
+        let reading = reader.poll(
             || {
                 order.borrow_mut().push("clock".to_owned());
                 clock()
@@ -432,10 +443,14 @@ mod tests {
                 Err(smart::Fault::NeedsRoot)
             },
         );
-        assert_eq!(*order.borrow(), ["clock", "clock", "nvme0", "nvme1"]);
+        assert_eq!(
+            *order.borrow(),
+            ["clock", "clock", "clock", "nvme0", "nvme1"]
+        );
+        assert_eq!(reading.at, start);
 
-        let [first, second] = &polls[..] else {
-            panic!("one poll for each disk: {polls:?}");
+        let [first, second] = &reading.disks[..] else {
+            panic!("one poll for each disk: {reading:?}");
         };
         let error = first.counters.as_ref().expect_err("no counters");
         let path = tree.root().join(path_of("nvme0n2", "stat"));

@@ -446,10 +446,12 @@ mod tests {
             }
         };
         let mut reading = hung.workers.ask(clock, testwait::EVENT_BOUND);
-        let polls = reader.poll(Instant::now, |disk| {
-            stuck_turn.set(disk == hung.stuck);
-            reading(disk)
-        });
+        let polls = reader
+            .poll(Instant::now, |disk| {
+                stuck_turn.set(disk == hung.stuck);
+                reading(disk)
+            })
+            .disks;
         let [first, second] = &polls[..] else {
             panic!("one poll for each disk: {polls:?}");
         };

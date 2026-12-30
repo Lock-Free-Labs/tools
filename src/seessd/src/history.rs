@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use blockdev::Transferred;
 
-use crate::poll::{Counters, Disk, Poll, Traffic};
+use crate::poll::{Counters, Disk, Poll, Reading, Traffic};
 use crate::smart::{Fault, Health};
 
 /// The samples that a window holds, approximately. Each frame visits each sample.
@@ -72,12 +72,12 @@ impl History {
         window: Duration,
         disks: &[Disk],
         earlier: Vec<Counters>,
-        later: Vec<Poll>,
+        later: Reading,
     ) -> Result<Self, blockdev::Error> {
         let disks = disks
             .iter()
             .zip(earlier)
-            .zip(later)
+            .zip(later.disks)
             .map(|((disk, earlier), later)| {
                 let last = later.counters?;
                 let traffic = Traffic::between(&earlier, &last);
@@ -101,12 +101,12 @@ impl History {
         Ok(Self { disks })
     }
 
-    /// Takes one reading of each disk, in the order of the disks.
+    /// Takes one reading, which has the disks in the order of this history.
     ///
     /// A value that failed keeps its last good value, and its error shows until the next
     /// good one.
-    pub fn record(&mut self, polls: Vec<Poll>) {
-        for (disk, poll) in self.disks.iter_mut().zip(polls) {
+    pub fn record(&mut self, reading: Reading) {
+        for (disk, poll) in self.disks.iter_mut().zip(reading.disks) {
             disk.record(poll);
         }
     }
@@ -231,7 +231,7 @@ impl Smart {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fixture::{self, counters, disks, moved, unreadable};
+    use crate::fixture::{self, counters, disks, moved, reading, unreadable};
 
     /// The window of the histories here: 10 columns of 1 s.
     const WINDOW: Duration = Duration::from_secs(10);
@@ -267,9 +267,14 @@ mod tests {
             window,
             disks.get(..1).expect("one disk"),
             vec![counters(start, 1000, 1000)],
-            vec![good(after(start, 1000), 1010, 1100)],
+            reading(vec![good(after(start, 1000), 1010, 1100)]),
         )
         .expect("a history")
+    }
+
+    /// Gives one reading of `disks` to `history`.
+    fn record(history: &mut History, disks: Vec<Poll>) {
+        history.record(reading(disks));
     }
 
     /// The one disk of `history`.
@@ -305,7 +310,7 @@ mod tests {
             WINDOW,
             disks.get(..1).expect("one disk"),
             vec![counters(start, 0, 0)],
-            vec![poll],
+            reading(vec![poll]),
         );
         assert!(result.is_err());
     }
@@ -317,17 +322,17 @@ mod tests {
     fn the_bytes_are_those_of_the_window() {
         let start = Instant::now();
         let mut history = history(start, WINDOW);
-        history.record(vec![good(after(start, 3000), 1010, 1500)]);
+        record(&mut history, vec![good(after(start, 3000), 1010, 1500)]);
         assert_eq!(only(&history).rate(), moved(0, 200));
         assert_eq!(only(&history).bytes(), moved(10, 500));
         assert_eq!(only(&history).covered(), Duration::from_secs(3));
 
-        history.record(vec![good(after(start, 11_000), 1010, 1500)]);
+        record(&mut history, vec![good(after(start, 11_000), 1010, 1500)]);
         assert_eq!(only(&history).rate(), moved(0, 0));
         assert_eq!(only(&history).bytes(), moved(0, 400));
         assert_eq!(only(&history).covered(), WINDOW);
 
-        history.record(vec![good(after(start, 12_000), 1012, 1500)]);
+        record(&mut history, vec![good(after(start, 12_000), 1012, 1500)]);
         assert_eq!(only(&history).bytes(), moved(2, 200));
         assert_eq!(only(&history).covered(), WINDOW);
     }
@@ -338,11 +343,14 @@ mod tests {
     fn a_gap_longer_than_the_window_gives_only_the_bytes_of_the_window() {
         let start = Instant::now();
         let mut history = history(start, WINDOW);
-        history.record(vec![Poll {
-            counters: Err(unreadable()),
-            health: Ok(health(41)),
-        }]);
-        history.record(vec![good(after(start, 41_000), 1410, 5100)]);
+        record(
+            &mut history,
+            vec![Poll {
+                counters: Err(unreadable()),
+                health: Ok(health(41)),
+            }],
+        );
+        record(&mut history, vec![good(after(start, 41_000), 1410, 5100)]);
         assert_eq!(only(&history).bytes(), moved(100, 1000));
         assert_eq!(only(&history).covered(), WINDOW);
     }
@@ -359,11 +367,11 @@ mod tests {
             window,
             disks.get(..1).expect("one disk"),
             vec![counters(start, 0, 0)],
-            vec![good(minute(1), 0, 600)],
+            reading(vec![good(minute(1), 0, 600)]),
         )
         .expect("a history");
         for count in 2..=12 {
-            history.record(vec![good(minute(count), 0, count * 600)]);
+            record(&mut history, vec![good(minute(count), 0, count * 600)]);
         }
         assert_eq!(only(&history).bytes(), moved(0, 6300));
         assert_eq!(only(&history).covered(), window);
@@ -375,9 +383,12 @@ mod tests {
     fn a_merged_sample_at_the_start_of_the_window_gives_the_part_of_its_time() {
         let start = Instant::now();
         let mut history = history(start, Duration::from_secs(4096));
-        history.record(vec![good(after(start, 1250), 1010, 1200)]);
-        history.record(vec![good(after(start, 1500), 1010, 1300)]);
-        history.record(vec![good(after(start, 4_097_000), 1010, 1300)]);
+        record(&mut history, vec![good(after(start, 1250), 1010, 1200)]);
+        record(&mut history, vec![good(after(start, 1500), 1010, 1300)]);
+        record(
+            &mut history,
+            vec![good(after(start, 4_097_000), 1010, 1300)],
+        );
         assert_eq!(only(&history).samples.iter().count(), 2);
         assert_eq!(only(&history).bytes(), moved(3, 100));
     }
@@ -387,17 +398,20 @@ mod tests {
     fn a_failed_reading_keeps_the_last_good_numbers() {
         let start = Instant::now();
         let mut history = history(start, WINDOW);
-        history.record(vec![Poll {
-            counters: Err(unreadable()),
-            health: Ok(health(43)),
-        }]);
+        record(
+            &mut history,
+            vec![Poll {
+                counters: Err(unreadable()),
+                health: Ok(health(43)),
+            }],
+        );
         let disk = only(&history);
         assert_eq!(disk.rate(), moved(10, 100));
         assert_eq!(disk.bytes(), moved(10, 100));
         assert!(matches!(disk.errors()[..], [Problem::Counters(_)]));
         assert_eq!(disk.smart().expect("values"), &health(43));
 
-        history.record(vec![good(after(start, 5000), 1010, 1500)]);
+        record(&mut history, vec![good(after(start, 5000), 1010, 1500)]);
         let disk = only(&history);
         assert_eq!(disk.rate(), moved(0, 100));
         assert_eq!(disk.bytes(), moved(10, 500));
@@ -408,10 +422,13 @@ mod tests {
     fn a_smart_fault_after_good_values_is_an_error_and_the_values_stay() {
         let start = Instant::now();
         let mut history = history(start, WINDOW);
-        history.record(vec![Poll {
-            health: Err(Fault::NeedsRoot),
-            ..good(after(start, 2000), 1010, 1200)
-        }]);
+        record(
+            &mut history,
+            vec![Poll {
+                health: Err(Fault::NeedsRoot),
+                ..good(after(start, 2000), 1010, 1200)
+            }],
+        );
         let disk = only(&history);
         assert_eq!(disk.smart().expect("the last values"), &health(41));
         assert!(matches!(
@@ -420,7 +437,7 @@ mod tests {
         ));
         assert_eq!(disk.bytes(), moved(10, 200));
 
-        history.record(vec![good(after(start, 3000), 1010, 1200)]);
+        record(&mut history, vec![good(after(start, 3000), 1010, 1200)]);
         assert!(only(&history).errors().is_empty());
     }
 
@@ -430,12 +447,15 @@ mod tests {
     fn late_values_show_together_with_the_problem() {
         let start = Instant::now();
         let mut history = history(start, WINDOW);
-        history.record(vec![Poll {
-            health: Err(Fault::NoAnswer {
-                late: Some(health(43)),
-            }),
-            ..good(after(start, 2000), 1010, 1200)
-        }]);
+        record(
+            &mut history,
+            vec![Poll {
+                health: Err(Fault::NoAnswer {
+                    late: Some(health(43)),
+                }),
+                ..good(after(start, 2000), 1010, 1200)
+            }],
+        );
         let disk = only(&history);
         assert_eq!(disk.smart().expect("the late values"), &health(43));
         assert!(matches!(
@@ -443,7 +463,7 @@ mod tests {
             [Problem::Smart(Fault::NoAnswer { .. })]
         ));
 
-        history.record(vec![good(after(start, 3000), 1010, 1200)]);
+        record(&mut history, vec![good(after(start, 3000), 1010, 1200)]);
         assert!(only(&history).errors().is_empty());
     }
 
@@ -459,13 +479,13 @@ mod tests {
             WINDOW,
             disks.get(..1).expect("one disk"),
             vec![counters(start, 0, 0)],
-            vec![no_answer(good(after(start, 1000), 0, 0), None)],
+            reading(vec![no_answer(good(after(start, 1000), 0, 0), None)]),
         )
         .expect("a history");
-        history.record(vec![no_answer(
-            good(after(start, 2000), 0, 5),
-            Some(health(43)),
-        )]);
+        record(
+            &mut history,
+            vec![no_answer(good(after(start, 2000), 0, 5), Some(health(43)))],
+        );
         let disk = only(&history);
         assert_eq!(disk.smart().expect("the late values"), &health(43));
         assert!(matches!(
@@ -473,7 +493,7 @@ mod tests {
             [Problem::Smart(Fault::NoAnswer { .. })]
         ));
 
-        history.record(vec![good(after(start, 3000), 0, 5)]);
+        record(&mut history, vec![good(after(start, 3000), 0, 5)]);
         assert!(only(&history).errors().is_empty());
     }
 
@@ -481,10 +501,13 @@ mod tests {
     fn each_source_that_fails_gives_its_own_kind_of_problem() {
         let start = Instant::now();
         let mut history = history(start, WINDOW);
-        history.record(vec![Poll {
-            counters: Err(unreadable()),
-            health: Err(Fault::NeedsRoot),
-        }]);
+        record(
+            &mut history,
+            vec![Poll {
+                counters: Err(unreadable()),
+                health: Err(Fault::NeedsRoot),
+            }],
+        );
         assert!(matches!(
             only(&history).errors()[..],
             [
@@ -508,28 +531,31 @@ mod tests {
             WINDOW,
             disks.get(..1).expect("one disk"),
             vec![counters(start, 0, 0)],
-            vec![no_smart(good(after(start, 1000), 0, 0))],
+            reading(vec![no_smart(good(after(start, 1000), 0, 0))]),
         )
         .expect("a history");
-        history.record(vec![no_smart(good(after(start, 2000), 0, 5))]);
+        record(&mut history, vec![no_smart(good(after(start, 2000), 0, 5))]);
         let disk = only(&history);
         assert!(matches!(disk.smart(), Err(Fault::NeedsRoot)));
         assert!(disk.errors().is_empty());
         assert_eq!(disk.rate(), moved(0, 5));
 
         // The newest fault takes the place of the older one.
-        history.record(vec![Poll {
-            health: Err(Fault::Command {
-                device: "/dev/nvme0".into(),
-                source: std::io::Error::from_raw_os_error(5),
-            }),
-            ..good(after(start, 2500), 0, 5)
-        }]);
+        record(
+            &mut history,
+            vec![Poll {
+                health: Err(Fault::Command {
+                    device: "/dev/nvme0".into(),
+                    source: std::io::Error::from_raw_os_error(5),
+                }),
+                ..good(after(start, 2500), 0, 5)
+            }],
+        );
         let disk = only(&history);
         assert!(matches!(disk.smart(), Err(Fault::Command { .. })));
         assert!(disk.errors().is_empty());
 
-        history.record(vec![good(after(start, 3000), 0, 5)]);
+        record(&mut history, vec![good(after(start, 3000), 0, 5)]);
         assert_eq!(only(&history).smart().expect("values"), &health(41));
     }
 
@@ -541,19 +567,22 @@ mod tests {
             WINDOW,
             &disks,
             vec![counters(start, 0, 0), counters(start, 0, 0)],
-            vec![
+            reading(vec![
                 good(after(start, 1000), 0, 1),
                 good(after(start, 1000), 0, 2),
-            ],
+            ]),
         )
         .expect("a history");
-        history.record(vec![
-            Poll {
-                counters: Err(unreadable()),
-                health: Ok(health(41)),
-            },
-            good(after(start, 2000), 0, 32),
-        ]);
+        record(
+            &mut history,
+            vec![
+                Poll {
+                    counters: Err(unreadable()),
+                    health: Ok(health(41)),
+                },
+                good(after(start, 2000), 0, 32),
+            ],
+        );
         let rates: Vec<Transferred> = history.disks().iter().map(DiskHistory::rate).collect();
         assert_eq!(rates, [moved(0, 1), moved(0, 30)]);
         let errors: Vec<usize> = history
@@ -576,7 +605,10 @@ mod tests {
             (3750, 1020, 1301),
             (6500, 1020, 1301),
         ] {
-            history.record(vec![good(after(start, millis), read, written)]);
+            record(
+                &mut history,
+                vec![good(after(start, millis), read, written)],
+            );
         }
         assert_eq!(
             only(&history).peaks(after(start, 7000), 10),
@@ -607,7 +639,10 @@ mod tests {
             (1750, 1060, 1201),
             (2000, 1060, 1201),
         ] {
-            history.record(vec![good(after(start, millis), read, written)]);
+            record(
+                &mut history,
+                vec![good(after(start, millis), read, written)],
+            );
         }
         let disk = only(&history);
         assert_eq!(disk.samples.iter().count(), 2);

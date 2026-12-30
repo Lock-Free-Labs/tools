@@ -423,7 +423,9 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     use super::*;
-    use crate::fixture::{counters, disks, disks_without_block_device, health, unreadable};
+    use crate::fixture::{
+        counters, disks, disks_without_block_device, health, reading, unreadable,
+    };
     use crate::poll::{Counters, Poll};
     use crate::smart::{Fault, Health};
 
@@ -485,14 +487,14 @@ mod tests {
                 .filter(|load| !load.block_device)
                 .map(|load| load.name)
                 .collect();
-            let mut polls = (1..=seconds).map(|second| {
+            let mut readings = (1..=seconds).map(|second| {
                 let at = start + Duration::from_secs(second as u64);
-                loads.iter().map(|load| load.poll(at, second)).collect()
+                reading(loads.iter().map(|load| load.poll(at, second)).collect())
             });
-            let second = polls.next().expect("a second reading");
+            let second = readings.next().expect("a second reading");
             let disks = disks_without_block_device(&names, &without);
             let mut history = History::new(window, &disks, first, second).expect("a history");
-            polls.for_each(|poll| history.record(poll));
+            readings.for_each(|reading| history.record(reading));
             Self {
                 history,
                 now: start + window + Duration::from_millis(500),
@@ -510,7 +512,7 @@ mod tests {
                     health: Ok(health(43, 9, 0, 0)),
                 })
                 .collect();
-            self.history.record(polls);
+            self.history.record(reading(polls));
             self
         }
 
@@ -526,7 +528,7 @@ mod tests {
                     health: Err(fault()),
                 })
                 .collect();
-            self.history.record(polls);
+            self.history.record(reading(polls));
             self
         }
 
@@ -949,7 +951,7 @@ mod tests {
             window,
             &disks(&[("nvme0", "A model")]),
             vec![counters(start, 0, 0)],
-            vec![poll],
+            reading(vec![poll]),
         );
         let size = Size {
             width: 80,
@@ -1003,7 +1005,7 @@ mod tests {
         let (start, window) = (Instant::now(), Duration::from_millis(1_500_001));
         let (now, earlier) = (start + window, vec![counters(start, 0, 0)]);
         let disks = disks(&[("nvme1", "A model")]);
-        let history = History::new(window, &disks, earlier, vec![quiet().poll(now, 0)]);
+        let history = History::new(window, &disks, earlier, reading(vec![quiet().poll(now, 0)]));
         let history = history.expect("a history");
         let text = View { history, now }.glyphs(LIVE, 56, TALL);
         assert!(text.ends_with(" 0 B in 1500001ms"), "{text}");
@@ -1067,13 +1069,13 @@ mod tests {
     #[test]
     fn a_counter_that_fails_gives_its_command_in_one_piece() {
         let mut view = View::of(&[busy()]);
-        view.history.record(vec![Poll {
+        view.history.record(reading(vec![Poll {
             counters: Err(blockdev::Error::ReadFile {
                 path: counter_file(),
                 source: std::io::Error::from_raw_os_error(2),
             }),
             health: Ok(health(43, 3, 0, 0)),
-        }]);
+        }]));
         let file = counter_file();
         let file = file.display();
         let banner = |width| {

@@ -45,7 +45,7 @@ use thiserror::Error;
 use crate::disks::Controller;
 use crate::frame::{frame, Form, Size, Style};
 use crate::history::History;
-use crate::poll::{Poll, Reader};
+use crate::poll::{Reader, Reading};
 use crate::smart::Health;
 use crate::units::Units;
 use crate::workers::{Workers, PATIENCE};
@@ -237,7 +237,7 @@ fn live_readings<'a>(
     window: Duration,
     wait: impl FnOnce(Duration),
     read: impl Fn(Controller) -> Result<Health, smart::Fault> + Clone + Send + 'static,
-) -> Result<(History, impl FnMut() -> Vec<Poll> + 'a), Failure> {
+) -> Result<(History, impl FnMut() -> Reading + 'a), Failure> {
     let disks = reader.disks().iter().map(|disk| disk.controller);
     let mut workers = Workers::start(disks, read).map_err(Failure::Thread)?;
     let history = first_history(
@@ -526,11 +526,15 @@ mod tests {
             Reader::open(tree.root(), &["nvme1".to_owned(), "nvme0".to_owned()]).expect("a reader");
         let start = Instant::now();
         let second = start + wait;
-        let mut times = [start, start, second, second].into_iter();
+        let mut times = [start, start, second, second, second].into_iter();
         first_history(
             &reader,
             window(&[], Mode::OneShot).expect("a window"),
-            || times.next().expect("two looks at the clock for each disk"),
+            || {
+                times
+                    .next()
+                    .expect("a look at the clock that the test expects")
+            },
             || tree.device("nvme1n1", read, written),
             |controller| match controller.to_string().as_str() {
                 "nvme1" => Ok(fixture::health(41, 7, 1000, 2_000_000)),
@@ -639,13 +643,13 @@ mod tests {
             [fixture::moved(0, 0), fixture::moved(2048 * 512, 4096 * 512)]
         );
 
-        let polls = poll();
-        assert_eq!(polls.len(), 2);
-        for disk in &polls {
-            assert!(disk.counters.is_ok(), "{polls:?}");
+        let reading = poll();
+        assert_eq!(reading.disks.len(), 2);
+        for disk in &reading.disks {
+            assert!(disk.counters.is_ok(), "{reading:?}");
             assert!(
                 matches!(disk.health, Err(smart::Fault::NoAnswer { late: None })),
-                "{polls:?}"
+                "{reading:?}"
             );
         }
         drop(poll);

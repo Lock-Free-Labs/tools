@@ -12,7 +12,7 @@ use liveframe::{Forward, Painter};
 
 use crate::frame::{frame, Size, Style};
 use crate::history::History;
-use crate::poll::Poll;
+use crate::poll::Reading;
 use crate::Failure;
 
 /// The columns that the view leaves empty at the right edge, in addition to the one
@@ -41,7 +41,7 @@ pub fn show(
     mut history: History,
     interval: Duration,
     style: Style,
-    poll: impl FnMut() -> Vec<Poll>,
+    poll: impl FnMut() -> Reading,
 ) -> Result<(), Failure> {
     let _session =
         altscreen::Session::enter(altscreen::Options::default()).map_err(Failure::Terminal)?;
@@ -103,7 +103,7 @@ fn event_loop(
     history: &mut History,
     out: &mut impl Write,
     mut clock: impl FnMut() -> Instant,
-    mut poll: impl FnMut() -> Vec<Poll>,
+    mut poll: impl FnMut() -> Reading,
     mut draw: impl FnMut(&History, Instant) -> String,
 ) -> io::Result<()> {
     let mut painter = Painter::new();
@@ -134,8 +134,9 @@ mod tests {
     use unicode_width::UnicodeWidthStr;
 
     use super::*;
-    use crate::fixture::{counters, disks, health, unreadable};
+    use crate::fixture::{counters, disks, health, reading, unreadable};
     use crate::frame::Form;
+    use crate::poll::Poll;
     use crate::units::Units;
 
     /// An interval that does not end in a test.
@@ -169,11 +170,16 @@ mod tests {
     };
 
     /// A reading of a disk that wrote `written` bytes since its start.
-    fn poll(written: u64) -> Vec<Poll> {
-        vec![Poll {
+    fn poll(written: u64) -> Reading {
+        reading(vec![disk_poll(written)])
+    }
+
+    /// The same reading, for a reading of more than one disk.
+    fn disk_poll(written: u64) -> Poll {
+        Poll {
             counters: Ok(counters(Instant::now(), 0, written)),
             health: Ok(health(41, 7, 1, 1)),
-        }]
+        }
     }
 
     /// A history whose disk wrote 1 byte.
@@ -248,14 +254,14 @@ mod tests {
             Instant::now,
             || {
                 count += 1;
-                let mut polls = poll(count);
+                let mut reading = poll(count);
                 if count == 3 {
-                    polls.first_mut().expect("one disk").counters = Err(unreadable());
+                    reading.disks.first_mut().expect("one disk").counters = Err(unreadable());
                 }
                 if count == 4 {
                     events.send(Event::Quit).expect("an open channel");
                 }
-                polls
+                reading
             },
             draw,
         );
@@ -387,11 +393,8 @@ mod tests {
     }
 
     /// Good readings of the two disks of [`two_disks`].
-    fn two_polls(written: u64) -> Vec<Poll> {
-        [poll(written), poll(written)]
-            .into_iter()
-            .flatten()
-            .collect()
+    fn two_polls(written: u64) -> Reading {
+        reading(vec![disk_poll(written), disk_poll(written)])
     }
 
     /// A history of two disks, of which the first one has a long model name.
