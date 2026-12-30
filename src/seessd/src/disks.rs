@@ -110,10 +110,13 @@ impl Controller {
         root.join(DEVICE_FILES).join(self.to_string())
     }
 
-    /// The model name of this controller, from sysfs below `root`.
+    /// The model name of this controller, from sysfs below `root`. A space takes the
+    /// place of each control character.
     pub fn model(self, root: &Path) -> String {
         let file = directory(root).join(self.to_string()).join(MODEL);
-        let text = fs::read_to_string(file).unwrap_or_default();
+        let text = fs::read_to_string(file)
+            .unwrap_or_default()
+            .replace(char::is_control, " ");
         match text.trim() {
             "" => UNKNOWN_MODEL.to_owned(),
             model => model.to_owned(),
