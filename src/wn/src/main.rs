@@ -75,9 +75,9 @@ use std::process::ExitCode;
 
 use anyhow::Result;
 use buildinfo::version_string;
-use chrono::Utc;
 use clap::Parser;
 use colored::Colorize;
+use jiff::Timestamp;
 use termwindow::{effective_terminal_width, should_force_colors};
 use thiserror::Error;
 
@@ -456,7 +456,7 @@ fn run(
     // Only a plan written as JSON carries the moment it was built, so only it
     // earns a note about the age of the plan.
     let age = if let Reading::Document(document) = &reading {
-        document.age_note(Utc::now())
+        document.age_note(Timestamp::now())
     } else {
         None
     };
