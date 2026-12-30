@@ -474,11 +474,34 @@ mod tests {
             .get_arguments()
             .find(|flag| flag.get_id() == "window");
         let window = window.and_then(clap::Arg::get_help).expect("a help text");
-        let [first, second, third, last] = &names;
-        let spans = format!("{first}, {second}, {third}, and {last}");
+        let spans = list_of_spans();
         for text in [BLOCK_HELP, &window.to_string()] {
-            let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            let text = on_one_line(text);
             assert!(text.contains(&spans), "no {spans:?} in {text}");
+        }
+    }
+
+    /// The names of the spans, as a sentence of the help gives them.
+    fn list_of_spans() -> String {
+        let [first, second, third, last] = history::SPANS.map(durations::write);
+        format!("{first}, {second}, {third}, and {last}")
+    }
+
+    /// The text `text` with one space between two words.
+    fn on_one_line(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The requests in flight have no error above the disks, and they keep no old value.
+    #[test]
+    fn the_help_tells_which_readings_give_an_error_and_which_values_stay() {
+        let help = on_one_line(BLOCK_HELP);
+        let spans = list_of_spans();
+        for text in [
+            "If a reading of the counters or of the SMART values of a disk fails, its error",
+            &format!("The last SMART values, rates, and bytes of the last {spans} stay."),
+        ] {
+            assert!(help.contains(text), "no {text:?} in {help}");
         }
     }
 
