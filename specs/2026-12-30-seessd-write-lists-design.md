@@ -36,6 +36,10 @@ bio of nvme0n1 → page → first page of its folio → address space → inode 
 The probe adds the bytes to the sum of the inode only if the page is in writeback
 (`PG_writeback`). This is decision D-1095-3 as one test of one flag.
 
+The probe reads each page of a command. The size of a command is a number of 32 bits, thus
+its limit of 1,048,576 pages of 4 KiB is sufficient. The limit of 256 pages in the kernel
+(`BIO_MAX_VECS`) does not apply to a registered buffer of `io_uring`.
+
 A second probe, on the end of the kernel function `vfs_rename`, counts nothing. It only
 gives the [new path of a file](#files-that-get-a-new-name).
 
@@ -146,6 +150,8 @@ both probes.
 | Renames on ext4 on the disk itself, in the same run | 32 | 122,982,400 | 122,982,400 |
 
 - Each of 1,000 small files on the direct loop device had its correct size.
+- One `O_DIRECT` write of 16 MiB from a registered buffer of `io_uring` has 4,096 pages, and
+  each byte of it is in the class `direct`.
 - The swap file got 147,574,784 bytes, which is the count of the kernel (`pswpout`).
 - The `sync` of 8,000 files lost no name. Each file had 12 names in its path.
 - Each renamed file had its new path: in the same directory, with fewer and with more

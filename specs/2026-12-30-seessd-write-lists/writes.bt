@@ -114,10 +114,12 @@ rawtracepoint:vmlinux:block_bio_queue
   if ($left == 0) { return; }
   if ($op == 9) { count_class(@epoch, @even, @odd, $disk, 1, $left); return; }
 
-  /* One bio of a loop device can hold the pages of more than one file. */
+  /* One bio of a loop device can hold the pages of more than one file. The size of a bio
+   * is a number of 32 bits, thus it holds at most 1,048,576 pages of 4 KiB. BIO_MAX_VECS
+   * does not limit a bio that takes a registered buffer of io_uring. */
   $done = (uint64)$bio->bi_iter.bi_bvec_done;
   $vector = (struct bio_vec *)$bio->bi_io_vec + $bio->bi_iter.bi_idx;
-  for ($i : 0..1024) {
+  for ($i : 0..1048576) {
     if ($left == 0) { break; }
     $part = $vector + $i;
     $bytes = (uint64)$part->bv_len - $done;
