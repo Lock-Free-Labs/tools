@@ -17,6 +17,7 @@
 // move module-doc link resolution to the crate root, silently breaking every
 // intra-doc link inside those headers.
 pub mod alternate_screen;
+pub mod blockdev_wall;
 pub mod build_scripts;
 pub mod bundled_c;
 pub mod cache_records;
