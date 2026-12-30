@@ -80,8 +80,8 @@ macro count_file(@map, @counted, $disk, $inode, $bytes) {
                (uint32)$inode->i_generation);
   let $key = ($disk, $file.0, $file.1, $file.2);
   if (!has_key(@map, $key)) {
-    /* A rename after this line prints the new path, and a rename before it is in the
-     * path that the next lines read. Thus no rename gets lost. */
+    /* A rename or a new link after this line prints the new path. One before this line
+     * is in the path that the next lines read. Thus no new name gets lost. */
     @counted[$file] = 1;
     let $alias = (uint64)$inode->i_dentry.first;
     if ($alias != 0) {
@@ -189,6 +189,16 @@ fexit:vfs_rename
     $other = args.rd->new_dentry;
     print_new_path(@counted, $other);
   }
+}
+
+/* A program can also give a file its real name with a new link, and then remove the
+ * temporary name. Git does this for a pack, and a file from `O_TMPFILE` has no other way.
+ * The new entry holds the file at the end of this function. */
+fexit:vfs_link
+{
+  if (retval != 0) { return; }
+  $linked = args.new_dentry;
+  print_new_path(@counted, $linked);
 }
 
 interval:s:1

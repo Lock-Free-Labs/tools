@@ -8,8 +8,8 @@
 #
 # It takes about 90 seconds. It does these steps:
 #
-#   1. It starts `bpftrace` as root, with `writes.bt` and with a probe on each rename
-#      and each delete.
+#   1. It starts `bpftrace` as root, with `writes.bt` and with probes on each rename,
+#      each new link, and each delete of the last name of a file.
 #   2. It runs `cargo build` as the user who called sudo, in an empty target directory
 #      and with no use of the build cache.
 #   3. It compares the bytes of `writes.bt` with `/sys/block/<disk>/stat`.
@@ -154,9 +154,16 @@ trace names -e '
       print(("renamed", (uint32)$i->i_sb->s_dev, (uint64)$i->i_ino, (uint32)$i->i_generation));
     }
   }
+  fentry:vfs_link {
+    $i = args.old_dentry->d_inode;
+    if ($i->i_sb->s_bdev != 0) {
+      print(("renamed", (uint32)$i->i_sb->s_dev, (uint64)$i->i_ino, (uint32)$i->i_generation));
+    }
+  }
   fentry:vfs_unlink {
     $i = args.dentry->d_inode;
-    if ($i->i_sb->s_bdev != 0) {
+    // With a different name, the file stays. The report keeps the last record of a file.
+    if ($i->i_sb->s_bdev != 0 && $i->i_nlink == 1) {
       print(("unlinked", (uint32)$i->i_sb->s_dev, (uint64)$i->i_ino, (uint32)$i->i_generation));
     }
   }'
@@ -225,7 +232,7 @@ tr '\n' '\0' < "$work/paths.txt" \
   echo "kernel    $(uname -r), $(bpftrace --version), $(nproc) processors, load average $load"
   echo "build     ${build[*]}, $seconds s"
   report summary
-  # The probe of the disk has the most runs, and then the probe of the renames.
+  # The probe of the disk has the most runs, and then the probes of the new names.
   awk '{printf "cost      %d runs of a probe, %.2f us for each run\n", $1, $2 / $1 / 1000}' "$work/cost.txt"
   awk '{printf "start     bpftrace attached its probes after %.1f s\n", $2 - $1}' "$work/writes.start.txt"
   echo "bpftrace  $(cat "$work/cpu.txt") s of CPU time with its start, $(cat "$work/rss.txt") KiB of memory"

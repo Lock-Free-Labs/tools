@@ -40,8 +40,8 @@ The probe reads each page of a command. The size of a command is a number of 32 
 its limit of 1,048,576 pages of 4 KiB is sufficient. The limit of 256 pages in the kernel
 (`BIO_MAX_VECS`) does not apply to a registered buffer of `io_uring`.
 
-A second probe, on the end of the kernel function `vfs_rename`, counts nothing. It only
-gives the [new path of a file](#files-that-get-a-new-name).
+Two more probes, on the end of the kernel functions `vfs_rename` and `vfs_link`, count
+nothing. They only give the [new path of a file](#files-that-get-a-new-name).
 
 ### Why the probe is at the disk
 
@@ -128,17 +128,17 @@ it looked at each path at the end of the run:
 On `nvme1n1`, a program writes each new version of a file with a temporary name, gives it to
 the disk with `fsync`, and then gives it its real name. Without a probe on renames, each row
 of that disk showed a path that did not exist, and the versions of 3 files took 15 rows.
-`writes.bt` thus got its second probe after this run. The rule that counts the bytes did not
-change. The second probe ran only in the test machine, thus its cost on 99-ts is not known.
-The host had about 290 renames each second.
+`writes.bt` thus got two probes on names after this run, for a new name and for a new link.
+The rule that counts the bytes did not change. The two probes ran only in the test machine,
+thus their cost on 99-ts is not known. The host had about 290 renames each second.
 
 ### In a test machine
 
 The program also ran in a QEMU machine with the kernel of 99-ts, `bpftrace` 0.25.0, and two
 emulated NVMe disks. Each test of the table wrote files of a known size. The first machine
-had 6 processors, and it ran the program before the second probe. The second one had 32
-processors and the lockdown level `integrity`, as 99-ts has, and it ran the program with
-both probes.
+had 6 processors, and its program had no probe on `vfs_rename` or on `vfs_link`. The second
+one had 32 processors and the lockdown level `integrity`, as 99-ts has. Its program had the
+probe on `vfs_rename`, and not the probe on `vfs_link`.
 
 | Test | Processors | Bytes in `/sys/block` | Bytes of `writes.bt` |
 |---|---|---|---|
@@ -162,6 +162,10 @@ both probes.
 - Two processes wrote 1,500 versions of one file each, with `fsync` and then a rename. Each
   of the 3,000 versions had the path of its real name.
 - A rename that failed, and a rename of a file that got no bytes, gave no line.
+- A later run had the probe on `vfs_link` too. A file with `link` and then `unlink`, and a
+  file from `O_TMPFILE` with `linkat`, had their real path on ext4, on an XFS on the direct
+  loop device, and on overlay. Without that probe, their rows had the temporary name, for
+  example `pack.tmp` or `#24`.
 - A machine with 4 NVMe disks gave equal bytes for each disk: two namespaces of one
   controller, one usual disk, and one disk with two multipath paths. The program without
   the map `@disks` took 3 disks, and it counted 0 of the 4,292,608 bytes of the fourth disk.
@@ -215,18 +219,26 @@ of `/` can also have the name `[7:17]`.
 
 ### Files that get a new name
 
-Many programs write a file with a temporary name, sync it, and then rename it. The names at
-the time of the writeback are then the temporary ones.
+Many programs write a file with a temporary name, sync it, and then give it its real name.
+The names at the time of the writeback are then the temporary ones. A file gets its real name
+in one of two ways:
 
-- **The probe:** `fexit:vfs_rename`. If the rename was good, and the first probe counted the
-  file, it prints the new path of the file. An exchange of two names gives two paths.
+- A rename.
+- A new link, and then the removal of the temporary name. Git does this for each pack, and a
+  file from `O_TMPFILE` gets its first name in this way.
+
+The program follows both ways:
+
+- **The probes:** `fexit:vfs_rename` and `fexit:vfs_link`. If the call was good, and the
+  first probe counted the file, they print the new path of the file. An exchange of two names
+  gives two paths. If the first name of a link stays, the new path is also a correct name.
 - **The files that it knows:** the program keeps the last 65,536 files that got bytes. A
-  rename of a different file prints nothing. If a file leaves this map before its rename, its
-  row keeps the old path until the file gets more bytes.
+  new name of a different file prints nothing. If a file leaves this map before it gets its
+  new name, its row keeps the old path until the file gets more bytes.
 - **The order:** two processors can print two paths of one file at the same time. Each path
   thus has the time at which its walk started, and the path with the latest time is the
   correct one. The first probe puts the file into the map before it reads the path. Thus a
-  rename at that moment gives a second path, with a later time.
+  new name at that moment gives a second path, with a later time.
 - **A rename of a parent directory** gives no path, because the kernel gives one event for
   the directory and none for its files. The row keeps the old path until the file gets more
   bytes. In the measurement, such files had at most 0.24% of the bytes.
@@ -367,7 +379,7 @@ parameter. `seessd` gives each map the time at which it read the line.
   the [rows with no path of the host](#rows-with-no-path-of-the-host).
 
 **The invariant:** for each disk, the bytes of `/` are equal to the bytes of all of the
-files in the window, for each `--max-files` and after each rename.
+files in the window, for each `--max-files` and after each new path.
 
 ## The screen
 
@@ -416,7 +428,8 @@ directories                               directories
 - **More than 16,384 files in one second** fill the map. The title gives the count of the
   lost writes, and their bytes are in the difference of its two numbers. The measurement had
   at most 4,050 files.
-- **A file with more than one hard link** shows one of its names.
+- **A file with more than one hard link** shows one of its names. If that name goes away and
+  a different one stays, the row has the mark `(gone)` until the file gets more bytes.
 - **Two numbers are not in the type data of the kernel:** the shift of the swap entry (58),
   and the two low bits of the address space. If a new kernel changes one of them, the bytes
   go to a wrong class, and `measure.sh` finds it.
@@ -429,8 +442,8 @@ Each part is one issue, below the size limit of one review:
 
 | Part | Its content | Its tests |
 |---|---|---|
-| 1. Events | `writes.bt` moves to `src/seessd/src/`, and `measure.sh` reads it there. `events.jsonl` moves to the fixtures. The parser of the lines, and the start and the end of the child. | The parser reads `events.jsonl`. Two mixed paths, a later path, and a path with no end. Each malformed line adds 1 to a count and causes no panic. A child with a killed reader ends. |
+| 1. Events | `writes.bt` moves to `src/seessd/src/`, and `measure.sh` reads it there. `events.jsonl` moves to the fixtures. The parser of the lines, and the start and the end of the child. | The parser reads `events.jsonl`. Two mixed paths, a later path, and a path with no end. A new link gives the later path. Each malformed line adds 1 to a count and causes no panic. A child with a killed reader ends. |
 | 2. Aggregation | The entries, the window, the bound, the new paths, the bytes of `/sys/block`, and the two lists. | Old events expire. A directory includes its subdirectories. The rule of 90%. Three versions of one file are one row. A rename to a different directory moves the bytes. The bound, and the invariant of `/`, also with a file that has no name and a file of a device with no mount. |
 | 3. Paths | `/proc/self/mountinfo`, the overlay rule, and the mark `(gone)`. The device numbers of the namespaces. | A fixture of `mountinfo` with `dm`, both kinds of loop device, overlay, and an unknown device. Each write counts for the correct disk one time, or for none. A path with nothing at it has the mark `(gone)`, and its row stays until its bytes leave the window. A path with a new inode has no mark, and a row with no path of the host has none. A disk with two namespaces has one column, and a multipath path counts at its disk. |
 | 4. Screen | The columns, the lines without root and without `bpftrace`, the two options, and the README. It needs parts 1 to 3. | A render at a fixed width with 1, 2, and 3 disks, and the `sudo` line. A title where the child has fewer bytes than the disk, and one where it has more. A title with the counts of the malformed lines, of the lost writes, and of the lost names, each one above 0. A shortened path with a complete `(gone)`. |
-| 5. Check on 99-ts | A person compares the lists with a known write, a renamed file, and a write in a container, and runs `measure.sh` again for the cost of the second probe. It has the label `manual-verification`, and it needs part 4. | None. |
+| 5. Check on 99-ts | A person compares the lists with a known write, a renamed file, a pack of `git clone`, and a write in a container, and runs `measure.sh` again for the cost of the two probes on names. It has the label `manual-verification`, and it needs part 4. | None. |
