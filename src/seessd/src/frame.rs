@@ -915,29 +915,37 @@ mod tests {
         assert!(!glyphs.contains("iB"), "{glyphs}");
     }
 
+    /// The text of the time of the bytes of a frame of the form `form`. The history has
+    /// the window `window`, and two readings that are `measured` apart.
+    fn time_of_bytes(window: Duration, measured: Duration, form: Form) -> String {
+        let start = Instant::now();
+        let at = start + measured;
+        let poll = Poll {
+            counters: Ok(counters(at, 0, 0)),
+            health: Ok(health(1, 1, 1, 1)),
+        };
+        let history = History::new(
+            window,
+            &disks(&[("nvme0", "A model")]),
+            vec![counters(start, 0, 0)],
+            vec![poll],
+        );
+        let size = Size {
+            width: 80,
+            height: TALL,
+        };
+        let style = Style { form, ..LIVE };
+        let text = frame(&history.expect("a history"), at, style, size);
+        let (_, time) = text.rsplit_once(" in ").expect("a time");
+        time.to_owned()
+    }
+
     /// Until the run is as long as the window, the bytes cover only the time of the run.
     #[test]
     fn the_bytes_name_the_time_that_they_cover() {
-        let start = Instant::now();
         let covered = |millis: u64| {
-            let at = start + Duration::from_millis(millis);
-            let poll = Poll {
-                counters: Ok(counters(at, 0, 0)),
-                health: Ok(health(1, 1, 1, 1)),
-            };
-            let history = History::new(
-                Duration::from_mins(15),
-                &disks(&[("nvme0", "A model")]),
-                vec![counters(start, 0, 0)],
-                vec![poll],
-            );
-            let size = Size {
-                width: 80,
-                height: TALL,
-            };
-            let text = frame(&history.expect("a history"), at, LIVE, size);
-            let (_, time) = text.rsplit_once(" in ").expect("a time");
-            time.to_owned()
+            let measured = Duration::from_millis(millis);
+            time_of_bytes(Duration::from_mins(15), measured, Form::Live)
         };
         assert_eq!(covered(250), "250ms");
         assert_eq!(covered(3400), "3s");
@@ -945,6 +953,27 @@ mod tests {
         assert_eq!(covered(899_999), "14m 59s");
         assert_eq!(covered(900_000), "15m");
         assert_eq!(covered(5_000_000), "15m");
+    }
+
+    /// One frame names its interval when the measured time differs from it by less
+    /// than 1 %, and the measured time in each other condition.
+    #[test]
+    fn one_frame_names_its_interval_or_the_measured_time() {
+        let millis = Duration::from_millis;
+        let micros = Duration::from_micros;
+        let cases = [
+            (millis(1000), micros(1_000_100), "1s"),
+            (millis(1000), millis(1009), "1s"),
+            (millis(1000), millis(1010), "1010ms"),
+            (millis(500), micros(500_100), "500ms"),
+            (millis(1500), micros(1_500_900), "1500ms"),
+            (millis(60_000), millis(60_300), "1m"),
+            (millis(1000), millis(2000), "2s"),
+        ];
+        for (interval, measured, text) in cases {
+            let time = time_of_bytes(Duration::MAX, measured, Form::Once { interval });
+            assert_eq!(time, text, "{interval:?} {measured:?}");
+        }
     }
 
     /// The text of this window is wider than each elapsed time.

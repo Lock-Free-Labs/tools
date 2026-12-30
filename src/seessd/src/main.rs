@@ -430,15 +430,12 @@ mod tests {
         );
     }
 
-    /// The bytes, the rates, and the time of one frame are those of its interval.
+    /// A window with an end cuts bytes from the delta of the two readings.
     #[test]
-    fn the_window_of_one_frame_is_its_interval() {
+    fn the_window_of_one_frame_has_no_end() {
         for given in [&[][..], &["--window", "1h"]] {
             let arguments = [&["--interval", "1500ms"], given].concat();
-            assert_eq!(
-                window(&arguments, Mode::OneShot),
-                Ok(Duration::from_millis(1500))
-            );
+            assert_eq!(window(&arguments, Mode::OneShot), Ok(Duration::MAX));
         }
     }
 
@@ -460,7 +457,7 @@ mod tests {
     #[test]
     fn the_default_window_is_too_short_only_for_the_live_view() {
         let interval = ["--interval", "2m"];
-        assert_eq!(window(&interval, Mode::OneShot), Ok(Duration::from_mins(2)));
+        assert_eq!(window(&interval, Mode::OneShot), Ok(Duration::MAX));
         let error = window(&interval, Mode::Live).expect_err("a window that is too short");
         assert!(
             error.starts_with(
@@ -479,12 +476,11 @@ mod tests {
         assert!(window(&arguments, Mode::Live).is_err());
     }
 
-    /// The whole one-shot frame of a fixture. The wait takes 2 s of the clock of the
-    /// test, but the interval is 1 s. Thus the rate comes from the measured time, and the
-    /// bytes are one half of those of the wait. The test gives the width, thus the terminal
-    /// of the test run has no effect.
-    #[test]
-    fn one_frame_has_the_true_rates_and_the_bytes_of_one_interval() {
+    /// The history of one frame of a host with the disks `nvme0` and `nvme1`, which the
+    /// command line names in the reverse order. Between the two readings, `wait` passes
+    /// on the clock of the test, and `nvme1` reads and writes the sectors `read` and
+    /// `written`. The interval is the default of 1 s.
+    fn history_of_one_frame(wait: Duration, read: u64, written: u64) -> History {
         let tree = Tree::new();
         for name in ["nvme0", "nvme1"] {
             tree.write(&format!("sys/class/nvme/{name}/model"), "A model\n");
@@ -493,19 +489,28 @@ mod tests {
         let reader =
             Reader::open(tree.root(), &["nvme1".to_owned(), "nvme0".to_owned()]).expect("a reader");
         let start = Instant::now();
-        let second = start + Duration::from_secs(2);
+        let second = start + wait;
         let mut times = [start, start, second, second].into_iter();
-        let history = first_history(
+        first_history(
             &reader,
             window(&[], Mode::OneShot).expect("a window"),
             || times.next().expect("two looks at the clock for each disk"),
-            || tree.device("nvme1n1", 2048, 1024 * 1024),
+            || tree.device("nvme1n1", read, written),
             |controller| match controller.to_string().as_str() {
                 "nvme1" => Ok(fixture::health(41, 7, 1000, 2_000_000)),
                 _ => Err(smart::Fault::NeedsRoot),
             },
         )
-        .expect("a history");
+        .expect("a history")
+    }
+
+    /// The whole one-shot frame of a fixture. The wait takes 2 s of the clock of the
+    /// test, but the interval is 1 s. Thus the rate comes from the measured time, the
+    /// bytes are all those between the two readings, and the text names the measured
+    /// time. The test gives the width, thus the terminal of the test run has no effect.
+    #[test]
+    fn one_frame_has_the_true_rates_and_the_bytes_between_its_two_readings() {
+        let history = history_of_one_frame(Duration::from_secs(2), 2048, 1024 * 1024);
         let frame = one_frame(&history, Duration::from_secs(1), Units::Iec, usize::MAX);
         assert_eq!(
             frame.lines().collect::<Vec<_>>(),
@@ -513,18 +518,31 @@ mod tests {
                 "nvme1  A model   41 °C   spare 100 % (threshold 10 %)   used 7 %",
                 "  read           512,000,000 B   488.28 MiB",
                 "  written  1,024,000,000,000 B   953.67 GiB",
-                "  write   256.0 MiB/s  256.00 MiB in 1s",
-                "  read    512.0 KiB/s  512.00 KiB in 1s",
+                "  write   256.0 MiB/s  512.00 MiB in 2s",
+                "  read    512.0 KiB/s    1.00 MiB in 2s",
                 "",
                 "nvme0  A model   SMART data needs root. Run: sudo \"$(command -v seessd)\" nvme1 \
                  nvme0",
-                "  write         0 B/s         0 B in 1s",
-                "  read          0 B/s         0 B in 1s",
+                "  write         0 B/s         0 B in 2s",
+                "  read          0 B/s         0 B in 2s",
             ]
         );
         let narrow = one_frame(&history, Duration::from_secs(1), Units::Iec, 80);
         let reason = "\n  SMART data needs root. Run: sudo \"$(command -v seessd)\" nvme1 nvme0\n";
         assert!(narrow.contains(reason), "{narrow}");
+    }
+
+    /// A sleep always takes longer than the interval. The frame loses no byte then.
+    #[test]
+    fn a_wait_that_is_a_little_long_loses_no_byte() {
+        let wait = Duration::from_secs(1) + Duration::from_micros(100);
+        let history = history_of_one_frame(wait, 0, 1);
+        let frame = one_frame(&history, Duration::from_secs(1), Units::Iec, usize::MAX);
+        let row = frame.lines().find(|line| line.starts_with("  write "));
+        assert!(
+            row.is_some_and(|row| row.ends_with(" 512 B in 1s")),
+            "{frame}"
+        );
     }
 
     /// An empty slice takes no byte.
