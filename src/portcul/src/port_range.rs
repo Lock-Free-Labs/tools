@@ -20,6 +20,12 @@ pub struct PortRange {
 }
 
 impl PortRange {
+    /// Tells whether the range holds one port only.
+    #[must_use]
+    pub fn is_one_port(self) -> bool {
+        self.first == self.last
+    }
+
     /// Tells whether the port `number` is in the range.
     #[must_use]
     pub fn contains(self, number: u16) -> bool {
@@ -31,7 +37,7 @@ impl fmt::Display for PortRange {
     /// Writes the form that [`FromStr`] reads: `8080` for one port, and
     /// `3000-3999` for more than one.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.first == self.last {
+        if self.is_one_port() {
             write!(f, "{}", self.first)
         } else {
             write!(f, "{}{SEPARATOR}{}", self.first, self.last)

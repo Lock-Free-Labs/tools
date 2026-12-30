@@ -110,9 +110,17 @@ impl Port {
     }
 }
 
-/// The message for a list with no row: the empty table of the TUI, and
-/// `portcul list`.
-pub const NO_PORTS_MESSAGE: &str = "No process listens on a TCP port or has a UDP port";
+/// Formats the message for a list with no row: the empty table of the TUI, and
+/// `portcul list`. `ports` are the ports that the person selected.
+///
+/// For example, `No processes found on ports 3000-3999`.
+pub fn format_no_rows(ports: Option<PortRange>) -> String {
+    match ports {
+        None => "No process listens on a TCP port or has a UDP port".to_string(),
+        Some(port) if port.is_one_port() => format!("No processes found on port {port}"),
+        Some(ports) => format!("No processes found on ports {ports}"),
+    }
+}
 
 /// A process that listens on a TCP port, or that has a UDP port.
 ///

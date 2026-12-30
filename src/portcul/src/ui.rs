@@ -9,8 +9,8 @@ use unicode_width::UnicodeWidthChar;
 
 use crate::port_range::PortRange;
 use crate::process::{
-    format_not_listening, matches_filter, still_listening, KillSignal, ListeningProcess, Pid, Port,
-    COLUMN_NAMES, NO_PORTS_MESSAGE,
+    format_no_rows, format_not_listening, keep_ports, matches_filter, still_listening, KillSignal,
+    ListeningProcess, Pid, Port, COLUMN_NAMES,
 };
 
 /// Whether a kill confirmation dialog is active.
@@ -31,9 +31,13 @@ pub enum KillConfirm {
 
 /// Application state for rendering.
 pub struct AppState {
-    /// Each process that the last read of the sockets found. The table shows
-    /// only the ones that [`AppState::visible_listeners`] gives.
+    /// Each process on [`AppState::ports`] that the last read of the sockets
+    /// found. The table shows only the ones that
+    /// [`AppState::visible_listeners`] gives.
     listeners: Vec<ListeningProcess>,
+    /// The ports of the command line. The table never shows a different port, and
+    /// no key changes them. `None` is each port.
+    ports: Option<PortRange>,
     /// The text that the name or the port of each row contains. An empty text
     /// shows each process.
     filter: String,
@@ -57,6 +61,7 @@ impl AppState {
         }
         Self {
             listeners,
+            ports: None,
             filter: String::new(),
             typing_filter: false,
             table_state,
@@ -67,7 +72,10 @@ impl AppState {
 
     /// Keeps only the processes on `ports`, now and after each refresh.
     #[must_use]
-    pub fn on_ports(self, _ports: Option<PortRange>) -> Self {
+    pub fn on_ports(mut self, ports: Option<PortRange>) -> Self {
+        self.ports = ports;
+        let listeners = std::mem::take(&mut self.listeners);
+        self.refresh(listeners);
         self
     }
 
@@ -246,14 +254,15 @@ impl AppState {
         }
     }
 
-    /// Refreshes the listener list, and keeps the selection on the same row.
+    /// Refreshes the listener list, and keeps the selection on the same row. A
+    /// process that is not on [`AppState::ports`] does not get into the list.
     ///
     /// When the selected row is gone, the selection stays at the same index, or
     /// moves to the last row when the table is now shorter.
     pub fn refresh(&mut self, new_listeners: Vec<ListeningProcess>) {
         let old_index = self.table_state.selected().unwrap_or(0);
         let row = self.selected_row();
-        self.listeners = new_listeners;
+        self.listeners = keep_ports(new_listeners, self.ports);
         self.select_row(row, old_index);
     }
 
@@ -313,14 +322,17 @@ pub fn render(frame: &mut Frame, state: &mut AppState) {
     render_help_footer(frame, chunks[2], state);
 }
 
-/// Formats the title of the table for `columns` columns, with the filter when
-/// there is one.
+/// Formats the title of the table for `columns` columns, with the ports of the
+/// command line and with the filter, when there is one.
 ///
 /// The cursor of the filter mode belongs directly after the title, so the title
 /// leaves one column for it. A filter that is too long loses its start, because
 /// the user types at its end.
 fn table_title(state: &AppState, columns: u16) -> Line<'static> {
     let mut title = Line::from(" Ports");
+    if let Some(ports) = state.ports {
+        title.push_span(format!(": {ports}"));
+    }
     if state.typing_filter || state.has_filter() {
         title.push_span(" - filter: ");
         let budget = usize::from(columns).saturating_sub(title.width() + 1);
@@ -351,13 +363,13 @@ fn port_style(port: u16) -> Style {
 }
 
 /// Tells why the table has no row, or gives `None` when it has one.
-fn empty_table_message(state: &AppState) -> Option<&'static [&'static str]> {
+fn empty_table_message(state: &AppState) -> Option<Vec<String>> {
     if state.listeners.is_empty() {
-        Some(&[NO_PORTS_MESSAGE])
+        Some(vec![format_no_rows(state.ports)])
     } else if state.visible_listeners().next().is_none() {
-        Some(&[
-            "No process name or port matches the filter",
-            "Press Esc to clear the filter",
+        Some(vec![
+            "No process name or port matches the filter".to_string(),
+            "Press Esc to clear the filter".to_string(),
         ])
     } else {
         None
@@ -388,7 +400,7 @@ fn render_table(frame: &mut Frame, area: Rect, state: &mut AppState) {
             .fg(Color::DarkGray)
             .add_modifier(Modifier::ITALIC);
         let lines: Vec<Line> = std::iter::once(Line::from(""))
-            .chain(message.iter().map(|text| Line::styled(*text, style)))
+            .chain(message.into_iter().map(|text| Line::styled(text, style)))
             .collect();
         let message = Paragraph::new(lines)
             .block(block)

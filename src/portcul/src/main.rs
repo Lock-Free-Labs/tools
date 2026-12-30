@@ -6,6 +6,8 @@
 //! Navigate with arrow keys, kill with 'd' or Enter, force kill (SIGKILL) with
 //! 'D', refresh with 'r'. Filter the rows by process name or port with '/'.
 //!
+//! `portcul 8080` and `portcul 3000-3999` show only the processes on these ports.
+//!
 //! If standard output is not a terminal, prints the same processes as a plain
 //! table and exits, as `portcul list` does.
 
@@ -25,11 +27,17 @@ mod ui;
 
 use port_range::PortRange;
 use process::{
-    collect_listeners, format_kill_header, format_kill_prompt, format_no_candidate,
+    collect_listeners, format_kill_header, format_kill_prompt, format_no_candidate, format_no_rows,
     format_process_line, format_table, keep_ports, kill_after_confirmation, kill_candidates,
-    kill_process, kill_targets, KillSignal, ListeningProcess, Pid, NO_PORTS_MESSAGE,
+    kill_process, kill_targets, KillSignal, ListeningProcess, Pid,
 };
 use ui::{AppState, KillConfirm};
+
+/// The two forms of the command line. The usage that clap makes shows the ports and
+/// a subcommand in one line, and [`Cli::refuse_ports_before_a_subcommand`] refuses
+/// the two together.
+const USAGE: &str = "portcul [OPTIONS] [PORTS]
+       portcul [OPTIONS] <COMMAND>";
 
 /// A pretty TUI for viewing and killing processes that listen on TCP ports or
 /// have UDP ports.
@@ -39,7 +47,7 @@ use ui::{AppState, KillConfirm};
 /// `portcul list` instead.
 /// Use subcommands for non-interactive CLI operations.
 #[derive(Parser)]
-#[command(name = "portcul", version = version_string!())]
+#[command(name = "portcul", version = version_string!(), override_usage = USAGE)]
 struct Cli {
     /// Only show processes on this port, for example 8080, or on the ports of this
     /// range, for example 3000-3999, TCP and UDP
@@ -119,15 +127,15 @@ fn main() -> Result<()> {
     match cli.command {
         Some(Command::Kill { port, yes }) => cmd_kill(port, yes),
         Some(Command::List { ports }) => cmd_list(ports),
-        None if io::stdout().is_terminal() => cmd_tui(cli.refresh),
+        None if io::stdout().is_terminal() => cmd_tui(cli.refresh, cli.ports),
         // The TUI draws on standard output, thus only a terminal can show it.
         None => cmd_list(cli.ports),
     }
 }
 
 /// Runs the TUI (default when no subcommand given and standard output is a
-/// terminal).
-fn cmd_tui(refresh: Duration) -> Result<()> {
+/// terminal). With `ports`, it shows only the processes on these ports.
+fn cmd_tui(refresh: Duration, ports: Option<PortRange>) -> Result<()> {
     // Collect initial data before entering TUI
     let listeners = match collect_listeners() {
         Ok(l) => l,
@@ -140,7 +148,8 @@ fn cmd_tui(refresh: Duration) -> Result<()> {
     // The session erases the screen when it enters, and it restores the
     // terminal when it drops, on an error, and on a panic.
     let mut session = altscreen::RatatuiSession::enter(altscreen::Options::default())?;
-    run_app(session.terminal(), refresh, listeners)
+    let state = AppState::new(listeners).on_ports(ports);
+    run_app(session.terminal(), refresh, state)
 }
 
 /// Kills all processes that listen on a given TCP port (CLI mode).
@@ -206,10 +215,7 @@ fn cmd_list(ports: Option<PortRange>) -> Result<()> {
     let listeners = keep_ports(collect_listeners()?, ports);
 
     if listeners.is_empty() {
-        match ports {
-            Some(ports) => eprintln!("No processes found on port {ports}"),
-            None => eprintln!("{NO_PORTS_MESSAGE}"),
-        }
+        eprintln!("{}", format_no_rows(ports));
         std::process::exit(1);
     }
 
@@ -228,10 +234,8 @@ fn cmd_list(ports: Option<PortRange>) -> Result<()> {
 fn run_app(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     tick_rate: Duration,
-    initial_listeners: Vec<ListeningProcess>,
+    mut state: AppState,
 ) -> Result<()> {
-    let mut state = AppState::new(initial_listeners);
-
     loop {
         terminal.draw(|f| ui::render(f, &mut state))?;
 

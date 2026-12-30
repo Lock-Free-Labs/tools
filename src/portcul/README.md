@@ -18,13 +18,19 @@
 - Press `D` (Shift+D) to send SIGKILL, for a process that ignores SIGTERM. The confirmation is red, and it
   starts with `Force kill (SIGKILL)`. A process cannot ignore SIGKILL, and it cannot save its data first, thus
   try `d` before `D`. No other key sends SIGKILL.
+- `portcul 8080` shows only port 8080, and `portcul 3000-3999` shows only the ports of the range, with its two
+  ends. The number is the whole port, thus `portcul 80` does not show port 8080. The TCP port and the UDP port of
+  a number each have a row. The title of the table names the ports, for example `Ports: 3000-3999`.
+- A table of selected ports stays open when it has no row, and a process that opens such a port later gets a row.
+  No key changes the ports. To see each port again, exit, and run `portcul`.
 - Press `/` and type to filter the table. It shows only the rows whose process name or port number contains the
   text: `80` shows port 80 and port 8080. The case of the letters makes no difference. While you type, each
   letter is text, and the arrow keys move the selection. Enter keeps the filter and returns to the normal keys,
   so `d` or Enter then opens the kill confirmation for the selected row. Press `/` again to change the filter.
   Esc clears the filter and returns to the normal keys. With the normal keys and no filter, Esc exits.
-- `portcul list [port]` prints a plain table and exits. The table has one row for each process, port, protocol,
-  and address, and it shows the same TCP and UDP ports as the interactive table. No value loses its end:
+- `portcul list [ports]` prints a plain table and exits. It accepts one port or a range too, for example
+  `portcul list 3000-3999`. The table has one row for each process, port, protocol, and address, and it shows the
+  same TCP and UDP ports as the interactive table. No value loses its end:
 
   ```text
   Port  Proto  PID   Process          Address
@@ -34,11 +40,14 @@
   ```
 
 - If the standard output of `portcul` is not a terminal, `portcul` with no subcommand prints the table of
-  `portcul list`. Thus `portcul | grep node` and `portcul > ports.txt` work.
+  `portcul list`. Thus `portcul | grep node`, `portcul 3000-3999 | grep node`, and `portcul > ports.txt` work.
+- Write the ports after the subcommand. `portcul 3000-3999 list` is an error, because a subcommand does not read
+  the ports before it.
 - `portcul kill <port>` sends SIGTERM to each process that listens on the TCP port after a confirmation, and
-  `--yes` skips the confirmation. After the confirmation, `kill` reads the list again, and it sends nothing to a
-  process that no longer listens on the port. It never stops a process that has only the UDP port of that
-  number, because that process can be a client. To stop one, select its row in the table and press `d`.
+  `--yes` skips the confirmation. It accepts one port, and no range. After the confirmation, `kill` reads the list
+  again, and it sends nothing to a process that no longer listens on the port. It never stops a process that has
+  only the UDP port of that number, because that process can be a client. To stop one, select its row in the table
+  and press `d`.
 - `list` exits with status 1 and writes a message to standard error when it has no row to print. `portcul` with no
   subcommand does the same when its standard output is not a terminal. `kill` exits with status 1 when no process
   listens on the TCP port, when a kill fails, or when a process no longer listens.
