@@ -9729,11 +9729,11 @@ version = "0.1.0"
 dependencies = [
  "buildinfo",
  "childenv",
- "chrono",
  "clap",
  "clocktext",
  "dirs",
  "gitscratch",
+ "jiff 1.1.1",
  "libc",
  "objc2-audio-toolbox",
  "objc2-core-audio",
