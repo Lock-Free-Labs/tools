@@ -14,6 +14,7 @@ mod estimate;
 mod fixture;
 mod frame;
 mod history;
+mod live;
 mod reader;
 mod report;
 mod sources;

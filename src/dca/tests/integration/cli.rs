@@ -12,6 +12,19 @@ fn an_interval_below_the_minimum_is_a_usage_error() {
 }
 
 #[test]
+fn a_window_shorter_than_10_intervals_is_a_usage_error() {
+    let output = dca(&["--window", "9s"]);
+    let error = plain(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{error}");
+    assert!(
+        error.contains("the window 9s is shorter than 10 intervals of 1s"),
+        "{error}"
+    );
+    assert!(error.contains("Usage: dca"), "{error}");
+    assert!(output.stdout.is_empty());
+}
+
+#[test]
 fn an_unknown_format_is_a_usage_error() {
     let output = dca(&["--format", "xml"]);
     let error = plain(&output.stderr);

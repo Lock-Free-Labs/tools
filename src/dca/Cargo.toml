@@ -11,9 +11,13 @@ name = "dca"
 path = "src/main.rs"
 
 [dependencies]
+altscreen.workspace = true
 buildinfo.workspace = true
+chrono.workspace = true
 clap.workspace = true
+clocktext.workspace = true
 colored.workspace = true
+crossterm.workspace = true
 durations.workspace = true
 human_bytes.workspace = true
 liveframe.workspace = true
@@ -22,6 +26,8 @@ serde.workspace = true
 serde_json.workspace = true
 shellquote.workspace = true
 sparkline.workspace = true
+termsize.workspace = true
+termwindow.workspace = true
 textfit.workspace = true
 thiserror.workspace = true
 timeseries.workspace = true
@@ -35,6 +41,11 @@ procfs.workspace = true
 childenv.workspace = true
 tempfile.workspace = true
 testcolor.workspace = true
+testwait.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# The tests of the live view on a terminal.
+portable-pty.workspace = true
 
 [lints]
 workspace = true
