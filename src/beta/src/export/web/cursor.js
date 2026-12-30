@@ -45,6 +45,7 @@ class Cursor {
         this.settings = new Map(Object.entries(CURSOR_RULES.settings));
         this.colors = new Map(Object.entries(CURSOR_RULES.colors));
         this.readSequences(terminal.parser);
+        this.markWideCharacters(terminal._core._renderService._renderer.value._rowFactory);
         this.reset();
         // xterm.js makes the elements of a row again each time that it draws the row.
         new MutationObserver(() => this.draw())
@@ -132,6 +133,17 @@ class Cursor {
 
     setAttribute(name, value) {
         this.host.setAttribute(`data-cursor-${name}`, value);
+    }
+
+    // xterm.js 5.3.0 makes one element for the two cells of a wide character, and it
+    // marks that element only for a cursor on the first cell. Mark it for the second
+    // cell too.
+    markWideCharacters(rowFactory) {
+        const createRow = rowFactory.createRow.bind(rowFactory);
+        rowFactory.createRow = (line, row, isCursorRow, style, inactiveStyle, cursorX, ...sizes) => {
+            const marked = line.getWidth(cursorX) === 0 ? cursorX - 1 : cursorX;
+            return createRow(line, row, isCursorRow, style, inactiveStyle, marked, ...sizes);
+        };
     }
 
     // Give the cell of the cursor what the style sheet cannot read from it: its

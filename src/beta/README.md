@@ -405,6 +405,8 @@ cursor there. Thus the player is different from a video in these points:
   it. It does not show over a cell that has a background color of its own.
 - **The smooth blink**: the character in the cell fades together with the cursor, from
   the background color to the text color. In a video, it has one of the two colors.
+- **A wide character**: the cursor covers the two cells of the character, also when it
+  is on the second cell. In a video, it covers only its own cell.
 - **The rate**: the page shows a blink at each rate, because it has no `--fps`.
 - **The time**: the blink and the animation use the time of the browser. They continue
   during a pause, and the playback speed does not change them.
