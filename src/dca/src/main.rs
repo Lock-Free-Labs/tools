@@ -241,6 +241,14 @@ fn report(
     })
 }
 
+/// Writes `text` and a line end to standard error.
+///
+/// A terminal that is gone takes no text, and `eprintln!` panics then. Thus the
+/// function drops that fault, and the exit status of the run stays.
+fn print_error(text: impl Display) {
+    let _ = writeln!(io::stderr(), "{text}");
+}
+
 /// Writes the report to standard output.
 ///
 /// A reader that closed the pipe, for example `dca | head -1`, took what it wanted,
@@ -252,10 +260,10 @@ fn write_output(report: &str) -> ExitCode {
         .and_then(|()| stdout.flush())
     {
         Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
-            eprintln!(
+            print_error(format_args!(
                 "dca: cannot write the report to standard output: {error}\n\nMake sure that the \
                  target of the output takes more data, for example that its disk is not full."
-            );
+            ));
             ExitCode::FAILURE
         }
         Ok(()) | Err(_) => ExitCode::SUCCESS,
@@ -289,7 +297,7 @@ fn main() -> ExitCode {
         // The name comes from the command line.
         Err(Failure::Reader(error @ reader::Error::UnknownDevice { .. })) => usage_error(error),
         Err(failure) => {
-            eprintln!("{failure}");
+            print_error(failure);
             ExitCode::FAILURE
         }
     }

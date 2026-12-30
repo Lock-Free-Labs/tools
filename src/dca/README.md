@@ -168,7 +168,7 @@ With NVMe multipath, the kernel shows one device for the disk (`nvme0n1`) and on
 
 | Status | Meaning |
 | --- | --- |
-| 0 | `dca` printed the report, or a person stopped the live view. |
+| 0 | `dca` printed the report, or a person stopped the live view. A closed terminal also ends the live view with the status 0, when the parent set SIGHUP to ignore. `dca` sees the close in approximately 1 second. If `dca` paints a frame first, that paint fails, and the status is 1. |
 | 1 | `dca` cannot give a report or a live view: this host is not a Linux host, it has no physical disk, a file cannot be read or does not parse, or the output or the terminal takes no data. After the start of the live view, a reading that fails does not stop `dca`. A read error names the file. A parse error names the file and the line. |
 | 2 | The command line is wrong, for example a window shorter than 10 intervals. For an unknown device, the error lists the devices that exist. |
 
