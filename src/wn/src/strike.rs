@@ -122,27 +122,39 @@ impl<'a> Strikes<'a> {
                 continue;
             }
             let class = closer.run.marks % RULE_OF_THREE;
-            let opener = (floors[class]..at).rev().find(|&index| {
-                let opener = &delimiters[index];
-                live[index]
-                    && opener.can_open
-                    && (!(closer.can_open || opener.can_close)
-                        || class == 0
-                        || !(opener.run.marks + closer.run.marks).is_multiple_of(RULE_OF_THREE))
-            });
-            if let Some(index) = opener {
-                let opener = &delimiters[index];
+            let floor = floors.get(class).copied().unwrap_or(0);
+            let opener = delimiters
+                .iter()
+                .zip(&live)
+                .enumerate()
+                .take(at)
+                .skip(floor)
+                .rev()
+                .find(|(_, (opener, live))| {
+                    **live
+                        && opener.can_open
+                        && (!(closer.can_open || opener.can_close)
+                            || class == 0
+                            || !(opener.run.marks + closer.run.marks).is_multiple_of(RULE_OF_THREE))
+                });
+            if let Some((index, (opener, _))) = opener {
                 if opener.run.marks == closer.run.marks {
                     strikes.push(Strike {
                         opener: opener.run,
                         closer: closer.run,
                     });
                 }
-                live[index..=at].fill(false);
+                for live in live.iter_mut().take(at + 1).skip(index) {
+                    *live = false;
+                }
             } else {
-                floors[class] = at;
+                if let Some(floor) = floors.get_mut(class) {
+                    *floor = at;
+                }
                 if !closer.can_open {
-                    live[at] = false;
+                    if let Some(live) = live.get_mut(at) {
+                        *live = false;
+                    }
                 }
             }
         }
