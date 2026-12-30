@@ -1243,6 +1243,8 @@ A date with no clock goes through `date()` of `jiff`, for example
 - `strftime` of `jiff::Timestamp`, `jiff::ZonedDateTime`, `jiff::civil::DateTime` and
   `jiff::civil::Time`
 - `format` of `chrono::DateTime`, `chrono::NaiveDateTime` and `chrono::NaiveTime`
+- `system` and `try_system` of `jiff::tz::TimeZone`, and `jiff::ZonedDateTime::now`. Call
+  `clocktext::system_zone` in their place.
 
 `jiff::civil::Date::strftime` and `chrono::NaiveDate::format` stay open, because a
 date has no clock.
@@ -1259,11 +1261,14 @@ signature, or the prompt of a model. Such a call says so at its site with
   `Value` table of `ufa clients get` shows the API document in this way.
 - The other functions that write a time, for example `format_with_items` and
   `to_rfc2822` of `chrono`, and the module `jiff::fmt`.
+- A `ZonedDateTime` from `ZonedDateTime::try_from(SystemTime)`. `jiff` calls `TimeZone::system()`
+  inside it, and the ban does not see that call.
 
 ### Guards Enforcing This
 
 - `clippy.toml` `disallowed-methods` — a raw `format` of a chrono time and a raw
-  `strftime` of a jiff time fail the build. `chrono_format_ban.rs` and
+  `strftime` of a jiff time fail the build, and so does a raw read of the system zone
+  of `jiff`. `chrono_format_ban.rs` and
   `jiff_ban.rs` in `src/repo-guards/tests/integration/` run clippy on a fixture
   of each form, and they read the real `clippy.toml`.
 

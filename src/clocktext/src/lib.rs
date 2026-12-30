@@ -154,6 +154,10 @@ impl ReadsRfc3339<jiff::Timestamp> for jiff::tz::TimeZone {
 /// `jiff` keeps its answer for 5 minutes. Thus a program that runs for a long time
 /// asks again at each frame.
 #[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this function is the one entrance that the ban of the system zone points to"
+)]
 pub fn system_zone() -> jiff::tz::TimeZone {
     zone_or_machine(jiff::tz::TimeZone::try_system())
 }
