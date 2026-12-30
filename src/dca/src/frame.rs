@@ -815,6 +815,27 @@ dca · stalled · writers wait              1:32:23 PM
         );
     }
 
+    /// The banner needs a fifth row, because the header and the first three rows must
+    /// stay (decision D-930-1).
+    #[test]
+    fn a_banner_never_takes_the_place_of_the_first_three_rows() {
+        let good = View::quiet(&["sda", "sdb"]);
+        let failed = View::quiet(&["sda", "sdb"]).with_error();
+        for height in 0..=4 {
+            assert_eq!(lines(&failed, height), lines(&good, height), "{height}");
+        }
+        assert_eq!(
+            labels(&lines(&failed, 5)),
+            [
+                "dca · clear",
+                "cannot read /sys/block/sda/stat: the disk went away",
+                "Dirty",
+                "Writeback",
+                "Time to drain",
+            ]
+        );
+    }
+
     /// A terminal that is too narrow for a sparkline of 8 columns shows only the
     /// values.
     #[test]
