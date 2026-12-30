@@ -514,7 +514,9 @@ mod tests {
     }
 
     /// The path of the file with the memory values, relative to a root.
-    const MEMORY: &str = "proc/meminfo";
+    fn memory_file() -> &'static str {
+        meminfo::PATH.trim_start_matches('/')
+    }
 
     /// One reading of `reader`, with no SMART values.
     fn read(reader: &Reader) -> Reading {
@@ -525,7 +527,7 @@ mod tests {
     fn a_reading_has_the_backlog_of_the_host_in_bytes() {
         let tree = host();
         tree.write(
-            MEMORY,
+            memory_file(),
             "MemTotal: 62258444 kB\nDirty: 1153434 kB\nWriteback: 10240 kB\nWritebackTmp: 7 kB\n",
         );
         let reader = Reader::open(tree.root(), &[]).expect("a reader");
@@ -550,12 +552,12 @@ mod tests {
             ("Dirty: x kB\nWriteback: 2 kB\n", backlog(None, Some(2048))),
             ("", backlog(None, None)),
         ] {
-            tree.write(MEMORY, text);
+            tree.write(memory_file(), text);
             let reading = read(&reader);
             assert_eq!(reading.backlog, expected, "{text:?}");
             assert_eq!(reading.disks.len(), 2, "{text:?}");
         }
-        tree.remove(MEMORY);
+        tree.remove(memory_file());
         assert_eq!(read(&reader).backlog, Backlog::default());
     }
 

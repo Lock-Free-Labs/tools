@@ -426,7 +426,7 @@ mod tests {
     use crate::fixture::{
         counters, disks, disks_without_block_device, health, reading, unreadable,
     };
-    use crate::poll::{Counters, Poll};
+    use crate::poll::{Backlog, Counters, Poll, Reading};
     use crate::smart::{Fault, Health};
 
     /// The bytes of 1 MiB.
@@ -472,11 +472,29 @@ mod tests {
         now: Instant,
     }
 
+    /// The backlog of the host at the second `second`, from 1. It rises, and then it
+    /// decreases.
+    fn backlog(second: usize) -> Backlog {
+        let of_the_second = |mebibytes: [u64; 8], last: u64| {
+            let level = mebibytes.get((second - 1) / 4).copied().unwrap_or(last);
+            Some(level * MIB)
+        };
+        Backlog {
+            dirty: of_the_second([512, 1500, 2500, 3500, 4500, 5500, 6500, 7000], 1127),
+            writeback: of_the_second([0, 15, 25, 35, 45, 55, 72, 45], 10),
+        }
+    }
+
     impl View {
+        /// The view of `loads` on a host with the backlog of [`backlog`].
+        fn of(loads: &[Load]) -> Self {
+            Self::with_backlog(loads, backlog)
+        }
+
         /// The view of `loads`, with one reading each second. The window has one second
         /// for each reading but the first. Thus a sparkline with as many columns shows
-        /// one reading in each column.
-        fn of(loads: &[Load]) -> Self {
+        /// one reading in each column. `backlog` gives the backlog of each second.
+        fn with_backlog(loads: &[Load], backlog: impl Fn(usize) -> Backlog) -> Self {
             let start = Instant::now();
             let names: Vec<_> = loads.iter().map(|load| (load.name, load.model)).collect();
             let seconds = loads.first().expect("a disk").mebibytes.len();
@@ -489,7 +507,11 @@ mod tests {
                 .collect();
             let mut readings = (1..=seconds).map(|second| {
                 let at = start + Duration::from_secs(second as u64);
-                reading(loads.iter().map(|load| load.poll(at, second)).collect())
+                Reading {
+                    at,
+                    backlog: backlog(second),
+                    disks: loads.iter().map(|load| load.poll(at, second)).collect(),
+                }
             });
             let second = readings.next().expect("a second reading");
             let disks = disks_without_block_device(&names, &without);
@@ -513,7 +535,11 @@ mod tests {
                     health: Ok(health(43, 9, 0, 0)),
                 })
                 .collect();
-            self.history.record(reading(polls));
+            self.history.record(Reading {
+                at: self.now,
+                backlog: backlog(34),
+                disks: polls,
+            });
             self
         }
 
@@ -530,13 +556,30 @@ mod tests {
                     health: Err(fault()),
                 })
                 .collect();
-            self.history.record(reading(polls));
+            self.history.record(Reading {
+                at: self.now,
+                backlog: backlog(34),
+                disks: polls,
+            });
             self
         }
 
         /// The frame without its colors.
         fn glyphs(&self, style: Style, width: usize, height: usize) -> String {
             testcolor::strip_ansi(&self.painted(style, width, height))
+        }
+
+        /// The frame without its colors and without the block of the host.
+        fn disks(&self, style: Style, width: usize, height: usize) -> String {
+            let glyphs = self.glyphs(style, width, height);
+            let mut lines = lines(&glyphs);
+            let host = lines.iter().position(|line| line.starts_with("host "));
+            let host = host.unwrap_or_else(|| panic!("no host in {glyphs}"));
+            lines.drain(host..host + 2);
+            if lines.get(host) == Some(&"") {
+                lines.remove(host);
+            }
+            lines.join("\n")
         }
 
         /// The frame with its colors.
@@ -639,6 +682,14 @@ mod tests {
         text.lines().collect()
     }
 
+    /// The block of the host with [`backlog`] at the width 80.
+    fn host_rows() -> [&'static str; 2] {
+        [
+            "host   Dirty        1.10 GiB  ▁▁▁▁▂▂▂▂▃▃▃▃▄▄▄▄▅▅▅▅▆▆▆▆▇▇▇▇▇▇▇▇▂▂",
+            "       Writeback   10.00 MiB  ▁▁▁▁▂▂▂▂▃▃▃▃▄▄▄▄▅▅▅▅▆▆▆▆▇▇▇▇▅▅▅▅▁▁",
+        ]
+    }
+
     /// The block of [`busy`] at the width 80.
     fn busy_block() -> [&'static str; 5] {
         [
@@ -661,16 +712,109 @@ mod tests {
         ]
     }
 
+    /// The kernel gives no backlog of a disk, thus the host has one block for all disks.
+    #[test]
+    fn one_block_of_the_host_is_above_each_count_of_disks() {
+        for disks in [
+            &[busy()][..],
+            &[busy(), quiet()],
+            &[busy(), quiet(), without_root("nvme2")],
+        ] {
+            let view = View::of(disks);
+            let glyphs = view.glyphs(LIVE, 80, TALL);
+            let blocks = view.disks(LIVE, 80, TALL);
+            assert_eq!(
+                lines(&glyphs),
+                [&host_rows()[..], &[""], &lines(&blocks)].concat()
+            );
+            assert_eq!(lines(&blocks).first(), Some(&busy_block()[0]));
+            for label in ["Dirty", "Writeback"] {
+                assert_eq!(glyphs.matches(label).count(), 1, "{glyphs}");
+            }
+        }
+    }
+
+    /// The value goes away, and the history stays. The column of the reading is empty.
+    #[test]
+    fn a_backlog_that_the_host_does_not_give_is_not_available() {
+        let no_dirty = |second| Backlog {
+            dirty: None,
+            ..backlog(second)
+        };
+        let [dirty, writeback] = host_rows();
+        let glyphs = View::with_backlog(&[busy()], no_dirty).glyphs(LIVE, 80, TALL);
+        let absent = format!("host   Dirty             n/a  {}", " ".repeat(34));
+        assert_eq!(lines(&glyphs).get(..2), Some(&[&*absent, writeback][..]));
+
+        let no_last = |second| match second {
+            34 => Backlog::default(),
+            _ => backlog(second),
+        };
+        let glyphs = View::with_backlog(&[busy()], no_last).glyphs(LIVE, 80, TALL);
+        let ends = [(dirty, "1.10 GiB", '▂'), (writeback, "10.00 MiB", '▁')];
+        let rows = ends.map(|(row, value, last)| {
+            let value_width = value.len();
+            let row = row.replace(value, &format!("{:>value_width$}", "n/a"));
+            format!("{} ", row.strip_suffix(last).expect("the last column"))
+        });
+        assert_eq!(lines(&glyphs).get(..2), Some(&[&*rows[0], &rows[1]][..]));
+    }
+
+    /// A scale from the smallest value makes a change of 1 MiB as high as the row.
+    #[test]
+    fn a_steady_backlog_with_small_changes_draws_bars_of_one_height() {
+        let steady = |second: usize| {
+            let level = Some((1024 + second as u64 % 2) * MIB);
+            Backlog {
+                dirty: level,
+                writeback: level,
+            }
+        };
+        let glyphs = View::with_backlog(&[busy()], steady).glyphs(LIVE, 80, TALL);
+        let bars = "▇".repeat(34);
+        assert_eq!(
+            lines(&glyphs).get(..2),
+            Some(
+                &[
+                    &*format!("host   Dirty        1.00 GiB  {bars}"),
+                    &format!("       Writeback    1.00 GiB  {bars}"),
+                ][..]
+            )
+        );
+    }
+
+    /// Each sparkline has as many columns as the sparkline of a rate, thus a column covers
+    /// the same time in each row.
+    #[test]
+    fn the_host_has_a_sparkline_when_the_rates_have_one() {
+        let view = View::of(&[busy()]);
+        let numbers = [
+            "host   Dirty        1.10 GiB",
+            "       Writeback   10.00 MiB",
+        ];
+        for (style, width) in [(ONE_SHOT, usize::MAX), (LIVE, 53)] {
+            let glyphs = view.glyphs(style, width, TALL);
+            assert_eq!(lines(&glyphs).get(..2), Some(&numbers[..]), "{width}");
+        }
+        for width in [54, 80, 200] {
+            let glyphs = view.glyphs(LIVE, width, TALL);
+            // The window has fewer readings than a wide sparkline has columns.
+            let cells = |line: &&str| line.width() - 28 - INDENT.width();
+            let counts: Vec<usize> = lines(&glyphs).iter().take(2).map(cells).collect();
+            assert_eq!(counts, [width - 46; 2], "{glyphs}");
+        }
+    }
+
     /// The two charts of one disk have one scale, thus the read of 150 MiB/s is low.
     #[test]
     fn one_disk_has_a_summary_and_two_charts() {
-        let glyphs = View::of(&[busy()]).glyphs(LIVE, 80, TALL);
+        let glyphs = View::of(&[busy()]).disks(LIVE, 80, TALL);
         assert_eq!(lines(&glyphs), busy_block());
     }
 
     #[test]
     fn two_disks_stack_in_the_order_of_the_arguments() {
-        let glyphs = View::of(&[quiet(), busy()]).glyphs(LIVE, 80, TALL);
+        let glyphs = View::of(&[quiet(), busy()]).disks(LIVE, 80, TALL);
         assert_eq!(
             lines(&glyphs),
             [&quiet_block()[..], &[""], &busy_block()].concat()
@@ -690,7 +834,7 @@ mod tests {
             "  No rates: the disk has no block device. Run: sudo dmesg",
         ];
         assert_eq!(
-            lines(&view.glyphs(LIVE, 80, TALL)),
+            lines(&view.disks(LIVE, 80, TALL)),
             [&busy_block()[..], &[""], &block].concat()
         );
     }
@@ -701,7 +845,7 @@ mod tests {
         let view = View::of(&[without_block_device()]);
         for style in [LIVE, ONE_SHOT] {
             let text = |width| {
-                let glyphs = view.glyphs(style, width, TALL);
+                let glyphs = view.disks(style, width, TALL);
                 glyphs
                     .lines()
                     .skip_while(|line| !line.starts_with("  No rates"))
@@ -737,7 +881,7 @@ mod tests {
             read,
         ];
         assert_eq!(
-            lines(&view.glyphs(LIVE, 80, TALL)),
+            lines(&view.disks(LIVE, 80, TALL)),
             [&busy_block()[..], &[""], &needs_root, &[""], &quiet_block()].concat()
         );
     }
@@ -748,7 +892,7 @@ mod tests {
         let view = View::of(&[without_root("nvme0")]);
         let command = "Run: sudo \"$(command -v seessd)\" nvme0";
         let title = |width| {
-            let glyphs = view.glyphs(ONE_SHOT, width, TALL);
+            let glyphs = view.disks(ONE_SHOT, width, TALL);
             let mut title: Vec<String> = glyphs.lines().map(str::to_owned).collect();
             title.truncate(title.len() - 2);
             title
@@ -790,7 +934,7 @@ mod tests {
         }]);
         let [_, _, _, write, read] = quiet_block();
         assert_eq!(
-            lines(&view.glyphs(LIVE, 80, TALL)),
+            lines(&view.disks(LIVE, 80, TALL)),
             [
                 "nvme1  T-FORCE TM8FGQ004T",
                 "  No SMART data: cannot read the log page of /dev/nvme1: Input/output error (os",
@@ -814,7 +958,7 @@ mod tests {
         }]);
         let [_, _, _, write, read] = quiet_block();
         assert_eq!(
-            lines(&view.glyphs(LIVE, 80, TALL)),
+            lines(&view.disks(LIVE, 80, TALL)),
             [
                 "nvme1  T-FORCE TM8FGQ004T",
                 "  No SMART data: cannot open /dev/nvme1: No such file or directory (os error 2).",
@@ -833,7 +977,7 @@ mod tests {
         }]);
         let [_, _, _, write, read] = quiet_block();
         assert_eq!(
-            lines(&view.glyphs(LIVE, 80, TALL)),
+            lines(&view.disks(LIVE, 80, TALL)),
             [
                 "nvme1  T-FORCE TM8FGQ004T",
                 "  No SMART data: the disk does not answer the command for its log page.",
@@ -850,7 +994,7 @@ mod tests {
             smart: || Ok(health(50, 255, u128::MAX, 60_750_708)),
             ..quiet()
         }]);
-        let glyphs = view.glyphs(LIVE, 120, TALL);
+        let glyphs = view.disks(LIVE, 120, TALL);
         let [title, read, written, ..] = lines(&glyphs)[..] else {
             panic!("{glyphs}");
         };
@@ -865,7 +1009,7 @@ mod tests {
 
     #[test]
     fn a_narrow_terminal_moves_the_end_of_the_title_to_the_next_line() {
-        let glyphs = View::of(&[busy()]).glyphs(LIVE, 79, TALL);
+        let glyphs = View::of(&[busy()]).disks(LIVE, 79, TALL);
         assert_eq!(
             lines(&glyphs).get(..2),
             Some(
@@ -875,7 +1019,7 @@ mod tests {
                 ][..]
             )
         );
-        let glyphs = View::of(&[busy()]).glyphs(LIVE, 40, TALL);
+        let glyphs = View::of(&[busy()]).disks(LIVE, 40, TALL);
         assert_eq!(
             lines(&glyphs).get(..3),
             Some(
@@ -890,7 +1034,7 @@ mod tests {
 
     #[test]
     fn one_frame_that_stays_has_no_sparkline() {
-        let glyphs = View::of(&[busy()]).glyphs(ONE_SHOT, usize::MAX, usize::MAX);
+        let glyphs = View::of(&[busy()]).disks(ONE_SHOT, usize::MAX, usize::MAX);
         let [title, read, written, ..] = busy_block();
         assert_eq!(
             lines(&glyphs),
@@ -908,7 +1052,7 @@ mod tests {
     fn a_terminal_with_no_space_for_a_sparkline_shows_the_numbers() {
         let view = View::of(&[busy()]);
         let charts = |width| {
-            let glyphs = view.glyphs(LIVE, width, TALL);
+            let glyphs = view.disks(LIVE, width, TALL);
             let mut charts: Vec<String> = glyphs.lines().map(str::to_owned).collect();
             charts.split_off(charts.len() - 2)
         };
@@ -935,7 +1079,14 @@ mod tests {
             ..LIVE
         };
         let glyphs = View::of(&[busy()]).glyphs(style, 80, TALL);
-        for text in ["96.64 TB\n", "104.85 TB\n", "327.1 MB/s", "13.86 GB in 34s"] {
+        for text in [
+            "Dirty        1.18 GB  ",
+            "Writeback   10.48 MB  ",
+            "96.64 TB\n",
+            "104.85 TB\n",
+            "327.1 MB/s",
+            "13.86 GB in 34s",
+        ] {
             assert!(glyphs.contains(text), "no {text:?} in {glyphs}");
         }
         assert!(!glyphs.contains("iB"), "{glyphs}");
@@ -1011,7 +1162,7 @@ mod tests {
         let disks = disks(&[("nvme1", "A model")]);
         let history = History::new(window, &disks, earlier, reading(vec![quiet().poll(now, 0)]));
         let history = history.expect("a history");
-        let text = View { history, now }.glyphs(LIVE, 56, TALL);
+        let text = View { history, now }.disks(LIVE, 56, TALL);
         assert!(text.ends_with(" 0 B in 1500001ms"), "{text}");
         assert_eq!(lines(&text).pop().map(UnicodeWidthStr::width), Some(56));
     }
@@ -1021,7 +1172,7 @@ mod tests {
     fn a_column_with_no_reading_is_empty() {
         let mut view = View::of(&[quiet()]);
         view.now += Duration::from_secs(10);
-        let glyphs = view.glyphs(LIVE, 80, TALL);
+        let glyphs = view.disks(LIVE, 80, TALL);
         let row = lines(&glyphs).pop().expect("a row");
         assert_eq!(
             row,
@@ -1033,7 +1184,7 @@ mod tests {
     #[test]
     fn a_reading_that_fails_shows_a_red_error_and_the_last_numbers() {
         let view = View::of(&[busy()]).after_a_failure();
-        let glyphs = view.glyphs(LIVE, 120, TALL);
+        let glyphs = view.disks(LIVE, 120, TALL);
         let blockdev::Error::ReadFile { path, .. } = unreadable() else {
             panic!("the error of a file");
         };
@@ -1059,7 +1210,7 @@ mod tests {
             "nvme0: cannot read the log page of /dev/nvme0: the controller refused the",
             "  command with the NVMe status 0x4002. Run: sudo dmesg",
         ];
-        let glyphs = view.glyphs(LIVE, 80, TALL);
+        let glyphs = view.disks(LIVE, 80, TALL);
         assert_eq!(
             lines(&glyphs).get(..3),
             Some(&[banner[0], banner[1], ""][..])
@@ -1084,7 +1235,7 @@ mod tests {
         let file = counter_file();
         let file = file.display();
         let banner = |width| {
-            let glyphs = view.glyphs(LIVE, width, TALL);
+            let glyphs = view.disks(LIVE, width, TALL);
             glyphs
                 .lines()
                 .take_while(|line| !line.is_empty())
@@ -1113,7 +1264,7 @@ mod tests {
     #[test]
     fn a_disk_that_needs_root_after_good_values_names_each_disk() {
         let view = View::of(&[busy(), quiet()]).after_a_smart_fault(|| Fault::NeedsRoot);
-        let glyphs = view.glyphs(LIVE, 80, TALL);
+        let glyphs = view.disks(LIVE, 80, TALL);
         let command = "Run: sudo \"$(command -v seessd)\" nvme0 nvme1";
         assert_eq!(
             lines(&glyphs).get(..3),
@@ -1132,46 +1283,69 @@ mod tests {
     fn a_low_terminal_loses_whole_disks_from_the_bottom() {
         let view = View::of(&[busy(), quiet(), without_root("nvme2")]);
         let (first, second) = (busy_block(), quiet_block());
-        let all = view.glyphs(LIVE, 80, 16);
+        let all = view.disks(LIVE, 80, 19);
         assert_eq!(lines(&all).len(), 16);
         assert!(!all.contains("more disk"), "{all}");
 
         let two = [&first[..], &[""], &second, &["", "+1 more disk"]].concat();
-        for height in [13, 15] {
-            assert_eq!(lines(&view.glyphs(LIVE, 80, height)), two, "{height}");
+        for height in [16, 18] {
+            assert_eq!(lines(&view.disks(LIVE, 80, height)), two, "{height}");
         }
         let one = [&first[..], &["", "+2 more disks"]].concat();
-        for height in [7, 12] {
-            assert_eq!(lines(&view.glyphs(LIVE, 80, height)), one, "{height}");
+        for height in [10, 15] {
+            assert_eq!(lines(&view.disks(LIVE, 80, height)), one, "{height}");
         }
     }
 
-    /// The first disk always stays. The count of the other disks and the first error
-    /// stay before the end of its block.
+    /// The host and the count of the hidden disks stay before the end of the first disk.
+    /// With no line of the first disk, it is one of the hidden disks.
     #[test]
     fn a_terminal_lower_than_one_disk_shows_the_start_of_the_first_disk() {
         let view = View::of(&[busy(), quiet()]);
         let [title, read, written, write, bottom] = busy_block();
-        assert_eq!(
-            lines(&view.glyphs(LIVE, 80, 6)),
-            [title, read, written, write, bottom, "+1 more disk"]
-        );
+        let [dirty, writeback] = host_rows();
+        let block = [title, read, written, write, bottom];
+        for (height, rows) in [(8, 5), (5, 2), (4, 1)] {
+            assert_eq!(
+                lines(&view.glyphs(LIVE, 80, height)),
+                [&[dirty, writeback], &block[..rows], &["+1 more disk"]].concat()
+            );
+        }
         assert_eq!(
             lines(&view.glyphs(LIVE, 80, 3)),
-            [title, read, "+1 more disk"]
+            [dirty, writeback, "+2 more disks"]
         );
-        assert_eq!(lines(&view.glyphs(LIVE, 80, 2)), [title, "+1 more disk"]);
-        assert_eq!(view.glyphs(LIVE, 80, 1), title);
+        assert_eq!(lines(&view.glyphs(LIVE, 80, 2)), [dirty, writeback]);
+        assert_eq!(view.glyphs(LIVE, 80, 1), dirty);
         assert_eq!(view.glyphs(LIVE, 80, 0), "");
 
+        let one = View::of(&[busy()]);
+        assert_eq!(lines(&one.glyphs(LIVE, 80, 3)), [dirty, writeback, title]);
+        assert_eq!(lines(&one.glyphs(LIVE, 80, 2)), [dirty, writeback]);
+    }
+
+    /// The first line of the banner is the most important line of a very low terminal.
+    #[test]
+    fn a_very_low_terminal_with_an_error_keeps_the_error_and_then_the_host() {
         let view = View::of(&[busy(), quiet()]).after_a_failure();
-        let glyphs = view.glyphs(LIVE, 80, 4);
-        let [error, title, read, "+1 more disk"] = lines(&glyphs)[..] else {
-            panic!("{glyphs}");
+        let starts = |height| {
+            let glyphs = view.glyphs(LIVE, 80, height);
+            let start = |line: &str| line.trim_start().chars().take(9).collect();
+            glyphs.lines().map(start).collect::<Vec<String>>()
         };
-        assert!(error.starts_with("nvme0: cannot read "), "{error}");
-        assert!(title.starts_with("nvme0  Samsung"), "{title}");
-        assert!(read.starts_with("  read "), "{read}");
+        let frame = [
+            "nvme0: ca",
+            "host   Di",
+            "Writeback",
+            "nvme0  Sa",
+            "read     ",
+        ];
+        assert_eq!(starts(6), [&frame[..], &["+1 more d"]].concat());
+        assert_eq!(starts(5), [&frame[..4], &["+1 more d"]].concat());
+        assert_eq!(starts(4), [&frame[..3], &["+2 more d"]].concat());
+        for height in [3, 2, 1] {
+            assert_eq!(starts(height), frame[..height]);
+        }
     }
 
     /// The empty lines go away first. The banner then keeps each line that fits above
@@ -1188,30 +1362,30 @@ mod tests {
         ];
 
         let view = View::of(&[busy()]).after_a_smart_fault(refused_command);
-        let tall = view.glyphs(LIVE, 80, TALL);
+        let tall = view.disks(LIVE, 80, TALL);
         // The two lines of the banner and the empty line are before the block.
         let block: Vec<&str> = tall.lines().skip(3).collect();
         assert_eq!(block.len(), 5, "{tall}");
         assert_eq!(
-            lines(&view.glyphs(LIVE, 80, 7)),
+            lines(&view.disks(LIVE, 80, 9)),
             [&first[..], &block].concat()
         );
         assert_eq!(
-            lines(&view.glyphs(LIVE, 80, 6)),
+            lines(&view.disks(LIVE, 80, 8)),
             [&first[..1], &block].concat()
         );
 
         let view = View::of(&[busy(), quiet()]).after_a_smart_fault(refused_command);
-        let tall = view.glyphs(LIVE, 80, TALL);
+        let tall = view.disks(LIVE, 80, TALL);
         // The four lines of the banner and the empty line are before the first block.
         let block: Vec<&str> = tall.lines().skip(5).take(5).collect();
         assert_eq!(
-            lines(&view.glyphs(LIVE, 80, 11)),
+            lines(&view.disks(LIVE, 80, 13)),
             [&first[..], &second, &block, &["+1 more disk"]].concat()
         );
         // The count of the hidden disks takes a row from the banner, not from the block.
         assert_eq!(
-            lines(&view.glyphs(LIVE, 80, 9)),
+            lines(&view.disks(LIVE, 80, 11)),
             [&first[..], &second[..1], &block, &["+1 more disk"]].concat()
         );
     }
@@ -1242,7 +1416,7 @@ mod tests {
                 mebibytes: vec![(mebibytes, 1); 40],
                 ..quiet()
             }])
-            .glyphs(LIVE, 100, TALL);
+            .disks(LIVE, 100, TALL);
             let counts: Vec<usize> = glyphs
                 .lines()
                 .map(|line| line.chars().filter(|glyph| is_bar(*glyph)).count())

@@ -506,9 +506,11 @@ mod tests {
         assert!(window(&arguments, Mode::Live).is_err());
     }
 
-    /// The tree of a host with the disks `names`, whose counters are 0.
+    /// The tree of a host with a backlog and the disks `names`, whose counters are 0.
     fn tree_with(names: &[&str]) -> Tree {
         let tree = Tree::new();
+        let memory = "Dirty: 1153434 kB\nWriteback: 10240 kB\n";
+        tree.write(meminfo::PATH.trim_start_matches('/'), memory);
         for name in names {
             tree.write(&format!("sys/class/nvme/{name}/model"), "A model\n");
             tree.disk(&format!("{name}n1"), 0, 0);
@@ -555,6 +557,9 @@ mod tests {
         assert_eq!(
             frame.lines().collect::<Vec<_>>(),
             [
+                "host   Dirty        1.10 GiB",
+                "       Writeback   10.00 MiB",
+                "",
                 "nvme1  A model   41 °C   spare 100 % (threshold 10 %)   used 7 %",
                 "  read           512,000,000 B   488.28 MiB",
                 "  written  1,024,000,000,000 B   953.67 GiB",
