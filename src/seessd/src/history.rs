@@ -129,7 +129,9 @@ impl History {
         earlier: Vec<Counters>,
         later: Reading,
     ) -> Result<Self, blockdev::Error> {
-        let level = |value| Level::new(window, later.at, value);
+        // All histories have this epoch, thus the columns of each row have the same edges.
+        let epoch = later.at;
+        let level = |value| Level::new(window, epoch, value);
         let disks = disks
             .iter()
             .zip(earlier)
@@ -138,7 +140,7 @@ impl History {
                 let last = later.counters?;
                 let traffic = Traffic::between(&earlier, &last);
                 let first_sample = |window| {
-                    let mut samples = timeseries::History::new(window, last.at);
+                    let mut samples = timeseries::History::new(window, epoch);
                     samples.push(last.at, traffic);
                     samples
                 };
