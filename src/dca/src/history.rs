@@ -48,12 +48,34 @@ pub enum Cell {
     Stalled,
 }
 
+impl Sample {
+    /// The values of the later reading of `estimate`.
+    fn of(estimate: &Estimate) -> Self {
+        Self {
+            dirty: estimate.dirty,
+            writeback: estimate.writeback,
+            writers_wait: estimate.writers != Writers::Run,
+            state: estimate.state,
+            in_flight: estimate
+                .devices
+                .iter()
+                .map(|device| InFlight {
+                    reads: device.reads_in_flight,
+                    writes: device.writes_in_flight,
+                })
+                .collect(),
+        }
+    }
+}
+
 /// The history of one run of the live view.
 #[derive(Debug)]
 pub struct History {
     /// The length of the history.
     window: Duration,
-    /// The readings that the next rates can start from, oldest first.
+    /// The reading that the rates start from.
+    start: Timed,
+    /// The readings after `start`, oldest first.
     recent: VecDeque<Timed>,
     /// The values of each reading of the window.
     samples: timeseries::History<Sample>,
@@ -66,13 +88,17 @@ pub struct History {
 impl History {
     /// Makes the history of the last `window` from its first two readings.
     ///
-    /// One reading gives no rate, thus it gives no state and no time to drain.
+    /// One reading gives no rate, thus it gives no state and no time to drain. The
+    /// rows start at the reading `later`.
     pub fn new(window: Duration, earlier: Timed, later: Timed) -> Self {
-        let newest = Estimate::between(&earlier.1, &later.1, Duration::ZERO);
+        let newest = estimate_between(&earlier, &later);
+        let mut samples = timeseries::History::new(window, later.0);
+        samples.push(later.0, Sample::of(&newest));
         Self {
             window,
-            samples: timeseries::History::new(window, later.0),
-            recent: VecDeque::from([earlier, later]),
+            start: earlier,
+            recent: VecDeque::from([later]),
+            samples,
             newest,
             error: None,
         }
@@ -80,9 +106,31 @@ impl History {
 
     /// Takes the result of the reading at `at`.
     ///
+    /// The rates and the trend cover the time from the oldest reading of the last
+    /// [`RATE_SPAN`]. If no other reading is in that time, they cover the time from
+    /// the reading before this one.
+    ///
     /// A failed reading changes only [`error`](Self::error), thus the last good
     /// values stay. The next good reading removes the error.
-    pub fn record(&mut self, _at: Instant, _outcome: Result<Reading, reader::Error>) {}
+    pub fn record(&mut self, at: Instant, outcome: Result<Reading, reader::Error>) {
+        let reading = match outcome {
+            Ok(reading) => (at, reading),
+            Err(error) => {
+                self.error = Some(error.to_string());
+                return;
+            }
+        };
+        while at.saturating_duration_since(self.start.0) > RATE_SPAN {
+            let Some(next) = self.recent.pop_front() else {
+                break;
+            };
+            self.start = next;
+        }
+        self.newest = estimate_between(&self.start, &reading);
+        self.samples.push(at, Sample::of(&self.newest));
+        self.recent.push_back(reading);
+        self.error = None;
+    }
 
     /// The length of the history.
     pub fn window(&self) -> Duration {
@@ -105,40 +153,86 @@ impl History {
     }
 }
 
+/// The estimate from two readings, with the measured time between them.
+fn estimate_between((start, earlier): &Timed, (end, later): &Timed) -> Estimate {
+    Estimate::between(earlier, later, end.saturating_duration_since(*start))
+}
+
 /// The readings of the window in columns, oldest first. Each method gives one row.
+///
+/// A cell holds the largest value of its column, thus a short peak stays visible.
+#[derive(Debug)]
 pub struct Columns<'a>(Vec<Column<'a, Sample>>);
 
 impl Columns<'_> {
     /// The dirty bytes.
     pub fn dirty(&self) -> Vec<Cell> {
-        self.row()
+        self.row(|column| {
+            let level = largest(column, |sample| Some(sample.dirty as f64));
+            match level {
+                Cell::Level(value) if column.iter().any(|sample| sample.writers_wait) => {
+                    Cell::AboveCeiling(value)
+                }
+                other => other,
+            }
+        })
     }
 
     /// The writeback bytes.
     pub fn writeback(&self) -> Vec<Cell> {
-        self.row()
+        self.row(|column| largest(column, |sample| Some(sample.writeback as f64)))
     }
 
     /// The seconds that the disks need to write the backlog. A backlog of 0 and a
     /// backlog that the kernel holds count as 0.
     pub fn time_to_drain(&self) -> Vec<Cell> {
-        self.row()
+        self.row(|column| {
+            if column.iter().any(|sample| sample.state == State::Stalled) {
+                return Cell::Stalled;
+            }
+            largest(column, |sample| match sample.state {
+                State::Draining(time) => Some(time.as_secs_f64()),
+                State::Clear | State::Held => Some(0.0),
+                State::Stalled => None,
+            })
+        })
     }
 
-    /// The reads in flight of the device at `index`.
-    pub fn reads(&self, _index: usize) -> Vec<Cell> {
-        self.row()
+    /// The reads in flight of the device at `index`, in the order of the reader.
+    pub fn reads(&self, index: usize) -> Vec<Cell> {
+        self.in_flight(index, |requests| requests.reads)
     }
 
-    /// The writes in flight of the device at `index`.
-    pub fn writes(&self, _index: usize) -> Vec<Cell> {
-        self.row()
+    /// The writes in flight of the device at `index`, in the order of the reader.
+    pub fn writes(&self, index: usize) -> Vec<Cell> {
+        self.in_flight(index, |requests| requests.writes)
+    }
+
+    /// One count of the requests in flight of the device at `index`.
+    fn in_flight(&self, index: usize, count: fn(&InFlight) -> u64) -> Vec<Cell> {
+        self.row(|column| {
+            largest(column, |sample| {
+                sample
+                    .in_flight
+                    .get(index)
+                    .map(|requests| count(requests) as f64)
+            })
+        })
     }
 
     /// One cell for each column.
-    fn row(&self) -> Vec<Cell> {
-        self.0.iter().map(|_| Cell::Empty).collect()
+    fn row(&self, cell: impl Fn(&Column<'_, Sample>) -> Cell) -> Vec<Cell> {
+        self.0.iter().map(cell).collect()
     }
+}
+
+/// The largest value that `value` gives for a reading of `column`.
+fn largest(column: &Column<'_, Sample>, value: impl Fn(&Sample) -> Option<f64>) -> Cell {
+    column
+        .iter()
+        .filter_map(value)
+        .reduce(f64::max)
+        .map_or(Cell::Empty, Cell::Level)
 }
 
 #[cfg(test)]
@@ -287,7 +381,7 @@ mod tests {
         // 2.5 s and 3.5 s.
         assert_eq!(
             dirty.get(6..),
-            Some(&[level(1), Cell::Empty, Cell::Empty, level(5)][..]),
+            Some(&[Cell::Empty, level(1), Cell::Empty, level(5)][..]),
             "{dirty:?}"
         );
     }
