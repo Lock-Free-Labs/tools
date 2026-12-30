@@ -1,0 +1,17 @@
+{
+  "smartctl": {
+    "version": [
+      7,
+      5
+    ]
+  },
+  "model_name": "Samsung SSD 990 PRO 4TB",
+  "nvme_smart_health_information_log": {
+    "temperature": 42,
+    "available_spare": 100,
+    "available_spare_threshold": 10,
+    "percentage_used": 3,
+    "data_units_read": 186716998,
+    "data_units_written": 204147911
+  }
+}

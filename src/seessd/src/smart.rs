@@ -1,0 +1,239 @@
+//! The values of the SMART / Health Information log page of an NVMe controller.
+//!
+//! This module gets the bytes of the log page and reads no device. The offsets are
+//! those of the NVMe Base Specification, log identifier `0x02`. Each number is
+//! little-endian:
+//!
+//! | Bytes | Value |
+//! | --- | --- |
+//! | 1 to 2 | the composite temperature, in kelvin |
+//! | 3 | the available spare, in percent |
+//! | 4 | the threshold of the available spare, in percent |
+//! | 5 | the percentage used, which can be above 100 |
+//! | 32 to 47 | the data units read |
+//! | 48 to 63 | the data units written |
+
+use thiserror::Error;
+
+/// The bytes of the log page.
+pub const LOG_PAGE_LEN: usize = 512;
+
+/// The bytes of one data unit: 1,000 blocks of 512 bytes. The unit does not change
+/// with the sector size of the disk.
+const BYTES_PER_DATA_UNIT: u128 = 512_000;
+
+/// 0 °C in kelvin, as `smartctl` rounds it.
+const ZERO_CELSIUS: i32 = 273;
+
+/// The six values of the log page that `seessd` shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Health {
+    /// The composite temperature, in °C.
+    pub temperature: i32,
+    /// The available spare, in percent.
+    pub spare: u8,
+    /// The disk reports a fault when the available spare is below this percentage.
+    pub spare_threshold: u8,
+    /// The part of the rated life that the disk used, in percent. It can be above 100.
+    pub used: u8,
+    /// The data that the host read.
+    pub read: DataUnits,
+    /// The data that the host wrote.
+    pub written: DataUnits,
+}
+
+/// A count of data units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DataUnits(pub u128);
+
+/// The reply of a disk is not a complete log page.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("the reply has {found} bytes, and the SMART log page has {LOG_PAGE_LEN}")]
+pub struct TooShort {
+    /// The bytes of the reply.
+    found: usize,
+}
+
+/// A count of data units that has no count of bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("{0} data units are too many: the count of the bytes does not fit in 128 bits")]
+pub struct TooLarge(u128);
+
+impl Health {
+    /// The values of `log`, the bytes of one log page.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TooShort`] when `log` has fewer than [`LOG_PAGE_LEN`] bytes.
+    pub fn parse(log: &[u8]) -> Result<Self, TooShort> {
+        Err(TooShort { found: log.len() })
+    }
+}
+
+impl DataUnits {
+    /// The bytes of the data units.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`TooLarge`] when the product does not fit in 128 bits.
+    pub fn bytes(self) -> Result<u128, TooLarge> {
+        Err(TooLarge(self.0 / BYTES_PER_DATA_UNIT))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The log page of one real disk, with what two sources say about it.
+    struct Disk {
+        /// The bytes that `smartctl -l nvmelog,0x02,0x200` gave.
+        log: &'static [u8],
+        /// The values that a person decoded from the same bytes.
+        decoded: Health,
+        /// The values of `smartctl --json`, 112 minutes before the log page.
+        smartctl: &'static str,
+    }
+
+    /// The two disks of a real host.
+    const DISKS: [Disk; 2] = [
+        Disk {
+            log: include_bytes!("../tests/fixtures/smart-log-nvme0.bin"),
+            decoded: Health {
+                temperature: 43,
+                spare: 100,
+                spare_threshold: 10,
+                used: 3,
+                read: DataUnits(188_751_535),
+                written: DataUnits(204_796_126),
+            },
+            smartctl: include_str!("../tests/fixtures/smartctl-nvme0.json"),
+        },
+        Disk {
+            log: include_bytes!("../tests/fixtures/smart-log-nvme1.bin"),
+            decoded: Health {
+                temperature: 50,
+                spare: 100,
+                spare_threshold: 10,
+                used: 0,
+                read: DataUnits(75_259_328),
+                written: DataUnits(60_750_708),
+            },
+            smartctl: include_str!("../tests/fixtures/smartctl-nvme1.json"),
+        },
+    ];
+
+    #[test]
+    fn a_real_log_page_gives_the_six_values() {
+        for disk in DISKS {
+            assert_eq!(Health::parse(disk.log), Ok(disk.decoded));
+        }
+    }
+
+    /// The log page is newer than the JSON, thus only the temperature and the two
+    /// counters can differ. A counter never decreases, and it moved by 1.1% at most.
+    #[test]
+    fn a_real_log_page_agrees_with_smartctl() {
+        for disk in DISKS {
+            let health = Health::parse(disk.log).expect("a complete log page");
+            let json: serde_json::Value = serde_json::from_str(disk.smartctl).expect("JSON");
+            let value = |key: &str| {
+                json.pointer(&format!("/nvme_smart_health_information_log/{key}"))
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or_else(|| panic!("no {key} in {json}"))
+            };
+            assert_eq!(u64::from(health.spare), value("available_spare"));
+            assert_eq!(
+                u64::from(health.spare_threshold),
+                value("available_spare_threshold")
+            );
+            assert_eq!(u64::from(health.used), value("percentage_used"));
+
+            let temperature = u64::try_from(health.temperature).expect("above 0 °C");
+            assert!(temperature.abs_diff(value("temperature")) <= 1);
+
+            for (units, key) in [
+                (health.read, "data_units_read"),
+                (health.written, "data_units_written"),
+            ] {
+                let earlier = u128::from(value(key));
+                let most = earlier + earlier * 11 / 1000;
+                assert!(
+                    (earlier..=most).contains(&units.0),
+                    "{key}: {} is not between {earlier} and {most}",
+                    units.0
+                );
+            }
+        }
+    }
+
+    /// Each field has a different value, thus a wrong offset or a wrong byte order
+    /// gives a wrong value.
+    #[test]
+    fn each_field_is_at_its_offset_and_is_little_endian() {
+        let mut log = [0xEE_u8; LOG_PAGE_LEN];
+        let mut write = |offset: usize, bytes: &[u8]| {
+            for (target, byte) in log.iter_mut().skip(offset).zip(bytes) {
+                *target = *byte;
+            }
+        };
+        let read = u128::MAX / 3;
+        let written = u128::MAX / 5;
+        write(1, &300_u16.to_le_bytes());
+        write(3, &[91, 12, 255]);
+        write(32, &read.to_le_bytes());
+        write(48, &written.to_le_bytes());
+        assert_eq!(
+            Health::parse(&log),
+            Ok(Health {
+                temperature: 27,
+                spare: 91,
+                spare_threshold: 12,
+                used: 255,
+                read: DataUnits(read),
+                written: DataUnits(written),
+            })
+        );
+    }
+
+    #[test]
+    fn each_temperature_of_16_bits_has_a_value() {
+        for (kelvin, celsius) in [(0_u16, -273), (273, 0), (u16::MAX, 65_262)] {
+            let mut log = vec![0];
+            log.extend(kelvin.to_le_bytes());
+            log.resize(LOG_PAGE_LEN, 0);
+            let health = Health::parse(&log).expect("a complete log page");
+            assert_eq!(health.temperature, celsius);
+        }
+    }
+
+    #[test]
+    fn a_reply_that_is_too_short_is_an_error_at_each_length() {
+        let log = [1_u8; LOG_PAGE_LEN];
+        for length in 0..LOG_PAGE_LEN {
+            let short = log.get(..length).expect("a part of the page");
+            assert_eq!(Health::parse(short), Err(TooShort { found: length }));
+        }
+        assert!(Health::parse(&log).is_ok());
+        assert_eq!(
+            TooShort { found: 100 }.to_string(),
+            "the reply has 100 bytes, and the SMART log page has 512"
+        );
+    }
+
+    #[test]
+    fn one_data_unit_is_512_000_bytes() {
+        assert_eq!(DataUnits(0).bytes(), Ok(0));
+        assert_eq!(DataUnits(1).bytes(), Ok(512_000));
+        // The data units written of the first real disk.
+        assert_eq!(DataUnits(204_796_126).bytes(), Ok(104_855_616_512_000));
+    }
+
+    #[test]
+    fn a_count_that_does_not_fit_is_an_error() {
+        let most = u128::MAX / 512_000;
+        assert_eq!(DataUnits(most).bytes(), Ok(most * 512_000));
+        assert_eq!(DataUnits(most + 1).bytes(), Err(TooLarge(most + 1)));
+        assert_eq!(DataUnits(u128::MAX).bytes(), Err(TooLarge(u128::MAX)));
+    }
+}

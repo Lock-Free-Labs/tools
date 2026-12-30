@@ -1,0 +1,17 @@
+{
+  "smartctl": {
+    "version": [
+      7,
+      5
+    ]
+  },
+  "model_name": "T-FORCE TM8FGQ004T",
+  "nvme_smart_health_information_log": {
+    "temperature": 50,
+    "available_spare": 100,
+    "available_spare_threshold": 10,
+    "percentage_used": 0,
+    "data_units_read": 74995274,
+    "data_units_written": 60691323
+  }
+}
