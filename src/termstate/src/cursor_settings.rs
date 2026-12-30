@@ -1,9 +1,10 @@
 //! The cursor settings that no standard escape sequence sets, and the private
 //! OSC sequence that holds them.
 //!
-//! The `cursor` filter of `nle` writes the sequence into a recording, and each
-//! exporter of `beta` reads it. This module is the one place that knows its
-//! number, its fields, and its reset. A real terminal ignores the sequence.
+//! The `cursor` filter of `nle` writes the sequence into a recording. The video
+//! export, the web export, and the preview pane of `nle` read it. This module is the
+//! one place that knows its number, its fields, and its reset. A real terminal
+//! ignores the sequence.
 //!
 //! | Sequence | Effect |
 //! | --- | --- |

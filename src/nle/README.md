@@ -979,9 +979,13 @@ open.
 The `cursor` filter sets how the cursor looks in the rendered recording. It
 rewrites the escape sequences that set the cursor in the output events. Thus
 `beta play` shows the visibility, the shape, the blink, and the color as your
-terminal shows them. No standard sequence sets the other options, thus `beta play`
-does not show them. The [preview pane](#the-cursor-in-the-preview), the web export, and
-the video export show each option. The README of `beta` gives the rules of the draw
+terminal shows them. For
+[a recording that shows a text annotation or a zoom](../beta/README.md#annotations-in-beta-play),
+it shows only the visibility. No standard sequence sets the other options, thus
+`beta play` does not show them.
+
+The [preview pane](#the-cursor-in-the-preview), the web export, and the video export
+show each option. The README of `beta` gives the rules of the draw
 [in a video](../beta/README.md#the-cursor-in-a-video) and
 [in the HTML player](../beta/README.md#the-cursor-in-the-html-player).
 
@@ -1017,7 +1021,8 @@ value fails the render, and the message names it.
 No standard escape sequence sets `size`, `fill`, `opacity`, `effect`,
 `blink_rate`, `blink_style`, `animation`, or a custom shape. Thus the filter writes
 a private OSC sequence, for example `OSC 7990 ; effect=glow ; blink-rate=2 ST`. The
-exports of `beta` read it, and a terminal ignores it. The README of `beta` gives
+video export, the web export, and the preview pane read it, and a terminal ignores
+it. The README of `beta` gives
 [the number, the fields, and the reset](../beta/README.md#the-private-cursor-sequence)
 of the sequence. The filter drops each field of the recording that one of its options
 sets, and it keeps each other field. An option with the default value, for example
