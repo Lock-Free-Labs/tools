@@ -5953,6 +5953,7 @@ dependencies = [
  "libc",
  "liveframe",
  "notify",
+ "portable-pty",
  "proctree",
  "proven",
  "runlimit",

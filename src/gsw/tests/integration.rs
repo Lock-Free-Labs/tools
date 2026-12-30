@@ -1786,3 +1786,249 @@ mod pull_indicator {
         );
     }
 }
+
+/// A resize of the terminal while `gsw` does the first walk, on a
+/// pseudo-terminal.
+///
+/// Linux only. There `notify` walks the tree to register its watches, so the
+/// fixture can keep the registration busy.
+#[cfg(target_os = "linux")]
+mod resize_during_the_first_walk {
+    use std::fs;
+    use std::io::{Read, Write};
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
+    use std::sync::mpsc::{channel, Receiver};
+    use std::time::Instant;
+
+    use portable_pty::{native_pty_system, CommandBuilder, MasterPty, PtySize};
+
+    use super::{commit_dated, run_git, setup_repo};
+
+    /// The columns of the terminal at the start, and after the resize.
+    const WIDE: u16 = 120;
+    const NARROW: u16 = 60;
+
+    /// The subject of the one commit that the frame shows. It fits in the wide
+    /// terminal, and not in the narrow one.
+    const SUBJECT_HEAD: &str = "a commit subject";
+    const SUBJECT_END: &str = "the-last-word-of-the-subject";
+    const SUBJECT_MIDDLE: &str = "that needs a wide terminal and ends in";
+
+    /// The code that clears the screen before each frame.
+    const CLEAR: &str = "\x1b[2J";
+
+    /// The levels of the tree of links. Each level doubles the paths, so no
+    /// run walks all of them.
+    const LINK_LEVELS: usize = 20;
+
+    /// The files in the last level. Each visit of that level reads all of them,
+    /// and a file adds no watch, so the memory of the walk stays small.
+    const LEAF_FILES: usize = 10_000;
+
+    /// Make the registration of the filesystem watcher run longer than the test.
+    ///
+    /// The registration walks each directory and follows each link. The
+    /// directory is ignored, so the walk of the status does not enter it.
+    ///
+    /// The end of a registration makes `gsw` walk again, and that walk reads
+    /// the size of the terminal. With a registration that does not end, only
+    /// the event of the resize can give the new width.
+    fn keep_the_registration_busy(repo: &Path) {
+        let slow = repo.join("slow");
+        for level in 0..=LINK_LEVELS {
+            fs::create_dir_all(slow.join(format!("l{level}"))).expect("a level");
+        }
+        for level in 0..LINK_LEVELS {
+            let next = format!("../l{}", level + 1);
+            for name in ["a", "b"] {
+                symlink(&next, slow.join(format!("l{level}/{name}"))).expect("a link");
+            }
+        }
+        for file in 0..LEAF_FILES {
+            fs::File::create(slow.join(format!("l{LINK_LEVELS}/{file}"))).expect("a file");
+        }
+        fs::write(repo.join(".git/info/exclude"), "slow/\n").expect("ignore the tree");
+    }
+
+    /// The size of a terminal.
+    fn size(columns: u16) -> PtySize {
+        PtySize {
+            rows: 24,
+            cols: columns,
+            pixel_width: 0,
+            pixel_height: 0,
+        }
+    }
+
+    /// A run of `gsw` on a terminal. The drop ends it.
+    struct Run {
+        child: Box<dyn portable_pty::Child + Send + Sync>,
+        terminal: Box<dyn MasterPty + Send>,
+        chunks: Receiver<Vec<u8>>,
+        /// The output until now.
+        shown: Vec<u8>,
+    }
+
+    impl Run {
+        /// Start `gsw` in `repo` on a terminal of [`WIDE`] columns, with `home`
+        /// as its home directory.
+        fn start(repo: &Path, home: &Path) -> Self {
+            let pair = native_pty_system()
+                .openpty(size(WIDE))
+                .expect("the pseudo-terminal opens");
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "portable-pty has no entrance in childenv, so the loop below applies its rule by name"
+            )]
+            let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_gsw"));
+            for name in
+                childenv::inherited_git_variables(childenv::InheritedGitEnvironment::ShedEverything)
+            {
+                command.env_remove(name);
+            }
+            for name in ["COLUMNS", "LINES"] {
+                command.env_remove(name);
+            }
+            command.args(["--no-pr", "--refresh-interval", "3600"]);
+            command.cwd(repo);
+            command.env("HOME", home);
+            command.env("XDG_CONFIG_HOME", home);
+            command.env("GIT_CONFIG_NOSYSTEM", "1");
+            command.env("GIT_CONFIG_GLOBAL", "/dev/null");
+            command.env("SHELL", "/bin/sh");
+            command.env("TERM", "xterm-256color");
+            let child = pair.slave.spawn_command(command).expect("gsw starts");
+            drop(pair.slave);
+            let mut reader = pair.master.try_clone_reader().expect("a reader");
+            let (sender, chunks) = channel();
+            std::thread::spawn(move || {
+                let mut chunk = [0_u8; 4096];
+                while let Ok(read @ 1..) = reader.read(&mut chunk) {
+                    let bytes = chunk.iter().take(read).copied().collect();
+                    if sender.send(bytes).is_err() {
+                        break;
+                    }
+                }
+            });
+            Self {
+                child,
+                terminal: pair.master,
+                chunks,
+                shown: Vec::new(),
+            }
+        }
+
+        /// Wait for a frame that holds a complete row of the commit, and for
+        /// which `wanted` is true. Give that row. `problem` tells what failed.
+        fn wait_for_row(&mut self, problem: &str, wanted: impl Fn(&str) -> bool) -> String {
+            let deadline = Instant::now() + testwait::EVENT_BOUND;
+            loop {
+                let text = String::from_utf8_lossy(&self.shown);
+                let row = text.split(CLEAR).skip(1).find_map(|frame| {
+                    let frame = testcolor::strip_ansi(frame);
+                    frame
+                        .lines()
+                        .map(str::trim_end)
+                        .find(|line| {
+                            line.contains(SUBJECT_HEAD) && line.ends_with("mo") && wanted(line)
+                        })
+                        .map(str::to_owned)
+                });
+                if let Some(row) = row {
+                    return row;
+                }
+                let left = deadline.saturating_duration_since(Instant::now());
+                match self.chunks.recv_timeout(left) {
+                    Ok(chunk) => self.shown.extend(chunk),
+                    Err(error) => panic!("{problem} ({error}) in {text:?}"),
+                }
+            }
+        }
+    }
+
+    impl Drop for Run {
+        fn drop(&mut self) {
+            if let Ok(None) = self.child.try_wait() {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+            }
+        }
+    }
+
+    #[test]
+    fn a_resize_during_the_first_walk_gives_a_frame_of_the_new_width() {
+        let dir = setup_repo();
+        let repo = dir.path();
+        let subject = format!("{SUBJECT_HEAD} {SUBJECT_MIDDLE} {SUBJECT_END}");
+        fs::write(repo.join("a.txt"), "changed\n").expect("change the file");
+        run_git(repo, &["add", "a.txt"]);
+        // An old commit, so that the age in its row does not change.
+        commit_dated(repo, &subject, "2011-03-04T05:06:07");
+
+        // The excludes file of the fixture is a FIFO. The first walk reads it
+        // after the read of the size, so the walk stops there.
+        let outside = tempfile::tempdir().expect("tempdir");
+        let excludes = outside.path().join("excludes");
+        let status = childenv::fixture_command("mkfifo")
+            .arg(&excludes)
+            .status()
+            .expect("mkfifo runs");
+        assert!(status.success(), "mkfifo failed");
+        run_git(
+            repo,
+            &[
+                "config",
+                "core.excludesFile",
+                excludes.to_str().expect("the path is UTF-8"),
+            ],
+        );
+        keep_the_registration_busy(repo);
+
+        let mut run = Run::start(repo, outside.path());
+
+        // The open for a write returns when `gsw` opens the FIFO for a read.
+        let (opened, writer) = channel();
+        let fifo = excludes.clone();
+        std::thread::spawn(move || {
+            let _ = opened.send(fs::OpenOptions::new().write(true).open(fifo));
+        });
+        let writer = writer
+            .recv_timeout(testwait::EVENT_BOUND)
+            .expect("gsw reads the excludes file in its first walk")
+            .expect("the FIFO opens for a write");
+
+        run.terminal
+            .resize(size(NARROW))
+            .expect("the terminal takes its new size");
+        // Each later read gets a regular file.
+        let regular = outside.path().join("regular");
+        fs::write(&regular, "").expect("an empty file");
+        fs::rename(&regular, &excludes).expect("replace the FIFO");
+        drop(writer);
+
+        // The first frame has the old width, because the walk read the size
+        // before the resize.
+        run.wait_for_row("no first frame of the old width", |row| {
+            row.contains(SUBJECT_END)
+        });
+        run.wait_for_row(
+            "a resize during the first walk must give a frame of the new width",
+            |row| !row.contains(SUBJECT_END) && row.chars().count() < usize::from(NARROW),
+        );
+
+        let mut keys = run.terminal.take_writer().expect("a writer");
+        keys.write_all(b"q")
+            .and_then(|()| keys.flush())
+            .expect("the terminal takes the key");
+        let deadline = Instant::now() + testwait::EVENT_BOUND;
+        // The output ends when `gsw` ends.
+        while run
+            .chunks
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .is_ok()
+        {}
+        let status = run.child.wait().expect("the status of gsw");
+        assert!(status.success(), "{status:?}");
+    }
+}
