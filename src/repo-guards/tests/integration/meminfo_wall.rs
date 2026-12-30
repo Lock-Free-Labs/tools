@@ -53,11 +53,14 @@ fn reported(files: &[(&str, &str)]) -> Vec<(String, usize, Form)> {
         .collect()
 }
 
-/// Asserts that each library of `forms` gives exactly its findings, as lines and
-/// forms.
-fn assert_reports(forms: &[(&str, &str, &[(usize, Form)])]) {
+/// One syntactic form: its name, the text of a library, and the findings as lines
+/// and forms.
+type Case<'a> = (&'a str, &'a str, &'a [(usize, Form)]);
+
+/// Asserts that each library of `cases` gives exactly its findings.
+fn assert_reports(cases: &[Case]) {
     let mut wrong = Vec::new();
-    for (name, source, expected) in forms {
+    for (name, source, expected) in cases {
         let expected: Vec<_> = expected
             .iter()
             .map(|(line, form)| (LIBRARY.to_owned(), *line, *form))
