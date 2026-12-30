@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+mod estimate;
 #[cfg(test)]
 mod fixture;
 mod reader;
