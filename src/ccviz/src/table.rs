@@ -8,8 +8,10 @@ use std::collections::hash_map::{Entry as Slot, HashMap};
 use std::num::NonZeroUsize;
 use std::ops::RangeInclusive;
 
-use chrono::{Datelike, Days, NaiveDate, TimeZone};
 use clap::ValueEnum;
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::{Span, ToSpan as _};
 
 use crate::reader::{Answer, Entry, Role};
 use crate::source::DateRange;
@@ -74,7 +76,7 @@ pub enum Bucket {
 
 impl Bucket {
     /// The count of the days of one bucket.
-    const fn days(self) -> u64 {
+    const fn days(self) -> u8 {
         match self {
             Self::Day => 1,
             Self::Week => 7,
@@ -82,22 +84,21 @@ impl Bucket {
     }
 
     /// The first day of the bucket that holds `date`.
-    fn first_day(self, date: NaiveDate) -> NaiveDate {
+    fn first_day(self, date: Date) -> Date {
         let days_after_start = match self {
             Self::Day => 0,
-            Self::Week => date.weekday().num_days_from_monday(),
+            Self::Week => date.weekday().to_monday_zero_offset(),
         };
-        // The first week of the calendar has no Monday, thus it starts on its
-        // first date.
-        date.checked_sub_days(Days::new(days_after_start.into()))
-            .unwrap_or(NaiveDate::MIN)
+        // The first day of the calendar is a Monday, thus the subtraction never
+        // goes past it.
+        date.saturating_sub(days_after_start.days())
     }
 
     /// The count of the buckets from the bucket that starts on `start` to the
     /// bucket that holds `date`. `None` when `date` is before `start`.
-    fn index_of(self, date: NaiveDate, start: NaiveDate) -> Option<usize> {
-        let days = u64::try_from(date.signed_duration_since(start).num_days()).ok()?;
-        usize::try_from(days / self.days()).ok()
+    fn index_of(self, date: Date, start: Date) -> Option<usize> {
+        let days = usize::try_from((date - start).get_days()).ok()?;
+        Some(days / usize::from(self.days()))
     }
 }
 
@@ -110,10 +111,10 @@ pub struct Query {
     pub bucket: Bucket,
     /// The first day of the range. `None` is the day of the first entry with a
     /// value above 0.
-    pub since: Option<NaiveDate>,
+    pub since: Option<Date>,
     /// The last day of the range. `None` is the day of the last entry with a
     /// value above 0.
-    pub until: Option<NaiveDate>,
+    pub until: Option<Date>,
     /// The count of the layers that keep their own name.
     pub top: NonZeroUsize,
 }
@@ -145,8 +146,8 @@ impl Layer {
 /// thus each table obeys this rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Table {
-    days: RangeInclusive<NaiveDate>,
-    buckets: Vec<NaiveDate>,
+    days: RangeInclusive<Date>,
+    buckets: Vec<Date>,
     layers: Vec<Layer>,
 }
 
@@ -156,11 +157,7 @@ impl Table {
     ///
     /// `None` when a layer does not have one value for each bucket.
     #[must_use]
-    pub fn new(
-        days: RangeInclusive<NaiveDate>,
-        buckets: Vec<NaiveDate>,
-        layers: Vec<Layer>,
-    ) -> Option<Self> {
+    pub fn new(days: RangeInclusive<Date>, buckets: Vec<Date>, layers: Vec<Layer>) -> Option<Self> {
         layers
             .iter()
             .all(|layer| layer.values.len() == buckets.len())
@@ -174,13 +171,13 @@ impl Table {
     /// The first and the last day of the range. The first bucket can start
     /// before the first day, because a week starts on a Monday.
     #[must_use]
-    pub fn days(&self) -> &RangeInclusive<NaiveDate> {
+    pub fn days(&self) -> &RangeInclusive<Date> {
         &self.days
     }
 
     /// The first day of each bucket, in the order of time.
     #[must_use]
-    pub fn buckets(&self) -> &[NaiveDate] {
+    pub fn buckets(&self) -> &[Date] {
         &self.buckets
     }
 
@@ -203,9 +200,9 @@ pub enum AggregateError {
     )]
     TooManyBuckets {
         /// The first day of the range.
-        first: NaiveDate,
+        first: Date,
         /// The last day of the range.
-        last: NaiveDate,
+        last: Date,
         /// The count of the buckets.
         count: usize,
     },
@@ -221,16 +218,16 @@ pub enum AggregateError {
 ///
 /// Returns [`AggregateError::Empty`] when the range holds no value, and
 /// [`AggregateError::TooManyBuckets`] when the range is too large for a page.
-pub fn aggregate<Tz: TimeZone>(
+pub fn aggregate(
     entries: &[Entry],
     query: &Query,
-    zone: &Tz,
+    zone: &TimeZone,
 ) -> Result<Table, AggregateError> {
     let range = DateRange {
         since: query.since,
         until: query.until,
     };
-    let mut sums: HashMap<&str, HashMap<NaiveDate, u64>> = HashMap::new();
+    let mut sums: HashMap<&str, HashMap<Date, u64>> = HashMap::new();
     for (entry, name, value) in values(entries, query.layers) {
         let date = day_of(entry, zone);
         if value > 0 && range.contains(date) {
@@ -276,9 +273,8 @@ pub fn aggregate<Tz: TimeZone>(
         .collect();
     Ok(Table {
         days: first..=last,
-        buckets: (0..)
-            .step_by(usize::try_from(query.bucket.days()).unwrap_or(1))
-            .map_while(|days| start.checked_add_days(Days::new(days)))
+        buckets: start
+            .series(Span::new().days(query.bucket.days()))
             .take(count)
             .collect(),
         layers: largest(layers, query.top),
@@ -290,11 +286,7 @@ pub fn aggregate<Tz: TimeZone>(
 /// `zone` gives the calendar day of each entry, and `measure` counts as it does
 /// in [`aggregate`]. A total stops at [`u64::MAX`].
 #[must_use]
-pub fn daily_totals<Tz: TimeZone>(
-    entries: &[Entry],
-    measure: Measure,
-    zone: &Tz,
-) -> HashMap<NaiveDate, u64> {
+pub fn daily_totals(entries: &[Entry], measure: Measure, zone: &TimeZone) -> HashMap<Date, u64> {
     let mut totals = HashMap::new();
     for (entry, _, value) in values(entries, Layers::Projects(measure)) {
         let total: &mut u64 = totals.entry(day_of(entry, zone)).or_default();
@@ -304,8 +296,8 @@ pub fn daily_totals<Tz: TimeZone>(
 }
 
 /// The calendar day of an entry.
-fn day_of<Tz: TimeZone>(entry: &Entry, zone: &Tz) -> NaiveDate {
-    entry.time.with_timezone(zone).date_naive()
+fn day_of(entry: &Entry, zone: &TimeZone) -> Date {
+    zone.to_datetime(entry.time).date()
 }
 
 /// The value of each entry, with the name of the layer that it belongs to.
@@ -448,7 +440,7 @@ fn largest(mut layers: Vec<Layer>, top: NonZeroUsize) -> Vec<Layer> {
 mod tests {
     use super::*;
     use crate::reader::{Answer, Role, ToolCall};
-    use chrono::{FixedOffset, Utc};
+    use jiff::tz::offset;
 
     const BY_PROJECT: Query = Query {
         layers: Layers::Projects(Measure::Messages),
@@ -486,7 +478,7 @@ mod tests {
         }
     }
 
-    fn day(text: &str) -> NaiveDate {
+    fn day(text: &str) -> Date {
         text.parse().expect("a date")
     }
 
@@ -507,10 +499,10 @@ mod tests {
     #[test]
     fn an_entry_goes_into_the_day_of_the_time_zone() {
         let entries = [user("2026-12-24T03:28:45Z", "a")];
-        let new_york = FixedOffset::west_opt(5 * 3600).expect("an offset");
+        let new_york = TimeZone::fixed(offset(-5));
 
         let local = aggregate(&entries, &BY_PROJECT, &new_york).expect("a table");
-        let utc = aggregate(&entries, &BY_PROJECT, &Utc).expect("a table");
+        let utc = aggregate(&entries, &BY_PROJECT, &TimeZone::UTC).expect("a table");
 
         assert_eq!(buckets(&local), ["2026-12-23"]);
         assert_eq!(buckets(&utc), ["2026-12-24"]);
@@ -524,8 +516,10 @@ mod tests {
             user("2026-12-02T04:30:00Z", "a"),
         ];
 
-        let table =
-            aggregate(&entries, &BY_PROJECT, &chrono_tz::America::New_York).expect("a table");
+        let new_york = TimeZone::get("America/New_York")
+            .expect("the time zone database of the system holds the zone: install tzdata");
+
+        let table = aggregate(&entries, &BY_PROJECT, &new_york).expect("a table");
 
         assert_eq!(table.buckets().first(), Some(&day("2026-07-02")));
         assert_eq!(table.buckets().last(), Some(&day("2026-12-01")));
@@ -533,7 +527,7 @@ mod tests {
 
     #[test]
     fn a_monday_at_midnight_local_starts_a_new_iso_week() {
-        let new_york = FixedOffset::west_opt(5 * 3600).expect("an offset");
+        let new_york = TimeZone::fixed(offset(-5));
         let entries = [
             // Sunday 2026-12-20 at 23:59:59 local, and Monday at 00:00:00.
             user("2026-12-21T04:59:59Z", "a"),
@@ -565,7 +559,7 @@ mod tests {
             ..BY_PROJECT
         };
 
-        let table = aggregate(&entries, &query, &Utc).expect("a table");
+        let table = aggregate(&entries, &query, &TimeZone::UTC).expect("a table");
 
         assert_eq!(buckets(&table), ["2026-12-02", "2026-12-03", "2026-12-04"]);
         assert_eq!(
@@ -582,7 +576,8 @@ mod tests {
             ..BY_PROJECT
         };
 
-        let table = aggregate(&[user("2026-12-02T12:00:00Z", "a")], &query, &Utc).expect("a table");
+        let table = aggregate(&[user("2026-12-02T12:00:00Z", "a")], &query, &TimeZone::UTC)
+            .expect("a table");
 
         assert_eq!(layers(&table), [("a", [0, 1, 0, 0].as_slice())]);
     }
@@ -599,7 +594,7 @@ mod tests {
             ..BY_PROJECT
         };
 
-        let table = aggregate(&entries, &query, &Utc).expect("a table");
+        let table = aggregate(&entries, &query, &TimeZone::UTC).expect("a table");
 
         assert_eq!(buckets(&table), ["2026-12-21"]);
         assert_eq!(layers(&table), [("a", [1].as_slice())]);
@@ -619,7 +614,7 @@ mod tests {
             ..BY_PROJECT
         };
 
-        let table = aggregate(&entries, &query, &Utc).expect("a table");
+        let table = aggregate(&entries, &query, &TimeZone::UTC).expect("a table");
 
         assert_eq!(
             layers(&table),
@@ -650,7 +645,7 @@ mod tests {
         };
 
         let kept = entries_of([("other", 2), ("a", 1), ("b", 1)]);
-        let table = aggregate(&kept, &query, &Utc).expect("a table");
+        let table = aggregate(&kept, &query, &TimeZone::UTC).expect("a table");
 
         assert_eq!(
             layers(&table),
@@ -664,7 +659,7 @@ mod tests {
 
         // A small layer with the name `other` goes into the rest.
         let small = entries_of([("a", 3), ("b", 1), ("other", 1)]);
-        let table = aggregate(&small, &query, &Utc).expect("a table");
+        let table = aggregate(&small, &query, &TimeZone::UTC).expect("a table");
 
         assert_eq!(
             layers(&table),
@@ -683,7 +678,7 @@ mod tests {
             ..BY_PROJECT
         };
 
-        let table = aggregate(&entries, &query, &Utc).expect("a table");
+        let table = aggregate(&entries, &query, &TimeZone::UTC).expect("a table");
 
         // Two layers with the same total are in the order of their names.
         assert_eq!(
@@ -702,7 +697,7 @@ mod tests {
             assistant("2026-12-01T12:00:00Z", "no usage", Answer::default()),
         ];
 
-        let table = aggregate(&entries, &BY_PROJECT_TOKENS, &Utc).expect("a table");
+        let table = aggregate(&entries, &BY_PROJECT_TOKENS, &TimeZone::UTC).expect("a table");
 
         assert_eq!(layers(&table), [("a", [6_543].as_slice())]);
     }
@@ -733,8 +728,8 @@ mod tests {
             ),
         ];
 
-        let tokens = aggregate(&entries, &BY_PROJECT_TOKENS, &Utc).expect("a table");
-        let messages = aggregate(&entries, &BY_PROJECT, &Utc).expect("a table");
+        let tokens = aggregate(&entries, &BY_PROJECT_TOKENS, &TimeZone::UTC).expect("a table");
+        let messages = aggregate(&entries, &BY_PROJECT, &TimeZone::UTC).expect("a table");
 
         // The first line gives the day and the project. The largest usage is the
         // complete one.
@@ -759,7 +754,7 @@ mod tests {
             ..BY_PROJECT_TOKENS
         };
 
-        let table = aggregate(&entries, &query, &Utc).expect("a table");
+        let table = aggregate(&entries, &query, &TimeZone::UTC).expect("a table");
 
         assert_eq!(
             layers(&table),
@@ -790,7 +785,7 @@ mod tests {
             ..BY_PROJECT
         };
 
-        let table = aggregate(&entries, &query, &Utc).expect("a table");
+        let table = aggregate(&entries, &query, &TimeZone::UTC).expect("a table");
 
         assert_eq!(
             layers(&table),
@@ -815,8 +810,9 @@ mod tests {
             ..BY_PROJECT
         };
 
-        let messages = aggregate(&entries, &query(Measure::Messages), &Utc).expect("a table");
-        let tokens = aggregate(&entries, &query(Measure::Tokens), &Utc).expect("a table");
+        let messages =
+            aggregate(&entries, &query(Measure::Messages), &TimeZone::UTC).expect("a table");
+        let tokens = aggregate(&entries, &query(Measure::Tokens), &TimeZone::UTC).expect("a table");
 
         assert_eq!(
             layers(&messages),
@@ -841,7 +837,7 @@ mod tests {
             ..user("2026-12-01T12:00:00Z", "")
         };
 
-        let table = aggregate(&[entry], &BY_PROJECT, &Utc).expect("a table");
+        let table = aggregate(&[entry], &BY_PROJECT, &TimeZone::UTC).expect("a table");
 
         assert_eq!(layers(&table), [(UNKNOWN_NAME, [1].as_slice())]);
     }
@@ -855,7 +851,7 @@ mod tests {
 
         for entries in [vec![], vec![user("2026-12-01T12:00:00Z", "a")]] {
             assert_eq!(
-                aggregate(&entries, &query, &Utc),
+                aggregate(&entries, &query, &TimeZone::UTC),
                 Err(AggregateError::Empty)
             );
         }
@@ -866,10 +862,15 @@ mod tests {
         let entries = [
             user("0001-01-01T00:00:00Z", "a"),
             user("2026-12-01T12:00:00Z", "a"),
-            user("9999-12-31T23:59:59Z", "a"),
         ];
+        // jiff holds no instant on the last day of its calendar.
+        let query = Query {
+            until: Some(day("9999-12-31")),
+            ..BY_PROJECT
+        };
 
-        let error = aggregate(&entries, &BY_PROJECT, &Utc).expect_err("the range is too large");
+        let error =
+            aggregate(&entries, &query, &TimeZone::UTC).expect_err("the range is too large");
 
         assert_eq!(
             error,
@@ -885,12 +886,12 @@ mod tests {
     fn the_first_and_the_last_date_of_the_calendar_do_not_cause_a_panic() {
         let query = Query {
             bucket: Bucket::Week,
-            since: Some(NaiveDate::MIN),
-            until: Some(NaiveDate::MAX),
+            since: Some(Date::MIN),
+            until: Some(Date::MAX),
             ..BY_PROJECT
         };
 
-        let result = aggregate(&[user("2026-12-01T12:00:00Z", "a")], &query, &Utc);
+        let result = aggregate(&[user("2026-12-01T12:00:00Z", "a")], &query, &TimeZone::UTC);
 
         assert!(
             matches!(result, Err(AggregateError::TooManyBuckets { .. })),
@@ -898,18 +899,14 @@ mod tests {
         );
     }
 
-    /// The first day that `jiff` holds. It is a Monday.
-    const FIRST_DAY: &str = "-009999-01-01";
-    /// The last day that `jiff` holds. It is a Friday.
-    const LAST_DAY: &str = "9999-12-31";
-
     #[test]
     fn a_range_at_each_end_of_the_calendar_gives_the_table_of_its_days() {
         // For each bucket: the first day of each bucket, and the values.
         for (since, until, times, expected) in [
             (
-                FIRST_DAY,
-                "-009999-01-08",
+                // This day is a Monday.
+                Date::MIN,
+                day("-009999-01-08"),
                 ["-009999-01-03T12:00:00Z", "-009999-01-08T12:00:00Z"],
                 [
                     (Bucket::Day, vec![0, 0, 1, 0, 0, 0, 0, 1]),
@@ -917,8 +914,9 @@ mod tests {
                 ],
             ),
             (
-                "9999-12-26",
-                LAST_DAY,
+                day("9999-12-26"),
+                // This day is a Friday.
+                Date::MAX,
                 ["9999-12-26T12:00:00Z", "9999-12-30T12:00:00Z"],
                 [
                     (Bucket::Day, vec![1, 0, 0, 0, 1, 0]),
@@ -930,18 +928,18 @@ mod tests {
             for (bucket, values) in expected {
                 let query = Query {
                     bucket,
-                    since: Some(day(since)),
-                    until: Some(day(until)),
+                    since: Some(since),
+                    until: Some(until),
                     ..BY_PROJECT
                 };
 
-                let table = aggregate(&entries, &query, &Utc).expect("a table");
+                let table = aggregate(&entries, &query, &TimeZone::UTC).expect("a table");
 
                 assert_eq!(layers(&table), [("a", values.as_slice())]);
-                assert_eq!(table.days(), &(day(since)..=day(until)));
+                assert_eq!(table.days(), &(since..=until));
                 let start = match bucket {
-                    Bucket::Week if until == LAST_DAY => day("9999-12-20"),
-                    Bucket::Day | Bucket::Week => day(since),
+                    Bucket::Week if until == Date::MAX => day("9999-12-20"),
+                    Bucket::Day | Bucket::Week => since,
                 };
                 assert_eq!(table.buckets().first(), Some(&start));
             }
@@ -962,7 +960,7 @@ mod tests {
         ] {
             let entries = times.map(|time| user(time, "a"));
 
-            let table = aggregate(&entries, &BY_PROJECT, &Utc).expect("a table");
+            let table = aggregate(&entries, &BY_PROJECT, &TimeZone::UTC).expect("a table");
 
             assert_eq!(table.buckets(), days.map(day));
             assert_eq!(layers(&table), [("a", [1, 1].as_slice())]);
@@ -971,7 +969,7 @@ mod tests {
 
     #[test]
     fn a_daily_total_is_the_sum_of_all_projects_on_the_day_of_the_time_zone() {
-        let new_york = FixedOffset::west_opt(5 * 3600).expect("an offset");
+        let new_york = TimeZone::fixed(offset(-5));
         let entries = [
             // This entry is on 1 December in New York.
             user("2026-12-02T03:00:00Z", "a"),
@@ -1001,7 +999,7 @@ mod tests {
             assistant("2026-12-01T12:00:00Z", "b", answer("2", u64::MAX, 0)),
         ];
 
-        let totals = daily_totals(&entries, Measure::Tokens, &Utc);
+        let totals = daily_totals(&entries, Measure::Tokens, &TimeZone::UTC);
 
         assert_eq!(totals, HashMap::from([(day("2026-12-01"), u64::MAX)]));
     }

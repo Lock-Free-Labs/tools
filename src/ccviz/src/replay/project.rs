@@ -6,7 +6,7 @@ use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::reader::{repository_of_worktrees_dir, FileEvent, FileEventKind};
 
@@ -44,7 +44,7 @@ pub struct Subagent(pub Option<Arc<str>>);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Activity {
     /// The time of the call.
-    pub time: DateTime<Utc>,
+    pub time: Timestamp,
     /// Who made the call.
     pub actor: Actor,
     /// The path below the project, or a path below [`OUTSIDE`].
@@ -267,7 +267,7 @@ mod tests {
         project.relative(Path::new(path))
     }
 
-    fn time(second: u32) -> DateTime<Utc> {
+    fn time(second: u32) -> Timestamp {
         format!("2026-12-24T03:28:{second:02}Z")
             .parse()
             .expect("a time")

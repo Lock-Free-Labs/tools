@@ -126,7 +126,8 @@ _days = [
 mod tests {
     use std::collections::HashMap;
 
-    use chrono::NaiveDate;
+    use jiff::civil::date;
+    use jiff::ToSpan as _;
 
     use super::*;
     use crate::skyline::grid::{Scale, Year, FULL_HEIGHT};
@@ -179,11 +180,10 @@ mod tests {
     }
 
     /// The grid of a year whose day `n` has the value `value(n)`, from 0.
-    fn grid(number: i32, value: impl Fn(u64) -> u64) -> Grid {
-        let year = Year::new(number).expect("a year of four digits");
-        let first = NaiveDate::from_ymd_opt(number, 1, 1).expect("a date");
-        let totals: HashMap<_, _> = first
-            .iter_days()
+    fn grid(number: i16, value: impl Fn(u64) -> u64) -> Grid {
+        let year = Year::new(number.into()).expect("a year of four digits");
+        let totals: HashMap<_, _> = date(number, 1, 1)
+            .series(1.day())
             .zip(0..366)
             .map(|(day, index)| (day, value(index)))
             .collect();

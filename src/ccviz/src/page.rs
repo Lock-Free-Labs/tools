@@ -5,7 +5,8 @@
 
 use std::fmt::Write as _;
 
-use chrono::{Datelike, Months, NaiveDate};
+use jiff::civil::Date;
+use jiff::ToSpan as _;
 use minijinja::{context, Environment, Value};
 use num_format::{Locale, ToFormattedString};
 
@@ -176,29 +177,29 @@ fn count(value: usize) -> f64 {
 ///
 /// `first` and `last` are the first and the last bucket. The label of `start` is
 /// at `first`, which can be in the month before.
-fn month_ticks(start: NaiveDate, first: NaiveDate, last: NaiveDate) -> Vec<Value> {
-    let days = |date: NaiveDate| {
-        let days = date.signed_duration_since(first).num_days();
+fn month_ticks(start: Date, first: Date, last: Date) -> Vec<Value> {
+    let days = |date: Date| {
+        let days = (date - first).get_days();
         count(usize::try_from(days).unwrap_or(0))
     };
     // A range of one bucket has a width of 0 days.
     let x = |date| PLOT_LEFT + days(date) / days(last).max(1.0) * PLOT_WIDTH;
 
-    let months: Vec<NaiveDate> = start
-        .with_day(1)
-        .into_iter()
-        .flat_map(|month| (1..).map_while(move |step| month.checked_add_months(Months::new(step))))
+    let months: Vec<Date> = start
+        .first_of_month()
+        .series(1.month())
+        .skip(1)
         .take_while(|month| *month <= last)
         .collect();
     let step = MONTH_STEPS
         .into_iter()
         .find(|step| months.len() / step <= MAX_MONTH_LABELS)
         .unwrap_or(usize::MAX);
-    let mut ticks: Vec<(f64, NaiveDate)> = months
+    let mut ticks: Vec<(f64, Date)> = months
         .into_iter()
         .filter(|month| {
             let years = usize::try_from(month.year()).unwrap_or(0);
-            let month = usize::try_from(month.month0()).unwrap_or(0);
+            let month = usize::try_from(month.month() - 1).unwrap_or(0);
             (years * 12 + month) % step == 0
         })
         .map(|month| (x(month), month))
@@ -221,7 +222,7 @@ fn month_ticks(start: NaiveDate, first: NaiveDate, last: NaiveDate) -> Vec<Value
             };
             context! {
                 x => number(x),
-                label => date.format(format).to_string(),
+                label => date.strftime(format).to_string(),
             }
         })
         .collect()
@@ -299,7 +300,6 @@ fn pair(x: f64, y: f64) -> String {
 mod tests {
     use super::*;
     use crate::table::{Measure, REST_NAME};
-    use chrono::Days;
     use std::num::NonZeroUsize;
 
     const QUERY: Query = Query {
@@ -310,7 +310,7 @@ mod tests {
         top: NonZeroUsize::MIN,
     };
 
-    fn day(text: &str) -> NaiveDate {
+    fn day(text: &str) -> Date {
         text.parse().expect("a date")
     }
 
@@ -320,13 +320,11 @@ mod tests {
         let buckets = layers.first().map_or(0, |(_, values)| values.len());
         // The range ends on the last day of the last bucket.
         let end = (buckets * days).saturating_sub(1);
+        let each_day = day(first).series(1.day());
+        let last = each_day.clone().nth(end).expect("a day of the calendar");
         Table::new(
-            day(first)..=day(first) + Days::new(end as u64),
-            (0..)
-                .step_by(days)
-                .map(|offset| day(first) + Days::new(offset))
-                .take(buckets)
-                .collect(),
+            day(first)..=last,
+            each_day.step_by(days).take(buckets).collect(),
             layers
                 .iter()
                 .map(|(name, values)| Layer {
@@ -839,9 +837,7 @@ mod tests {
         ] {
             let table = Table::new(
                 day("2026-01-01")..=day(last_day),
-                (0..weeks)
-                    .map(|week| day("2025-12-29") + Days::new(week * 7))
-                    .collect(),
+                day("2025-12-29").series(1.week()).take(weeks).collect(),
                 vec![Layer {
                     name: "a".to_owned(),
                     is_rest: false,

@@ -160,20 +160,19 @@ pub(crate) fn float(value: u64) -> f64 {
 mod tests {
     use super::*;
     use crate::table::Layer;
-    use chrono::{Days, NaiveDate};
+    use jiff::civil::{date, Date};
+    use jiff::ToSpan as _;
 
     /// A table with one layer for each row of `values`.
     fn table(values: &[&[u64]]) -> Table {
-        let first = NaiveDate::from_ymd_opt(2026, 12, 1).expect("a date");
-        let buckets = values.first().map_or(0, |row| row.len());
+        let first = date(2026, 12, 1);
+        let count = values.first().map_or(0, |row| row.len());
+        let buckets: Vec<Date> = first.series(1.day()).take(count).collect();
         // A table with no bucket has a range of one day.
-        let last = first + Days::new(buckets.saturating_sub(1) as u64);
+        let last = buckets.last().copied().unwrap_or(first);
         Table::new(
             first..=last,
-            (0..)
-                .map(|day| first + Days::new(day))
-                .take(buckets)
-                .collect(),
+            buckets,
             values
                 .iter()
                 .enumerate()

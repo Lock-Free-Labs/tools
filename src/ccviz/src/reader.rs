@@ -16,8 +16,8 @@ use std::io::{self, BufRead, BufReader};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use chrono::{DateTime, Utc};
 use claude_transcript::Record;
+use jiff::Timestamp;
 use rayon::prelude::*;
 use serde_json::value::RawValue;
 use walkdir::WalkDir;
@@ -56,7 +56,7 @@ const TOOL_NOTEBOOK_EDIT: &str = "NotebookEdit";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
     /// The time of the entry.
-    pub time: DateTime<Utc>,
+    pub time: Timestamp,
     /// The project of the entry, by the rule of [`project_name`]. `None` when
     /// the entry holds no `cwd`.
     pub project: Option<Arc<str>>,
@@ -104,7 +104,7 @@ pub struct ToolCall {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileEvent {
     /// The time of the entry.
-    pub time: DateTime<Utc>,
+    pub time: Timestamp,
     /// `sessionId` of the entry.
     pub session: Arc<str>,
     /// `agentId` of the entry. Only an entry of a subagent has one.
@@ -357,11 +357,10 @@ fn read_line(line: &[u8], names: &mut Names) -> Line {
     }
     let Some(time) = record
         .get::<String>(KEY_TIMESTAMP)
-        .and_then(|text| DateTime::parse_from_rfc3339(&text).ok())
+        .and_then(|text| text.parse::<Timestamp>().ok())
     else {
         return Line::Faulty;
     };
-    let time = time.to_utc();
     let cwd = record.cwd();
     let project = cwd.as_deref().map(|cwd| names.shared(project_name(cwd)));
     let (role, file_calls) = if is_answer {
@@ -387,7 +386,7 @@ fn read_line(line: &[u8], names: &mut Names) -> Line {
 /// nobody can tell its project or its session.
 fn file_events(
     entry: &Record<'_>,
-    time: DateTime<Utc>,
+    time: Timestamp,
     cwd: Option<&str>,
     calls: Vec<FileCall>,
     names: &mut Names,
@@ -578,7 +577,7 @@ mod tests {
     const USER: &str = r#"{"type":"user","timestamp":"2026-12-24T03:28:45.543Z","cwd":"/code/tools","message":{"role":"user","content":"a prompt"}}"#;
     const ASSISTANT: &str = r#"{"type":"assistant","timestamp":"2026-12-24T03:28:46Z","cwd":"/code/tools","message":{"id":"msg_1","model":"claude-opus-5-5","usage":{"input_tokens":3,"output_tokens":40,"cache_read_input_tokens":500},"content":[{"type":"text","text":"an answer"},{"type":"tool_use","id":"toolu_1","name":"Read","input":{}},{"type":"tool_use","name":"Bash","input":{}}]}}"#;
 
-    fn time(text: &str) -> DateTime<Utc> {
+    fn time(text: &str) -> Timestamp {
         text.parse().expect("a time")
     }
 
@@ -649,13 +648,15 @@ mod tests {
                     r#"["an", "array"]"#,
                     r#"{"type":"user","timestamp":"yesterday","cwd":"/code/tools"}"#,
                     r#"{"type":"assistant","timestamp":17,"cwd":"/code/tools"}"#,
+                    // This instant is after the last one that jiff holds.
+                    r#"{"type":"user","timestamp":"9999-12-31T23:59:59Z","cwd":"/code/tools"}"#,
                     USER,
                     r#"{"type":"user","timest"#,
                 ],
             )
             .read();
 
-        assert_eq!((reading.entries.len(), reading.skipped_lines), (1, 5));
+        assert_eq!((reading.entries.len(), reading.skipped_lines), (1, 6));
     }
 
     #[test]

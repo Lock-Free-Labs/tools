@@ -4,8 +4,9 @@
 
 use std::collections::HashMap;
 
-use chrono::{Datelike, NaiveDate};
 use clap::ValueEnum;
+use jiff::civil::Date;
+use jiff::ToSpan as _;
 
 use crate::layout::float;
 
@@ -45,8 +46,8 @@ impl Scale {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Year {
     number: i32,
-    first: NaiveDate,
-    last: NaiveDate,
+    first: Date,
+    last: Date,
 }
 
 impl Year {
@@ -56,10 +57,11 @@ impl Year {
         if !(1000..=9999).contains(&number) {
             return None;
         }
+        let first = Date::new(i16::try_from(number).ok()?, 1, 1).ok()?;
         Some(Self {
             number,
-            first: NaiveDate::from_ymd_opt(number, 1, 1)?,
-            last: NaiveDate::from_ymd_opt(number, 12, 31)?,
+            first,
+            last: first.last_of_year(),
         })
     }
 
@@ -71,12 +73,13 @@ impl Year {
 
     /// Each day of the year with its place in the grid, which is
     /// 7 * week + day of the week.
-    fn places(self) -> impl Iterator<Item = (NaiveDate, u32)> {
+    fn places(self) -> impl Iterator<Item = (Date, u32)> {
         let days = self
             .first
-            .iter_days()
+            .series(1.day())
             .take_while(move |day| *day <= self.last);
-        days.zip(self.first.weekday().num_days_from_monday()..)
+        let place = self.first.weekday().to_monday_zero_offset().unsigned_abs();
+        days.zip(u32::from(place)..)
     }
 }
 
@@ -116,12 +119,8 @@ impl Grid {
     /// # Errors
     ///
     /// Returns [`EmptyYear`] when each day of the year has the value 0.
-    pub fn new(
-        year: Year,
-        totals: &HashMap<NaiveDate, u64>,
-        scale: Scale,
-    ) -> Result<Self, EmptyYear> {
-        let total = |day: &NaiveDate| totals.get(day).copied().filter(|total| *total > 0);
+    pub fn new(year: Year, totals: &HashMap<Date, u64>, scale: Scale) -> Result<Self, EmptyYear> {
+        let total = |day: &Date| totals.get(day).copied().filter(|total| *total > 0);
         let largest = year.places().filter_map(|(day, _)| total(&day)).max();
         let largest = largest.ok_or(EmptyYear)?;
         let days = year.places().filter_map(|(day, place)| {
@@ -170,7 +169,7 @@ mod tests {
         Year::new(number).expect("a year of four digits")
     }
 
-    fn date(text: &str) -> NaiveDate {
+    fn date(text: &str) -> Date {
         text.parse().expect("a date")
     }
 
@@ -201,7 +200,7 @@ mod tests {
     fn full(number: i32) -> Grid {
         let first = date(&format!("{number}-01-01"));
         let totals = first
-            .iter_days()
+            .series(1.day())
             .take(400)
             .map(|day| (day, 1))
             .collect::<HashMap<_, _>>();
@@ -286,7 +285,7 @@ mod tests {
 
     #[test]
     fn the_scales_give_the_same_order_of_heights() {
-        let days = date("2026-01-01").iter_days().take(100);
+        let days = date("2026-01-01").series(1.day()).take(100);
         // 37 and 101 have no common factor, thus each value occurs one time.
         let values = (1_u64..).map(|index| index * 37 % 101 + 10);
         let totals: HashMap<_, _> = days.zip(values).collect();

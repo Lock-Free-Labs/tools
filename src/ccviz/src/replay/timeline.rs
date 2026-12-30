@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::num::{NonZeroU32, NonZeroUsize};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::reader::FileEventKind;
 use crate::replay::project::{Activity, Actor};
@@ -88,7 +88,7 @@ pub struct PlayEvent {
     /// The play time.
     pub time: Millis,
     /// The real time.
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// The index of the track of the actor.
     pub track: usize,
     /// The index of the node of the file in the tree.
@@ -160,7 +160,7 @@ impl EvenSample {
 }
 
 /// The play time of each event. `times` are the real times, in their order.
-fn play_times(times: &[DateTime<Utc>], pace: Pace) -> Vec<Millis> {
+fn play_times(times: &[Timestamp], pace: Pace) -> Vec<Millis> {
     let Parts { lead, space, .. } = pace.parts();
     let max_gap = u64::from(pace.max_gap.get()) * MILLIS_PER_SECOND;
 
@@ -169,7 +169,7 @@ fn play_times(times: &[DateTime<Utc>], pace: Pace) -> Vec<Millis> {
         .iter()
         .scan(0_u64, |offset, time| {
             let gap = before.map_or(0, |before| {
-                let gap = time.signed_duration_since(*before).num_milliseconds();
+                let gap = time.duration_since(*before).as_millis();
                 u64::try_from(gap).unwrap_or(0)
             });
             before = Some(time);
@@ -247,7 +247,7 @@ impl Timeline {
 mod tests {
     use super::*;
     use crate::replay::project::Subagent;
-    use chrono::TimeDelta;
+    use jiff::SignedDuration;
 
     fn number(value: u32) -> NonZeroU32 {
         NonZeroU32::new(value).expect("not zero")
@@ -260,16 +260,16 @@ mod tests {
         }
     }
 
-    fn time(text: &str) -> DateTime<Utc> {
+    fn time(text: &str) -> Timestamp {
         text.parse().expect("a time")
     }
 
-    fn after(seconds: i64) -> DateTime<Utc> {
-        time("2026-12-24T03:28:00Z") + TimeDelta::seconds(seconds)
+    fn after(seconds: i64) -> Timestamp {
+        time("2026-12-24T03:28:00Z") + SignedDuration::from_secs(seconds)
     }
 
     /// The real times, each one the given count of seconds after one start.
-    fn times(seconds: &[i64]) -> Vec<DateTime<Utc>> {
+    fn times(seconds: &[i64]) -> Vec<Timestamp> {
         seconds.iter().copied().map(after).collect()
     }
 
@@ -551,13 +551,9 @@ mod tests {
     #[test]
     fn the_largest_values_cause_no_panic() {
         let mut activities = [read(0, "a"), read(0, "b"), read(0, "c")];
-        let real = [
-            "0001-01-01T00:00:00Z",
-            "9999-12-31T23:59:59Z",
-            "0001-01-01T00:00:00Z",
-        ];
+        let real = [Timestamp::MIN, Timestamp::MAX, Timestamp::MIN];
         for (activity, real) in activities.iter_mut().zip(real) {
-            activity.time = time(real);
+            activity.time = real;
         }
 
         for pace in [
