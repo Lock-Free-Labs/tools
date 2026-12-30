@@ -37,6 +37,8 @@
   - It is an estimate. A build that writes during a count can make it too low by some entries. A
     write that replaces an entry with no forced recache makes it too high, and so does a forced
     recache whose write takes longer than the whole first count.
+  - Each forced recache of an entry that is not in the cache hides one eviction. A build of new
+    sources with `SCCACHE_RECACHE=1` thus makes the count too low.
   - A cache file that a person deletes counts as an eviction.
   - It leaves out `preprocessor/`, which is a second cache with a limit of its own.
 - To install: `cargo install --git https://github.com/timmattison/tools seescc`

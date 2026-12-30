@@ -1,9 +1,9 @@
 //! The count of the entries that sccache removed from its full local cache.
 //!
 //! sccache deletes the oldest entries when its cache is full, and it keeps no count
-//! of them. This module calculates the count. A write adds one entry, but a forced
-//! recache replaces the entry that is there. Thus, from one point in time to a later
-//! one:
+//! of them. This module calculates the count. It takes each write as a new entry, and
+//! each forced recache as the replacement of an entry. Thus, from one point in time to
+//! a later one:
 //!
 //! ```text
 //! evictions = more cache_writes - more forced_recaches - more entry files
@@ -31,9 +31,10 @@
 //! - The calculated value can still go down by a small amount, when a walk finds
 //!   entries that no poll counted yet. The count then keeps its last value.
 //!
-//! The formula itself has two limits. A file that a person deletes looks like an
+//! The formula itself has three limits. A file that a person deletes looks like an
 //! eviction. So does a write that replaces an entry and is not a forced recache, for
-//! example when two builds miss the same entry at the same time.
+//! example when two builds miss the same entry at the same time. A forced recache of an
+//! entry that is not in the cache adds an entry, and it thus hides one eviction.
 
 use std::fs;
 use std::io;
