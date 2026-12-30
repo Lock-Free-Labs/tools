@@ -107,8 +107,12 @@ trace() {
     kill -0 "${children[-1]}" 2> /dev/null || break
     sleep 0.1
   done
+  # The log of the kernel tells why it refuses a program, and only `-v` gives it.
+  timeout 60 bpftrace -v --dry-run -f json "$@" > "$out/$name.log" 2>&1 || true
+  cp "$work/$name.err" "$out/"
+  chown -R "$SUDO_UID:$SUDO_GID" "$out"
   cat "$work/$name.err" >&2
-  fail "bpftrace did not attach the probes of $name. Give the text above to the issue."
+  fail "bpftrace did not attach the probes of $name. The log of the kernel is in $out/$name.log. Tell the issue that the run failed."
 }
 
 # Writes the size of the event file and the written sectors of each disk, 10 times each
@@ -179,16 +183,25 @@ wait "${children[@]}" 2> /dev/null || true
 children=()
 
 echo "Making the report …"
-# The first and the last flush, with the counters of the disks at each one.
+# The raw data goes to the disk first. If the report fails, the data stays.
+gzip -c "$work/writes.json" > "$out/writes.json.gz"
+gzip -c "$work/names.json" > "$out/names.json.gz"
+cp /proc/self/mountinfo "$work/mountinfo.txt"
+cp "$work"/{samples,cost,cpu,rss,build,mountinfo}.* "$work"/*.err "$work"/*.start.txt "$out/"
+chown -R "$SUDO_UID:$SUDO_GID" "$out"
+
+# The first flush, and the last flush that comes before the last sample. Each line has the
+# number of the flush, and then the first sample after it, with the counters of the disks.
 grep -b '^{"type": "map"' "$work/writes.json" | cut -d: -f1 > "$work/flushes.txt"
-awk 'NR == FNR {if (!n++) first = $1; last = $1; next}
-     !a && $2 > first {a = 1; print}
-     $2 > last {print; exit}' "$work/flushes.txt" "$work/samples.txt" > "$work/edges.txt"
+awk 'NR == FNR {size[NR] = $2; line[NR] = $0; samples = NR; next}
+     {while (at < samples && size[at] <= $1) at++}
+     size[at] > $1 {count++; edge = count " " line[at]; if (count == 1) print edge}
+     END {print edge}' "$work/samples.txt" "$work/flushes.txt" > "$work/edges.txt"
 
 report() {
   jq -n -r --arg mode "$1" --arg disks "${disks[*]}" --arg numbers "${numbers[*]}" \
     --arg build_dir "$out/build/" \
-    --rawfile mounts /proc/self/mountinfo --rawfile edges "$work/edges.txt" \
+    --rawfile mounts "$work/mountinfo.txt" --rawfile edges "$work/edges.txt" \
     --rawfile here "$work/here.txt" --slurpfile names "$work/names.json" \
     -f "$here/report.jq" "$work/writes.json"
 }
@@ -208,9 +221,6 @@ tr '\n' '\0' < "$work/paths.txt" \
   echo "errors    $(cat "$work"/*.err | wc -l) lines on standard error"
 } > "$out/report.txt"
 report top > "$out/top.txt"
-gzip -c "$work/writes.json" > "$out/writes.json.gz"
-gzip -c "$work/names.json" > "$out/names.json.gz"
-cp "$work"/{samples,edges,cost,build}.* "$work"/*.err "$out/"
 rm -rf "$out/build"
 chown -R "$SUDO_UID:$SUDO_GID" "$out"
 

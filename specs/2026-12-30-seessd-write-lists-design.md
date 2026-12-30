@@ -80,18 +80,21 @@ a `cargo build` and compares its sum with `/sys/block/<disk>/stat`.
 ### In a test machine
 
 The program ran first in a QEMU machine with the kernel of 99-ts (`7.0.0-48-generic`),
-`bpftrace` 0.25.0, 6 emulated processors, and two emulated NVMe disks. Each test wrote
-files of a known size.
+`bpftrace` 0.25.0, and two emulated NVMe disks. Each test wrote files of a known size. The
+first machine had 6 processors. The second one had 32 processors and the lockdown level
+`integrity`, as 99-ts has.
 
-| Test | Bytes in `/sys/block` | Bytes of `writes.bt` |
-|---|---|---|
-| ext4 on `dm-linear`, XFS on two loop devices, overlay, and `mmap` | 158,694,400 | 158,694,400 |
-| ext4 on the disk itself, in the same run | 42,057,728 | 42,057,728 |
-| 3 writers with `fsync` for 14 s, during the flushes of the maps | 793,588,736 | 793,588,736 |
-| 36,160 pages to a swap file, and `O_DIRECT` | 171,336,192 | 171,336,192 |
+| Test | Processors | Bytes in `/sys/block` | Bytes of `writes.bt` |
+|---|---|---|---|
+| ext4 on `dm-linear`, XFS on two loop devices, overlay, and `mmap` | 6 | 158,694,400 | 158,694,400 |
+| ext4 on the disk itself, in the same run | 6 | 42,057,728 | 42,057,728 |
+| 3 writers with `fsync` for 14 s, during the flushes of the maps | 6 | 793,588,736 | 793,588,736 |
+| Each case of the first row, a swap file, and `O_DIRECT` | 32 | 308,796,928 | 308,796,928 |
+| ext4 on the disk itself, in the same run, with a `sync` of 8,000 files | 32 | 58,003,456 | 58,003,456 |
 
 - Each of 1,000 small files on the direct loop device had its correct size.
-- The swap file got 148,111,360 bytes, which is 36,160 pages of 4 KiB.
+- The swap file got 147,738,624 bytes, which is the count of the kernel (`pswpout`).
+- The `sync` of 8,000 files lost no name. Each file had 12 names in its path.
 - The emulated processor makes each time too large, thus this machine gives no cost.
 
 ## From an inode to a path
@@ -167,6 +170,12 @@ the disk of the row.
 - **No bytes get lost between two maps.** `print` and `clear` of `bpftrace` are
   asynchronous. The probe thus fills one of two maps, and the interval prints and clears
   the other one.
+- **`max_strlen` is 1,024, and each `str` gives its own size.** With a smaller
+  `max_strlen`, `str` of `bpftrace` 0.25.0 writes one byte after its buffer. On a host with
+  32 processors, that byte is after the last buffer, and the kernel refuses the program with
+  the error -13. The first run of `measure.sh` on 99-ts stopped for this reason. With 6
+  processors, the program loads, and the byte goes into a different buffer. Versions 0.25.1
+  and 0.26.0 have the same code.
 - **Versions:** the program ran only with `bpftrace` 0.25.0, which 99-ts has. When
   `bpftrace` refuses the program, the line in the place of the lists gives its message.
 

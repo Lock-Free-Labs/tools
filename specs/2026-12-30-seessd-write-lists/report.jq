@@ -26,7 +26,7 @@ def bytes: map(.bytes) | add // 0;
         | ($event.data | to_entries[0].value | to_entries) as $entries
         | .most = ([.most, ($entries | length)] | max)
         # The bytes of the first flush come from before the first sample.
-        | if .flushes > 1 then reduce $entries[] as $e (.; .sums[$e.key] += $e.value) else . end
+        | if .flushes > 1 and .flushes <= $edge[1][0] then reduce $entries[] as $e (.; .sums[$e.key] += $e.value) else . end
       elif $event.type == "value" and $event.data[0] == "name" then
         ($event.data[1] | map(tostring) | join(",")) as $key
         # Two processors can print one path at the same time, thus each name has its depth.
@@ -55,10 +55,10 @@ def bytes: map(.bytes) | add // 0;
         | map({mount: (.[0].mount // .[0].dev), bytes: bytes}) | sort_by(-.bytes)[]
         | "\(.bytes | mib)\t\(if .mount == "" then "/" else .mount end)")
   else
-    "window    \($edge[1][0] - $edge[0][0] | . * 10 | round / 10) s, \(.ticks) ticks, \(.flushes) flushes, \(.events) lines, at most \(.most) files in one second",
+    "window    \($edge[1][1] - $edge[0][1] | . * 10 | round / 10) s, \(.ticks) ticks, \(.flushes) flushes, \(.events) lines, at most \(.most) files in one second",
     "messages  \(.kinds | del(.attached_probes) | tostring)",
     (range($disk_numbers | length) as $i
-      | (($edge[1][$i + 2] - $edge[0][$i + 2]) * 512) as $disk_bytes
+      | (($edge[1][$i + 3] - $edge[0][$i + 3]) * 512) as $disk_bytes
       | [$rows[] | select(.disk == $disk_numbers[$i])] as $mine
       | [$mine[] | select(.dev != "0")] as $files
       | ($files | bytes) as $file_bytes

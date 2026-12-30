@@ -23,7 +23,7 @@
  */
 
 config = {
-  max_strlen = 256;            /* NAME_MAX is 255 bytes, and one byte ends the text */
+  max_strlen = 1024;           /* see `print_path` */
   perf_rb_pages = 8192;        /* 32 MiB: the names of 16,384 files at 12 levels */
   print_maps_on_exit = false;
   str_trunc_trailer = "";
@@ -34,7 +34,12 @@ config = {
 let @even = percpuhash(16384);
 let @odd = percpuhash(16384);
 
-/* Prints each name of the path of `$inode`. */
+/* Prints each name of the path of `$inode`.
+ *
+ * Do not set `max_strlen` below 1024. `str` of bpftrace 0.25.0 then writes one byte after
+ * its buffer. On a host with 32 processors, that byte is after the last buffer, and the
+ * kernel refuses the program with the error -13. On a host with 6 processors it loads.
+ * Thus each `str` gives its own size. NAME_MAX is 255 bytes, and one byte ends the text. */
 macro print_path($key, $inode) {
   let $alias = (uint64)$inode->i_dentry.first;
   if ($alias != 0) {
@@ -50,7 +55,7 @@ macro print_path($key, $inode) {
       if ($entry->__d_name.len < 48) {
         print(("name", $key, $depth, str($entry->__d_name.name, 48)));
       } else {
-        print(("name", $key, $depth, str($entry->__d_name.name)));
+        print(("name", $key, $depth, str($entry->__d_name.name, 256)));
       }
       if ((uint64)$entry->d_parent == (uint64)$entry) { break; }
       $entry = $entry->d_parent;
