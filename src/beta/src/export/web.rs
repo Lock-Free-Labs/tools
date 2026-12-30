@@ -1251,7 +1251,11 @@ mod tests {
 function makeElement(tagName) {
     return {
         tagName,
-        style: { setProperty(name, value) { this[name] = value; } },
+        style: {
+            setProperty(name, value) { this[name] = value; },
+            getPropertyValue(name) { return this[name] === undefined ? '' : String(this[name]); },
+        },
+        dataset: {},
         textContent: '',
         className: '',
         children: [],
@@ -1307,9 +1311,18 @@ class Terminal {
             get offsetWidth() { return terminal.cols * cellSize(terminal.options).width; },
             get offsetHeight() { return terminal.rows * cellSize(terminal.options).height; },
         };
+        // The cell that shows the cursor. The real terminal makes a new element for it
+        // each time that it draws the row.
+        this.cursorCell = null;
+        const viewport = { computed: { backgroundColor: 'rgb(0, 0, 0)' } };
         this.element = {
             querySelector(selector) {
-                return selector === '.xterm-screen' ? screen : null;
+                const elements = {
+                    '.xterm-screen': screen,
+                    '.xterm-viewport': viewport,
+                    '.xterm-cursor': terminal.cursorCell,
+                };
+                return elements[selector] || null;
             },
         };
         // The handlers that the player adds, each with its introducer.
@@ -1317,7 +1330,9 @@ class Terminal {
         this.handlers = handlers;
         this.parser = {
             registerOscHandler(ident, fn) { handlers[`]${ident}`] = fn; },
-            registerCsiHandler(id, fn) { handlers[`[${id.intermediates}${id.final}`] = fn; },
+            registerCsiHandler({ prefix = '', intermediates = '', final }, fn) {
+                handlers[`[${prefix}${intermediates}${final}`] = fn;
+            },
             registerEscHandler(id, fn) { handlers[id.final] = fn; },
         };
         // The data of each write that the parser did not read yet.
@@ -1331,17 +1346,20 @@ class Terminal {
         this.queue.push(data);
     }
     // Parse all of the queue. As the real parser does, run the handler of each whole sequence: an OSC
-    // sequence, DECSTR, DECSCL, and RIS. A sequence can end in a later write.
+    // sequence, a CSI sequence, and RIS. A sequence can end in a later write.
     parseQueue() {
         this.unread += this.queue.splice(0).join('');
-        const whole = /(?:\x1b\]|\x9d)(\d+);?([^\x07\x1b\x9c]*)(?:\x07|\x1b\\|\x9c)|\x1b\[([\d;]*)([!"])p|\x1bc/g;
+        const osc = /(?:\x1b\]|\x9d)(?<ident>\d+);?(?<payload>[^\x07\x1b\x9c]*)(?:\x07|\x1b\\|\x9c)/;
+        const csi = /\x1b\[(?<prefix>\??)(?<params>[\d;]*)(?<intermediates>[ !"]?)(?<final>[@-~])/;
+        const whole = new RegExp(`${osc.source}|${csi.source}|\\x1bc`, 'g');
         let end = 0;
-        for (const [text, ident, payload, params, intermediates] of this.unread.matchAll(whole)) {
-            end = this.unread.indexOf(text, end) + text.length;
-            if (ident !== undefined) {
-                this.handlers[`]${Number(ident)}`]?.(payload);
-            } else if (intermediates !== undefined) {
-                this.handlers[`[${intermediates}p`]?.(params.split(';').map(Number));
+        for (const { 0: text, index, groups } of this.unread.matchAll(whole)) {
+            end = index + text.length;
+            if (groups.ident !== undefined) {
+                this.handlers[`]${Number(groups.ident)}`]?.(groups.payload);
+            } else if (groups.final !== undefined) {
+                const id = `[${groups.prefix}${groups.intermediates}${groups.final}`;
+                this.handlers[id]?.(groups.params.split(';').map(Number));
             } else {
                 this.handlers.c?.();
             }
@@ -1365,6 +1383,15 @@ const FitAddon = {
     },
 };
 const requestAnimationFrame = () => 0;
+// The observers that the script makes. A test calls one as the browser does after a
+// change of the elements.
+const observers = [];
+class MutationObserver {
+    constructor(fn) { this.fn = fn; }
+    observe(target, options) { observers.push({ target, options, fn: this.fn }); }
+}
+// The style of `element` after the style sheets of xterm.js, which a test sets.
+const getComputedStyle = (element) => element.computed;
 const pako = {};
 // The layer `className` of the terminal. A layer that does not exist gives an
 // empty element, thus a test fails at its assertion.
