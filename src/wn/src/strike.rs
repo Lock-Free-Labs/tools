@@ -411,6 +411,7 @@ const PUNCTUATION: &[(char, char)] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     /// The HTML that GitHub made of each case, one case to a line: the case, a
     /// tab, and the HTML inside the paragraph.
@@ -553,6 +554,21 @@ mod tests {
 
         let full = format!("{prefix}{}a~ b", "~".repeat(MAX_RUN_MARKS));
         assert!(Strikes::of(&full).strikes.is_empty());
+    }
+
+    /// The search for the opener starts at its closer. One that starts at the
+    /// end of the text reads each later run for each closer, and it does not
+    /// complete inside the time limit.
+    #[test]
+    fn the_search_for_an_opener_does_not_read_the_runs_after_its_closer() {
+        const PAIRS: usize = 500_000;
+        let (done, strikes) = mpsc::channel();
+        std::thread::spawn(move || {
+            let text = "~~a~~ ".repeat(PAIRS);
+            let _ = done.send(Strikes::of(&text).strikes.len());
+        });
+
+        assert_eq!(strikes.recv_timeout(testwait::EVENT_BOUND), Ok(PAIRS));
     }
 
     /// [`Strikes::after`] reads only a suffix of the text of its strikes, and
