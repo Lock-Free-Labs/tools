@@ -125,8 +125,9 @@ pub fn truncate_right(s: &str, max_width: usize) -> String {
     }
     let target = max_width.saturating_sub(ELLIPSIS_WIDTH);
     let parts = clusters(s);
-    let mut result: String = parts[..head_len(&parts, target)]
+    let mut result: String = parts
         .iter()
+        .take(head_len(&parts, target))
         .map(|&(cluster, _)| cluster)
         .collect();
     result.push(ELLIPSIS);
@@ -151,8 +152,9 @@ pub fn truncate_left(s: &str, max_width: usize) -> String {
     let parts = clusters(s);
     let mut result = String::from(ELLIPSIS);
     result.extend(
-        parts[tail_start(&parts, target)..]
+        parts
             .iter()
+            .skip(tail_start(&parts, target))
             .map(|&(cluster, _)| cluster),
     );
     result
@@ -183,12 +185,13 @@ pub fn truncate_middle(s: &str, max_width: usize) -> String {
     // other and duplicate the middle. Keep the halves disjoint.
     let tail_begin = tail_start(&parts, tail_budget).max(head_end);
 
-    let mut result: String = parts[..head_end]
+    let mut result: String = parts
         .iter()
+        .take(head_end)
         .map(|&(cluster, _)| cluster)
         .collect();
     result.push(ELLIPSIS);
-    result.extend(parts[tail_begin..].iter().map(|&(cluster, _)| cluster));
+    result.extend(parts.iter().skip(tail_begin).map(|&(cluster, _)| cluster));
     result
 }
 
