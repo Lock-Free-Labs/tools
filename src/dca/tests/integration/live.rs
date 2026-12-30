@@ -2,7 +2,8 @@
 
 use std::io::{Read, Write};
 use std::os::fd::OwnedFd;
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, SendError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use portable_pty::{native_pty_system, CommandBuilder, ExitStatus, MasterPty, PtySize};
@@ -51,12 +52,28 @@ fn size(columns: u16) -> PtySize {
     }
 }
 
+/// The shell that starts `dca` with an ignored `SIGHUP`. `portable-pty` gives each
+/// stop signal its default action. An ignored signal stays ignored after `exec`.
+const SHELL: &str = "/bin/sh";
+
+/// The script that starts `dca` as `nohup` does.
+const IGNORE_HANGUP: &str = "trap '' HUP; exec \"$0\" \"$@\"";
+
+/// The program under test.
+const DCA: &str = env!("CARGO_BIN_EXE_dca");
+
 /// A run of `dca` on a terminal.
 struct Run {
     child: Box<dyn portable_pty::Child + Send + Sync>,
-    terminal: Box<dyn MasterPty + Send>,
-    keys: Box<dyn Write + Send>,
-    chunks: Receiver<Vec<u8>>,
+    /// `None` after [`Run::close_terminal`].
+    terminal: Option<Box<dyn MasterPty + Send>>,
+    /// `None` before the first [`Run::press`]. The drop of this writer types a
+    /// newline and an end of file.
+    keys: Option<Box<dyn Write + Send>>,
+    /// `None` after [`Run::close_terminal`].
+    chunks: Option<Receiver<Vec<u8>>>,
+    /// The thread that reads the terminal. `None` after [`Run::close_terminal`].
+    reader: Option<JoinHandle<()>>,
     /// The instant at which a run that did not end fails its test.
     deadline: Instant,
     /// The output that [`Run::wait_for`] did not take.
@@ -70,6 +87,17 @@ impl Run {
     /// `COLUMNS` holds a different width, as in a shell that gives its old width to
     /// its children. The width of the terminal must win.
     fn start(arguments: &[&str]) -> Self {
+        Self::start_program(&[DCA], arguments)
+    }
+
+    /// Does the same as [`Run::start`], but `dca` starts with an ignored `SIGHUP`.
+    fn start_with_ignored_hangup(arguments: &[&str]) -> Self {
+        Self::start_program(&[SHELL, "-c", IGNORE_HANGUP, DCA], arguments)
+    }
+
+    /// Starts the command `program`, which ends in `dca`, for [`Run::start`].
+    fn start_program(program: &[&str], arguments: &[&str]) -> Self {
+        let (first, rest) = program.split_first().expect("a program");
         let pair = native_pty_system()
             .openpty(size(100))
             .expect("the pseudo-terminal opens");
@@ -77,35 +105,42 @@ impl Run {
             clippy::disallowed_methods,
             reason = "portable-pty has no entrance in childenv, so the loop below applies its rule by name"
         )]
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_dca"));
+        let mut command = CommandBuilder::new(first);
         for name in
             childenv::inherited_git_variables(childenv::InheritedGitEnvironment::ShedEverything)
         {
             command.env_remove(name);
         }
+        command.args(rest);
         command.args(["--device", &one_device()]);
         command.args(arguments);
         command.env("TERM", "xterm-256color");
         command.env("COLUMNS", "40");
         let child = pair.slave.spawn_command(command).expect("dca starts");
         drop(pair.slave);
-        let keys = pair.master.take_writer().expect("a writer");
         let mut reader = pair.master.try_clone_reader().expect("a reader");
         let (sender, chunks) = channel();
-        std::thread::spawn(move || {
+        // After the drop of the receiver, the thread reads to the end of one more
+        // frame, and then it ends.
+        let reader = std::thread::spawn(move || {
             let mut chunk = [0_u8; 4096];
+            let mut last_frame = Vec::new();
             while let Ok(read @ 1..) = reader.read(&mut chunk) {
                 let bytes = chunk.iter().take(read).copied().collect();
-                if sender.send(bytes).is_err() {
-                    break;
+                if let Err(SendError(bytes)) = sender.send(bytes) {
+                    last_frame.extend(bytes);
+                    if String::from_utf8_lossy(&last_frame).contains(WINDOW) {
+                        break;
+                    }
                 }
             }
         });
         Self {
             child,
-            terminal: pair.master,
-            keys,
-            chunks,
+            terminal: Some(pair.master),
+            keys: None,
+            chunks: Some(chunks),
+            reader: Some(reader),
             deadline: Instant::now() + RUN_LIMIT,
             shown: Vec::new(),
         }
@@ -118,7 +153,8 @@ impl Run {
         if left.is_zero() {
             return Err(RecvTimeoutError::Timeout);
         }
-        self.shown.extend(self.chunks.recv_timeout(left)?);
+        let chunks = self.chunks.as_ref().expect("the terminal is open");
+        self.shown.extend(chunks.recv_timeout(left)?);
         Ok(())
     }
 
@@ -152,10 +188,44 @@ impl Run {
 
     /// Types `keys`.
     fn press(&mut self, keys: &str) {
-        self.keys
+        let terminal = self.terminal.as_ref().expect("the terminal is open");
+        let writer = self
+            .keys
+            .get_or_insert_with(|| terminal.take_writer().expect("a writer"));
+        writer
             .write_all(keys.as_bytes())
-            .and_then(|()| self.keys.flush())
+            .and_then(|()| writer.flush())
             .expect("the terminal takes the keys");
+    }
+
+    /// Gives the terminal a new size.
+    fn resize(&self, columns: u16) {
+        self.terminal
+            .as_ref()
+            .expect("the terminal is open")
+            .resize(size(columns))
+            .expect("the terminal takes its new size");
+    }
+
+    /// Closes the terminal, and gives the exit status of `dca`. Call it only after
+    /// a complete frame, and before each [`Run::press`].
+    fn close_terminal(mut self) -> ExitStatus {
+        // The thread holds a copy of the terminal, thus it must end first. The new
+        // size gives it one more frame.
+        drop(self.chunks.take());
+        self.resize(60);
+        let reader = self.reader.take().expect("the terminal is open");
+        reader.join().expect("the thread that reads the terminal");
+        drop(self.terminal.take());
+        loop {
+            if let Some(status) = self.child.try_wait().expect("the status of dca") {
+                return status;
+            }
+            if Instant::now() >= self.deadline {
+                self.fail("dca did not end");
+            }
+            std::thread::sleep(END_POLL);
+        }
     }
 
     /// Reads the output to its end, and gives it with the exit status.
@@ -249,9 +319,7 @@ fn each_interval_takes_a_reading() {
 fn a_new_size_of_the_terminal_draws_the_frame_again() {
     let mut run = Run::start(&NO_SECOND_READING);
     assert!(widest(&run.frame()) > 59);
-    run.terminal
-        .resize(size(60))
-        .expect("the terminal takes its new size");
+    run.resize(60);
     let frame = run.frame();
     run.press("q");
     let (_, status) = run.finish();
@@ -261,6 +329,16 @@ fn a_new_size_of_the_terminal_draws_the_frame_again() {
         59,
         "the clock is at the right edge: {frame}"
     );
+}
+
+/// A parent can set `SIGHUP` to ignore, as `nohup` does. No signal then tells
+/// `dca` that its terminal closed, and no interval ends in this test.
+#[test]
+fn a_closed_terminal_ends_the_view_when_the_hangup_is_ignored() {
+    let mut run = Run::start_with_ignored_hangup(&NO_SECOND_READING);
+    run.frame();
+    let status = run.close_terminal();
+    assert_eq!(status.exit_code(), 0, "{status:?}");
 }
 
 #[test]
