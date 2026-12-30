@@ -355,6 +355,7 @@ in a terminal that does not set `COLORTERM`, set it on the command:
 - `crap` - the tests of the `--expand` notes
 - `cwt` - family render tests, and the end-to-end helpers that read the output
   of the binary
+- `dca` - the usage-error tests of the binary
 - `faulte` - the help and usage-error tests of the binary
 - `gitscratch` - render and paint tests of the halt diffs
 - `glance` - the usage-error tests of the binary
@@ -420,6 +421,7 @@ full path, `shellquote::shell_quote(...)`, where the call site sits behind a
   prints for a person to paste
 - `crap` - the paths that the tests of the shell function put into the fake
   scripts
+- `dca` - the path in the `cat` or `ls` command that an error prints
 - `drun` - the fixture directory that the tests write into the fake docker
   script
 - `faulte` - the text and the PID file path that the stream tests put into
@@ -1363,6 +1365,7 @@ units moves to `durations::elapsed`.
 
 - `cctop` - the `TIME` column of the table
 - `cwt` - the time limits `CWT_PR_TIMEOUT` and `CWT_STATUS_TIMEOUT`, in seconds
+- `dca` - `--interval`, and each time of the text report
 - `diskhog` - `--refresh`, in seconds
 - `faulte` - each flag of a `Span`, which also reads a bare number as seconds, and
   each age, each idle time, and the length of the history
@@ -1436,6 +1439,7 @@ report. The guard has no list of exemptions.
 
 ### Tools Currently Using meminfo
 
+- `dca` - the dirty and the writeback memory of the backlog
 - `drun` - the memory of each host, from the text that the probe container prints
 - `glance` - the free percentage of a Linux host
 - `repo-guards` - the names of the keys, for the guard
