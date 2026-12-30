@@ -19,7 +19,7 @@ def bytes: map(.bytes) | add // 0;
     .["\($n[1]),\($n[2]),\($n[3])"] = $n[0])) as $changes
 | (reduce ($here | split("\n")[] | select(. != "")) as $line ({};
     ($line | index(" ")) as $at | .[$line[$at + 1:]] = $line[:$at])) as $inodes
-| reduce inputs as $event ({flushes: 0, names: {}, complete: {}, sums: {}, kinds: {}, most: 0, events: 0, ticks: 0};
+| reduce inputs as $event ({flushes: 0, walks: {}, paths: {}, sums: {}, kinds: {}, most: 0, events: 0, ticks: 0};
     .events += 1
     | if $event.type == "map" then
         .flushes += 1
@@ -27,21 +27,27 @@ def bytes: map(.bytes) | add // 0;
         | .most = ([.most, ($entries | length)] | max)
         # The bytes of the first flush come from before the first sample.
         | if .flushes > 1 and .flushes <= $edge[1][0] then reduce $entries[] as $e (.; .sums[$e.key] += $e.value) else . end
-      elif $event.type == "value" and $event.data[0] == "name" then
-        ($event.data[1] | map(tostring) | join(",")) as $key
-        # Two processors can print one path at the same time, thus each name has its depth.
-        | .names[$key][$event.data[2]] = ($event.data[3] | text)
-      elif $event.type == "value" and $event.data[0] == "end" then
-        ($event.data[1] | map(tostring) | join(",")) as $key
-        | .complete[$key] = true | .names[$key] |= .[:$event.data[2]]
+      elif $event.type == "value" and ($event.data[0] | IN("name", "end")) then
+        $event.data as [$word, $time, $id, $depth, $name]
+        | ($id | map(tostring) | join(",")) as $file
+        # Two processors can print two paths of one file at the same time.
+        | "\($file) \($time)" as $walk
+        | if $word == "name" then .walks[$walk][$depth] = ($name | text)
+          else
+            # The newest complete path is the correct one.
+            (.walks[$walk] // []) as $path
+            | del(.walks[$walk])
+            | if ($path | length) == $depth and all($path[]; . != null) and $time > (.paths[$file].time // 0)
+              then .paths[$file] = {time: $time, names: $path} else . end
+          end
       elif $event.type == "value" then .ticks += 1
       else .kinds[$event.type] += 1 end)
 | . as $all
 | [.sums | to_entries[] | (.key | split(",")) as $k | {
     disk: $k[0], dev: $k[1], inode: $k[2], bytes: .value,
     mount: $mount_points[$k[1]],
-    path: (if $k[1] == "0" or ($all.complete[.key] | not) then null
-           else ($mount_points[$k[1]] // "[\($k[1])]") + "/" + ($all.names[.key] | reverse | join("/")) end),
+    path: ($all.paths[$k[1:] | join(",")].names | if . == null then null
+           else ($mount_points[$k[1]] // "[\($k[1])]") + "/" + (reverse | join("/")) end),
     change: $changes[$k[1:] | join(",")]
   }] as $rows
 | if $mode == "paths" then $rows[] | .path // empty | select(contains("\n") | not)
@@ -74,9 +80,10 @@ def bytes: map(.bytes) | add // 0;
         "  the build   \([$files[] | select(.path // "" | startswith($build_dir))] | bytes | mib)",
         "  containers  \([$files[] | select(.path // "" | test("^/var/lib/(docker|containerd)/"))] | bytes | mib)",
         "  the path at the end of the run, in parts of the bytes of the files:",
-        ({same: "holds the file", renamed: "the file got a new name", unlinked: "the file is deleted", gone: "a parent has a new name, or the cause is unknown"} as $words
+        ({same: "holds the file", newer: "holds a newer file with the same path", renamed: "the file got a new name", unlinked: "the file is deleted", gone: "a parent has a new name, or the cause is unknown"} as $words
           | [$files[] | select(.path) | . + {state: (
-              if $inodes[.path] == .inode then "same" else .change // "gone" end)}]
+              if $inodes[.path] == .inode then "same" elif $inodes[.path] then "newer"
+              else .change // "gone" end)}]
           | group_by(.state)[] | "    \(percent(bytes; $file_bytes)) \($words[.[0].state]), \(length) files")),
     ""
   end

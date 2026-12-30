@@ -215,7 +215,8 @@ tr '\n' '\0' < "$work/paths.txt" \
   echo "kernel    $(uname -r), $(bpftrace --version), $(nproc) processors, load average $load"
   echo "build     ${build[*]}, $seconds s"
   report summary
-  awk 'NR == 1 {printf "cost      %d runs of the probe, %.2f us for each run\n", $1, $2 / $1 / 1000}' "$work/cost.txt"
+  # The probe of the disk has the most runs, and then the probe of the renames.
+  awk '{printf "cost      %d runs of a probe, %.2f us for each run\n", $1, $2 / $1 / 1000}' "$work/cost.txt"
   awk '{printf "start     bpftrace attached its probes after %.1f s\n", $2 - $1}' "$work/writes.start.txt"
   echo "bpftrace  $(cat "$work/cpu.txt") s of CPU time with its start, $(cat "$work/rss.txt") KiB of memory"
   echo "errors    $(cat "$work"/*.err | wc -l) lines on standard error"

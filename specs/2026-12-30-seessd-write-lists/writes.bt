@@ -18,8 +18,10 @@
  *     4  metadata  a page of the block device, for example the journal of ext4
  *
  * Before the first map that holds a file, it prints the names of the path of that
- * file, from the file to the root of its file system, and then the line `end`. After
- * each second it prints the line `tick`.
+ * file, from the file to the root of its file system, and then the line `end`. When a
+ * file that it counted gets a new name, it prints the new path in the same form. Each
+ * line of a path holds the time at which the program started to read the path. The path
+ * with the latest time is the correct one. After each second it prints the line `tick`.
  */
 
 config = {
@@ -34,40 +36,60 @@ config = {
 let @even = percpuhash(16384);
 let @odd = percpuhash(16384);
 
-/* Prints each name of the path of `$inode`.
+/* The files that the program counted. When the map is full, the kernel drops the files
+ * that had no use for the longest time. */
+let @counted = lruhash(65536);
+
+/* Prints each name of the path from `$entry` to the root of its file system.
  *
  * Do not set `max_strlen` below 1024. `str` of bpftrace 0.25.0 then writes one byte after
  * its buffer. On a host with 32 processors, that byte is after the last buffer, and the
  * kernel refuses the program with the error -13. On a host with 6 processors it loads.
  * Thus each `str` gives its own size. NAME_MAX is 255 bytes, and one byte ends the text. */
-macro print_path($key, $inode) {
-  let $alias = (uint64)$inode->i_dentry.first;
-  if ($alias != 0) {
-    let $entry = (struct dentry *)($alias - offsetof(struct dentry, d_u.d_alias));
-    let $root = (uint64)$inode->i_sb->s_root;
-    for ($depth : 0..64) {
-      if ((uint64)$entry == $root) {
-        print(("end", $key, $depth, ""));
-        break;
-      }
-      /* An event holds the largest size of its text, thus a short name gets a short
-       * event. With one size, a `sync` of 8,000 files lost a third of the names. */
-      if ($entry->__d_name.len < 48) {
-        print(("name", $key, $depth, str($entry->__d_name.name, 48)));
-      } else {
-        print(("name", $key, $depth, str($entry->__d_name.name, 256)));
-      }
-      if ((uint64)$entry->d_parent == (uint64)$entry) { break; }
-      $entry = $entry->d_parent;
+macro print_path($file, $entry) {
+  let $time = nsecs;
+  let $name = $entry;
+  let $root = (uint64)$entry->d_sb->s_root;
+  for ($depth : 0..64) {
+    if ((uint64)$name == $root) {
+      print(("end", $time, $file, $depth, ""));
+      break;
     }
+    /* An event holds the largest size of its text, thus a short name gets a short
+     * event. With one size, a `sync` of 8,000 files lost a third of the names. */
+    if ($name->__d_name.len < 48) {
+      print(("name", $time, $file, $depth, str($name->__d_name.name, 48)));
+    } else {
+      print(("name", $time, $file, $depth, str($name->__d_name.name, 256)));
+    }
+    if ((uint64)$name->d_parent == (uint64)$name) { break; }
+    $name = $name->d_parent;
   }
 }
 
-macro count_file(@map, $disk, $inode, $bytes) {
-  let $key = ($disk, (uint32)$inode->i_sb->s_dev, (uint64)$inode->i_ino,
-              (uint32)$inode->i_generation);
-  if (!has_key(@map, $key)) { print_path($key, $inode); }
+macro count_file(@map, @counted, $disk, $inode, $bytes) {
+  let $file = ((uint32)$inode->i_sb->s_dev, (uint64)$inode->i_ino,
+               (uint32)$inode->i_generation);
+  let $key = ($disk, $file.0, $file.1, $file.2);
+  if (!has_key(@map, $key)) {
+    /* A rename after this line prints the new path, and a rename before it is in the
+     * path that the next lines read. Thus no rename gets lost. */
+    @counted[$file] = 1;
+    let $alias = (uint64)$inode->i_dentry.first;
+    if ($alias != 0) {
+      let $entry = (struct dentry *)($alias - offsetof(struct dentry, d_u.d_alias));
+      print_path($file, $entry);
+    }
+  }
   @map[$key] = sum($bytes);
+}
+
+/* Prints the new path of a file, if the program counted the file. */
+macro print_new_path(@counted, $entry) {
+  let $inode = $entry->d_inode;
+  let $file = ((uint32)$inode->i_sb->s_dev, (uint64)$inode->i_ino,
+               (uint32)$inode->i_generation);
+  if (has_key(@counted, $file)) { print_path($file, $entry); }
 }
 
 macro count_class(@epoch, @even, @odd, $disk, class, $bytes) {
@@ -136,10 +158,24 @@ rawtracepoint:vmlinux:block_bio_queue
     } else if ((($flags >> PG_writeback) & 1) == 0) {
       count_class(@epoch, @even, @odd, $disk, 3, $bytes);
     } else if (@epoch & 1) {
-      count_file(@odd, $disk, $inode, $bytes);
+      count_file(@odd, @counted, $disk, $inode, $bytes);
     } else {
-      count_file(@even, $disk, $inode, $bytes);
+      count_file(@even, @counted, $disk, $inode, $bytes);
     }
+  }
+}
+
+/* Many programs write a file with a temporary name, give it to the disk with `fsync`, and
+ * then give it its real name. A rename moves the entry of the file, thus the entry has
+ * its new name at the end of this function. */
+fexit:vfs_rename
+{
+  if (retval != 0) { return; }
+  $moved = args.rd->old_dentry;
+  print_new_path(@counted, $moved);
+  if (args.rd->flags & 2) {  /* RENAME_EXCHANGE: the two files change their names */
+    $other = args.rd->new_dentry;
+    print_new_path(@counted, $other);
   }
 }
 
