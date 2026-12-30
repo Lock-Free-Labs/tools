@@ -4,22 +4,50 @@
 //! of them. This module calculates the count from the entry files that are on the
 //! disk.
 
+use std::fs;
 use std::io;
 use std::path::Path;
 
+use walkdir::WalkDir;
+
+/// The directories that hold the entries. Each one has the first character of the
+/// keys of its entries as its name.
+const ENTRY_DIRECTORIES: [&str; 16] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f",
+];
+
 /// Counts the entry files of the sccache cache in `directory`.
 ///
+/// The count holds each file below [`ENTRY_DIRECTORIES`], at each depth, because the
+/// depth changes with the version of sccache. It leaves out `preprocessor`, which is a
+/// second cache with a limit of its own, and the temporary files at the root.
+///
+/// A file that sccache removes during the walk is not an error.
+///
 /// # Errors
-/// Returns an error when `directory` cannot be read, also when it does not exist.
+/// Returns an error when a directory cannot be read, also when `directory` does not
+/// exist. Such a count is too small, and each missing entry then looks like an
+/// eviction.
 pub(crate) fn count_entries(directory: &Path) -> io::Result<u64> {
-    let _ = directory;
-    Ok(0)
+    // An entry directory that does not exist is empty, but a cache directory that
+    // does not exist is not an empty cache.
+    fs::read_dir(directory)?;
+    let mut entries = 0;
+    for name in ENTRY_DIRECTORIES {
+        for found in WalkDir::new(directory.join(name)) {
+            match found.map_err(io::Error::from) {
+                Ok(found) if found.file_type().is_file() => entries += 1,
+                Ok(_) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+    Ok(entries)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use super::*;
 
     /// Writes one file at `path` in `cache`, with its directories.
