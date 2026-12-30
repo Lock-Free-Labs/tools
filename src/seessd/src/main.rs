@@ -1,5 +1,5 @@
-//! `seessd` ("see SSD"): the SMART values and the write rate of 1 to 3 NVMe disks of a
-//! Linux host.
+//! `seessd` ("see SSD"): the SMART values, the write rate, and the requests in flight of 1
+//! to 3 NVMe disks of a Linux host, and the data that waits in RAM for its disks.
 //!
 //! On a terminal, `seessd` shows a [`live`] view, which takes a reading each interval. In
 //! each other place, it takes two readings, prints one [`mod@frame`], and stops. It starts no
@@ -70,33 +70,46 @@ const DEFAULT_WINDOW: Duration = Duration::from_mins(15);
 /// readings to show a change.
 const MIN_INTERVALS_PER_WINDOW: u32 = 10;
 
-/// The part of the long help about the block of one disk.
+/// The part of the long help about the blocks of a frame.
 const BLOCK_HELP: &str = "\
+The block of the host is above the disks:
+  host              The data in RAM that waits for all of the disks of the host.
+  Dirty             The dirty pages: the data that waits for a write.
+  Writeback         The pages that the kernel writes to a disk now.
+  n/a               The host does not give this value, here or below.
+
 The block of each disk:
-  Title    The disk, its model, its temperature, the spare blocks that stay and
-           the threshold below which the disk reports a fault, and the part of
-           the rated life that the disk used, which can be above 100 %.
-  read     The bytes that the host read in the life of the disk.
-  written  The bytes that the host wrote in the life of the disk.
-  write    The write rate: its history, its value of now, and the bytes of the
-           window. One frame gives the bytes between its two readings.
-  read     The same for the reads.
+  Title             The disk, its model, its temperature, the spare blocks that
+                    stay and the threshold below which the disk reports a fault,
+                    and the part of the rated life that the disk used, which can
+                    be above 100 %.
+  read              The bytes that the host read in the life of the disk.
+  written           The bytes that the host wrote in the life of the disk.
+  write             The write rate: its history, its value of now, and the bytes
+                    of the window. One frame gives the bytes between its two
+                    readings.
+  read              The same for the reads.
+  writes in flight  The write requests that the disk did not complete.
+  reads in flight   The same for the reads.
 
   The newest column of a history is at the right edge. A column shows the
-  largest rate of its readings, from 0 to the largest rate of the disk. An empty
-  column has no reading.
+  largest value of its readings, from 0 to the largest value of the row. The two
+  rates of a disk have one scale. An empty column has no reading.
 
-  The SMART values need root. Without root, the rates continue, and the block
-  gives the command for root. If a reading fails, its error and a command are
-  above the disks, and the last values stay.
+  A low terminal first hides the requests in flight, and then whole disks.
+
+  The SMART values need root. Without root, the other values continue, and the
+  block gives the command for root. If a reading of a disk fails, its error and
+  a command are above the disks. The last SMART values and rates stay.
 
   Press q, Esc, or Ctrl-C to stop.";
 
 /// Shows the SMART values and the write rate of 1 to 3 NVMe disks of this Linux host.
 ///
-/// On a terminal, seessd shows a live view with a history of the rates. With
-/// `--one-shot`, or when standard output is not a terminal, seessd takes two readings,
-/// prints one frame with no history, and stops.
+/// It also shows the requests in flight of each disk, and the data that waits in RAM for
+/// the disks of the host. On a terminal, seessd shows a live view with a history of these
+/// values and of the rates. With `--one-shot`, or when standard output is not a terminal,
+/// seessd takes two readings, prints one frame with no history, and stops.
 #[derive(Debug, Parser)]
 #[command(name = "seessd", version = version_string!(), after_long_help = BLOCK_HELP)]
 struct Cli {

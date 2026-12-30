@@ -17,7 +17,7 @@
 //! ```
 //!
 //! An error is a sentence with the fact, and then `Run:` with one command. It is above
-//! the host, or in the block of its disk when the disk never gave the value.
+//! the disks, or in the block of its disk when the disk never gave the value.
 //!
 //! Each sparkline has the same width, and the width does not change with a value.
 //! Thus each column covers the same time in each row, and it stays in place from one
