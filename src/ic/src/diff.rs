@@ -3,7 +3,6 @@
 //! [`compare`] takes two decoded pictures and gives one picture of the
 //! differences, the regions that differ, and a count of the pixels that
 //! differ. The module reads no file and writes no terminal.
-#![deny(clippy::indexing_slicing)]
 
 use anyhow::{bail, Result};
 use image::{DynamicImage, Rgba, RgbaImage};

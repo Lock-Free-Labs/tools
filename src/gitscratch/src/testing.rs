@@ -18,6 +18,11 @@
 //! off too, because the rule it applies is the `GIT_` prefix rather than a list
 //! of names.
 
+#![allow(
+    clippy::indexing_slicing,
+    reason = "a panic in a test helper is a failed test"
+)]
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;

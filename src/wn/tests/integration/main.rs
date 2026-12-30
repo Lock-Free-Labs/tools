@@ -9,6 +9,10 @@
     clippy::expect_used,
     reason = "every unwrap in these tests is an assertion, not an unhandled error: on the temporary directory and the fixture files that a test just made, or on the spawn of the freshly built binary"
 )]
+#![allow(
+    clippy::indexing_slicing,
+    reason = "a panic in a test helper is a failed test"
+)]
 
 mod cli;
 mod hostile_git_environment;

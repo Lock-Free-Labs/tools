@@ -8,6 +8,11 @@
 //! environment or a process of its own thus starts this binary again, with
 //! `gitscratch::testing::run_child_half`.
 
+#![allow(
+    clippy::indexing_slicing,
+    reason = "a panic in a test helper is a failed test"
+)]
+
 mod background;
 mod bisect;
 mod conflicts;

@@ -10,6 +10,10 @@
     clippy::unwrap_used,
     reason = "every unwrap in these tests is an assertion, not an unhandled error"
 )]
+#![allow(
+    clippy::indexing_slicing,
+    reason = "a panic in a test helper is a failed test"
+)]
 
 mod backups;
 mod transcript;

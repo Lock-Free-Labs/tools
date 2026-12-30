@@ -10,6 +10,10 @@
     clippy::expect_used,
     reason = "every unwrap in this binary is an assertion, not an unhandled error"
 )]
+#![allow(
+    clippy::indexing_slicing,
+    reason = "a panic in a test helper is a failed test"
+)]
 
 mod annotations;
 mod golden;

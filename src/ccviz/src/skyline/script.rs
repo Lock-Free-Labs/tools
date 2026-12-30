@@ -123,10 +123,6 @@ _days = [
 }
 
 #[cfg(test)]
-#[expect(
-    clippy::indexing_slicing,
-    reason = "a wrong index in a test is a failure of that test"
-)]
 mod tests {
     use std::collections::HashMap;
 
