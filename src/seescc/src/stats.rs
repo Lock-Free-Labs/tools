@@ -126,12 +126,52 @@ pub(crate) struct Stats {
     pub version: String,
 }
 
+/// The text before the path in the location of a cache on the local disk.
+const LOCAL_DISK: &str = "Local disk: ";
+
 impl Stats {
     /// The directory of the cache, or `None` when the cache is not on the local
     /// disk or when the location has a form that seescc does not know.
+    ///
+    /// A relative path gives `None` too. It is relative to the directory of the
+    /// sccache server, which sccache does not give.
     pub(crate) fn local_cache_directory(&self) -> Option<PathBuf> {
-        None
+        let quoted = self.cache_location.strip_prefix(LOCAL_DISK)?;
+        let path = PathBuf::from(unquote(quoted)?);
+        path.is_absolute().then_some(path)
     }
+}
+
+/// Reads text that Rust wrote with `{:?}`, as sccache writes the path of its cache.
+///
+/// Gives `None` for text with no quotes, for text with more than one quoted part,
+/// and for an escape that does not name a character. A path that is not UTF-8 has
+/// such an escape (`\xff`).
+fn unquote(quoted: &str) -> Option<String> {
+    let inner = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    let mut characters = inner.chars();
+    let mut text = String::with_capacity(inner.len());
+    while let Some(character) = characters.next() {
+        text.push(match character {
+            '"' => return None,
+            '\\' => match characters.next()? {
+                '0' => '\0',
+                't' => '\t',
+                'r' => '\r',
+                'n' => '\n',
+                same @ ('\\' | '"' | '\'') => same,
+                'u' => {
+                    let rest = characters.as_str().strip_prefix('{')?;
+                    let (code, rest) = rest.split_once('}')?;
+                    characters = rest.chars();
+                    char::from_u32(u32::from_str_radix(code, 16).ok()?)?
+                }
+                _ => return None,
+            },
+            plain => plain,
+        });
+    }
+    Some(text)
 }
 
 /// Parse an sccache `--show-stats --stats-format=json` payload into [`Stats`].
