@@ -341,6 +341,75 @@ mod tests {
         );
     }
 
+    /// Puts `later` behind the digits of `held`, thus a test sees each merge and
+    /// its order.
+    fn append(held: &mut Sample, later: Sample) {
+        held.0 = held.0 * 10 + later.0;
+    }
+
+    /// The number of each sample of `history`, with its time after `base`.
+    fn held(history: &History<Sample>, base: Instant) -> Vec<(Duration, u64)> {
+        history
+            .samples
+            .iter()
+            .map(|(at, sample)| (at.duration_since(base), sample.0))
+            .collect()
+    }
+
+    /// A history with a window of `window`, after a `push_merged` of each sample
+    /// with its second.
+    fn merged(base: Instant, window: u64, step: u64, samples: &[(u64, u64)]) -> History<Sample> {
+        let mut history = History::new(Duration::from_secs(window), base);
+        for &(second, tag) in samples {
+            history.push_merged(
+                base + Duration::from_secs(second),
+                Sample(tag),
+                Duration::from_secs(step),
+                append,
+            );
+        }
+        history
+    }
+
+    #[test]
+    fn a_sample_a_full_step_after_the_newest_one_is_a_new_sample() {
+        let base = Instant::now();
+        let history = merged(base, 100, 10, &[(0, 1), (10, 2)]);
+        assert_eq!(
+            held(&history, base),
+            [(Duration::ZERO, 1), (Duration::from_secs(10), 2)]
+        );
+    }
+
+    #[test]
+    fn a_merged_group_keeps_the_instant_of_its_first_sample() {
+        // Each sample is less than a step after the one before it. A group that
+        // took the instant of its last sample would merge without end.
+        let base = Instant::now();
+        let history = merged(base, 100, 10, &[(0, 1), (6, 2), (12, 3)]);
+        assert_eq!(
+            held(&history, base),
+            [(Duration::ZERO, 12), (Duration::from_secs(12), 3)]
+        );
+    }
+
+    #[test]
+    fn a_push_that_merges_removes_the_old_samples() {
+        let base = Instant::now();
+        let history = merged(base, 10, 5, &[(0, 1), (8, 2), (12, 3)]);
+        assert_eq!(held(&history, base), [(Duration::from_secs(8), 23)]);
+    }
+
+    #[test]
+    fn a_step_of_zero_never_merges() {
+        let base = Instant::now();
+        let history = merged(base, 10, 0, &[(1, 1), (1, 2)]);
+        assert_eq!(
+            held(&history, base),
+            [(Duration::from_secs(1), 1), (Duration::from_secs(1), 2)]
+        );
+    }
+
     #[test]
     fn columns_gives_each_sample_of_a_column_oldest_first() {
         // window = 4s over 4 columns, thus 1s for each. The largest sample of
