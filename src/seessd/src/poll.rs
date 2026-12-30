@@ -1,10 +1,12 @@
 //! The readings of the host and of the picked disks: the backlog, the counters and the
 //! requests in flight of sysfs, and the values of the SMART log page.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use blockdev::{InFlight, Transferred};
+use meminfo::Key;
 use shellquote::shell_quote;
 use thiserror::Error;
 
@@ -250,43 +252,52 @@ impl Reader {
     /// One reading of the host. `clock` gives the time of the reading, and then the time
     /// of the counters of each disk. `health` gives the SMART values of a disk.
     ///
-    /// The counters of all disks come first, because a slow disk can delay its SMART
-    /// values.
+    /// The SMART values come last, because a slow disk can delay them.
     pub fn poll(
         &self,
         mut clock: impl FnMut() -> Instant,
         mut health: impl FnMut(Controller) -> Result<Health, smart::Fault>,
     ) -> Reading {
         let at = clock();
-        let counters: Vec<_> = self
+        let backlog = self.backlog();
+        let of_the_kernel: Vec<_> = self
             .disks
             .iter()
-            .map(|disk| self.counters_of(disk, clock()))
+            .map(|disk| (self.in_flight_of(disk), self.counters_of(disk, clock())))
             .collect();
-        let disks = counters
+        let disks = of_the_kernel
             .into_iter()
             .zip(&self.disks)
-            .map(|(counters, disk)| Poll {
+            .map(|((in_flight, counters), disk)| Poll {
                 counters,
-                in_flight: self.in_flight_of(disk),
+                in_flight,
                 health: health(disk.controller),
             })
             .collect();
-        Reading {
-            at,
-            backlog: self.backlog(),
-            disks,
-        }
+        Reading { at, backlog, disks }
     }
 
     /// The backlog of the host.
     fn backlog(&self) -> Backlog {
-        Backlog::default()
+        // A file that does not open has no line, thus it gives no value.
+        let text = fs::read_to_string(&self.memory).unwrap_or_default();
+        Backlog {
+            dirty: meminfo::bytes(&text, Key::Dirty).ok(),
+            writeback: meminfo::bytes(&text, Key::Writeback).ok(),
+        }
     }
 
-    /// The requests in flight of `disk`.
-    fn in_flight_of(&self, _disk: &Disk) -> Option<InFlight> {
-        None
+    /// The requests in flight of `disk`, or `None` when one of its namespaces does not
+    /// give them. A disk with no block device has none.
+    fn in_flight_of(&self, disk: &Disk) -> Option<InFlight> {
+        if !disk.has_block_device() {
+            return None;
+        }
+        disk.namespaces
+            .iter()
+            .map(|name| self.block.in_flight(name))
+            .sum::<Result<_, _>>()
+            .ok()
     }
 
     /// The counters of `disk` at the time `at`.
