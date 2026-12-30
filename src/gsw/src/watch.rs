@@ -3736,8 +3736,9 @@ where
         // puts its reason on a free row. Enter on the worktree that the frame
         // shows opens nothing, because the frame shows it already.
         Event::ListGo => {
-            if let Some(list) = state.ui.close_list() {
-                let target = list.selected().path.clone();
+            let list = state.ui.close_list();
+            let selected = list.as_ref().and_then(WorktreeList::selected);
+            if let Some(target) = selected.map(|entry| entry.path.clone()) {
                 if target != state.current {
                     state.switch_to(target, clock, &mut hooks.switch);
                 }

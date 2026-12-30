@@ -907,7 +907,7 @@ impl Stream {
                 // The end of the file as it stands. The child writes more after
                 // this, and the next read starts where this one stopped.
                 Ok(0) => break,
-                Ok(read) => bytes.extend_from_slice(&buffer[..read]),
+                Ok(read) => bytes.extend(buffer.iter().take(read)),
                 // A signal arrived mid-read. Nothing was lost and nothing is
                 // wrong.
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}

@@ -821,7 +821,12 @@ fn drain(stream: Option<impl std::io::Read>, report: &(dyn Fn(String) + Sync)) {
             // End of file: the child closed this pipe.
             Ok(0) => break,
             Ok(read) => {
-                for line in splitter.feed(&buffer[..read]) {
+                // A reader that reports more bytes than the buffer holds is
+                // defective, and the pass stops.
+                let Some(chunk) = buffer.get(..read) else {
+                    break;
+                };
+                for line in splitter.feed(chunk) {
                     report(line);
                 }
             }
@@ -2266,22 +2271,26 @@ const SILENT_FAILURE: &str = "git push failed";
 /// a blank row that reads as success.
 fn failure_lines(output: &str) -> Vec<String> {
     let meaningful = |line: &&str| !line.trim().is_empty();
-    let pick = |lines: Vec<String>| -> Vec<String> {
-        let Some(last) = lines.len().checked_sub(1) else {
+    let pick = |mut lines: Vec<String>| -> Vec<String> {
+        let Some(last) = lines.pop() else {
             return lines;
         };
-        let conflict = |index: &usize| lines[*index].trim_start().starts_with(CONFLICT_PREFIX);
         // Nearest the end first, and every conflict line before any other.
-        let above = (0..last).rev();
-        let mut kept: Vec<usize> = above
-            .clone()
-            .filter(conflict)
-            .chain(above.filter(|index| !conflict(index)))
+        let (conflicts, others): (Vec<_>, Vec<_>) = lines
+            .into_iter()
+            .enumerate()
+            .rev()
+            .partition(|(_, line)| line.trim_start().starts_with(CONFLICT_PREFIX));
+        let mut kept: Vec<(usize, String)> = conflicts
+            .into_iter()
+            .chain(others)
             .take(MAX_STATUS_ROWS - 1)
-            .chain(std::iter::once(last))
             .collect();
         kept.sort_unstable();
-        kept.into_iter().map(|index| lines[index].clone()).collect()
+        kept.into_iter()
+            .map(|(_, line)| line)
+            .chain(std::iter::once(last))
+            .collect()
     };
 
     let mut lines = pick(
@@ -3462,7 +3471,9 @@ mod ui_tests {
     /// The label of the row under the cursor of the open list of `ui`, or
     /// `None` when no list is open.
     fn cursor_of(ui: &PushUi) -> Option<&str> {
-        ui.list().map(|list| list.selected().label.as_str())
+        ui.list()
+            .and_then(|list| list.selected())
+            .map(|entry| entry.label.as_str())
     }
 
     #[test]
@@ -3503,8 +3514,8 @@ mod ui_tests {
 
         let closed = ui.close_list().expect("a close gives the open list back");
         assert_eq!(
-            closed.selected().label,
-            "charlie",
+            closed.selected().map(|entry| entry.label.as_str()),
+            Some("charlie"),
             "the list comes back with its cursor",
         );
         assert_eq!(ui.mode(), InputMode::Normal, "the keys go back to normal");

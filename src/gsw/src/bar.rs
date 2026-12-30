@@ -31,15 +31,12 @@ pub fn render_bar(value: u32, max: u32, width: usize) -> String {
     for _ in 0..full_cells {
         result.push('█');
     }
-    if full_cells < width && partial > 0 {
-        result.push(EIGHTHS[partial]);
-        for _ in (full_cells + 1)..width {
-            result.push(EMPTY);
-        }
-    } else {
-        for _ in full_cells..width {
-            result.push(EMPTY);
-        }
+    let part = EIGHTHS
+        .get(partial)
+        .filter(|_| full_cells < width && partial > 0);
+    result.extend(part);
+    for _ in (full_cells + usize::from(part.is_some()))..width {
+        result.push(EMPTY);
     }
     result
 }
