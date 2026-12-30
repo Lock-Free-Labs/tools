@@ -529,8 +529,19 @@ fn tell(message: &str) {
 
 /// Gives the part of `buffer` that a read filled, which is its first `count`
 /// bytes.
+///
+/// # Errors
+///
+/// Fails when the read reported more bytes than `buffer` holds. Only a
+/// defective reader does this.
 fn read_part(buffer: &[u8], count: usize) -> io::Result<&[u8]> {
-    Ok(buffer.get(..count).unwrap_or_default())
+    buffer.get(..count).ok_or_else(|| {
+        io::Error::other(format!(
+            "a read reported {count} bytes for a buffer of {} bytes. This is a defect of beta or \
+             of the system, and no fix is known.",
+            buffer.len()
+        ))
+    })
 }
 
 /// Tells whether a read that failed with `error` can succeed later.
