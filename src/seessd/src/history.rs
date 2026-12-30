@@ -839,7 +839,8 @@ mod tests {
 
     /// A reading of the two disks at `millis` after `start`. The host has `dirty` bytes
     /// and twice as many bytes in the writeback. The first disk has `requests` reads and
-    /// writes in flight, and the second disk has one more of each.
+    /// writes in flight, and the second disk has one more of each. The time of the counters
+    /// of the disks is 300 ms and 600 ms later.
     fn levels(
         start: Instant,
         millis: u64,
@@ -852,7 +853,7 @@ mod tests {
                 reads: reads + more,
                 writes: writes + more,
             }),
-            ..good(at, 0, 0)
+            ..good(after(at, 300 * (more + 1)), 0, 0)
         };
         Reading {
             at,
@@ -925,6 +926,20 @@ mod tests {
             // The first reading is on the edge at 1 s, and the picture starts at -6 s.
             let expected = [[None; 7].as_slice(), &[Some(first), None, Some(last)]].concat();
             assert_eq!(*columns, expected);
+        }
+    }
+
+    /// The rates have the edges of the levels, also when their counters come later.
+    #[test]
+    fn the_rates_and_the_levels_of_a_reading_are_in_the_same_column() {
+        let start = Instant::now();
+        let mut history = history_of_levels(start, WINDOW, Some(0), None);
+        history.record(levels(start, 3000, Some(0), None));
+        let now = after(start, 5200);
+        for disk in history.disks() {
+            let rates = disk.peaks(now, 10).into_iter();
+            let written: Vec<_> = rates.map(|rate| Some(rate?.written)).collect();
+            assert_eq!(written, history.dirty().peaks(now, 10));
         }
     }
 

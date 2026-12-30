@@ -42,10 +42,13 @@ pub fn counters(at: Instant, read: u64, written: u64) -> Counters {
     }
 }
 
-/// A reading of `disks` on a host that gives no backlog.
+/// A reading of `disks` on a host that gives no backlog, at the time of the first counters.
 pub fn reading(disks: Vec<Poll>) -> Reading {
+    let mut good = disks.iter().filter_map(|disk| disk.counters.as_ref().ok());
     Reading {
-        at: Instant::now(),
+        at: good
+            .next()
+            .map_or_else(Instant::now, |counters| counters.at),
         backlog: Backlog::default(),
         disks,
     }
