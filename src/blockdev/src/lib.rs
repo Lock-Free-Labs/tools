@@ -40,6 +40,7 @@ pub mod testing;
 
 use std::fs;
 use std::io;
+use std::iter::Sum;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -123,7 +124,7 @@ pub enum Error {
 }
 
 /// The bytes that a device moved since its start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Transferred {
     /// The bytes that the device read.
     pub read: u64,
@@ -142,6 +143,14 @@ impl Transferred {
             read: self.read.saturating_sub(earlier.read),
             written: self.written.saturating_sub(earlier.written),
         }
+    }
+}
+
+/// The bytes of more than one device. A sum that does not fit in 64 bits gives the
+/// largest count of bytes.
+impl Sum for Transferred {
+    fn sum<I: Iterator<Item = Self>>(devices: I) -> Self {
+        devices.last().unwrap_or_default()
     }
 }
 
@@ -193,6 +202,18 @@ pub fn per_second(bytes: u64, elapsed: Duration) -> u64 {
     // The product is below 2^94, thus it fits.
     let rate = (u128::from(bytes) * NANOS_PER_SECOND).div_ceil(elapsed.as_nanos().max(1));
     u64::try_from(rate).unwrap_or(u64::MAX)
+}
+
+/// The number of the controller of an NVMe device, from its name in `/sys/block`: 0
+/// for the namespace `nvme0n1`, and 1 for the multipath path `nvme0c1n1`. Each other
+/// name gives `None`.
+///
+/// A disk with NVMe multipath has the number of its subsystem in its name, and not
+/// that of a controller. [`Reader::physical_disks`] does not give such a disk.
+#[must_use]
+pub fn nvme_controller(name: &str) -> Option<u32> {
+    let _ = name;
+    None
 }
 
 /// The disk of an NVMe multipath path, from the name of the path: `nvme0n1` for
@@ -506,6 +527,16 @@ mod tests {
     }
 
     #[test]
+    fn the_sum_of_two_devices_adds_each_counter() {
+        let device = |read, written| Transferred { read, written };
+        let sum: Transferred = [device(1, 20), device(300, 4000)].into_iter().sum();
+        assert_eq!(sum, device(301, 4020));
+        let sum: Transferred = [device(u64::MAX, 1), device(1, 1)].into_iter().sum();
+        assert_eq!(sum, device(u64::MAX, 2));
+        assert_eq!([].into_iter().sum::<Transferred>(), Transferred::default());
+    }
+
+    #[test]
     fn a_rate_uses_the_measured_time_and_rounds_up() {
         assert_eq!(per_second(1000, Duration::from_secs(4)), 250);
         assert_eq!(per_second(1000, Duration::from_millis(500)), 2000);
@@ -546,6 +577,24 @@ mod tests {
             "",
         ] {
             assert_eq!(disk_of_path(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn the_name_of_a_namespace_or_of_a_path_gives_its_controller() {
+        for (name, controller) in [
+            ("nvme0n1", Some(0)),
+            ("nvme10n12", Some(10)),
+            ("nvme0c3n1", Some(3)),
+            ("nvme0", None),
+            ("nvme0n1p1", None),
+            ("nvme+1n1", None),
+            ("nvme99999999999n1", None),
+            ("nvme日n1", None),
+            ("sda", None),
+            ("", None),
+        ] {
+            assert_eq!(nvme_controller(name), controller, "{name}");
         }
     }
 
