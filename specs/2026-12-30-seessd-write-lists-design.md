@@ -173,11 +173,12 @@ both probes.
    inode to each parent, 64 levels at most, and it prints each name. It does this one time
    in each second for each file with new bytes. Thus the names are those at the time of
    the writeback. The kernel can remove the entry of a file from memory before the
-   writeback. Such a file gets no name, and its row gives the inode and the mount point.
+   writeback. Such a file gets no name, and its row is `inode 812 of /data`, with its inode
+   and its mount point.
 2. **The mount point** comes from `/proc/self/mountinfo`: the first mount of that device
    number whose root is `/`. If only a bind mount exists, the row removes the root of that
-   mount from the path. If no mount exists, the row starts with the device number, for
-   example `[7:17]/store/object`.
+   mount from the path. If no mount holds the file, the row starts with the device number,
+   for example `[7:17]/store/object`.
 3. **Docker (D-1095-4).** The files of a container are files of the upper layer, and each
    overlay mount names that layer in its option `upperdir`. If a path is below an
    `upperdir`, the row shows the same file below the mount point of the overlay. On 99-ts,
@@ -193,6 +194,24 @@ both probes.
 **`path()` of `bpftrace` is not necessary.** The kernel permits it only in some
 functions, such as `filp_close`. A file that stays open, for example a log, gives no such
 event.
+
+### Rows with no path of the host
+
+A file with no name, and a file of a device with no mount, have no path of the host. Each of
+them still has a parent directory, thus its bytes get to `/` as those of each other file:
+
+| The row | Its parent directory |
+|---|---|
+| `inode 812 of /data` | the mount point, `/data` |
+| `[7:17]/store/object` | `[7:17]/store`, and then `[7:17]` |
+| `inode 812 of [7:17]` | `[7:17]` |
+| `[7:17]`, which is only in the directory list | `/` |
+
+Such a row never gets the mark `(gone)`, because an `lstat` of its text tells nothing about
+the file.
+
+The code holds the kind of a path in a type, and not only in the text, because a directory
+of `/` can also have the name `[7:17]`.
 
 ### Files that get a new name
 
@@ -217,10 +236,11 @@ the time of the writeback are then the temporary ones.
 **A row is a path, and not an inode.** When a new version replaces a file, the path stays,
 and the bytes of the two versions are in one row.
 
-Each row that is on the screen gets one `lstat` for each new frame. If nothing is at the
-path, the row gets the mark `(gone)`, and it stays until its bytes leave the window. The
-word is `gone` and not `deleted`, because a rename of a parent directory also frees the
-path. A different inode at the path gets no mark, because it is a new version of the file.
+Each row on the screen that has a path of the host gets one `lstat` for each new frame. If
+nothing is at the path, the row gets the mark `(gone)`, and it stays until its bytes leave
+the window. The word is `gone` and not `deleted`, because a rename of a parent directory
+also frees the path. A different inode at the path gets no mark, because it is a new
+version of the file.
 
 A probe on each delete is not necessary, because the `lstat` finds the same fact.
 
@@ -336,14 +356,15 @@ parameter. `seessd` gives each map the time at which it read the line.
   not to the path. Bytes that are in the rest of a directory stay there.
 - **The file list** has the paths with the most bytes, the largest first. A row is the sum of
   each file that has this path now. Thus the versions of one file are one row, but each
-  version is one entry. Equal rows are in the order of their paths. A file with no path is a
+  version is one entry. Equal rows are in the order of their paths. A file with no name is a
   row of its own.
 - **The directory list** has the directories with the most bytes, the largest first. The
   bytes of a directory are those of each file and each rest below it. A directory is not in
   the list when one of its direct subdirectories has at least 90% of its bytes (D-1095-5),
   thus when `10 × child ≥ 9 × directory` in `u128`. A direct subdirectory is sufficient,
   because a deeper one never has more bytes.
-- **A path is text of the host**, thus `/` includes a loop device below it.
+- **A path is text of the host**, thus `/` includes a loop device below it. It also includes
+  the [rows with no path of the host](#rows-with-no-path-of-the-host).
 
 **The invariant:** for each disk, the bytes of `/` are equal to the bytes of all of the
 files in the window, for each `--max-files` and after each rename.
@@ -402,7 +423,7 @@ Each part is one issue, below the size limit of one review:
 | Part | Its content | Its tests |
 |---|---|---|
 | 1. Events | `writes.bt` moves to `src/seessd/src/`, and `measure.sh` reads it there. `events.jsonl` moves to the fixtures. The parser of the lines, and the start and the end of the child. | The parser reads `events.jsonl`. Two mixed paths, a later path, and a path with no end. Each malformed line adds 1 to a count and causes no panic. A child with a killed reader ends. |
-| 2. Aggregation | The entries, the window, the bound, the new paths, and the two lists. | Old events expire. A directory includes its subdirectories. The rule of 90%. Three versions of one file are one row. A rename to a different directory moves the bytes. The bound, and the invariant of `/`. |
-| 3. Paths | `/proc/self/mountinfo`, the overlay rule, and the mark `(gone)`. The device numbers of the namespaces. | A fixture of `mountinfo` with `dm`, both kinds of loop device, overlay, and an unknown device. Each write counts for the correct disk one time, or for none. A path with a new inode has no mark. A disk with two namespaces has one column, and a multipath path counts at its disk. |
+| 2. Aggregation | The entries, the window, the bound, the new paths, and the two lists. | Old events expire. A directory includes its subdirectories. The rule of 90%. Three versions of one file are one row. A rename to a different directory moves the bytes. The bound, and the invariant of `/`, also with a file that has no name and a file of a device with no mount. |
+| 3. Paths | `/proc/self/mountinfo`, the overlay rule, and the mark `(gone)`. The device numbers of the namespaces. | A fixture of `mountinfo` with `dm`, both kinds of loop device, overlay, and an unknown device. Each write counts for the correct disk one time, or for none. A path with a new inode has no mark, and a row with no path of the host has none. A disk with two namespaces has one column, and a multipath path counts at its disk. |
 | 4. Screen | The columns, the lines without root and without `bpftrace`, the two options, and the README. It needs parts 1 to 3. | A render at a fixed width with 1, 2, and 3 disks, and the `sudo` line. |
 | 5. Check on 99-ts | A person compares the lists with a known write, a renamed file, and a write in a container, and runs `measure.sh` again for the cost of the second probe. It has the label `manual-verification`, and it needs part 4. | None. |
