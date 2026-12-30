@@ -281,13 +281,13 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
 /// The frame of `history` that stays: with no sparkline, and with each disk.
 ///
 /// `width` is the width of the terminal. In a pipe, no line is too long.
-fn one_frame(history: &History, units: Units, _width: usize) -> String {
+fn one_frame(history: &History, units: Units, width: usize) -> String {
     let style = Style {
         units,
         sparklines: false,
     };
     let size = Size {
-        width: termsize::stdout_columns().map_or(usize::MAX, usize::from),
+        width,
         height: usize::MAX,
     };
     frame(history, Instant::now(), style, size)
