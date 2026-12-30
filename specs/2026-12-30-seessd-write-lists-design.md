@@ -129,8 +129,17 @@ On `nvme1n1`, a program writes each new version of a file with a temporary name,
 the disk with `fsync`, and then gives it its real name. Without a probe on renames, each row
 of that disk showed a path that did not exist, and the versions of 3 files took 15 rows.
 `writes.bt` thus got two probes on names after this run, for a new name and for a new link.
-The rule that counts the bytes did not change. The two probes ran only in the test machine,
-thus their cost on 99-ts is not known. The host had about 290 renames each second.
+The two probes ran only in the test machine, thus their cost on 99-ts is not known. The host
+had about 290 renames each second.
+
+The probe that counts the bytes also changed after this run, in three ways:
+
+- It takes the disks from the map `@disks`. In this run, it took at most 3 disks.
+- It reads each page of a command. In this run, it read at most 1,024 parts of a command.
+- `O_DIRECT` from huge pages is in the class `direct`. In this run, such bytes were in the
+  class `kernel`.
+
+This run saw each byte of its two disks, thus the first two changes do not change its numbers.
 
 ### In a test machine
 
