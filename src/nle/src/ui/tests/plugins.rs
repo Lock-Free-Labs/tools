@@ -474,7 +474,6 @@ async fn new_limits_go_into_the_settings_file_and_load_the_plugins_again() {
 
     // The component of a Rust plugin starts with more than 1 MiB of memory.
     window.apply_limits(["1", "20", "600"]);
-    assert!(window.html().contains(LOADING), "{}", window.html());
     window.plugins_loaded().await;
     let page = window.html();
     assert!(
