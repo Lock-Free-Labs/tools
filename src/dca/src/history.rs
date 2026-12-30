@@ -72,8 +72,31 @@ impl Sample {
     }
 
     /// Takes the values of `later`, a reading that is close to this one.
+    ///
+    /// A column shows the largest value of its samples. Thus this sample keeps the
+    /// largest value of each row, and a merge hides no peak. A stall replaces each
+    /// other state, and a time to drain replaces [`State::Held`] and
+    /// [`State::Clear`].
     fn merge(&mut self, later: Sample) {
-        *self = later;
+        self.dirty = self.dirty.max(later.dirty);
+        self.writeback = self.writeback.max(later.writeback);
+        self.writers_wait |= later.writers_wait;
+        self.state = match (self.state, later.state) {
+            (State::Stalled, _) | (_, State::Stalled) => State::Stalled,
+            (State::Draining(first), State::Draining(second)) => State::Draining(first.max(second)),
+            (State::Draining(time), _) | (_, State::Draining(time)) => State::Draining(time),
+            (State::Held | State::Clear, held_or_clear) => held_or_clear,
+        };
+        for (index, requests) in later.in_flight.into_iter().enumerate() {
+            match self.in_flight.get_mut(index) {
+                Some(most) => {
+                    most.reads = most.reads.max(requests.reads);
+                    most.writes = most.writes.max(requests.writes);
+                }
+                // The device came after the first reading of this sample.
+                None => self.in_flight.push(requests),
+            }
+        }
     }
 }
 
@@ -236,7 +259,7 @@ impl Columns<'_> {
     }
 }
 
-/// The largest value that `value` gives for a reading of `column`.
+/// The largest value that `value` gives for a sample of `column`.
 fn largest(column: &Column<'_, Sample>, value: impl Fn(&Sample) -> Option<f64>) -> Cell {
     column
         .iter()

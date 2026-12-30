@@ -22,7 +22,7 @@ dca --format json
 
 - `--one-shot`: Print one report and stop, also when standard output is a terminal.
 - `--interval <DURATION>`: The time between two readings, for example `500ms` or `1s`. The default is `1s`. A value below `250ms` is an error, because a shorter interval gives a rate with too much noise.
-- `--window <DURATION>`: The length of the history of the live view, for example `15m` or `2h`. The default is `15m`. A window shorter than 10 intervals is an error. The report has no history, thus the default window does not limit its interval.
+- `--window <DURATION>`: The length of the history of the live view, for example `15m` or `2h`. The default is `15m`. A long window keeps at most about 4,096 samples, and a peak stays visible. A window shorter than 10 intervals is an error. The report has no history, thus the default window does not limit its interval.
 - `--device <NAME>`: A device of `/sys/block` to read. Give the flag again for each more device. The default is each physical disk.
 - `--format <FORMAT>`: `human` gives one value on each line, and it is the default. `json` gives one JSON object, and it always gives the report, also on a terminal.
 - `-V`, `--version`: Print the version, the git hash, and whether the build was clean.
