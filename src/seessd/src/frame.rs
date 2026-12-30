@@ -1138,6 +1138,11 @@ mod tests {
             lines(&view.glyphs(LIVE, 80, 11)),
             [&first[..], &second, &block, &["+1 more disk"]].concat()
         );
+        // The count of the hidden disks takes a row from the banner, not from the block.
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, 9)),
+            [&first[..], &second[..1], &block, &["+1 more disk"]].concat()
+        );
     }
 
     #[test]
