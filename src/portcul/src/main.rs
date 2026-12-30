@@ -6,28 +6,39 @@
 //! Navigate with arrow keys, kill with 'd' or Enter, force kill (SIGKILL) with
 //! 'D', refresh with 'r'. Filter the rows by process name or port with '/'.
 //!
+//! `portcul 8080` and `portcul 3000-3999` show only the processes on these ports.
+//!
 //! If standard output is not a terminal, prints the same processes as a plain
 //! table and exits, as `portcul list` does.
 
+use std::ffi::OsStr;
 use std::io::{self, IsTerminal, Write};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use buildinfo::version_string;
-use clap::{Parser, Subcommand};
+use clap::{error::ErrorKind, CommandFactory, Parser, Subcommand};
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use ratatui::{backend::CrosstermBackend, Terminal};
 
+mod port_range;
 mod process;
 mod ui;
 
+use port_range::{PortRange, PortRangeError};
 use process::{
-    collect_listeners, filter_by_port, format_kill_header, format_kill_prompt, format_no_candidate,
-    format_process_line, format_table, kill_after_confirmation, kill_candidates, kill_process,
-    kill_targets, KillSignal, ListeningProcess, Pid, NO_PORTS_MESSAGE,
+    collect_listeners, format_kill_header, format_kill_prompt, format_no_candidate, format_no_rows,
+    format_process_line, format_table, keep_ports, kill_after_confirmation, kill_candidates,
+    kill_process, kill_targets, KillSignal, ListeningProcess, Pid,
 };
 use ui::{AppState, KillConfirm};
+
+/// The two forms of the command line. The usage that clap makes shows the ports and
+/// a subcommand in one line, and [`Cli::refuse_ports_before_a_subcommand`] refuses
+/// the two together.
+const USAGE: &str = "portcul [OPTIONS] [PORTS]
+       portcul [OPTIONS] <COMMAND>";
 
 /// A pretty TUI for viewing and killing processes that listen on TCP ports or
 /// have UDP ports.
@@ -37,8 +48,12 @@ use ui::{AppState, KillConfirm};
 /// `portcul list` instead.
 /// Use subcommands for non-interactive CLI operations.
 #[derive(Parser)]
-#[command(name = "portcul", version = version_string!())]
+#[command(name = "portcul", version = version_string!(), override_usage = USAGE)]
 struct Cli {
+    /// Only show processes on this port, for example 8080, or on the ports of this
+    /// range, for example 3000-3999, TCP and UDP
+    ports: Option<PortRange>,
+
     #[command(subcommand)]
     command: Option<Command>,
 
@@ -51,6 +66,91 @@ struct Cli {
         value_parser = |text: &str| durations::parse_seconds(text, MIN_REFRESH),
     )]
     refresh: Duration,
+}
+
+impl Cli {
+    /// Reads a command line. The first item of `arguments` is the name of the
+    /// program.
+    ///
+    /// This is the one entrance for a command line, thus the tests read the same
+    /// messages as a person.
+    ///
+    /// # Errors
+    ///
+    /// Returns the usage error that the person sees, or the help or version text.
+    fn read(arguments: &[impl AsRef<OsStr>]) -> Result<Self, clap::Error> {
+        let cli = Self::try_parse_from(arguments.iter().map(AsRef::as_ref))
+            .map_err(|error| Self::refuse_an_unknown_first_word(arguments).unwrap_or(error))?;
+        cli.refuse_ports_before_a_subcommand()?;
+        Ok(cli)
+    }
+
+    /// Gives the error for a first word that is not a subcommand and not ports,
+    /// for example `kil`.
+    ///
+    /// clap reads such a word as the ports. Thus its error does not name the
+    /// subcommands, or it blames the correct word that follows.
+    ///
+    /// The second parse takes each text as the ports, and it ignores the other
+    /// errors, thus it can find the first word.
+    ///
+    /// Returns `None` when the error of clap is correct: there is no such word, or
+    /// the word is a range in the wrong order.
+    fn refuse_an_unknown_first_word(arguments: &[impl AsRef<OsStr>]) -> Option<clap::Error> {
+        let mut command = Self::command();
+        let matches = command
+            .clone()
+            .ignore_errors(true)
+            // With these two flags on, `kil --help` gives no word.
+            .disable_help_flag(true)
+            .disable_version_flag(true)
+            .mut_arg("ports", |ports| {
+                ports.value_parser(clap::value_parser!(String))
+            })
+            .try_get_matches_from(arguments.iter().map(AsRef::as_ref))
+            .ok()?;
+        let word = matches.get_one::<String>("ports")?;
+        // A reversed range keeps the message of clap, which gives the correct order.
+        let Err(reason @ PortRangeError::NotPorts) = word.parse::<PortRange>() else {
+            return None;
+        };
+        let subcommands = command
+            .get_subcommands()
+            .map(|subcommand| format!("`{}`", subcommand.get_name()))
+            .collect::<Vec<_>>()
+            .join(" or ");
+        Some(command.error(
+            ErrorKind::InvalidSubcommand,
+            format!(
+                "`{word}` is not a subcommand, and {reason}. Or write a subcommand: {subcommands}"
+            ),
+        ))
+    }
+
+    /// Makes sure that no ports come before a subcommand.
+    ///
+    /// A subcommand does not read these ports. If it ignores them, `list`
+    /// shows the wrong rows, and `kill` can have a target that the ports exclude.
+    ///
+    /// `args_conflicts_with_subcommands` of clap is not the correct rule, because it
+    /// also refuses `portcul --refresh 1 list`.
+    ///
+    /// # Errors
+    ///
+    /// Returns a usage error that gives the correct command line.
+    fn refuse_ports_before_a_subcommand(&self) -> Result<(), clap::Error> {
+        let (Some(ports), Some(command)) = (self.ports, &self.command) else {
+            return Ok(());
+        };
+        let correct = match command {
+            Command::List { .. } => format!("`portcul list {ports}`"),
+            Command::Kill { .. } => "`portcul kill <PORT>`, with one port".to_string(),
+        };
+        Err(Self::command().error(
+            ErrorKind::ArgumentConflict,
+            format!("the ports `{ports}` cannot come before a subcommand. Write {correct}"),
+        ))
+    }
 }
 
 /// The shortest refresh interval that the TUI accepts.
@@ -71,26 +171,28 @@ enum Command {
     },
     /// List processes listening on TCP ports, and processes with UDP ports
     List {
-        /// Only show processes on this port, TCP and UDP
-        port: Option<u16>,
+        /// Only show processes on this port, for example 8080, or on the ports of
+        /// this range, for example 3000-3999, TCP and UDP
+        ports: Option<PortRange>,
     },
 }
 
 fn main() -> Result<()> {
-    let cli = Cli::parse();
+    let arguments = std::env::args_os().collect::<Vec<_>>();
+    let cli = Cli::read(&arguments).unwrap_or_else(|error| error.exit());
 
     match cli.command {
         Some(Command::Kill { port, yes }) => cmd_kill(port, yes),
-        Some(Command::List { port }) => cmd_list(port),
-        None if io::stdout().is_terminal() => cmd_tui(cli.refresh),
+        Some(Command::List { ports }) => cmd_list(ports),
+        None if io::stdout().is_terminal() => cmd_tui(cli.refresh, cli.ports),
         // The TUI draws on standard output, thus only a terminal can show it.
-        None => cmd_list(None),
+        None => cmd_list(cli.ports),
     }
 }
 
 /// Runs the TUI (default when no subcommand given and standard output is a
-/// terminal).
-fn cmd_tui(refresh: Duration) -> Result<()> {
+/// terminal). With `ports`, it shows only the processes on these ports.
+fn cmd_tui(refresh: Duration, ports: Option<PortRange>) -> Result<()> {
     // Collect initial data before entering TUI
     let listeners = match collect_listeners() {
         Ok(l) => l,
@@ -103,7 +205,8 @@ fn cmd_tui(refresh: Duration) -> Result<()> {
     // The session erases the screen when it enters, and it restores the
     // terminal when it drops, on an error, and on a panic.
     let mut session = altscreen::RatatuiSession::enter(altscreen::Options::default())?;
-    run_app(session.terminal(), refresh, listeners)
+    let state = AppState::new(listeners).on_ports(ports);
+    run_app(session.terminal(), refresh, state)
 }
 
 /// Kills all processes that listen on a given TCP port (CLI mode).
@@ -156,6 +259,7 @@ fn send_sigterm(pid: Pid) -> Result<()> {
 }
 
 /// Lists the processes that listen on a TCP port or have a UDP port (CLI mode).
+/// With `ports`, it lists only the processes on these ports.
 ///
 /// A reader that closes the pipe before the end of the table, as `head -1` can do,
 /// is not an error.
@@ -164,23 +268,16 @@ fn send_sigterm(pid: Pid) -> Result<()> {
 ///
 /// Returns an error when the read of the sockets fails, or when the table is
 /// incomplete because of a different failure of the write.
-fn cmd_list(port: Option<u16>) -> Result<()> {
-    let listeners = collect_listeners()?;
+fn cmd_list(ports: Option<PortRange>) -> Result<()> {
+    let listeners = keep_ports(collect_listeners()?, ports);
 
-    let to_display: Vec<&ListeningProcess> = match port {
-        Some(p) => filter_by_port(&listeners, p),
-        None => listeners.iter().collect(),
-    };
-
-    if to_display.is_empty() {
-        match port {
-            Some(p) => eprintln!("No processes found on port {p}"),
-            None => eprintln!("{NO_PORTS_MESSAGE}"),
-        }
+    if listeners.is_empty() {
+        eprintln!("{}", format_no_rows(ports));
         std::process::exit(1);
     }
 
-    match io::stdout().write_all(format_table(&to_display).as_bytes()) {
+    let table = format_table(&listeners);
+    match io::stdout().write_all(table.as_bytes()) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         written => written.context("cannot write the list"),
     }
@@ -194,10 +291,8 @@ fn cmd_list(port: Option<u16>) -> Result<()> {
 fn run_app(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     tick_rate: Duration,
-    initial_listeners: Vec<ListeningProcess>,
+    mut state: AppState,
 ) -> Result<()> {
-    let mut state = AppState::new(initial_listeners);
-
     loop {
         terminal.draw(|f| ui::render(f, &mut state))?;
 
@@ -389,6 +484,14 @@ mod tests {
                 listeners,
                 sent: RefCell::new(Vec::new()),
             }
+        }
+
+        /// The table that `portcul <ports>` shows for `listeners`.
+        fn on_ports(ports: &str, listeners: Vec<ListeningProcess>) -> Self {
+            let mut keyboard = Self::with_list(listeners);
+            let ports = ports.parse().expect("a port or a range");
+            keyboard.state = keyboard.state.on_ports(Some(ports));
+            keyboard
         }
 
         /// Presses `code` with the modifiers that crossterm gives for it on
@@ -872,6 +975,95 @@ mod tests {
         assert!(!screen.contains(NO_MATCH), "{screen}");
     }
 
+    #[test]
+    fn test_the_table_shows_only_the_ports_of_the_command_line() {
+        for (ports, shown) in [
+            ("80", vec![80]),
+            ("3000-5432", vec![3000, 5432]),
+            ("81-2999", vec![]),
+            ("0-65535", ALL_PORTS.to_vec()),
+        ] {
+            let mut keyboard = Keyboard::on_ports(ports, four_processes());
+            assert_eq!(keyboard.shown_ports(), shown, "{ports}");
+            assert_eq!(keyboard.selected_port(), shown.first().copied(), "{ports}");
+        }
+    }
+
+    #[test]
+    fn test_a_refresh_keeps_the_ports_of_the_command_line() {
+        let mut keyboard = Keyboard::on_ports("3000-3999", vec![process(10, "nginx", 80)]);
+        assert_eq!(keyboard.shown_ports(), []);
+        keyboard.listeners = four_processes();
+        keyboard.type_text("r");
+        assert_eq!(keyboard.shown_ports(), [3000]);
+        assert_eq!(keyboard.selected_port(), Some(3000));
+    }
+
+    #[test]
+    fn test_a_filter_and_esc_keep_the_ports_of_the_command_line() {
+        let mut keyboard = Keyboard::on_ports("80-5432", four_processes());
+        keyboard.type_text("/node");
+        assert_eq!(keyboard.shown_ports(), [3000]);
+        assert!(keyboard.press(KeyCode::Esc).is_continue());
+        assert_eq!(keyboard.shown_ports(), [80, 3000, 5432]);
+        assert!(keyboard.press(KeyCode::Esc).is_break());
+    }
+
+    #[test]
+    fn test_a_kill_with_ports_stops_the_row_that_the_table_shows() {
+        // With the ports, the second row is the third process of the list.
+        let mut keyboard = Keyboard::on_ports("3000-5432", four_processes());
+        keyboard.type_text("jdy");
+        let selected = Pid::try_from(30_u32).unwrap();
+        assert_eq!(keyboard.sent(), [(selected, KillSignal::Term)]);
+        assert_eq!(keyboard.shown_ports(), [3000, 5432], "the ports stay");
+    }
+
+    #[test]
+    fn test_the_title_shows_the_ports_of_the_command_line() {
+        assert_eq!(
+            Keyboard::on_ports("8080-8080", four_processes()).title(),
+            "Ports: 8080"
+        );
+        let mut keyboard = Keyboard::on_ports("3000-5432", four_processes());
+        assert_eq!(keyboard.title(), "Ports: 3000-5432");
+        keyboard.type_text("/node");
+        assert_eq!(keyboard.title(), "Ports: 3000-5432 - filter: node");
+    }
+
+    #[test]
+    fn test_a_long_filter_after_the_ports_shows_its_end_and_the_cursor() {
+        let mut keyboard = Keyboard::on_ports("10000-65535", four_processes());
+        keyboard.type_text(&format!("/{}z", "日本語".repeat(40)));
+        for columns in 1..=COLUMNS {
+            let screen = keyboard.draw(columns);
+            let cursor = screen.cursor_position();
+            assert!(cursor.x < columns, "{columns}: {cursor} is off the screen");
+            if columns >= 40 {
+                let before = screen.buffer()[(cursor.x - 1, 0)].symbol();
+                assert_eq!(before, "z", "{columns} columns");
+            }
+        }
+        assert!(keyboard
+            .title()
+            .starts_with("Ports: 10000-65535 - filter: "));
+    }
+
+    #[test]
+    fn test_an_empty_table_names_the_ports_of_the_command_line() {
+        for (ports, message) in [
+            ("9000", "No processes found on port 9000"),
+            ("9000-9999", "No processes found on ports 9000-9999"),
+        ] {
+            let mut keyboard = Keyboard::on_ports(ports, four_processes());
+            assert!(keyboard.screen().iter().any(|line| line == message));
+            // No text can match a table with no process, thus the filter is not
+            // the cause.
+            keyboard.type_text("/node");
+            assert!(keyboard.screen().iter().any(|line| line == message));
+        }
+    }
+
     /// Each key that opens the usual kill dialog.
     const KILL_KEYS: [KeyCode; 3] = [KeyCode::Char('d'), KeyCode::Enter, KeyCode::Delete];
 
@@ -1029,6 +1221,102 @@ mod tests {
         assert!(Cli::try_parse_from(["portcul"]).is_ok());
         let cli = Cli::try_parse_from(["portcul"]).unwrap();
         assert_eq!(cli.refresh, Duration::from_secs(2));
+    }
+
+    /// The message for a command line that `portcul` refuses.
+    fn refusal(arguments: &[&str]) -> String {
+        match Cli::read(&[&["portcul"], arguments].concat()) {
+            Ok(_) => panic!("{arguments:?} must be refused"),
+            Err(error) => error.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_list_refuses_a_text_that_is_not_a_port_or_a_range() {
+        for text in [
+            "",
+            "-",
+            "3000-",
+            "http",
+            "80,443",
+            "80-90-100",
+            "3000 - 3999",
+            "65536",
+            "3000-65536",
+            "8080.0",
+            "３０００",
+        ] {
+            let message = refusal(&["list", "--", text]);
+            for part in ["8080", "3000-3999", "65535"] {
+                assert!(message.contains(part), "{text:?} needs {part}: {message}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_list_gives_the_correct_form_of_a_range_that_starts_at_its_end() {
+        for arguments in [&["list", "9001-9000"][..], &["9001-9000"]] {
+            let message = refusal(arguments);
+            assert!(message.contains("`9000-9001`"), "{message}");
+            assert!(!message.contains("is not a subcommand"), "{message}");
+        }
+    }
+
+    #[test]
+    fn test_a_mistyped_word_gets_a_message_with_the_word_and_the_subcommands() {
+        let cases: [(&[&str], &str); 8] = [
+            (&["lst"], "lst"),
+            (&["kil", "8080"], "kil"),
+            (&["kil", "8080", "--yes"], "kil"),
+            (&["kil", "--help"], "kil"),
+            (&["--refresh", "1", "kil", "8080"], "kil"),
+            (&["lst", "list"], "lst"),
+            (&["3000-"], "3000-"),
+            (&["65536"], "65536"),
+        ];
+        for (arguments, word) in cases {
+            let message = refusal(arguments);
+            let word = format!("`{word}`");
+            for part in [&word, "`kill`", "`list`", "`8080`", "`3000-3999`"] {
+                assert!(
+                    message.contains(part),
+                    "{arguments:?} needs {part}: {message}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_a_correct_first_word_keeps_the_error_of_clap() {
+        for (arguments, wrong) in [(["8080", "4000"], "'4000'"), (["kill", "http"], "'http'")] {
+            let message = refusal(&arguments);
+            assert!(message.contains(wrong), "{arguments:?}: {message}");
+            assert!(
+                !message.contains("is not a subcommand"),
+                "{arguments:?}: {message}"
+            );
+        }
+    }
+
+    /// `portcul` refuses ports before a subcommand, thus the usage must not show
+    /// the two together.
+    #[test]
+    fn test_the_usage_shows_the_ports_and_the_subcommands_apart() {
+        let usage = Cli::command().render_usage().to_string();
+        let lines: Vec<&str> = usage.lines().map(str::trim).collect();
+        assert_eq!(
+            lines,
+            [
+                "Usage: portcul [OPTIONS] [PORTS]",
+                "portcul [OPTIONS] <COMMAND>"
+            ]
+        );
+    }
+
+    #[test]
+    fn test_kill_accepts_one_port_and_no_range() {
+        assert!(Cli::try_parse_from(["portcul", "kill", "3000"]).is_ok());
+        assert!(Cli::try_parse_from(["portcul", "kill", "3000-3999"]).is_err());
     }
 
     #[test]

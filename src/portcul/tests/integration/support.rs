@@ -39,6 +39,16 @@ pub fn tcp_listener() -> (TcpListener, String) {
     (listener, port)
 }
 
+/// Binds two TCP ports as [`tcp_listener`] does. Gives the two listeners, and the
+/// numbers of their ports, the lower one first.
+pub fn two_tcp_ports() -> ([TcpListener; 2], [u16; 2]) {
+    let (first, one) = tcp_listener();
+    let (second, other) = tcp_listener();
+    let mut ports = [one, other].map(|port| port.parse().expect("the port is a number"));
+    ports.sort_unstable();
+    ([first, second], ports)
+}
+
 /// Asserts that `table` has a row with `port`, `protocol`, and the address
 /// [`LOOPBACK`].
 ///
@@ -52,8 +62,28 @@ pub fn assert_has_row(table: &str, protocol: &str, port: &str) {
         rows_of(table)
             .iter()
             .any(|row| row.port == port && row.protocol == protocol && row.address == LOOPBACK),
-        "{table}"
+        "no row has {protocol} {LOOPBACK}:{port}:\n{table}"
     );
+}
+
+/// Gives the number of the port of each row of `table`, from top to bottom.
+///
+/// `portcul` prints no header when it finds no row, thus an empty text gives no
+/// number.
+///
+/// # Panics
+///
+/// Panics for each table that is not correct, and for a port that is not a
+/// number.
+#[track_caller]
+pub fn ports_of(table: &str) -> Vec<u16> {
+    if table.is_empty() {
+        return Vec::new();
+    }
+    rows_of(table)
+        .iter()
+        .map(|row| row.port.parse().expect("the port is a number"))
+        .collect()
 }
 
 /// The values of one row of the table that a test reads.

@@ -8,10 +8,15 @@ use std::time::Instant;
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 
-use crate::support::{assert_has_row, portcul, tcp_listener};
+use crate::support::{
+    assert_has_row, portcul, ports_of, stdout_of, tcp_listener, two_tcp_ports, LOOPBACK,
+};
 
 /// A word of the help line. Only the interactive table draws it.
 const HELP_WORD: &str = "navigate";
+
+/// The start of the title of a table that shows only the ports of the command line.
+const PORTS_TITLE: &str = "Ports:";
 
 /// The key that exits the interactive table.
 const QUIT_KEY: &[u8] = b"q";
@@ -32,8 +37,93 @@ fn a_pipe_gets_the_list() {
     assert_has_row(&list, "TCP", &port);
 }
 
+/// The first port and the last port of the range are the port of one listener, and
+/// the other listener has a port outside the range.
+#[test]
+fn a_pipe_gets_only_the_ports_of_the_command_line() {
+    let (_listeners, [low, high]) = two_tcp_ports();
+
+    for (ports, inside, outside) in [
+        (low.to_string(), low, high),
+        (format!("{low}-{low}"), low, high),
+        (format!("{}-{high}", low + 1), high, low),
+    ] {
+        let mut command = portcul(&[&ports]);
+        ttydetach::detach_from_terminal(&mut command);
+        let output = command.output().expect("run portcul");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "{ports}: {}: {errors}",
+            output.status
+        );
+
+        let list = String::from_utf8(output.stdout).expect("the output is UTF-8");
+        let shown = ports_of(&list);
+        assert!(shown.contains(&inside), "{ports} hides {inside}:\n{list}");
+        assert!(
+            !shown.contains(&outside),
+            "{ports} shows {outside}:\n{list}"
+        );
+    }
+}
+
+/// A subcommand does not read the ports of the table. A `portcul` that ignores them
+/// with no message can stop a process that the person did not select.
+#[test]
+fn ports_before_a_subcommand_are_refused() {
+    let (_listener, port) = tcp_listener();
+
+    for subcommand in ["list", "kill"] {
+        let output = portcul(&["3000-3999", subcommand, &port])
+            .output()
+            .expect("run portcul");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{subcommand}: {errors}");
+        assert!(
+            errors.contains("`3000-3999`") && errors.contains(&format!("`portcul {subcommand} ")),
+            "{subcommand}: {errors}"
+        );
+        assert!(output.stdout.is_empty(), "{subcommand} ran");
+    }
+}
+
+/// An option of the table before a subcommand changes nothing, and it is not an
+/// error.
+#[test]
+fn an_option_before_a_subcommand_is_accepted() {
+    let (_listener, port) = tcp_listener();
+    let list = stdout_of(&["--refresh", "1", "list", &port]);
+    assert_has_row(&list, "TCP", &port);
+}
+
 #[test]
 fn a_terminal_gets_the_interactive_table() {
+    let shown = table_on_a_terminal(&[]);
+    assert!(!shown.contains(PORTS_TITLE), "{shown:?}");
+}
+
+#[test]
+fn a_terminal_gets_the_interactive_table_of_the_ports_of_the_command_line() {
+    let (_listener, port) = tcp_listener();
+    let shown = table_on_a_terminal(&[&port]);
+    assert!(shown.contains(PORTS_TITLE), "{shown:?}");
+    assert!(shown.contains(&port), "{shown:?}");
+    // The title and the message of an empty table hold the port too. Only the row of
+    // the listener holds its address.
+    assert!(shown.contains(LOOPBACK), "{shown:?}");
+}
+
+/// Runs `portcul` with `arguments` on a pseudo-terminal until it shows the
+/// interactive table, and then exits it with [`QUIT_KEY`]. Gives each byte that
+/// `portcul` wrote, as text.
+///
+/// # Panics
+///
+/// Panics when `portcul` shows no interactive table, or when the key does not exit
+/// it.
+#[track_caller]
+fn table_on_a_terminal(arguments: &[&str]) -> String {
     let terminal = native_pty_system()
         .openpty(PtySize {
             rows: 24,
@@ -51,6 +141,7 @@ fn a_terminal_gets_the_interactive_table() {
     {
         command.env_remove(name);
     }
+    command.args(arguments);
     command.env("TERM", "xterm-256color");
     let mut child = terminal
         .slave
@@ -80,10 +171,11 @@ fn a_terminal_gets_the_interactive_table() {
     }
     let status = child.wait().expect("portcul ends");
 
-    let shown = String::from_utf8_lossy(&shown);
+    let shown = String::from_utf8_lossy(&shown).into_owned();
     assert_eq!(first, End::Found, "no interactive table: {shown:?}");
     assert_eq!(last, End::Closed, "`q` must exit the table: {shown:?}");
     assert!(status.success(), "{status:?}: {shown:?}");
+    shown
 }
 
 /// Why [`read_until`] stopped.

@@ -3,6 +3,8 @@ use listeners::{Listener, Protocol, SocketState};
 use std::fmt;
 use unicode_width::UnicodeWidthStr;
 
+use crate::port_range::PortRange;
+
 /// A process ID, wrapping the raw `u32` from the `listeners` crate.
 ///
 /// Prevents accidentally mixing up PIDs with other `u32` values (port numbers,
@@ -108,9 +110,17 @@ impl Port {
     }
 }
 
-/// The message for a list with no row: the empty table of the TUI, and
-/// `portcul list`.
-pub const NO_PORTS_MESSAGE: &str = "No process listens on a TCP port or has a UDP port";
+/// Formats the message for a list with no row: the empty table of the TUI, and
+/// `portcul list`. `ports` are the ports that the person selected.
+///
+/// For example, `No processes found on ports 3000-3999`.
+pub fn format_no_rows(ports: Option<PortRange>) -> String {
+    match ports {
+        None => "No process listens on a TCP port or has a UDP port".to_string(),
+        Some(port) if port.is_one_port() => format!("No processes found on port {port}"),
+        Some(ports) => format!("No processes found on ports {ports}"),
+    }
+}
 
 /// A process that listens on a TCP port, or that has a UDP port.
 ///
@@ -504,7 +514,7 @@ const COLUMN_GAP: &str = "  ";
 /// Each column is as wide as its widest value, in display columns, and the
 /// function cuts no value. A pipe has no width, and `grep` must find the whole
 /// name. No line ends with a space.
-pub fn format_table(listeners: &[&ListeningProcess]) -> String {
+pub fn format_table(listeners: &[ListeningProcess]) -> String {
     let rows = listeners.iter().flat_map(|listener| {
         listener.addresses.iter().map(|address| {
             [
@@ -539,9 +549,16 @@ pub fn format_table(listeners: &[&ListeningProcess]) -> String {
     table
 }
 
-/// Filters listeners to only those on the given port, TCP and UDP.
-pub fn filter_by_port(listeners: &[ListeningProcess], port: u16) -> Vec<&ListeningProcess> {
-    listeners.iter().filter(|l| l.port.number == port).collect()
+/// Keeps only the listeners on `ports`, TCP and UDP. With no `ports`, it keeps each
+/// listener.
+pub fn keep_ports(
+    mut listeners: Vec<ListeningProcess>,
+    ports: Option<PortRange>,
+) -> Vec<ListeningProcess> {
+    if let Some(ports) = ports {
+        listeners.retain(|listener| ports.contains(listener.port.number));
+    }
+    listeners
 }
 
 /// Gives the processes that `portcul kill <port>` stops: each one that listens
@@ -564,7 +581,7 @@ pub fn kill_candidates(listeners: &[ListeningProcess], port: u16) -> Vec<&Listen
 /// `listeners` is the list that `portcul list` shows. If it holds the UDP port of
 /// that number, the message says why `kill` stops nothing, and what to do.
 pub fn format_no_candidate(listeners: &[ListeningProcess], port: u16) -> String {
-    if filter_by_port(listeners, port).is_empty() {
+    if !listeners.iter().any(|l| l.port.number == port) {
         format!("No processes found on port {port}")
     } else {
         format!(
@@ -1168,32 +1185,33 @@ mod tests {
         assert_eq!(msg, "Sent SIGTERM to nginx (PID 1234)");
     }
 
+    /// The number of each port that [`keep_ports`] keeps for the text `ports`.
+    fn kept(ports: Option<&str>) -> Vec<Port> {
+        let listeners = [
+            Port::tcp(79),
+            Port::tcp(80),
+            Port::udp(80),
+            Port::udp(443),
+            Port::tcp(444),
+            Port::tcp(8080),
+        ]
+        .map(|port| port_listener(1, "server", port, &["0.0.0.0"]));
+        let ports = ports.map(|text| text.parse().expect("a port or a range"));
+        keep_ports(listeners.to_vec(), ports)
+            .iter()
+            .map(|listener| listener.port)
+            .collect()
+    }
+
     #[test]
-    fn test_filter_by_port_returns_matching() {
-        let listeners = vec![
-            ListeningProcess {
-                pid: Pid::try_from(100_u32).unwrap(),
-                name: "nginx".to_string(),
-                port: Port::tcp(80),
-                addresses: vec!["0.0.0.0".to_string()],
-            },
-            ListeningProcess {
-                pid: Pid::try_from(200_u32).unwrap(),
-                name: "node".to_string(),
-                port: Port::tcp(3000),
-                addresses: vec!["127.0.0.1".to_string()],
-            },
-            ListeningProcess {
-                pid: Pid::try_from(300_u32).unwrap(),
-                name: "nginx".to_string(),
-                port: Port::tcp(80),
-                addresses: vec!["0.0.0.0".to_string()],
-            },
-        ];
-        let filtered = filter_by_port(&listeners, 80);
-        assert_eq!(filtered.len(), 2);
-        assert_eq!(filtered[0].pid, Pid::try_from(100_u32).unwrap());
-        assert_eq!(filtered[1].pid, Pid::try_from(300_u32).unwrap());
+    fn test_keep_ports_keeps_each_protocol_of_the_ports() {
+        assert_eq!(kept(Some("80")), [Port::tcp(80), Port::udp(80)]);
+        assert_eq!(
+            kept(Some("80-443")),
+            [Port::tcp(80), Port::udp(80), Port::udp(443)]
+        );
+        assert_eq!(kept(Some("81-442")), []);
+        assert_eq!(kept(None).len(), 6);
     }
 
     #[test]
@@ -1216,7 +1234,7 @@ mod tests {
         let node = port_listener(5678, "node", Port::tcp(3000), &["127.0.0.1"]);
         let dns = port_listener(912, "dns", Port::udp(5353), &["::"]);
         assert_eq!(
-            format_table(&[&nginx, &node, &dns]),
+            format_table(&[nginx, node, dns]),
             "Port  Proto  PID   Process  Address\n\
              80    TCP    1234  nginx    0.0.0.0\n\
              3000  TCP    5678  node     127.0.0.1\n\
@@ -1229,7 +1247,7 @@ mod tests {
     fn test_format_table_gives_one_complete_row_for_each_address() {
         let node = port_listener(4_194_304, "node", Port::tcp(49152), &["127.0.0.1", "::1"]);
         assert_eq!(
-            format_table(&[&node]),
+            format_table(&[node]),
             "Port   Proto  PID      Process  Address\n\
              49152  TCP    4194304  node     127.0.0.1\n\
              49152  TCP    4194304  node     ::1\n"
@@ -1248,7 +1266,7 @@ mod tests {
             "cafe\u{301}",
         ];
         let listeners = names.map(|name| port_listener(1, name, Port::tcp(80), &["0.0.0.0"]));
-        let table = format_table(&listeners.each_ref());
+        let table = format_table(&listeners);
 
         let (header, rows) = table.split_once('\n').expect("the table has a header");
         let address_column = header
@@ -1364,18 +1382,6 @@ mod tests {
         for name in ["日本語", "🎉🎊", "café", "cafe\u{301}"] {
             assert_eq!(column(name), expected, "the column after {name:?} moved");
         }
-    }
-
-    #[test]
-    fn test_filter_by_port_returns_empty_when_no_match() {
-        let listeners = vec![ListeningProcess {
-            pid: Pid::try_from(100_u32).unwrap(),
-            name: "nginx".to_string(),
-            port: Port::tcp(80),
-            addresses: vec!["0.0.0.0".to_string()],
-        }];
-        let filtered = filter_by_port(&listeners, 9999);
-        assert!(filtered.is_empty());
     }
 
     #[test]
