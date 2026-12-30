@@ -12,6 +12,8 @@
 //!   written  100,606,314,412,544 B    91.50 TiB
 //!   write  (sparkline)   312.4 MiB/s   41.20 GiB in 15m
 //!   read   (sparkline)     3.1 MiB/s  430.08 MiB in 15m
+//!   writes in flight  (sparkline)   76
+//!   reads in flight   (sparkline)    0
 //! ```
 //!
 //! An error is a sentence with the fact, and then `Run:` with one command. It is above
@@ -21,6 +23,7 @@
 //! Thus each column covers the same time in each row, and it stays in place from one
 //! frame to the next.
 
+use std::iter;
 use std::time::{Duration, Instant};
 
 use colored::Colorize;
@@ -68,6 +71,12 @@ const RATE_WIDTH: usize = 14;
 
 /// The columns of the widest count of bytes, `1023.99 GiB`, and the space before it.
 const BYTES_WIDTH: usize = 12;
+
+/// The columns of the longer label of the requests in flight, `writes in flight`.
+const REQUESTS_LABEL_WIDTH: usize = 16;
+
+/// The columns of a usual count of requests in flight, and of [`NOT_AVAILABLE`].
+const REQUESTS_WIDTH: usize = 3;
 
 /// The text between the bytes and the time that they cover.
 const IN: &str = " in ";
@@ -170,6 +179,24 @@ impl Layout {
     }
 }
 
+/// The lines of one disk.
+#[derive(Debug)]
+struct Block {
+    /// The lines that stay when the terminal is low.
+    lines: Vec<String>,
+    /// The rows of the requests in flight, which come after the other lines. A low
+    /// terminal loses them before it loses a disk.
+    requests: Vec<String>,
+}
+
+impl Block {
+    /// The lines of the disk, with or without the rows of the requests in flight.
+    fn lines(&self, with_requests: bool) -> Vec<String> {
+        let requests = self.requests.iter().filter(|_| with_requests);
+        self.lines.iter().chain(requests).cloned().collect()
+    }
+}
+
 /// The frame of `history` at `now`: the block of the host, and then one block for each
 /// disk, in the order of the history.
 ///
@@ -194,7 +221,7 @@ pub fn frame(history: &History, now: Instant, style: Style, size: Size) -> Strin
         .flat_map(|(controller, problem)| banner_lines(controller, problem, &names, size.width))
         .collect();
     let layout = Layout::new(history.window(), now, style, size.width);
-    let disks: Vec<Vec<String>> = history
+    let disks: Vec<Block> = history
         .disks()
         .iter()
         .map(|disk| block(disk, &names, layout))
@@ -231,31 +258,34 @@ fn banner_lines(
 /// The lines of a frame in a terminal of the size `size`: the errors, the block of the
 /// host, and the blocks of the disks, with an empty line between two of them.
 ///
-/// A low terminal loses whole disks from the bottom, and one line gives their count. If
-/// the first disk does not fit, then the empty lines go away. The banner keeps the lines
-/// that fit above the host and that disk, and at least its first line. An error can thus
-/// lose its end. The disk then loses its last lines.
+/// A low terminal first loses the requests in flight of each disk. Then it loses whole
+/// disks from the bottom, and one line gives their count. If the first disk does not fit,
+/// then the empty lines go away. The banner keeps the lines that fit above the host and
+/// that disk, and at least its first line. An error can thus lose its end. The disk then
+/// loses its last lines.
 ///
 /// Thus the first line of the banner, the host, and the count of the hidden disks stay
 /// before the first disk. If the terminal is too low for them too, it shows the first
 /// ones of them.
-fn fit(mut banner: Vec<String>, host: &[String], disks: &[Vec<String>], size: Size) -> Vec<String> {
+fn fit(mut banner: Vec<String>, host: &[String], disks: &[Block], size: Size) -> Vec<String> {
     let more = |hidden: usize| {
         let noun = if hidden == 1 { "disk" } else { "disks" };
         (hidden > 0).then(|| truncate_to_budget(&format!("+{hidden} more {noun}"), size.width))
     };
-    for shown in (1..=disks.len()).rev() {
+    let with_requests = iter::once((disks.len(), true));
+    let without_requests = (1..=disks.len()).rev().map(|shown| (shown, false));
+    for (shown, requests) in with_requests.chain(without_requests) {
         let mut parts: Vec<Vec<String>> = Vec::new();
         parts.extend((!banner.is_empty()).then(|| banner.clone()));
         parts.push(host.to_vec());
-        parts.extend(disks.iter().take(shown).cloned());
+        parts.extend(disks.iter().take(shown).map(|disk| disk.lines(requests)));
         parts.extend(more(disks.len() - shown).map(|line| vec![line]));
         let lines = parts.join(&String::new());
         if lines.len() <= size.height {
             return lines;
         }
     }
-    let first = disks.first().map(Vec::as_slice).unwrap_or_default();
+    let first = disks.first().map_or(&[][..], |disk| &disk.lines);
     let others = disks.len().saturating_sub(1);
     // The rows above the line with the count.
     let height = size.height.saturating_sub(usize::from(others > 0));
@@ -288,29 +318,35 @@ fn host(history: &History, layout: Layout) -> [String; 2] {
     })
 }
 
-/// The lines of one disk: its summary, and then its rates. A disk with no block device
-/// has a text in the place of its rates.
+/// The lines of one disk: its summary, its rates, and its requests in flight. A disk with
+/// no block device has a text in the place of its rates and of its requests.
 ///
 /// `disks` holds each disk of the frame, for the command that starts `seessd` as root.
-fn block(disk: &DiskHistory, disks: &[Controller], layout: Layout) -> Vec<String> {
+fn block(disk: &DiskHistory, disks: &[Controller], layout: Layout) -> Block {
     let width = layout.width;
     let title = format!("{}  {}", disk.disk().controller, disk.disk().model);
     let mut lines = match disk.smart() {
         Ok(health) => summary(title, health, layout.style.units, width),
         Err(fault) => without_smart(title, fault, disks, width),
     };
+    let mut in_flight = Vec::new();
     if disk.disk().has_block_device() {
         lines.extend(rates(disk, layout));
+        in_flight.extend(requests(disk, layout));
     } else {
         lines.extend(indented(
             &with_command(NO_BLOCK_DEVICE, DRIVER_MESSAGES),
             width,
         ));
     }
-    lines
-        .iter()
-        .map(|line| truncate_to_budget(line, width))
-        .collect()
+    let cut = |lines: Vec<String>| {
+        let lines = lines.iter().map(|line| truncate_to_budget(line, width));
+        lines.collect()
+    };
+    Block {
+        lines: cut(lines),
+        requests: cut(in_flight),
+    }
 }
 
 /// The title with the values of `health`, and the two totals.
@@ -451,6 +487,28 @@ fn rates(disk: &DiskHistory, layout: Layout) -> [String; 2] {
         let rate = units.rate(rate);
         let bytes = units.size(u128::from(bytes));
         format!("{INDENT}{label}{chart}{rate:>RATE_WIDTH$}{bytes:>BYTES_WIDTH$}{IN}{covered}")
+    })
+}
+
+/// The row of the writes in flight and the row of the reads in flight: the sparkline, and
+/// the count of now. The count is after the sparkline, thus a count with more digits moves
+/// no column.
+fn requests(disk: &DiskHistory, layout: Layout) -> [String; 2] {
+    let rows = [
+        ("writes in flight", disk.writes_in_flight()),
+        ("reads in flight", disk.reads_in_flight()),
+    ]
+    .map(|(label, level)| {
+        let count = level
+            .now()
+            .map_or_else(|| NOT_AVAILABLE.to_owned(), |count| count.to_string());
+        (label, layout.chart(level), count)
+    });
+    let widest = rows.iter().map(|(_, _, count)| count.width()).max();
+    let count_width = widest.unwrap_or_default().max(REQUESTS_WIDTH);
+    rows.map(|(label, chart, count)| {
+        let label = pad_right(label, REQUESTS_LABEL_WIDTH);
+        format!("{INDENT}{label}{chart}{INDENT}{count:>count_width$}")
     })
 }
 
