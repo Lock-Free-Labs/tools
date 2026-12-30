@@ -65,9 +65,6 @@ pub enum Values {
     Number { min: f64, max: f64, default: f64 },
 }
 
-/// The rule of each setting, in the order of the fields of a sequence.
-pub const RULES: &[Rule] = &[];
-
 /// Defines a setting whose value is one of some words. The first word is the
 /// default.
 macro_rules! word_setting {
@@ -83,6 +80,12 @@ macro_rules! word_setting {
             #[default]
             $first,
             $($(#[$value_doc])* $value,)+
+        }
+
+        impl $name {
+            /// The word of each value. The first one is the default.
+            const WORDS: &[&str] = &[$first_word, $($word),+];
+            const VALUES: Values = Values::Words(Self::WORDS);
         }
 
         impl fmt::Display for $name {
@@ -104,7 +107,7 @@ macro_rules! word_setting {
                     $($word => Ok(Self::$value),)+
                     _ => Err(format!(
                         "\"{text}\" is not one of {}",
-                        [$first_word, $($word),+].join(", ")
+                        Self::WORDS.join(", ")
                     )),
                 }
             }
@@ -203,6 +206,11 @@ macro_rules! decimal_setting {
             pub const MIN: f64 = $min;
             /// The highest value.
             pub const MAX: f64 = $max;
+            const VALUES: Values = Values::Number {
+                min: Self::MIN,
+                max: Self::MAX,
+                default: $default,
+            };
 
             /// The setting with this value, or `None` when the value is not from
             /// `MIN` to `MAX`.
@@ -271,6 +279,11 @@ macro_rules! settings {
         pub struct CursorSettings {
             $($(#[$doc])* pub $field: $kind,)+
         }
+
+        /// The rule of each setting, in the order of the fields of a sequence.
+        pub const RULES: &[Rule] = &[
+            $(Rule { name: $name, values: $kind::VALUES },)+
+        ];
 
         /// One cursor setting with its value.
         #[derive(Debug, Clone, Copy, PartialEq, Eq)]
