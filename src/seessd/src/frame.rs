@@ -996,7 +996,7 @@ mod tests {
     fn a_disk_that_does_not_give_its_requests_in_flight_shows_that_they_are_absent() {
         let view = View::of(&[
             Load {
-                in_flight: |second| Some(InFlight::default()).filter(|_| second < 34),
+                in_flight: |second| (second < 34).then(InFlight::default),
                 ..quiet()
             },
             busy(),

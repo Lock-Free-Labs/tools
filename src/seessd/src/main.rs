@@ -225,8 +225,8 @@ fn first_history(
 /// takes each next reading.
 ///
 /// `read` gives the SMART values of a disk on a thread of that disk, because a disk that
-/// hangs must not stop the keys and the other disks. `wait` gets the time between the
-/// first two readings.
+/// hangs must not stop the keys and the other disks. Each reading waits `patience` at most
+/// for all of these threads together. `wait` gets the time between the first two readings.
 ///
 /// # Errors
 ///
@@ -235,6 +235,7 @@ fn first_history(
 fn live_readings<'a>(
     reader: &'a Reader,
     window: Duration,
+    patience: Duration,
     wait: impl FnOnce(Duration),
     read: impl Fn(Controller) -> Result<Health, smart::Fault> + Clone + Send + 'static,
 ) -> Result<(History, impl FnMut() -> Reading + 'a), Failure> {
@@ -245,9 +246,9 @@ fn live_readings<'a>(
         window,
         Instant::now,
         || wait(MIN_INTERVAL),
-        workers.ask(Instant::now, PATIENCE),
+        workers.ask(Instant::now, patience),
     )?;
-    let poll = move || reader.poll(Instant::now, workers.ask(Instant::now, PATIENCE));
+    let poll = move || reader.poll(Instant::now, workers.ask(Instant::now, patience));
     Ok((history, poll))
 }
 
@@ -310,7 +311,7 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
                 units,
                 form: Form::Live,
             };
-            let (history, poll) = live_readings(&reader, window, thread::sleep, health)?;
+            let (history, poll) = live_readings(&reader, window, PATIENCE, thread::sleep, health)?;
             live::show(history, cli.interval, style, poll).map(|()| ExitCode::SUCCESS)
         }
         Mode::OneShot => {
@@ -628,6 +629,7 @@ mod tests {
         let (history, mut poll) = live_readings(
             &reader,
             DEFAULT_WINDOW,
+            PATIENCE,
             |time| {
                 waits.push(time);
                 tree.device("nvme1n1", 2048, 4096);
@@ -663,6 +665,32 @@ mod tests {
         }
         drop(poll);
         assert_eq!(waits, [MIN_INTERVAL]);
+    }
+
+    /// A healthy disk is no disk that hangs: each reading of the live view waits for its
+    /// answer. The disk takes a moment for it, thus a reading with no patience gets none.
+    /// The moment is no limit: a longer one fails nothing.
+    #[test]
+    fn the_readings_of_the_live_view_have_the_values_of_a_disk_that_answers() {
+        let tree = tree_with(&["nvme0"]);
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        let values = || fixture::health(41, 7, 1, 2);
+        let (history, mut poll) = live_readings(
+            &reader,
+            DEFAULT_WINDOW,
+            testwait::EVENT_BOUND,
+            |_| (),
+            move |_| {
+                thread::sleep(Duration::from_millis(20));
+                Ok(values())
+            },
+        )
+        .expect("the readings");
+        let smart = history.disks().first().map(|disk| disk.smart().ok());
+        assert_eq!(smart, Some(Some(&values())));
+        let reading = poll();
+        let health = reading.disks.first().map(|disk| disk.health.as_ref().ok());
+        assert_eq!(health, Some(Some(&values())));
     }
 
     #[test]
