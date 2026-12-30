@@ -308,18 +308,18 @@ const STATUS_BAR_HEIGHT: u16 = 1;
 
 /// Renders the full UI.
 pub fn render(frame: &mut Frame, state: &mut AppState) {
-    let chunks = Layout::default()
+    let [table, status_bar, help_footer] = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Min(0),
             Constraint::Length(STATUS_BAR_HEIGHT),
             Constraint::Length(HELP_FOOTER_HEIGHT),
         ])
-        .split(frame.area());
+        .areas(frame.area());
 
-    render_table(frame, chunks[0], state);
-    render_status_bar(frame, chunks[1], state);
-    render_help_footer(frame, chunks[2], state);
+    render_table(frame, table, state);
+    render_status_bar(frame, status_bar, state);
+    render_help_footer(frame, help_footer, state);
 }
 
 /// Formats the title of the table for `columns` columns, with the ports of the
