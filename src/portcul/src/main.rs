@@ -1062,6 +1062,14 @@ mod tests {
     }
 
     #[test]
+    fn test_the_table_refuses_a_text_that_is_not_a_port_or_a_range() {
+        for text in ["3000-", "65536", "lst"] {
+            let message = refusal(&[text]);
+            assert!(message.contains("3000-3999"), "{text:?}: {message}");
+        }
+    }
+
+    #[test]
     fn test_list_gives_the_correct_form_of_a_range_that_starts_at_its_end() {
         let message = refusal(&["list", "9001-9000"]);
         assert!(message.contains("`9000-9001`"), "{message}");

@@ -39,6 +39,16 @@ pub fn tcp_listener() -> (TcpListener, String) {
     (listener, port)
 }
 
+/// Binds two TCP ports as [`tcp_listener`] does. Gives the two listeners, and the
+/// numbers of their ports, the lower one first.
+pub fn two_tcp_ports() -> ([TcpListener; 2], [u16; 2]) {
+    let (first, one) = tcp_listener();
+    let (second, other) = tcp_listener();
+    let mut ports = [one, other].map(|port| port.parse().expect("the port is a number"));
+    ports.sort_unstable();
+    ([first, second], ports)
+}
+
 /// Asserts that `table` has a row with `port`, `protocol`, and the address
 /// [`LOOPBACK`].
 ///

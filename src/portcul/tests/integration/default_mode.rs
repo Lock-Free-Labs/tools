@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 
-use crate::support::{assert_has_row, portcul, tcp_listener};
+use crate::support::{assert_has_row, portcul, ports_of, stdout_of, tcp_listener, two_tcp_ports};
 
 /// A word of the help line. Only the interactive table draws it.
 const HELP_WORD: &str = "navigate";
@@ -29,6 +29,66 @@ fn a_pipe_gets_the_list() {
     assert!(output.status.success(), "{}: {errors}", output.status);
 
     let list = String::from_utf8(output.stdout).expect("the output is UTF-8");
+    assert_has_row(&list, "TCP", &port);
+}
+
+/// The first port and the last port of the range are the port of one listener, and
+/// the other listener has a port outside the range.
+#[test]
+fn a_pipe_gets_only_the_ports_of_the_command_line() {
+    let (_listeners, [low, high]) = two_tcp_ports();
+
+    for (ports, inside, outside) in [
+        (low.to_string(), low, high),
+        (format!("{low}-{low}"), low, high),
+        (format!("{}-{high}", low + 1), high, low),
+    ] {
+        let mut command = portcul(&[&ports]);
+        ttydetach::detach_from_terminal(&mut command);
+        let output = command.output().expect("run portcul");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success(),
+            "{ports}: {}: {errors}",
+            output.status
+        );
+
+        let list = String::from_utf8(output.stdout).expect("the output is UTF-8");
+        let shown = ports_of(&list);
+        assert!(shown.contains(&inside), "{ports} hides {inside}:\n{list}");
+        assert!(
+            !shown.contains(&outside),
+            "{ports} shows {outside}:\n{list}"
+        );
+    }
+}
+
+/// A subcommand does not read the ports of the table. A `portcul` that ignores them
+/// with no message can stop a process that the person did not select.
+#[test]
+fn ports_before_a_subcommand_are_refused() {
+    let (_listener, port) = tcp_listener();
+
+    for subcommand in ["list", "kill"] {
+        let output = portcul(&["3000-3999", subcommand, &port])
+            .output()
+            .expect("run portcul");
+        let errors = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{subcommand}: {errors}");
+        assert!(
+            errors.contains("`3000-3999`") && errors.contains(&format!("`portcul {subcommand} ")),
+            "{subcommand}: {errors}"
+        );
+        assert!(output.stdout.is_empty(), "{subcommand} ran");
+    }
+}
+
+/// An option of the table before a subcommand changes nothing, and it is not an
+/// error.
+#[test]
+fn an_option_before_a_subcommand_is_accepted() {
+    let (_listener, port) = tcp_listener();
+    let list = stdout_of(&["--refresh", "1", "list", &port]);
     assert_has_row(&list, "TCP", &port);
 }
 

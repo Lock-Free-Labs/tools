@@ -3,7 +3,9 @@
 
 use std::process::{Output, Stdio};
 
-use crate::support::{assert_has_row, portcul, ports_of, stdout_of, tcp_listener, LOOPBACK};
+use crate::support::{
+    assert_has_row, portcul, ports_of, stdout_of, tcp_listener, two_tcp_ports, LOOPBACK,
+};
 
 /// The test takes a port of its own, and a filter for that port. Thus no
 /// different process changes the rows, but one on a different address can add
@@ -39,11 +41,7 @@ fn list_with_a_range_shows_a_port_at_each_end_of_the_range() {
 /// directly outside an end of the range.
 #[test]
 fn list_with_a_range_shows_no_port_outside_the_range() {
-    let (_first, one) = tcp_listener();
-    let (_second, other) = tcp_listener();
-    let mut ports = [one, other].map(|port| port.parse::<u16>().expect("the port is a number"));
-    ports.sort_unstable();
-    let [low, high] = ports;
+    let (_listeners, [low, high]) = two_tcp_ports();
 
     for (range, inside, outside) in [
         (format!("{low}-{}", high - 1), low, high),
