@@ -27,6 +27,8 @@ use faulte::stream::Stopper;
 #[cfg(target_os = "macos")]
 use faulte::tui::{self as view, TerminalEvents};
 #[cfg(target_os = "macos")]
+use jiff::{tz::TimeZone, Timestamp};
+#[cfg(target_os = "macos")]
 use std::io::{self, BufRead, IsTerminal, Write};
 #[cfg(target_os = "macos")]
 use std::sync::atomic::AtomicBool;
@@ -348,7 +350,7 @@ fn check_watch(sampler: &mut check::Sampler<Mac>, interval: Duration) -> ExitCod
             Ok(result) => result,
             Err(error) => return failed(&error),
         };
-        let clock = clocktext::clock_seconds(&chrono::Local::now(), &chrono::Local);
+        let clock = clocktext::clock_seconds(&Timestamp::now(), &TimeZone::system());
         match deliver(&mut output, &[check::watch_line(&result, &clock)]) {
             Delivery::Written => {}
             Delivery::ReaderLeft => return ExitCode::SUCCESS,
@@ -394,7 +396,7 @@ fn tui(interval: Span) -> ExitCode {
         sampler.updates(),
         &signalled,
         &SystemTime::now,
-        &chrono::Local,
+        &TimeZone::system(),
     );
     match result {
         // A draw fails when the terminal closes, and this loop can see that

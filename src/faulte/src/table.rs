@@ -14,7 +14,7 @@
 
 use std::str::FromStr;
 
-use chrono::NaiveDateTime;
+use jiff::{civil::DateTime, tz::Offset};
 
 use crate::pid::{Pid, Uid};
 
@@ -272,9 +272,10 @@ fn parse_row(line: &str) -> Result<ProcessRow, RowFault> {
 /// The fields are joined with one space, so the space that pads a day of one
 /// digit is gone. `%d` reads a day of one digit or two.
 fn start_time(fields: [&str; 5]) -> Result<u64, RowFault> {
-    NaiveDateTime::parse_from_str(&fields.join(" "), START_FORMAT)
+    DateTime::strptime(START_FORMAT, fields.join(" "))
+        .and_then(|start| Offset::UTC.to_timestamp(start))
         .ok()
-        .and_then(|start| u64::try_from(start.and_utc().timestamp()).ok())
+        .and_then(|start| u64::try_from(start.as_second()).ok())
         .ok_or(RowFault::MalformedStart)
 }
 

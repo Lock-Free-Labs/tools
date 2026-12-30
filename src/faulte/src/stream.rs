@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
 
 use crate::machine::MachineError;
 use crate::top::{self, FaultCount, TopParseError, TopSample};
@@ -76,7 +76,7 @@ struct Current {
     /// Where the parser is inside the sample.
     position: Position,
     /// The clock line of the sample, when it parsed.
-    clock: Option<NaiveDateTime>,
+    clock: Option<DateTime>,
     /// The rows that arrived.
     rows: Vec<FaultCount>,
     /// Tells whether the parser refused this sample. A refused sample gives one
@@ -103,7 +103,7 @@ pub struct StreamParser {
     /// `Processes:` line.
     current: Option<Current>,
     /// The clock line of the sample before `current`, when it parsed.
-    previous_clock: Option<NaiveDateTime>,
+    previous_clock: Option<DateTime>,
     /// Tells whether the parser ended a sample before. The first sample of a
     /// child holds the counter since each process started, so it gives no
     /// result.
@@ -200,8 +200,7 @@ impl StreamParser {
         }
         let error = match current.position {
             Position::ExpectClock => {
-                current.clock =
-                    NaiveDateTime::parse_from_str(line.trim_ascii(), top::CLOCK_FORMAT).ok();
+                current.clock = top::parse_clock(line);
                 current.position = Position::BeforeHeader;
                 None
             }
@@ -290,14 +289,8 @@ fn refused(error: TopParseError) -> ParsedEvent {
 /// Gives the time from `before` to `after`. The result is `None` unless both
 /// clock lines parsed and the difference is more than zero, which is the filter
 /// of [`top::parse`].
-fn elapsed_between(
-    before: Option<NaiveDateTime>,
-    after: Option<NaiveDateTime>,
-) -> Option<Duration> {
-    (after? - before?)
-        .to_std()
-        .ok()
-        .filter(|elapsed| !elapsed.is_zero())
+fn elapsed_between(before: Option<DateTime>, after: Option<DateTime>) -> Option<Duration> {
+    top::time_between(before?, after?)
 }
 
 /// A sample with the times that its window began and ended.

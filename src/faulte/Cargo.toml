@@ -18,7 +18,7 @@ test = false
 [dependencies]
 buildinfo.workspace = true
 childenv.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 clocktext.workspace = true
 clap.workspace = true
 comfy-table.workspace = true

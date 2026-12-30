@@ -14,7 +14,7 @@
 use std::str::FromStr;
 use std::time::Duration;
 
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
 
 use crate::duration::Span;
 use crate::pid::Pid;
@@ -226,7 +226,20 @@ pub(crate) const PROCESSES: &str = "Processes:";
 
 /// The format of the clock line under each `Processes:` line. It is local
 /// time, and it names no zone.
-pub(crate) const CLOCK_FORMAT: &str = "%Y/%m/%d %H:%M:%S";
+const CLOCK_FORMAT: &str = "%Y/%m/%d %H:%M:%S";
+
+/// Reads the clock line `line`, or gives `None` when it is not one.
+pub(crate) fn parse_clock(line: &str) -> Option<DateTime> {
+    DateTime::strptime(CLOCK_FORMAT, line.trim_ascii()).ok()
+}
+
+/// Gives the time from the clock line `first` to the clock line `second`, or `None`
+/// unless it is more than zero.
+pub(crate) fn time_between(first: DateTime, second: DateTime) -> Option<Duration> {
+    Duration::try_from(second.duration_since(first))
+        .ok()
+        .filter(|elapsed| !elapsed.is_zero())
+}
 
 /// Gives the time from the first clock line to the second one.
 ///
@@ -235,22 +248,16 @@ pub(crate) const CLOCK_FORMAT: &str = "%Y/%m/%d %H:%M:%S";
 /// difference is more than zero. The clock lines name no zone, so this
 /// subtracts them as dates and times without a zone.
 fn elapsed(lines: &[&str]) -> Option<Duration> {
-    let clocks: Vec<Option<NaiveDateTime>> = lines
+    let clocks: Vec<Option<DateTime>> = lines
         .iter()
         .enumerate()
         .filter(|(_, line)| line.split_ascii_whitespace().next() == Some(PROCESSES))
-        .map(|(index, _)| {
-            let clock = lines.get(index + 1)?;
-            NaiveDateTime::parse_from_str(clock.trim_ascii(), CLOCK_FORMAT).ok()
-        })
+        .map(|(index, _)| parse_clock(lines.get(index + 1)?))
         .collect();
     let [Some(first), Some(second)] = clocks[..] else {
         return None;
     };
-    (second - first)
-        .to_std()
-        .ok()
-        .filter(|elapsed| !elapsed.is_zero())
+    time_between(first, second)
 }
 
 /// The first token of the header row of each sample.

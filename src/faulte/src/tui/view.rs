@@ -5,10 +5,9 @@
 //! line of keys. It reads no clock and no terminal: the caller gives the time
 //! and the time zone in a [`ViewContext`].
 
-use std::fmt::Display;
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::{tz::TimeZone, Timestamp};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
@@ -51,12 +50,12 @@ const LAST_READ_FAILED: &str = " · the last read failed: ";
 const TIMELINE_HEIGHT: u16 = 3;
 
 /// What the view needs besides the state: the time now and the time zone.
-pub struct ViewContext<'a, Tz: TimeZone> {
+pub struct ViewContext<'a> {
     /// The time now. The age of a frame is the time from the frame to this
     /// time.
     pub now: SystemTime,
     /// The time zone of every clock the view shows.
-    pub tz: &'a Tz,
+    pub tz: &'a TimeZone,
 }
 
 /// The parts of the screen, from the top down.
@@ -109,12 +108,13 @@ const KEYS_LINE: &str =
     "←/→ frame  [ ] minute  Home oldest  End live  w span  ↑/↓ row  Enter detail  q quit";
 
 /// Gives the clock time of `at` in the time zone `tz`, for example
-/// `2:23:05 PM`.
-fn clock<Tz: TimeZone>(at: SystemTime, tz: &Tz) -> String
-where
-    Tz::Offset: Display,
-{
-    clocktext::clock_seconds(&DateTime::<Utc>::from(at), tz)
+/// `2:23:05 PM`, or [`render::ABSENT`] for a time outside the calendar of `jiff`, which
+/// ends in the year 9999.
+fn clock(at: SystemTime, tz: &TimeZone) -> String {
+    Timestamp::try_from(at).map_or_else(
+        |_| render::ABSENT.to_string(),
+        |at| clocktext::clock_seconds(&at, tz),
+    )
 }
 
 /// Gives the time from `at` to `now`, for example `20m 00s`. A time after
@@ -314,24 +314,14 @@ const NO_SERIES: &str = "the history no longer holds this process";
 
 /// Gives the clock time of `at`, or [`render::ABSENT`] when the process made
 /// no fault in the history.
-fn optional_clock<Tz: TimeZone>(at: Option<SystemTime>, tz: &Tz) -> String
-where
-    Tz::Offset: Display,
-{
+fn optional_clock(at: Option<SystemTime>, tz: &TimeZone) -> String {
     at.map_or_else(|| render::ABSENT.to_string(), |at| clock(at, tz))
 }
 
 /// Paints the detail view of the selected process in `area`: its facts, its
 /// own timeline, its session and directory, and then its whole command, which
 /// wraps and scrolls.
-fn paint_detail<Tz: TimeZone>(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    app: &mut App,
-    context: &ViewContext<'_, Tz>,
-) where
-    Tz::Offset: Display,
-{
+fn paint_detail(frame: &mut Frame<'_>, area: Rect, app: &mut App, context: &ViewContext<'_>) {
     let history = app.history();
     let cells = usize::from(area.width).saturating_sub(LABEL_WIDTH);
     let Some(series) = app
@@ -381,14 +371,7 @@ const SESSION_LABEL: &str = "SESSION";
 const DIRECTORY_LABEL: &str = "DIRECTORY";
 
 /// Paints the header of the table and the rows that fit in `area`.
-fn paint_table<Tz: TimeZone>(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    app: &mut App,
-    context: &ViewContext<'_, Tz>,
-) where
-    Tz::Offset: Display,
-{
+fn paint_table(frame: &mut Frame<'_>, area: Rect, app: &mut App, context: &ViewContext<'_>) {
     let page = usize::from(area.height.saturating_sub(1));
     app.set_page_rows(page);
     if let Some(gap) = past_gap(app) {
@@ -512,10 +495,7 @@ fn past_label(app: &App) -> String {
 }
 
 /// Gives the text of the banner.
-fn banner<Tz: TimeZone>(app: &App, context: &ViewContext<'_, Tz>) -> String
-where
-    Tz::Offset: Display,
-{
+fn banner(app: &App, context: &ViewContext<'_>) -> String {
     let history = app.history();
     if let Some(gap) = past_gap(app) {
         return format!(
@@ -569,14 +549,7 @@ fn banner_style(app: &App) -> Style {
 }
 
 /// Paints the banner across the whole width of `area`.
-fn paint_banner<Tz: TimeZone>(
-    frame: &mut Frame<'_>,
-    area: Rect,
-    app: &App,
-    context: &ViewContext<'_, Tz>,
-) where
-    Tz::Offset: Display,
-{
+fn paint_banner(frame: &mut Frame<'_>, area: Rect, app: &App, context: &ViewContext<'_>) {
     let fitted = textfit::truncate_to_budget(&banner(app, context), usize::from(area.width));
     frame.render_widget(
         Paragraph::new(Line::raw(fitted)).style(banner_style(app)),
@@ -589,10 +562,7 @@ fn paint_banner<Tz: TimeZone>(
 /// The function tells `app` the room that the screen gave: the rows of the
 /// table, and the lines of the command in the detail view. It changes nothing
 /// else. A screen of any size is valid: a part with no room draws nothing.
-pub fn draw<Tz: TimeZone>(frame: &mut Frame<'_>, app: &mut App, context: &ViewContext<'_, Tz>)
-where
-    Tz::Offset: Display,
-{
+pub fn draw(frame: &mut Frame<'_>, app: &mut App, context: &ViewContext<'_>) {
     let header_lines = app.reading().map_or_else(Vec::new, Reading::header_lines);
     let parts = areas(frame.area(), header_lines.len());
     paint_banner(frame, parts.banner, app, context);
@@ -611,7 +581,6 @@ mod tests {
     use std::collections::BTreeSet;
     use std::time::Duration;
 
-    use chrono::FixedOffset;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
@@ -713,10 +682,9 @@ mod tests {
     /// after [`BASE_SECS`], in UTC.
     fn paint(app: &mut crate::tui::app::App, width: u16, height: u16, now_secs: u64) -> Buffer {
         let mut terminal = Terminal::new(TestBackend::new(width, height)).expect("test backend");
-        let utc = FixedOffset::east_opt(0).expect("zero is an offset");
         let context = ViewContext {
             now: time(now_secs),
-            tz: &utc,
+            tz: &TimeZone::UTC,
         };
         terminal
             .draw(|frame| draw(frame, app, &context))
@@ -750,7 +718,7 @@ mod tests {
     fn a_time_outside_the_calendar_shows_as_absent() {
         let far = Duration::from_secs(1 << 60);
         for at in [SystemTime::UNIX_EPOCH + far, SystemTime::UNIX_EPOCH - far] {
-            assert_eq!(clock(at, &Utc), render::ABSENT);
+            assert_eq!(clock(at, &TimeZone::UTC), render::ABSENT);
         }
     }
 
