@@ -380,6 +380,85 @@ mod tests {
     }
 
     #[test]
+    fn the_default_leaves_out_each_hidden_device() {
+        let fixture = Fixture::new();
+        fixture.disk("nvme0n1", 1, 2);
+        fixture.write("sys/block/nvme0n1/hidden", "0\n");
+        fixture.disk("nvme0c0n1", 1, 2);
+        fixture.write("sys/block/nvme0c0n1/hidden", "1\n");
+        // An old kernel has no file `hidden`.
+        fixture.disk("sda", 10, 20);
+        let reader = open(&fixture, &[]).expect("a reader");
+        assert_eq!(reader.devices(), ["nvme0n1", "sda"]);
+    }
+
+    #[test]
+    fn a_hidden_device_can_be_picked() {
+        let fixture = Fixture::new();
+        // The reader does not read the file `hidden` of a picked device.
+        for (name, text) in [("nvme0c0n1", "1\n"), ("nvme0c1n1", "x\n")] {
+            fixture.disk(name, 1, 2);
+            fixture.write(&format!("sys/block/{name}/hidden"), text);
+        }
+        let reader = open(&fixture, &["nvme0c0n1", "nvme0c1n1"]).expect("a reader");
+        assert_eq!(reader.devices(), ["nvme0c0n1", "nvme0c1n1"]);
+    }
+
+    #[test]
+    fn a_hidden_file_that_does_not_parse_is_named_with_the_next_step() {
+        let fixture = host();
+        fixture.write("sys/block/sda/hidden", "x\n");
+        let error = open(&fixture, &[]).expect_err("a file that does not parse");
+        let full = fixture
+            .root()
+            .join("sys/block/sda/hidden")
+            .display()
+            .to_string();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cannot parse {full}: field 1 of line 1 holds \"x\", which is not a count\n\nNo \
+                 fix is known. Report this problem with the output of these commands:\n\n    cat \
+                 '{full}'\n    uname -r"
+            )
+        );
+    }
+
+    #[test]
+    fn a_hidden_file_that_cannot_be_read_is_named_with_the_next_step() {
+        let fixture = host();
+        let path = fixture.root().join("sys/block/sda/hidden");
+        // A read of a directory fails, and not because the file is missing.
+        std::fs::create_dir_all(&path).expect("a directory");
+        let error = open(&fixture, &[])
+            .expect_err("a file that cannot be read")
+            .to_string();
+        let full = path.display().to_string();
+        assert!(
+            error.starts_with(&format!("cannot read {full}: ")),
+            "{error}"
+        );
+        assert!(error.contains(&format!("cat '{full}'")), "{error}");
+    }
+
+    #[test]
+    fn a_host_where_each_disk_is_hidden_is_an_error() {
+        let fixture = Fixture::new();
+        fixture.disk("nvme0c0n1", 1, 2);
+        fixture.write("sys/block/nvme0c0n1/hidden", "1\n");
+        fixture.device("loop0", 5, 6);
+        let error = open(&fixture, &[]).expect_err("no disk");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "no visible entry of {} has a `device` link, thus dca finds no physical disk\n\n\
+                 Name each device with `--device <NAME>`. These devices exist: loop0, nvme0c0n1",
+                fixture.root().join("sys/block").display()
+            )
+        );
+    }
+
+    #[test]
     fn a_picked_device_needs_no_device_link() {
         let fixture = host();
         let reader = open(&fixture, &["dm-0", "sda"]).expect("a reader");
@@ -419,7 +498,7 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "no entry of {} has a `device` link, thus dca finds no physical disk\n\n\
+                "no visible entry of {} has a `device` link, thus dca finds no physical disk\n\n\
                  Name each device with `--device <NAME>`. These devices exist: loop0, zram0",
                 fixture.root().join("sys/block").display()
             )
