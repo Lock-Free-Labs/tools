@@ -87,7 +87,7 @@ pub struct App<'a, O: Opener, A: ActionSender, Tz: TimeZone> {
     actions: &'a A,
     worker: &'a Worker,
     now: &'a dyn Fn() -> DateTime<Utc>,
-    tz: &'a Tz,
+    tz: Tz,
     /// The set of the last `Command::WatchJobs` that the app sent. It is
     /// empty at the start.
     watched: BTreeSet<(RepoName, RunId)>,
@@ -136,9 +136,11 @@ impl<'a, O: Opener, A: ActionSender, Tz: TimeZone> App<'a, O, A, Tz>
 where
     Tz::Offset: std::fmt::Display,
 {
-    /// Builds the state of a run. `now` gives the current time and `tz` is
-    /// the time zone for the clock times on screen. `billing` is the board of
-    /// the Actions billing box, or `None` when billing is off.
+    /// Builds the state of a run. `now` gives the current time and `tz` gives
+    /// the time zone for the clock times on screen. The app asks for both at
+    /// each frame, thus a change of the zone of the machine reaches a view that
+    /// runs. `billing` is the board of the Actions billing box, or `None` when
+    /// billing is off.
     #[must_use]
     #[expect(
         clippy::too_many_arguments,
@@ -151,7 +153,7 @@ where
         actions: &'a A,
         worker: &'a Worker,
         now: &'a dyn Fn() -> DateTime<Utc>,
-        tz: &'a Tz,
+        tz: &'a dyn Fn() -> Tz,
         billing: Option<BillingBoard>,
     ) -> Self {
         App {
@@ -162,7 +164,7 @@ where
             actions,
             worker,
             now,
-            tz,
+            tz: tz(),
             watched: BTreeSet::new(),
             recent: Vec::new(),
             confirm: None,
@@ -203,7 +205,7 @@ where
                         &mut self.board,
                         &self.status,
                         now,
-                        self.tz,
+                        &self.tz,
                         self.confirm.as_ref(),
                         billing.as_ref(),
                     );
@@ -653,6 +655,11 @@ mod tests {
         Utc.with_ymd_and_hms(2026, 10, 14, 12, 0, 0).unwrap()
     }
 
+    /// The time zone of each test whose zone does not change.
+    fn utc() -> FixedOffset {
+        FixedOffset::east_opt(0).unwrap()
+    }
+
     fn repo() -> RepoName {
         RepoName::parse("acme/widgets").unwrap()
     }
@@ -732,7 +739,6 @@ mod tests {
         events: Vec<Event>,
     ) -> (Result<(), RunError>, Vec<String>) {
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let tz = FixedOffset::east_opt(0).unwrap();
         let clock = now;
         let mut app = App::new(
             Board::new(Duration::from_hours(8)),
@@ -741,7 +747,7 @@ mod tests {
             sender,
             &channels.worker,
             &clock,
-            &tz,
+            &utc,
             None,
         );
         let result = app.run(
@@ -758,7 +764,6 @@ mod tests {
         let opener = opener(false);
         let sender = sender();
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let tz = FixedOffset::east_opt(0).unwrap();
         let clock = now;
         let acme = OwnerName::parse("acme").unwrap();
         let mut app = App::new(
@@ -768,7 +773,7 @@ mod tests {
             &sender,
             &channels.worker,
             &clock,
-            &tz,
+            &utc,
             Some(BillingBoard::new(vec![acme.clone()])),
         );
         channels
@@ -799,7 +804,6 @@ mod tests {
         let opener = opener(false);
         let sender = sender();
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let tz = FixedOffset::east_opt(0).unwrap();
         let clock = now;
         let acme = OwnerName::parse("acme").unwrap();
         let mut app = App::new(
@@ -809,7 +813,7 @@ mod tests {
             &sender,
             &channels.worker,
             &clock,
-            &tz,
+            &utc,
             Some(BillingBoard::new(vec![acme.clone()])),
         );
         app.board.replace(repo(), vec![active_run(1, 10)], now());
@@ -1884,7 +1888,6 @@ mod tests {
     fn an_idle_tick_and_a_resize_only_redraw() {
         let channels = channels();
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let tz = FixedOffset::east_opt(0).unwrap();
         let clock = now;
         let opener = opener(false);
         let sender = sender();
@@ -1895,7 +1898,7 @@ mod tests {
             &sender,
             &channels.worker,
             &clock,
-            &tz,
+            &utc,
             None,
         );
         let events = vec![
@@ -1905,6 +1908,51 @@ mod tests {
         ];
         let result = app.run(&mut terminal, &mut script(events));
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// Moves the machine nine hours to the east after the first frame, and quits
+    /// after the second one.
+    struct Journey<'a> {
+        hours: &'a std::cell::Cell<i32>,
+    }
+
+    impl Events for Journey<'_> {
+        fn next(&mut self, _timeout: Duration) -> std::io::Result<Option<Event>> {
+            if self.hours.replace(9) == 9 {
+                Ok(Some(press(KeyCode::Char('q'))))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_time_zone_reaches_the_next_frame() {
+        let channels = channels();
+        send_runs(&channels, vec![active_run(1, 5)]);
+        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
+        let hours = std::cell::Cell::new(0);
+        let zone = || FixedOffset::east_opt(hours.get() * 3_600).unwrap();
+        let opener = opener(false);
+        let sender = sender();
+        let mut app = App::new(
+            Board::new(Duration::from_hours(8)),
+            Status::default(),
+            &opener,
+            &sender,
+            &channels.worker,
+            &now,
+            &zone,
+            None,
+        );
+        let result = app.run(&mut terminal, &mut Journey { hours: &hours });
+        assert!(result.is_ok(), "{result:?}");
+        // The run started at 11:55 AM in UTC.
+        let frame = lines(terminal.backend().buffer());
+        assert!(
+            frame.iter().any(|line| line.contains("8:55:00 PM")),
+            "{frame:?}"
+        );
     }
 
     #[test]
@@ -2033,7 +2081,6 @@ mod tests {
         steps: Vec<Step>,
     ) -> (Result<(), RunError>, Vec<String>, Vec<Command>) {
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let tz = FixedOffset::east_opt(0).unwrap();
         let time = std::cell::Cell::new(now());
         let clock = || time.get();
         let mut app = App::new(
@@ -2043,7 +2090,7 @@ mod tests {
             sender,
             &channels.worker,
             &clock,
-            &tz,
+            &utc,
             None,
         );
         let mut events = StepEvents {
@@ -2762,7 +2809,6 @@ mod tests {
             Step::Idle,
         ];
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let tz = FixedOffset::east_opt(0).unwrap();
         let time = std::cell::Cell::new(now());
         let clock = || time.get();
         let sender = sender();
@@ -2774,7 +2820,7 @@ mod tests {
             &sender,
             &channels.worker,
             &clock,
-            &tz,
+            &utc,
             None,
         );
         let mut events = StepEvents {

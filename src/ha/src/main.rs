@@ -139,7 +139,6 @@ fn run_view(settings: &Settings, rate: RateLimit, worker: &Worker) -> Result<(),
         rate: Some(rate),
         ..Status::default()
     };
-    let tz = Local;
     let opener = BrowserOpener::from_environment();
     let actions = GhActionSender::new(GhSource::new());
     let mut app = App::new(
@@ -149,7 +148,7 @@ fn run_view(settings: &Settings, rate: RateLimit, worker: &Worker) -> Result<(),
         &actions,
         worker,
         &Utc::now,
-        &tz,
+        &|| Local,
         settings
             .billing
             .then(|| BillingBoard::new(accounts_of(&settings.targets))),
