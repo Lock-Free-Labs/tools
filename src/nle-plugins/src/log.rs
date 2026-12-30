@@ -249,8 +249,10 @@ fn cut_character(text: &[u8]) -> usize {
     let tail = text.len().min(3);
     (1..=tail)
         .find(|&count| {
-            std::str::from_utf8(&text[text.len() - count..])
-                .is_err_and(|error| error.valid_up_to() == 0 && error.error_len().is_none())
+            text.get(text.len() - count..).is_some_and(|end| {
+                std::str::from_utf8(end)
+                    .is_err_and(|error| error.valid_up_to() == 0 && error.error_len().is_none())
+            })
         })
         .unwrap_or(0)
 }

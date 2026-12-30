@@ -152,7 +152,8 @@ pub fn format_count(count: u64) -> String {
 }
 
 pub fn format_bytes(bytes: u64) -> String {
-    const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB", "PB"];
+    /// The units above the byte, smallest first.
+    const UNITS: [&str; 5] = ["KB", "MB", "GB", "TB", "PB"];
     const THRESHOLD: f64 = 1024.0;
 
     if bytes == 0 {
@@ -160,17 +161,19 @@ pub fn format_bytes(bytes: u64) -> String {
     }
 
     let mut size = bytes as f64;
-    let mut unit_index = 0;
+    let mut unit = None;
 
-    while size >= THRESHOLD && unit_index < UNITS.len() - 1 {
+    for larger in UNITS {
+        if size < THRESHOLD {
+            break;
+        }
         size /= THRESHOLD;
-        unit_index += 1;
+        unit = Some(larger);
     }
 
-    if unit_index == 0 {
-        format!("{} B", bytes)
-    } else {
-        format!("{:.2} {}", size, UNITS[unit_index])
+    match unit {
+        None => format!("{bytes} B"),
+        Some(unit) => format!("{size:.2} {unit}"),
     }
 }
 
