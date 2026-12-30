@@ -194,3 +194,6 @@ fn blink_level(look: CursorLook, since_output: f64, fps: u32) -> f64 {
 fn wave(part: f64) -> f64 {
     (1.0 + (part * std::f64::consts::TAU).cos()) / 2.0
 }
+
+#[cfg(test)]
+mod tests;
