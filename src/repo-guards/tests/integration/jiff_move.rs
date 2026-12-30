@@ -19,7 +19,7 @@ use crate::support::repository_root;
 const REPLACED: [&str; 2] = ["chrono", "chrono-tz"];
 
 /// The crates that moved.
-const MOVED: &[&str] = &["beta", "cctop", "chf"];
+const MOVED: &[&str] = &["beta", "cctop", "chf", "crap"];
 
 /// The `packages` list of `cargo metadata` for this workspace.
 fn members() -> Vec<Value> {
