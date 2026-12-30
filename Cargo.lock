@@ -1221,6 +1221,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockdev"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "bm"
 version = "0.1.0"
 dependencies = [
@@ -2896,6 +2904,7 @@ name = "dca"
 version = "0.1.0"
 dependencies = [
  "altscreen",
+ "blockdev",
  "buildinfo",
  "childenv",
  "chrono",

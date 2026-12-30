@@ -6,11 +6,11 @@
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
+use blockdev::InFlight;
 use timeseries::Column;
 
 use crate::estimate::{Estimate, State, Writers};
 use crate::reader::{self, Reading, Timed};
-use crate::sources::InFlight;
 
 /// The time that the rates and the trend cover. A rate over 1 second has too much
 /// noise.
@@ -270,10 +270,12 @@ fn largest(column: &Column<'_, Sample>, value: impl Fn(&Sample) -> Option<f64>) 
 
 #[cfg(test)]
 mod tests {
+    use blockdev::Transferred;
+
     use super::*;
     use crate::estimate::Trend;
     use crate::reader::Device;
-    use crate::sources::{Thresholds, Transferred};
+    use crate::sources::Thresholds;
 
     /// The bytes of one page of the readings here.
     const PAGE: u64 = 4096;

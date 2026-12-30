@@ -1,4 +1,5 @@
-//! The parsers of the files that `dca` reads.
+//! The parsers of the memory files that `dca` reads. The crate `blockdev` reads the
+//! files of the devices.
 //!
 //! Each function takes the text of one file and reads no file. Thus this module
 //! compiles on each platform, and its tests also run on macOS.
@@ -7,8 +8,6 @@
 //! | --- | --- |
 //! | dirty and writeback bytes | `/proc/meminfo`, through the crate `meminfo` |
 //! | the two thresholds | `nr_dirty_background_threshold` and `nr_dirty_threshold` of `/proc/vmstat`, in pages |
-//! | bytes read and written | fields 3 and 7 of `/sys/block/<dev>/stat`, in units of 512 bytes |
-//! | requests in flight | the two fields of `/sys/block/<dev>/inflight`: the reads, then the writes |
 
 use meminfo::Key;
 use thiserror::Error;
@@ -44,14 +43,19 @@ pub enum Fault {
         /// The number of the fields that `dca` needs.
         needed: usize,
     },
-    /// A field of the one line of a file of a device holds no count.
-    #[error("field {field} of line 1 holds \"{word}\", which is not a count")]
-    FieldNotACount {
-        /// The number of the field, from 1.
-        field: usize,
-        /// The word in the place of the count.
-        word: String,
-    },
+    /// The one line of a file of a device has a different fault.
+    #[error(transparent)]
+    Device(blockdev::Fault),
+}
+
+impl From<blockdev::Fault> for Fault {
+    fn from(fault: blockdev::Fault) -> Self {
+        match fault {
+            // The crate does not know the tool that needs the fields.
+            blockdev::Fault::TooFewFields { found, needed } => Self::TooFewFields { found, needed },
+            blockdev::Fault::FieldNotACount { .. } => Self::Device(fault),
+        }
+    }
 }
 
 /// The two thresholds of the dirty memory of the whole host, in pages.
@@ -63,30 +67,8 @@ pub struct Thresholds {
     pub hard: u64,
 }
 
-/// The bytes that a device moved since its start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Transferred {
-    /// The bytes that the device read.
-    pub read: u64,
-    /// The bytes that the device wrote.
-    pub written: u64,
-}
-
-/// The requests that a device did not complete.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct InFlight {
-    /// The reads.
-    pub reads: u64,
-    /// The writes.
-    pub writes: u64,
-}
-
 /// The bytes of one kB of `/proc/meminfo`.
 const BYTES_PER_KIB: u64 = 1024;
-
-/// The bytes of one unit of `/sys/block/<dev>/stat`. The unit does not change with
-/// the sector size of the disk.
-const BYTES_PER_UNIT: u64 = 512;
 
 /// The name of the line of the background threshold in `/proc/vmstat`.
 const BACKGROUND_LINE: &str = "nr_dirty_background_threshold";
@@ -130,72 +112,6 @@ fn named_count(text: &str, name: &'static str) -> Result<u64, Fault> {
     })
 }
 
-/// The bytes that a device moved, from the text of `/sys/block/<dev>/stat`.
-///
-/// # Errors
-///
-/// Returns a [`Fault`] when line 1 has fewer than 7 fields, or when field 3 or
-/// field 7 holds no count.
-pub fn transferred(stat: &str) -> Result<Transferred, Fault> {
-    let [_, _, read, _, _, _, written] = fields(stat)?;
-    Ok(Transferred {
-        read: read.count()?.saturating_mul(BYTES_PER_UNIT),
-        written: written.count()?.saturating_mul(BYTES_PER_UNIT),
-    })
-}
-
-/// The requests in flight, from the text of `/sys/block/<dev>/inflight`.
-///
-/// # Errors
-///
-/// Returns a [`Fault`] when line 1 has fewer than 2 fields, or when one of them
-/// holds no count.
-pub fn in_flight(inflight: &str) -> Result<InFlight, Fault> {
-    let [reads, writes] = fields(inflight)?;
-    Ok(InFlight {
-        reads: reads.count()?,
-        writes: writes.count()?,
-    })
-}
-
-/// One field of line 1.
-#[derive(Debug, Clone, Copy, Default)]
-struct Field<'a> {
-    /// The number of the field, from 1.
-    number: usize,
-    /// The text of the field.
-    word: &'a str,
-}
-
-impl Field<'_> {
-    /// The count that the field holds.
-    fn count(self) -> Result<u64, Fault> {
-        self.word.parse().map_err(|_| Fault::FieldNotACount {
-            field: self.number,
-            word: self.word.to_owned(),
-        })
-    }
-}
-
-/// The first `N` fields of line 1 of `text`.
-fn fields<const N: usize>(text: &str) -> Result<[Field<'_>; N], Fault> {
-    let line = text.lines().next().unwrap_or_default();
-    let mut fields = [Field::default(); N];
-    let mut found = 0;
-    for ((field, number), word) in fields
-        .iter_mut()
-        .zip(1..)
-        .zip(line.split_ascii_whitespace())
-    {
-        *field = Field { number, word };
-        found = number;
-    }
-    if found < N {
-        return Err(Fault::TooFewFields { found, needed: N });
-    }
-    Ok(fields)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,9 +126,6 @@ nr_dirty_threshold 2097152
 nr_dirty_background_threshold 524288
 pgpgin 1234
 ";
-
-    /// The real `/sys/block/nvme0n1/stat` of a Linux host.
-    const STAT: &str = " 4567890   123456 987654321  1234567 23456789  3456789 1876543210 98765432      157  7654321 99999999        0        0        0        0  1234567  8765432\n";
 
     /// The text of the error of `result`.
     fn message<T: std::fmt::Debug>(result: Result<T, Fault>) -> String {
@@ -277,75 +190,5 @@ pgpgin 1234
                 format!("the line nr_dirty_threshold holds \"{word}\", which is not a count")
             );
         }
-    }
-
-    #[test]
-    fn a_unit_of_the_stat_file_is_512_bytes() {
-        assert_eq!(
-            transferred(STAT),
-            Ok(Transferred {
-                read: 987_654_321 * 512,
-                written: 1_876_543_210 * 512,
-            })
-        );
-    }
-
-    #[test]
-    fn a_stat_value_that_is_too_large_gives_the_largest_count() {
-        let text = format!("0 0 {max} 0 0 0 {max}", max = u64::MAX);
-        assert_eq!(
-            transferred(&text),
-            Ok(Transferred {
-                read: u64::MAX,
-                written: u64::MAX,
-            })
-        );
-    }
-
-    #[test]
-    fn a_stat_file_that_is_too_short_does_not_parse() {
-        assert_eq!(
-            message(transferred("1 2 3\n")),
-            "line 1 has 3 fields, and dca needs 7"
-        );
-        assert_eq!(
-            message(transferred("")),
-            "line 1 has 0 fields, and dca needs 7"
-        );
-    }
-
-    #[test]
-    fn a_stat_field_that_is_not_a_count_is_named() {
-        assert_eq!(
-            message(transferred("1 2 x 4 5 6 7 8\n")),
-            "field 3 of line 1 holds \"x\", which is not a count"
-        );
-        assert_eq!(
-            message(transferred("1 2 3 4 5 6 -7 8\n")),
-            "field 7 of line 1 holds \"-7\", which is not a count"
-        );
-    }
-
-    #[test]
-    fn the_reads_in_flight_come_before_the_writes() {
-        assert_eq!(
-            in_flight("       3      157\n"),
-            Ok(InFlight {
-                reads: 3,
-                writes: 157,
-            })
-        );
-    }
-
-    #[test]
-    fn an_inflight_file_that_does_not_parse_names_the_line() {
-        assert_eq!(
-            message(in_flight("3\n")),
-            "line 1 has 1 fields, and dca needs 2"
-        );
-        assert_eq!(
-            message(in_flight("3 y\n")),
-            "field 2 of line 1 holds \"y\", which is not a count"
-        );
     }
 }

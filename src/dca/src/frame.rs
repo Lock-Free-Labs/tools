@@ -382,9 +382,11 @@ fn sparkline(cells: &[Cell]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use blockdev::{InFlight, Transferred};
+
     use super::*;
     use crate::reader::{self, Device, Reading};
-    use crate::sources::{InFlight, Thresholds, Transferred};
+    use crate::sources::Thresholds;
 
     /// The bytes of one page of the readings here.
     const PAGE: u64 = 4096;

@@ -332,6 +332,7 @@ specta = { version = "=2.0.0-rc.22", features = ["derive", "chrono"] }
 specta-typescript = "=0.0.9"
 
 # Internal crates
+blockdev = { path = "src/blockdev" }
 buildinfo = { path = "src/buildinfo" }
 cdva = { path = "src/cdva" }
 childenv = { path = "src/childenv" }
