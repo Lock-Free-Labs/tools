@@ -296,6 +296,8 @@ fn a_blink_starts_again_at_each_output_and_not_at_an_input() {
         // 0.3 s after the second output.
         (2.6, true),
         (2.9, false),
+        // Back to the snapshot of the input.
+        (1.5, false),
     ] {
         assert_eq!(
             shows_cursor(&preview.screen_at(secs(time))),
@@ -303,6 +305,8 @@ fn a_blink_starts_again_at_each_output_and_not_at_an_input() {
             "{time} s"
         );
     }
+    // The blank terminal, the input, and the second output.
+    assert_eq!(preview.snapshot_count(), 3);
 }
 
 #[test]
