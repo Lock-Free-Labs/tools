@@ -235,8 +235,11 @@ fn record_output(
             match reader.read(&mut buffer) {
                 Ok(0) => break, // EOF
                 Ok(n) => {
-                    session.add_event(EventType::Output, decoder.decode(&buffer[..n]));
-                    screen.show(buffer[..n].to_vec(), RETRY_PAUSE);
+                    let Some(data) = buffer.get(..n) else {
+                        break;
+                    };
+                    session.add_event(EventType::Output, decoder.decode(data));
+                    screen.show(data.to_vec(), RETRY_PAUSE);
                 }
                 Err(e) if is_temporary(&e) => thread::sleep(RETRY_PAUSE),
                 Err(e) => {
@@ -486,7 +489,9 @@ fn record_input(
             match input.read(&mut buffer) {
                 Ok(0) => break, // EOF
                 Ok(n) => {
-                    let data = &buffer[..n];
+                    let Some(data) = buffer.get(..n) else {
+                        break;
+                    };
                     session.add_event(EventType::Input, decoder.decode(data));
                     if !send(data.to_vec()) && stops_with_writer {
                         break;
