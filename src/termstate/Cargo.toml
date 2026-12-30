@@ -11,6 +11,10 @@ anyhow.workspace = true
 unicode-width = { workspace = true }
 vte = "0.15.0"
 
+# `vte` calls memchr. A Kani proof needs the name of this crate to put a stub there.
+[target.'cfg(kani)'.dependencies]
+memchr.workspace = true
+
 [dev-dependencies]
 testwait.workspace = true
 

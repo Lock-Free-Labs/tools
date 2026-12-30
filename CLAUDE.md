@@ -2776,7 +2776,9 @@ the program: a header, an argument, a size, or a time.
 3. **Never write a precondition as `kani::assume`.** Give the function a type
    that cannot hold the bad state, and change its callers. Examples are
    `NonZeroUsize`, `PrefixLength` in `src/tvfind/src/cidr.rs`, and `Focus` in
-   `src/ha/src/board.rs`.
+   `src/ha/src/board.rs`. The hypothesis of an induction is not a precondition:
+   `any_state` of `termstate` assumes the invariant that each harness then proves
+   for the next state.
 4. **Assert the bound of the result too**, if the function has one.
 5. **Add the crate to `KANI_CRATES`.**
 6. **Prove that the harness can fail.** Put a defect into the function, run the
@@ -2794,6 +2796,44 @@ and so is code of the standard library. These changes helped:
   `src/ghrest/src/reply.rs` takes a number and not a header.
 - Give the result to `std::mem::forget`, if the drop of a `Vec` is slow.
 - Clamp the result in the function, if the proof of its bound needs the division.
+- Give a parser only known bytes. Put each possible byte into a branch of its own,
+  and give the last branch no condition, as `feed_one_of!` of `termstate` does.
+- Divide the proof into layers, and put a stub in place of the layer below.
+- Measure the CPU time and the count of steps that CBMC prints. On a loaded
+  machine, the wall time says nothing about the proof.
+
+### The Grid Invariant of termstate
+
+`src/termstate/src/proofs.rs` proves that `process_output` does not panic, and that
+`TerminalState::grid_invariant` is true after it. The **grid invariant** is:
+
+- The grid has `height` rows of `width` cells, and both are at least 1.
+- The cursor is inside the grid, and so is each of the two saved cursors.
+- `scroll_top <= scroll_bottom < height`.
+
+Each harness covers each grid of 1 to 4 columns and 1 to 4 rows. Harnesses 1, 3 and
+4 start from each state that obeys the invariant. Harness 2 starts from a new
+terminal. Each harness gives its input to `process_output`:
+
+| Harness | The input |
+| --- | --- |
+| 1. `one_csi_sequence_keeps_the_grid` | `ESC [`, two parameters of 0 to 2 digits each, and each final byte from `0x40` to `0x7E` |
+| 2. `two_csi_sequences_keep_the_grid` | a sequence `H` or `r`, and then one with each final byte, with one digit for each parameter |
+| 3. `a_character_after_a_csi_sequence_keeps_the_grid` | a sequence `H` or `r` with one digit for each parameter, and then a letter, a wide character, or a combining character |
+| 4. `a_control_after_a_csi_sequence_keeps_the_grid` | the same sequence, and then LF, CR, a tab, a backspace, `ESC 7`, `ESC 8`, or `ESC M` |
+
+These harnesses have a stub for each method that writes the cells of more than one
+character. `each_cell_writer_changes_only_cells` proves that such a method keeps the
+invariant, and the functions that it calls on a slice have harnesses of their own.
+
+**The proofs assume that `memchr::memchr` finds the first byte of a value.** `vte`
+calls it, and Kani cannot run its `cpuid` instruction. A plain loop thus replaces
+it, and no proof compares the two. The module doc of `proofs.rs` gives the other
+assumptions, for example that no harness scrolls with `CSI T`.
+
+**A new method that writes cells needs three changes:** a stub in
+`parser_harness!`, an arm in `each_cell_writer_changes_only_cells`, and a harness
+for each new function that it calls on a slice.
 
 ### The Trap: Each Dependency Compiles Under Kani
 

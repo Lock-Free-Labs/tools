@@ -63,7 +63,9 @@
 #                           build the dependencies of that crate a second time
 #                           with the compiler of Verus. CLAUDE.md, "Verus
 #                           Proofs", gives the rules of a kernel.
-#   7. cargo kani         - the proofs that the arithmetic kernels do not panic.
+#   7. cargo kani         - the proofs that the arithmetic kernels do not panic,
+#                           and that the terminal emulator keeps its cursor in
+#                           the grid.
 #                           Only --full runs them. They build the dependencies
 #                           a second time with the compiler of Kani, and the
 #                           first run downloads that compiler. CLAUDE.md, "Kani
@@ -116,6 +118,7 @@ readonly KANI_CRATES=(
     krt
     subito
     termgfx
+    termstate
     tvfind
     whyslow
 )

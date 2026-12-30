@@ -89,13 +89,12 @@ impl Window {
     }
 
     /// Accepts the plugin, and waits for the end of the install and of the load
-    /// after it.
+    /// after it. The install can end before the first render after the click.
     async fn accept_plugin(&mut self) {
         let [install, _] = self.offer_buttons();
         self.click(install);
         let page = self.html();
-        assert!(page.contains(INSTALL_RUNS), "{page}");
-        assert!(self.button_is_disabled(APPLY_LIMITS), "{page}");
+        assert!(!page.contains(INSTALL_PLUGIN), "{page}");
         self.gone(INSTALL_RUNS).await;
         self.plugins_loaded().await;
     }
@@ -401,23 +400,33 @@ async fn a_plugin_that_does_not_load_keeps_the_old_copy() {
 }
 
 /// A load and an install must not run together, because the load reads the
-/// folders that the install renames.
+/// folders that the install renames. The gate holds each of the two, thus the page
+/// shows the one that runs.
 #[tokio::test]
 async fn an_install_waits_for_the_end_of_a_load() {
+    static GATE: Gate = Gate::new();
     let server = grid_server("1.0.0").await;
     let home = Home::new(&[("dilation", SPAN_FORM)]);
-    let mut window = home.open_with(&server);
+    let store = PluginStore::new(Some(home.plugins()), Some(home.settings()), || GATE.host())
+        .with_downloader(server.downloader());
+    let mut window = Window::open(&Fakes::new().plugins(store));
     window.plugins_loaded().await;
     window.download_plugin(&server.url(MANIFEST)).await;
     let [install, _] = window.offer_buttons();
+    let held = GATE.hold_next();
     window.apply_limits(["1024", "20", "300"]);
     assert!(window.html().contains(LOADING), "{}", window.html());
     assert!(window.button_is_disabled(INSTALL_PLUGIN));
     window.click(install);
     assert!(!window.html().contains(INSTALL_RUNS), "during a load");
+    drop(held);
     window.plugins_loaded().await;
     assert!(!window.button_is_disabled(INSTALL_PLUGIN));
+    let held = GATE.hold_next();
     window.click(install);
+    assert!(window.html().contains(INSTALL_RUNS), "{}", window.html());
+    assert!(window.button_is_disabled(APPLY_LIMITS));
+    drop(held);
     window.gone(INSTALL_RUNS).await;
     window.plugins_loaded().await;
     assert!(window.html().contains(&name(GRID)), "{}", window.html());

@@ -41,6 +41,7 @@ pub use color_spec::parse_color_spec;
 
 use anyhow::Result;
 use cursor_settings::CursorSettings;
+use std::ops::Range;
 use unicode_width::UnicodeWidthChar;
 use vte::{Parser, Perform};
 
@@ -89,6 +90,13 @@ pub fn line_drawing_glyph(ch: char) -> char {
         _ => ch,
     }
 }
+
+/// The colors that OSC 4 gave the 256 palette entries. `None` is the standard
+/// color of the entry.
+type Palette = [Option<(u8, u8, u8)>; 256];
+
+/// The palette in which each entry has its standard color.
+const STANDARD_PALETTE: Palette = [None; 256];
 
 /// Reads the palette index of an OSC 4 or an OSC 104 parameter, or `None` when
 /// the parameter is not an index.
@@ -540,7 +548,7 @@ impl Track {
 
     /// Tells if `ch` is a final byte of a CSI sequence: 0x40 to 0x7E.
     fn is_final_byte(ch: char) -> bool {
-        ('\x40'..='\x7e').contains(&ch)
+        matches!(ch, '\x40'..='\x7e')
     }
 }
 
@@ -593,6 +601,55 @@ fn count_param(params: &vte::Params, index: usize) -> usize {
     }
 }
 
+/// Fills the cells in `columns` with copies of `cell`. A column after the row is
+/// ignored.
+fn fill_columns(row: &mut [Cell], columns: Range<usize>, cell: &Cell) {
+    for target in row.iter_mut().take(columns.end).skip(columns.start) {
+        target.clone_from(cell);
+    }
+}
+
+/// Repairs a row after an edit that can cut a wide character. A continuation cell
+/// that does not follow a wide character becomes `blank`, and a wide character that
+/// no continuation cell follows becomes `blank`.
+fn repair_wide_pairs_of(row: &mut [Cell], blank: &Cell) {
+    for x in 0..row.len() {
+        let is_head = row
+            .get(x)
+            .is_some_and(|cell| UnicodeWidthChar::width(cell.ch) == Some(2));
+        let followed = row.get(x + 1).is_some_and(Cell::is_wide_continuation);
+        let is_continuation = row.get(x).is_some_and(Cell::is_wide_continuation);
+        let after_head = x > 0
+            && row
+                .get(x - 1)
+                .is_some_and(|cell| UnicodeWidthChar::width(cell.ch) == Some(2));
+        let broken = (is_head && !followed) || (is_continuation && !after_head);
+        if broken {
+            if let Some(cell) = row.get_mut(x) {
+                cell.clone_from(blank);
+            }
+        }
+    }
+}
+
+/// Moves the items from the index `count` on to the start of `items`. The first
+/// `count` items are then at the end, in no given order. A `count` of the length or
+/// more moves nothing.
+fn shift_to_start<T>(items: &mut [T], count: usize) {
+    for at in count..items.len() {
+        items.swap(at - count, at);
+    }
+}
+
+/// Moves the items before the last `count` items to the end of `items`. The last
+/// `count` items are then at the start, in no given order. A `count` of the length or
+/// more moves nothing.
+fn shift_to_end<T>(items: &mut [T], count: usize) {
+    for at in (count..items.len()).rev() {
+        items.swap(at - count, at);
+    }
+}
+
 /// A performer that ignores each callback. It serves the replay of `pending`.
 struct Discard;
 
@@ -602,29 +659,37 @@ impl Perform for Discard {}
 /// callback to the terminal, and records what kind of callback came.
 struct Feed<'a> {
     state: &'a mut TerminalState,
+    seen: Seen,
+}
+
+/// The kinds of callbacks that the parser made for one character.
+#[derive(Clone, Copy, Default)]
+struct Seen {
+    /// It called `print`.
     printed: bool,
+    /// It called a function that ends a sequence.
     ended: bool,
 }
 
 impl Perform for Feed<'_> {
     fn print(&mut self, ch: char) {
-        self.printed = true;
+        self.seen.printed = true;
         self.state.print(ch);
     }
 
     fn execute(&mut self, byte: u8) {
         if matches!(byte, CAN | SUB) {
-            self.ended = true;
+            self.seen.ended = true;
         }
         self.state.execute(byte);
     }
 
     fn unhook(&mut self) {
-        self.ended = true;
+        self.seen.ended = true;
     }
 
     fn osc_dispatch(&mut self, _params: &[&[u8]], _bell_terminated: bool) {
-        self.ended = true;
+        self.seen.ended = true;
         self.state.osc_dispatch();
     }
 
@@ -635,13 +700,13 @@ impl Perform for Feed<'_> {
         ignore: bool,
         action: char,
     ) {
-        self.ended = true;
+        self.seen.ended = true;
         self.state
             .csi_dispatch(params, intermediates, ignore, action);
     }
 
     fn esc_dispatch(&mut self, intermediates: &[u8], ignore: bool, byte: u8) {
-        self.ended = true;
+        self.seen.ended = true;
         self.state.esc_dispatch(intermediates, ignore, byte);
     }
 }
@@ -687,7 +752,7 @@ impl Clone for TerminalState {
             wrap_pending: self.wrap_pending,
             cursor_visible: self.cursor_visible,
             cursor_look: self.cursor_look,
-            dynamic_palette: self.dynamic_palette.clone(),
+            dynamic_palette: self.dynamic_palette,
             selection_fg: self.selection_fg,
             selection_bg: self.selection_bg,
             override_fg: self.override_fg,
@@ -991,7 +1056,7 @@ pub struct TerminalState {
     // The shape, the blink, the color, and the settings of the cursor
     cursor_look: CursorLook,
     // Dynamic color palette for OSC sequences. `None` is the standard color.
-    dynamic_palette: Vec<Option<(u8, u8, u8)>>,
+    dynamic_palette: Palette,
     // Selection colors
     selection_fg: Option<(u8, u8, u8)>,
     selection_bg: Option<(u8, u8, u8)>,
@@ -1010,19 +1075,13 @@ impl TerminalState {
     pub fn new(width: usize, height: usize, theme: TerminalTheme) -> Self {
         let width = width.max(1);
         let height = height.max(1);
-        let mut grid = Vec::new();
-        for _ in 0..height {
-            let mut row = Vec::new();
-            for _ in 0..width {
-                row.push(Cell {
-                    ch: ' ',
-                    fg_color: theme.foreground,
-                    bg_color: theme.background,
-                    ..Default::default()
-                });
-            }
-            grid.push(row);
-        }
+        let blank = Cell {
+            ch: ' ',
+            fg_color: theme.foreground,
+            bg_color: theme.background,
+            ..Default::default()
+        };
+        let grid = vec![vec![blank; width]; height];
 
         let initial_cursor = SavedCursor {
             x: 0,
@@ -1075,7 +1134,7 @@ impl TerminalState {
             wrap_pending: false,
             cursor_visible: true,
             cursor_look: CursorLook::default(),
-            dynamic_palette: vec![None; 256],
+            dynamic_palette: STANDARD_PALETTE,
             selection_fg: Some((0, 0, 0)), // Default selection: black on yellow
             selection_bg: Some((255, 255, 0)),
             override_fg: None,
@@ -1093,29 +1152,46 @@ impl TerminalState {
     pub fn process_output(&mut self, data: &str) -> Result<()> {
         // The parser calls back into `self`, so take it out for the whole call.
         let mut parser = std::mem::take(&mut self.parser);
-        let mut utf8 = [0_u8; 4];
         for ch in data.chars() {
-            let was_settled = self.pending.is_empty();
-            let bytes = ch.encode_utf8(&mut utf8).as_bytes();
-            let mut feed = Feed {
-                state: self,
-                printed: false,
-                ended: false,
-            };
-            // One byte for each call, so the parser acts as it always did.
-            for byte in bytes {
-                parser.advance(&mut feed, &[*byte]);
-            }
-            let (printed, ended) = (feed.printed, feed.ended || self.track.ends_csi(ch));
-            self.track = self.track.after(ch);
-            if ends_settled(ch, was_settled, printed, ended) {
-                self.pending.clear();
-            } else {
-                self.pending.extend_from_slice(bytes);
-            }
+            self.feed_char(&mut parser, ch);
         }
         self.parser = parser;
         Ok(())
+    }
+
+    /// Gives one character to the parser.
+    fn feed_char(&mut self, parser: &mut Parser, ch: char) {
+        let mut utf8 = [0_u8; 4];
+        let bytes = ch.encode_utf8(&mut utf8).as_bytes();
+        let seen = self.feed_bytes(parser, bytes);
+        self.keep_unfinished(ch, bytes, seen);
+    }
+
+    /// Gives the UTF-8 form of one character to the parser, and tells which
+    /// callbacks came.
+    fn feed_bytes(&mut self, parser: &mut Parser, bytes: &[u8]) -> Seen {
+        let mut feed = Feed {
+            state: self,
+            seen: Seen::default(),
+        };
+        // One byte for each call, so the parser acts as it always did.
+        for byte in bytes {
+            parser.advance(&mut feed, &[*byte]);
+        }
+        feed.seen
+    }
+
+    /// Keeps the bytes of the sequence that is not finished after the character
+    /// `ch`. `bytes` is its UTF-8 form, and `seen` tells which callbacks it caused.
+    fn keep_unfinished(&mut self, ch: char, bytes: &[u8], seen: Seen) {
+        let was_settled = self.pending.is_empty();
+        let ended = seen.ended || self.track.ends_csi(ch);
+        self.track = self.track.after(ch);
+        if ends_settled(ch, was_settled, seen.printed, ended) {
+            self.pending.clear();
+        } else {
+            self.pending.extend_from_slice(bytes);
+        }
     }
 
     /// Returns the rows whose cells changed since the last call, in order,
@@ -1187,6 +1263,25 @@ impl TerminalState {
     #[cfg(test)]
     pub fn get_height(&self) -> usize {
         self.height
+    }
+
+    /// Tells if the state obeys the rule that each index of the emulator needs: the
+    /// grid has `height` rows of `width` cells, and the cursor, the two saved cursors
+    /// and the margins are inside the grid. Thus `width` and `height` are at least 1.
+    ///
+    /// The Kani proofs of `proofs` show that `process_output` keeps this rule.
+    #[cfg(any(test, kani))]
+    fn grid_invariant(&self) -> bool {
+        self.grid.len() == self.height
+            && self.grid.iter().all(|row| row.len() == self.width)
+            && self.cursor_x < self.width
+            && self.cursor_y < self.height
+            && self.scroll_top <= self.scroll_bottom
+            && self.scroll_bottom < self.height
+            && self
+                .saved
+                .iter()
+                .all(|saved| saved.x < self.width && saved.y < self.height)
     }
 
     /// Returns the cursor position as `(column, row)`, counted from zero.
@@ -1542,7 +1637,7 @@ impl TerminalState {
             color: self.cursor_look.color,
             ..CursorLook::default()
         };
-        self.dynamic_palette.fill(None);
+        self.dynamic_palette = STANDARD_PALETTE;
     }
 
     /// Runs DECSCUSR (`CSI Ps SP q`), as CASE_DECSCUSR in xterm's charproc.c:
@@ -1714,31 +1809,13 @@ impl TerminalState {
         }
     }
 
-    /// Repairs the cursor row after an edit that can cut a wide character. A
-    /// continuation cell that does not follow a wide character becomes blank,
-    /// and a wide character that no continuation cell follows becomes blank.
+    /// Repairs the wide characters of the cursor row after an edit that can cut
+    /// one.
     fn repair_wide_pairs(&mut self) {
         self.mark_row(self.cursor_y);
         let blank = self.blank_cell();
-        let Some(row) = self.grid.get_mut(self.cursor_y) else {
-            return;
-        };
-        for x in 0..row.len() {
-            let is_head = row
-                .get(x)
-                .is_some_and(|cell| UnicodeWidthChar::width(cell.ch) == Some(2));
-            let followed = row.get(x + 1).is_some_and(Cell::is_wide_continuation);
-            let is_continuation = row.get(x).is_some_and(Cell::is_wide_continuation);
-            let after_head = x > 0
-                && row
-                    .get(x - 1)
-                    .is_some_and(|cell| UnicodeWidthChar::width(cell.ch) == Some(2));
-            let broken = (is_head && !followed) || (is_continuation && !after_head);
-            if broken {
-                if let Some(cell) = row.get_mut(x) {
-                    *cell = blank.clone();
-                }
-            }
+        if let Some(row) = self.grid.get_mut(self.cursor_y) {
+            repair_wide_pairs_of(row, &blank);
         }
     }
 
@@ -1753,7 +1830,7 @@ impl TerminalState {
             return;
         };
         let count = count.min(rows.len());
-        rows.rotate_left(count);
+        shift_to_start(rows, count);
         for line in (first..=last).rev().take(count) {
             self.clear_line(line);
         }
@@ -1770,37 +1847,62 @@ impl TerminalState {
             return;
         };
         let count = count.min(rows.len());
-        rows.rotate_right(count);
+        shift_to_end(rows, count);
         for line in (first..=last).take(count) {
             self.clear_line(line);
         }
     }
 
-    fn clear_line(&mut self, line: usize) {
-        if line < self.height {
-            self.mark_row(line);
-            for x in 0..self.width {
-                self.grid[line][x] = Cell {
-                    ch: ' ',
-                    fg_color: self.theme.foreground,
-                    bg_color: self.theme.background,
-                    ..Default::default()
-                };
-            }
+    /// Deletes `count` cells at the cursor. The cells after them move left, and
+    /// the cells that become free at the end of the row are blank. A `count`
+    /// above the number of the cells from the cursor on is that number.
+    fn delete_cells(&mut self, count: usize) {
+        let Some(cells) = self
+            .grid
+            .get_mut(self.cursor_y)
+            .and_then(|row| row.get_mut(self.cursor_x..))
+        else {
+            return;
+        };
+        let count = count.min(cells.len());
+        shift_to_start(cells, count);
+        self.blank_cells(self.cursor_y, self.width.saturating_sub(count)..self.width);
+    }
+
+    /// Inserts `count` blank cells at the cursor. The cells from the cursor on
+    /// move right, and the cells that leave the row are gone. A `count` above
+    /// the number of the cells from the cursor on is that number.
+    fn insert_cells(&mut self, count: usize) {
+        let Some(cells) = self
+            .grid
+            .get_mut(self.cursor_y)
+            .and_then(|row| row.get_mut(self.cursor_x..))
+        else {
+            return;
+        };
+        let count = count.min(cells.len());
+        shift_to_end(cells, count);
+        self.blank_cells(self.cursor_y, self.cursor_x..self.cursor_x + count);
+    }
+
+    /// Makes the cells in `columns` of the row `row` blank, and marks the row as
+    /// changed. A row or a column outside the screen is ignored.
+    fn blank_cells(&mut self, row: usize, columns: Range<usize>) {
+        self.mark_row(row);
+        let blank = self.blank_cell();
+        if let Some(row) = self.grid.get_mut(row) {
+            fill_columns(row, columns, &blank);
         }
     }
 
+    /// Makes the row `line` blank. A row outside the screen is ignored.
+    fn clear_line(&mut self, line: usize) {
+        self.blank_cells(line, 0..self.width);
+    }
+
     fn clear_screen(&mut self) {
-        self.mark_rows(0, self.height.saturating_sub(1));
         for y in 0..self.height {
-            for x in 0..self.width {
-                self.grid[y][x] = Cell {
-                    ch: ' ',
-                    fg_color: self.theme.foreground,
-                    bg_color: self.theme.background,
-                    ..Default::default()
-                };
-            }
+            self.clear_line(y);
         }
         self.cursor_x = 0;
         self.cursor_y = 0;
@@ -2054,7 +2156,7 @@ impl TerminalState {
                 // whole palette.
                 let indices = params.get(1..).unwrap_or_default();
                 if indices.iter().all(|index| index.is_empty()) {
-                    self.dynamic_palette.fill(None);
+                    self.dynamic_palette = STANDARD_PALETTE;
                 } else {
                     for index in indices.iter().filter_map(|index| parse_palette_index(index)) {
                         if let Some(entry) = self.dynamic_palette.get_mut(usize::from(index)) {
@@ -2256,33 +2358,17 @@ impl TerminalState {
                 match mode {
                     0 => {
                         // Clear from cursor to end of screen
-                        self.mark_row(self.cursor_y);
-                        for x in self.cursor_x..self.width {
-                            self.grid[self.cursor_y][x] = Cell {
-                                ch: ' ',
-                                fg_color: self.theme.foreground,
-                                bg_color: self.theme.background,
-                                ..Default::default()
-                            };
-                        }
+                        self.blank_cells(self.cursor_y, self.cursor_x..self.width);
                         for y in (self.cursor_y + 1)..self.height {
                             self.clear_line(y);
                         }
                     }
                     1 => {
                         // Clear from start of screen to cursor
-                        self.mark_row(self.cursor_y);
                         for y in 0..self.cursor_y {
                             self.clear_line(y);
                         }
-                        for x in 0..=self.cursor_x {
-                            self.grid[self.cursor_y][x] = Cell {
-                                ch: ' ',
-                                fg_color: self.theme.foreground,
-                                bg_color: self.theme.background,
-                                ..Default::default()
-                            };
-                        }
+                        self.blank_cells(self.cursor_y, 0..self.cursor_x + 1);
                     }
                     2 => {
                         // Clear entire screen
@@ -2304,27 +2390,11 @@ impl TerminalState {
                 match mode {
                     0 => {
                         // Clear from cursor to end of line
-                        self.mark_row(self.cursor_y);
-                        for x in self.cursor_x..self.width {
-                            self.grid[self.cursor_y][x] = Cell {
-                                ch: ' ',
-                                fg_color: self.theme.foreground,
-                                bg_color: self.theme.background,
-                                ..Default::default()
-                            };
-                        }
+                        self.blank_cells(self.cursor_y, self.cursor_x..self.width);
                     }
                     1 => {
                         // Clear from start of line to cursor
-                        self.mark_row(self.cursor_y);
-                        for x in 0..=self.cursor_x {
-                            self.grid[self.cursor_y][x] = Cell {
-                                ch: ' ',
-                                fg_color: self.theme.foreground,
-                                bg_color: self.theme.background,
-                                ..Default::default()
-                            };
-                        }
+                        self.blank_cells(self.cursor_y, 0..self.cursor_x + 1);
                     }
                     2 => {
                         // Clear entire line
@@ -2411,57 +2481,19 @@ impl TerminalState {
                 self.move_rows_up(self.cursor_y, count);
             }
             'P' => {
-                // Delete characters (clamped to avoid usize underflow)
-                let raw_count = count_param(params, 0);
-                let count = raw_count.min(self.width.saturating_sub(self.cursor_x));
-                let start_x = self.cursor_x;
-                self.mark_row(self.cursor_y);
-                for x in start_x..self.width.saturating_sub(count) {
-                    self.grid[self.cursor_y][x] = self.grid[self.cursor_y][x + count].clone();
-                }
-                for x in self.width.saturating_sub(count)..self.width {
-                    self.grid[self.cursor_y][x] = Cell {
-                        ch: ' ',
-                        fg_color: self.theme.foreground,
-                        bg_color: self.theme.background,
-                        ..Default::default()
-                    };
-                }
+                // Delete characters
+                self.delete_cells(count_param(params, 0));
                 self.repair_wide_pairs();
             }
             '@' => {
-                // Insert characters (clamped to avoid usize underflow)
-                let raw_count = count_param(params, 0);
-                let count = raw_count.min(self.width.saturating_sub(self.cursor_x));
-                let start_x = self.cursor_x;
-                self.mark_row(self.cursor_y);
-                for x in (start_x..self.width.saturating_sub(count)).rev() {
-                    self.grid[self.cursor_y][x + count] = self.grid[self.cursor_y][x].clone();
-                }
-                for x in start_x..(start_x + count).min(self.width) {
-                    self.grid[self.cursor_y][x] = Cell {
-                        ch: ' ',
-                        fg_color: self.theme.foreground,
-                        bg_color: self.theme.background,
-                        ..Default::default()
-                    };
-                }
+                // Insert characters
+                self.insert_cells(count_param(params, 0));
                 self.repair_wide_pairs();
             }
             'X' => {
                 // Erase characters
                 let count = count_param(params, 0);
-                self.mark_row(self.cursor_y);
-                for i in 0..count {
-                    if self.cursor_x + i < self.width {
-                        self.grid[self.cursor_y][self.cursor_x + i] = Cell {
-                            ch: ' ',
-                            fg_color: self.theme.foreground,
-                            bg_color: self.theme.background,
-                            ..Default::default()
-                        };
-                    }
-                }
+                self.blank_cells(self.cursor_y, self.cursor_x..self.cursor_x + count);
                 self.repair_wide_pairs();
             }
             _ => {}
@@ -2549,6 +2581,9 @@ impl TerminalState {
         }
     }
 }
+
+#[cfg(kani)]
+mod proofs;
 
 #[cfg(test)]
 mod tests;
