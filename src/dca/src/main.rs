@@ -51,13 +51,47 @@ const DEFAULT_WINDOW: Duration = Duration::from_mins(15);
 /// readings to show a change.
 const MIN_INTERVALS_PER_WINDOW: u32 = 10;
 
+/// The part of the long help about the live view.
+const LIVE_VIEW_HELP: &str = "\
+The live view:
+  dca takes a reading each interval, and draws the rows again. The first two
+  readings are 250ms apart. The rates and the trend cover the last 5 seconds,
+  or one interval that is longer. Press q, Esc, or Ctrl-C to stop.
+
+  Header         The state: clear, draining, held, or stalled. When writers
+                 wait, also the time until writes resume, in red. At the
+                 right edge, the local time.
+  Dirty          The dirty pages: the data that waits for a write.
+  Writeback      The pages that the kernel writes to a disk now.
+  Time to drain  The time that the disks need to write both, if no program
+                 writes more data. It is none when the disks do not write.
+                 The trend gives the time from the decrease of the backlog.
+  <NAME> reads   The read requests in flight at the device <NAME>.
+  <NAME> writes  The write requests in flight at the device <NAME>.
+  Footer         The write rate, the read rate, the background limit and the
+                 hard limit, the level above which writers wait, and the
+                 window.
+
+  Each row gives the value of now, and then its history. The newest column is
+  at the right edge. A column shows the largest value of its readings.
+
+  ▁ to ▇         The level, from 0 to the largest value of the row.
+  Red            In the row Dirty: writers waited.
+  ╳              In the row Time to drain: the backlog was above the
+                 background limit, but the disks did not write.
+  Empty          The column has no reading.
+
+  If a reading fails, its error is above the rows, and the last values stay.";
+
 /// Tells how much data waits in the RAM of this Linux host for its disks, and how
 /// long the disks need to write it.
 ///
 /// The kernel keeps written data in RAM as dirty pages when programs write faster
-/// than a disk. dca takes two readings, prints one report, and stops.
+/// than a disk. On a terminal, dca shows a live view. With `--one-shot`, with
+/// `--format json`, or when standard output is not a terminal, dca takes two
+/// readings, prints one report, and stops.
 #[derive(Debug, Parser)]
-#[command(name = "dca", version = version_string!())]
+#[command(name = "dca", version = version_string!(), after_long_help = LIVE_VIEW_HELP)]
 struct Cli {
     /// Print one report and stop, also when standard output is a terminal.
     #[arg(long)]
@@ -87,7 +121,7 @@ struct Cli {
     #[arg(long = "device", value_name = "NAME")]
     devices: Vec<String>,
 
-    /// The form of the report.
+    /// The form of the report. `json` gives the report on a terminal too.
     #[arg(long, value_enum, default_value_t = Format::Human)]
     format: Format,
 }
