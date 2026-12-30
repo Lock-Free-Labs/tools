@@ -6,9 +6,48 @@
 
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
+
+use crate::stats::Stats;
+
+/// The pause between the end of one walk of the cache directory and the start of the
+/// next one.
+pub(crate) const WALK_INTERVAL: Duration = Duration::from_secs(10);
+
+/// Calculates how many entries sccache removed from its full local cache.
+pub(crate) struct EvictionCounter {
+    /// The pause between two walks.
+    interval: Duration,
+    /// Starts a walk of the directory that it gets.
+    start_walk: Box<dyn FnMut(PathBuf)>,
+}
+
+impl EvictionCounter {
+    /// Makes a counter that knows nothing, with a pause of `interval` between two
+    /// walks.
+    pub(crate) fn new(interval: Duration, start_walk: impl FnMut(PathBuf) + 'static) -> Self {
+        Self {
+            interval,
+            start_walk: Box::new(start_walk),
+        }
+    }
+
+    /// Takes the result of one poll at `at`, and gives the count of evictions, or
+    /// `None` when there is no count.
+    pub(crate) fn observe(&mut self, stats: &Stats, at: Instant) -> Option<u64> {
+        let _ = (stats, at, self.interval, &mut self.start_walk);
+        None
+    }
+
+    /// Takes the result of the walk that this counter started: the count of the
+    /// entries, or `None` when the walk failed.
+    pub(crate) fn finish_walk(&mut self, entries: Option<u64>) {
+        let _ = entries;
+    }
+}
 
 /// The directories that hold the entries. Each one has the first character of the
 /// keys of its entries as its name.
@@ -48,7 +87,258 @@ pub(crate) fn count_entries(directory: &Path) -> io::Result<u64> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
     use super::*;
+
+    /// The cache directory of the tests of the counter. No test reads it.
+    const CACHE: &str = "/cache";
+
+    /// A location with no directory on this machine.
+    const REMOTE: &str = "Redis: redis://localhost";
+
+    /// The location that sccache gives for a cache in `directory`.
+    fn local(directory: &str) -> String {
+        format!("Local disk: {directory:?}")
+    }
+
+    /// One counter, the walks that it started, and a clock that the test moves.
+    struct Bench {
+        counter: EvictionCounter,
+        walks: Rc<RefCell<Vec<PathBuf>>>,
+        now: Instant,
+        location: String,
+    }
+
+    impl Bench {
+        fn new() -> Self {
+            let walks = Rc::new(RefCell::new(Vec::new()));
+            let started = Rc::clone(&walks);
+            Self {
+                counter: EvictionCounter::new(WALK_INTERVAL, move |directory| {
+                    started.borrow_mut().push(directory);
+                }),
+                walks,
+                now: Instant::now(),
+                location: local(CACHE),
+            }
+        }
+
+        /// One poll that sees `writes` and `recaches`.
+        fn poll(&mut self, writes: u64, recaches: u64) -> Option<u64> {
+            let mut stats = Stats {
+                cache_location: self.location.clone(),
+                ..Stats::default()
+            };
+            stats.stats.compile_requests = writes;
+            stats.stats.cache_writes = writes;
+            stats.stats.forced_recaches = recaches;
+            self.counter.observe(&stats, self.now)
+        }
+
+        /// How many walks the counter started until now.
+        fn walks(&self) -> usize {
+            self.walks.borrow().len()
+        }
+
+        /// One full round at the usual pace: the pause passes, a poll starts a walk,
+        /// the walk counts `entries`, and the next poll takes that count. Both polls
+        /// see the same counters.
+        fn round(&mut self, writes: u64, recaches: u64, entries: u64) -> Option<u64> {
+            self.now += WALK_INTERVAL;
+            let walks = self.walks();
+            self.poll(writes, recaches);
+            assert_eq!(self.walks(), walks + 1, "the round must start one walk");
+            self.counter.finish_walk(Some(entries));
+            self.poll(writes, recaches)
+        }
+    }
+
+    #[test]
+    fn no_count_exists_before_the_first_walk_ends() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.poll(100, 0), None);
+        assert_eq!(*bench.walks.borrow(), [PathBuf::from(CACHE)]);
+        assert_eq!(bench.poll(100, 0), None);
+
+        bench.counter.finish_walk(Some(50));
+        assert_eq!(bench.poll(100, 0), Some(0), "the count starts at the walk");
+    }
+
+    #[test]
+    fn a_write_that_adds_no_entry_is_an_eviction_and_a_forced_recache_is_not() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.round(100, 7, 50), Some(0));
+        // Ten writes: two replaced their entry, and five more entries exist.
+        assert_eq!(bench.round(110, 9, 55), Some(3));
+        // The cache is full: each of 20 writes pushed one entry out.
+        assert_eq!(bench.round(130, 9, 55), Some(23));
+        // No write, and four files are gone.
+        assert_eq!(bench.round(130, 9, 51), Some(27));
+    }
+
+    #[test]
+    fn the_walk_has_its_own_pace_and_never_runs_two_times() {
+        let mut bench = Bench::new();
+        bench.poll(100, 0);
+        // A slow walk: no poll starts a second one.
+        bench.now += WALK_INTERVAL * 5;
+        bench.poll(100, 0);
+        assert_eq!(bench.walks(), 1);
+
+        // The pause starts at the end of the walk, and not at its start.
+        bench.counter.finish_walk(Some(50));
+        bench.poll(100, 0);
+        bench.now += WALK_INTERVAL - Duration::from_millis(1);
+        bench.poll(100, 0);
+        assert_eq!(bench.walks(), 1);
+        bench.now += Duration::from_millis(1);
+        bench.poll(100, 0);
+        assert_eq!(bench.walks(), 2);
+    }
+
+    /// Each walk counts some writes that its poll did not see yet, thus the raw value
+    /// goes down and up again.
+    #[test]
+    fn a_small_decrease_of_the_raw_value_is_not_an_eviction() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.round(100, 0, 50), Some(0));
+        assert_eq!(bench.round(110, 0, 55), Some(5));
+        assert_eq!(bench.round(112, 0, 58), Some(5), "the raw value is 4");
+        assert_eq!(bench.round(113, 0, 58), Some(5), "the raw value is 5");
+        assert_eq!(bench.round(114, 0, 58), Some(6), "the raw value is 6");
+    }
+
+    /// The first walk counts three writes that its poll did not see. They are not
+    /// evictions when the next poll sees them.
+    #[test]
+    fn a_write_during_the_first_walk_is_not_an_eviction() {
+        let mut bench = Bench::new();
+        bench.poll(100, 0);
+        bench.counter.finish_walk(Some(53));
+        assert_eq!(bench.poll(103, 0), Some(0));
+        assert_eq!(bench.round(103, 0, 53), Some(0));
+        assert_eq!(bench.round(105, 0, 53), Some(2));
+    }
+
+    #[test]
+    fn a_restart_of_the_server_starts_a_new_count_at_once() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.round(100, 0, 50), Some(0));
+        assert_eq!(bench.round(120, 0, 50), Some(20));
+        let walks = bench.walks();
+
+        // The counters are at zero again. The count of the old server is gone, and
+        // the pause of the walk does not apply.
+        assert_eq!(bench.poll(3, 0), None);
+        assert_eq!(bench.walks(), walks + 1);
+        bench.counter.finish_walk(Some(40));
+        assert_eq!(bench.poll(3, 0), Some(0), "a new baseline");
+        assert_eq!(bench.round(8, 0, 45), Some(0));
+        assert_eq!(bench.round(10, 0, 45), Some(2));
+    }
+
+    /// Each of the three counters shows a restart, because a server can do some work
+    /// before the next poll sees it.
+    #[test]
+    fn a_decrease_of_one_counter_is_a_restart() {
+        for counter in [0, 1, 2] {
+            let stats = |lower: u64| {
+                let mut stats = Stats {
+                    cache_location: local(CACHE),
+                    ..Stats::default()
+                };
+                let mut values = [100; 3];
+                values[counter] -= lower;
+                [
+                    stats.stats.compile_requests,
+                    stats.stats.cache_writes,
+                    stats.stats.forced_recaches,
+                ] = values;
+                stats
+            };
+            let mut bench = Bench::new();
+            bench.counter.observe(&stats(0), bench.now);
+            bench.counter.finish_walk(Some(50));
+            assert_eq!(bench.counter.observe(&stats(0), bench.now), Some(0));
+            assert_eq!(bench.counter.observe(&stats(1), bench.now), None);
+        }
+    }
+
+    #[test]
+    fn a_walk_from_before_a_restart_gives_no_count() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.round(100, 0, 50), Some(0));
+        bench.now += WALK_INTERVAL;
+        bench.poll(100, 0);
+        let walks = bench.walks();
+
+        assert_eq!(bench.poll(0, 0), None, "the server started again");
+        assert_eq!(bench.walks(), walks, "the old walk still runs");
+        bench.counter.finish_walk(Some(9));
+        assert_eq!(bench.poll(0, 0), None, "the old walk gives no baseline");
+        assert_eq!(bench.walks(), walks + 1, "the new walk does not wait");
+        bench.counter.finish_walk(Some(50));
+        assert_eq!(bench.poll(0, 0), Some(0));
+    }
+
+    #[test]
+    fn a_cache_that_is_not_on_the_local_disk_has_no_count_and_no_walk() {
+        for location in [REMOTE, "", "some new form"] {
+            let mut bench = Bench::new();
+            bench.location = location.to_string();
+            for writes in [100, 110, 120] {
+                assert_eq!(bench.poll(writes, 0), None, "{location}");
+                bench.now += WALK_INTERVAL;
+            }
+            assert_eq!(bench.walks(), 0, "{location}");
+        }
+    }
+
+    #[test]
+    fn a_move_of_the_cache_starts_a_new_count() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.round(100, 0, 50), Some(0));
+        assert_eq!(bench.round(120, 0, 50), Some(20));
+
+        bench.location = REMOTE.to_string();
+        assert_eq!(bench.poll(120, 0), None);
+
+        bench.location = local("/other");
+        assert_eq!(bench.poll(120, 0), None);
+        assert_eq!(bench.walks.borrow().last(), Some(&PathBuf::from("/other")));
+        bench.counter.finish_walk(Some(5));
+        assert_eq!(bench.poll(120, 0), Some(0));
+
+        bench.location = local(CACHE);
+        assert_eq!(bench.poll(120, 0), None);
+    }
+
+    #[test]
+    fn a_failed_walk_keeps_the_last_count_and_waits_for_the_pause() {
+        let mut bench = Bench::new();
+        bench.poll(100, 0);
+        bench.counter.finish_walk(None);
+        assert_eq!(bench.poll(100, 0), None, "no walk gave a baseline");
+        assert_eq!(bench.walks(), 1, "the next walk waits for the pause");
+
+        assert_eq!(bench.round(100, 0, 50), Some(0));
+        assert_eq!(bench.round(104, 0, 50), Some(4));
+        bench.now += WALK_INTERVAL;
+        bench.poll(110, 0);
+        bench.counter.finish_walk(None);
+        assert_eq!(bench.poll(110, 0), Some(4));
+        assert_eq!(bench.round(110, 0, 50), Some(10), "no eviction is lost");
+    }
+
+    #[test]
+    fn the_largest_numbers_cause_no_panic() {
+        let mut bench = Bench::new();
+        assert_eq!(bench.round(0, 0, u64::MAX), Some(0));
+        assert_eq!(bench.round(u64::MAX, 0, 0), Some(u64::MAX));
+        assert_eq!(bench.round(u64::MAX, u64::MAX, u64::MAX), Some(u64::MAX));
+    }
 
     /// Writes one file at `path` in `cache`, with its directories.
     fn write_file(cache: &Path, path: &str) {
