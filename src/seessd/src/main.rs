@@ -652,6 +652,23 @@ mod tests {
         );
     }
 
+    /// The interval is longer than each span of the live view and than the default window.
+    #[test]
+    fn one_frame_with_an_interval_above_1_hour_loses_no_byte() {
+        let interval = Duration::from_hours(2);
+        let history = history_of_one_frame(interval, 2 * 7200, 2 * 7200 * 1024);
+        let frame = one_frame(&history, interval, Units::Iec, usize::MAX);
+        let mut rates = frame.lines().skip(6);
+        assert_eq!(
+            [rates.next(), rates.next()],
+            [
+                Some("  write     1.0 MiB/s    7.03 GiB in 2h"),
+                Some("  read      1.0 KiB/s    7.03 MiB in 2h"),
+            ],
+            "{frame}"
+        );
+    }
+
     /// An empty slice takes no byte.
     #[test]
     fn a_closed_pipe_is_a_success_and_an_output_with_no_space_is_a_failure() {
