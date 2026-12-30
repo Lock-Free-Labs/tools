@@ -44,8 +44,8 @@ struct Worker {
     /// The end of the wait for the answer of the request in flight. `None` when no
     /// request is in flight.
     waits_until: Option<Instant>,
-    /// The values of the late answer that the newest reading found.
-    late: Option<Health>,
+    /// A late answer, until the reading that found it gives its own answer.
+    late: Option<Answer>,
 }
 
 impl Workers {
@@ -79,9 +79,9 @@ impl Workers {
     ///
     /// # Errors
     ///
-    /// The function gives the fault of the read, or [`Fault::NoAnswer`] when no answer
-    /// is there. That fault holds the values of a late answer, if this reading found
-    /// one. A late fault gives no values.
+    /// The function gives the fault of the read. When no answer is there, it gives the
+    /// fault of the late answer that this reading found, because that fault holds the
+    /// cause. Else it gives [`Fault::NoAnswer`], with the values of that late answer.
     pub fn ask<'a>(
         &'a mut self,
         mut clock: impl FnMut() -> Instant + 'a,
@@ -137,21 +137,24 @@ impl Worker {
     /// request is in flight, and keeps `until` as the end of the wait for its answer. A
     /// thread that is gone takes no request.
     fn request(&mut self, until: Instant) {
-        self.late = None;
         if self.waits_until.is_some() {
             let Ok(answer) = self.answers.try_recv() else {
                 return;
             };
-            self.late = answer.ok();
+            self.late = Some(answer);
         }
         self.waits_until = self.requests.send(()).is_ok().then_some(until);
     }
 
     /// The answer of the request in flight, after a wait until the end of its wait at
     /// the latest. `now` is the time of this call. With no request in flight, there is no
-    /// answer. [`Fault::NoAnswer`] holds the values of the late answer of this reading.
+    /// answer. The fault is then the one that [`Workers::ask`] describes.
     fn answer(&mut self, now: Instant) -> Answer {
-        let no_answer = Fault::NoAnswer { late: self.late };
+        let no_answer = match self.late.take() {
+            Some(Err(fault)) => fault,
+            Some(Ok(values)) => Fault::NoAnswer { late: Some(values) },
+            None => Fault::NoAnswer { late: None },
+        };
         let Some(until) = self.waits_until else {
             return Err(no_answer);
         };
