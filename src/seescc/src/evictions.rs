@@ -45,8 +45,8 @@ use walkdir::WalkDir;
 
 use crate::stats::Stats;
 
-/// The shortest pause between the end of one walk of the cache directory and the start
-/// of the next one, which starts at a poll.
+/// The shortest pause from the end of one walk of the cache directory to the start of
+/// the next one. The first walk of a new count does not wait for it.
 ///
 /// A walk of 17,016 files took approximately 90 ms, thus a walk at each poll costs too
 /// much.

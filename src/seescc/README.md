@@ -35,7 +35,8 @@
     `--format json` gives `null`.
   - seescc counts the files on a thread of its own, at the first poll that comes 10 seconds or more
     after the end of the last count. An eviction thus appears some seconds late, or up to one
-    `poll_interval` late when that is longer.
+    `poll_interval` late when that is longer. The 10 seconds do not apply when the count starts at
+    0 again.
   - It is an estimate. A build that writes during a count can make it too low by some entries. A
     write that replaces an entry with no forced recache makes it too high, and so does a forced
     recache whose write takes longer than the whole first count.
