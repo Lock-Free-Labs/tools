@@ -24,6 +24,16 @@ pub const SPANS: [Duration; 4] = [
     Duration::from_hours(1),
 ];
 
+/// The length of the history of the spans: the longest span and 1 second.
+///
+/// A sample leaves a history as soon as its first reading is too old, but its last
+/// readings can be inside the longest span then. The readings of one sample are less than
+/// 1 second apart, because this length ÷ [`MOST_SAMPLES`] is less than 1 second.
+const SPANS_WINDOW: Duration = {
+    let [.., longest] = SPANS;
+    longest.saturating_add(Duration::from_secs(1))
+};
+
 /// The data that a disk moved in one of [`SPANS`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Span {
@@ -74,6 +84,8 @@ pub struct DiskHistory {
     /// The traffic of the readings of the window. A sample holds the sums of its bytes
     /// and of its times, and the largest of its rates.
     samples: timeseries::History<Traffic>,
+    /// The traffic of the readings of [`SPANS_WINDOW`], in samples of the same kind.
+    recent: timeseries::History<Traffic>,
     /// The error of the newest reading of the counters, if it failed.
     error: Option<blockdev::Error>,
     /// The reads in flight.
@@ -126,14 +138,18 @@ impl History {
             .map(|((disk, earlier), later)| {
                 let last = later.counters?;
                 let traffic = Traffic::between(&earlier, &last);
-                let mut samples = timeseries::History::new(window, last.at);
-                samples.push(last.at, traffic);
+                let first_sample = |window| {
+                    let mut samples = timeseries::History::new(window, last.at);
+                    samples.push(last.at, traffic);
+                    samples
+                };
                 Ok(DiskHistory {
                     disk: disk.clone(),
                     window,
                     start: earlier.at,
                     rate: traffic.rate,
-                    samples,
+                    samples: first_sample(window),
+                    recent: first_sample(SPANS_WINDOW),
                     last,
                     error: None,
                     reads_in_flight: level(later.in_flight.map(|requests| requests.reads)),
@@ -198,12 +214,13 @@ impl DiskHistory {
             Ok(counters) => {
                 let traffic = Traffic::between(&self.last, &counters);
                 self.rate = traffic.rate;
-                self.samples.push_merged(
-                    counters.at,
-                    traffic,
-                    self.window / MOST_SAMPLES,
-                    Traffic::merge,
-                );
+                for (samples, window) in [
+                    (&mut self.samples, self.window),
+                    (&mut self.recent, SPANS_WINDOW),
+                ] {
+                    let step = window / MOST_SAMPLES;
+                    samples.push_merged(counters.at, traffic, step, Traffic::merge);
+                }
                 self.last = counters;
                 None
             }
@@ -228,18 +245,23 @@ impl DiskHistory {
     }
 
     /// The bytes that the disk moved in the window.
-    ///
-    /// The oldest samples can start before the window. Such a sample gives only the part
-    /// of its bytes that agrees with its time inside the window. That part is an estimate,
-    /// because the counters do not tell when in that time the bytes moved.
     pub fn bytes(&self) -> Transferred {
+        Self::bytes_of_last(self.window, &self.samples)
+    }
+
+    /// The bytes of the last `span` of `samples`, which end at the newest good reading.
+    ///
+    /// Some samples can start before the span. Such a sample gives only the part of its
+    /// bytes that agrees with its time inside the span. That part is an estimate, because
+    /// the counters do not tell when in that time the bytes moved.
+    fn bytes_of_last(span: Duration, samples: &timeseries::History<Traffic>) -> Transferred {
         // Each sample starts at the end of the one before it. Thus the time that is more
-        // than the window is at the start of the oldest samples.
-        let total = self.samples.iter().fold(Duration::ZERO, |total, sample| {
+        // than the span is at the start of the oldest samples.
+        let total = samples.iter().fold(Duration::ZERO, |total, sample| {
             total.saturating_add(sample.time)
         });
-        let mut outside = total.saturating_sub(self.window);
-        self.samples
+        let mut outside = total.saturating_sub(span);
+        samples
             .iter()
             .map(|sample| {
                 let inside = sample.time.saturating_sub(outside);
@@ -249,12 +271,13 @@ impl DiskHistory {
             .sum()
     }
 
-    /// The bytes of each of [`SPANS`].
+    /// The bytes of each of [`SPANS`], which end at the newest good reading.
     pub fn spans(&self) -> [Span; SPANS.len()] {
+        let run = self.last.at.saturating_duration_since(self.start);
         SPANS.map(|length| Span {
             length,
-            bytes: self.bytes(),
-            is_whole: true,
+            bytes: Self::bytes_of_last(length, &self.recent),
+            is_whole: run >= length,
         })
     }
 
@@ -590,27 +613,23 @@ mod tests {
     fn a_short_interval_gives_a_limited_count_of_samples_and_loses_no_byte() {
         const PER_SECOND: u64 = 4;
         let start = Instant::now();
-        let mut history = history(start, WINDOW);
-        let mut written = 1100;
-        let mut next = |history: &mut History, count: u64| {
-            written += 100;
-            record(
-                history,
-                vec![good(after(start, 1000 + count * 250), 1010, written)],
-            );
-        };
+        // The disk writes 100 bytes in each interval of 250 ms.
+        let nth = |count: u64| reading(vec![good(after(start, count * 250), 0, count * 100)]);
+        let disks = two_disks();
+        let earlier = vec![counters(start, 0, 0)];
+        let disk = disks.get(..1).expect("one disk");
+        let mut history = History::new(WINDOW, disk, earlier, nth(1)).expect("a history");
         let of_the_longest_span = 3600 * PER_SECOND;
-        for count in 1..=of_the_longest_span {
-            next(&mut history, count);
-        }
-        for count in 1..=2 * PER_SECOND {
-            next(&mut history, of_the_longest_span + count);
-            assert_eq!(
-                bytes_of_spans(&history),
-                [60, 300, 900, 3600].map(|seconds| moved(0, seconds * PER_SECOND * 100)),
-                "{count}"
-            );
-            let samples = only(&history).samples.iter().count();
+        for count in 2..=of_the_longest_span + 2 * PER_SECOND {
+            history.record(nth(count));
+            if count >= of_the_longest_span {
+                assert_eq!(
+                    bytes_of_spans(&history),
+                    [60, 300, 900, 3600].map(|seconds| moved(0, seconds * PER_SECOND * 100)),
+                    "{count}"
+                );
+            }
+            let samples = only(&history).recent.iter().count();
             assert!(samples <= 4100, "{samples}");
         }
     }
