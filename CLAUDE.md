@@ -976,7 +976,8 @@ painter.paint(&mut io::stdout(), &frame)?;
   crossterm. The tool keeps its own type of event. **Call it before the first
   frame.** It registers the signal of a resize before it returns, thus a resize
   after the call is never lost. No call waits for the terminal on the thread of
-  the caller.
+  the caller. The reader drops its sender and its function when the terminal
+  closes, also when the parent set SIGHUP to ignore.
 - `is_quit_key` is true for a press of `q`, `Esc` or Ctrl-C, and never for a
   release. `gsw` does not use it, because the meaning of its keys changes with
   its mode.

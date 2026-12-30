@@ -12,6 +12,7 @@
 use std::io::{self, Write};
 use std::ops::ControlFlow;
 use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crossterm::queue;
 use crossterm::terminal::{Clear, ClearType};
 
-use crate::terminal::EarlyResize;
+use crate::terminal::{EarlyResize, Terminal};
 
 mod terminal;
 
@@ -133,18 +134,72 @@ pub enum Forward<E> {
 /// No call of this function waits for the terminal on the thread of the caller.
 /// Thus typed-ahead bytes that give no event do not delay the first frame.
 ///
-/// The thread stops as [`forward_events`] does.
+/// The thread stops as [`forward_events`] does. It drops `tx` and `forward` then.
+/// It also drops them when the terminal closes, also when the parent set `SIGHUP`
+/// to ignore. A second thread looks for that close each second. Thus the loop of
+/// the tool sees a closed channel, if it holds no other sender.
 pub fn spawn_event_reader<E: Send + 'static>(
     tx: Sender<E>,
     forward: impl Fn(Event) -> Forward<E> + Send + 'static,
 ) {
     let early = EarlyResize::register();
-    thread::spawn(move || read_events(early, &tx, forward));
+    thread::spawn(move || read_events(early, tx, forward));
+}
+
+/// The sender and the `forward` of a reader, or `None` after the end of the reader.
+///
+/// The thread that reads and the thread that looks for a closed terminal share it.
+/// Each of the two can end the reader.
+struct Outlet<E, F>(Mutex<Option<(Sender<E>, F)>>);
+
+impl<E, F: Fn(Event) -> Forward<E>> Outlet<E, F> {
+    fn lock(&self) -> MutexGuard<'_, Option<(Sender<E>, F)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Does the step of the reader for `event`, and tells if the reader goes on.
+    fn forward(&self, event: Event) -> ControlFlow<()> {
+        match &*self.lock() {
+            Some((tx, forward)) => forward_one(event, tx, forward),
+            None => ControlFlow::Break(()),
+        }
+    }
+
+    /// Drops the sender and the `forward`.
+    fn close(&self) {
+        // The drop of `forward` runs after the lock is free.
+        let end = self.lock().take();
+        drop(end);
+    }
+}
+
+/// Closes its outlet at its drop, thus also when the thread of the reader panics.
+struct CloseOnDrop<E, F: Fn(Event) -> Forward<E>>(Arc<Outlet<E, F>>);
+
+impl<E, F: Fn(Event) -> Forward<E>> Drop for CloseOnDrop<E, F> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 /// The work of the thread of [`spawn_event_reader`]. `early` saw each resize from
 /// the call of that function.
-fn read_events<E>(early: EarlyResize, tx: &Sender<E>, forward: impl Fn(Event) -> Forward<E>) {
+fn read_events<E, F>(early: EarlyResize, tx: Sender<E>, forward: F)
+where
+    E: Send + 'static,
+    F: Fn(Event) -> Forward<E> + Send + 'static,
+{
+    let reader = CloseOnDrop(Arc::new(Outlet(Mutex::new(Some((tx, forward))))));
+    // This thread can be in a read of `crossterm` that never returns, thus a second
+    // thread looks for the close. It gets its terminal before the first read.
+    if let Ok(terminal) = Terminal::open() {
+        let outlet = Arc::clone(&reader.0);
+        thread::spawn(move || {
+            if terminal.wait_for_close().is_ok() {
+                outlet.close();
+            }
+        });
+    }
     // The first look at the terminal registers the handler of `crossterm` for a
     // resize. It can block on bytes that give no event. If it fails, the first read
     // fails too, and that ends the loop of the tool.
@@ -153,12 +208,17 @@ fn read_events<E>(early: EarlyResize, tx: &Sender<E>, forward: impl Fn(Event) ->
         // The resize came before that handler, thus `crossterm` does not report it. A
         // resize that both handlers saw gives two events, which does no harm.
         if let Some((columns, rows)) = termsize::controlling_size() {
-            if forward_one(Event::Resize(columns, rows), tx, &forward).is_break() {
+            if reader.0.forward(Event::Resize(columns, rows)).is_break() {
                 return;
             }
         }
     }
-    forward_events(crossterm::event::read, tx, forward);
+    // The read holds no lock.
+    while let Ok(event) = crossterm::event::read() {
+        if reader.0.forward(event).is_break() {
+            return;
+        }
+    }
 }
 
 /// Reads events from `source` on this thread, and sends to `tx` what `forward`
@@ -528,12 +588,18 @@ mod tests {
             Self { master, side }
         }
 
-        /// Types `bytes`, and waits until the reader can read them.
+        /// Types `bytes`.
+        fn type_keys(&self, bytes: &[u8]) {
+            let written = rustix::io::write(&self.master, bytes).expect("the terminal takes keys");
+            assert_eq!(written, bytes.len());
+        }
+
+        /// Types `bytes` before a reader starts, and waits until a reader can read
+        /// them. A reader that runs already can take them before this look.
         fn type_ahead(&self, bytes: &[u8]) {
             use rustix::event::{poll, PollFd, PollFlags, Timespec};
 
-            let written = rustix::io::write(&self.master, bytes).expect("the terminal takes keys");
-            assert_eq!(written, bytes.len());
+            self.type_keys(bytes);
             let bound = Timespec::try_from(testwait::EVENT_BOUND).expect("a time limit");
             let mut side = [PollFd::new(&self.side, PollFlags::IN)];
             assert_eq!(poll(&mut side, Some(&bound)), Ok(1), "no key arrived");
@@ -590,7 +656,7 @@ mod tests {
             let early = EarlyResize::register();
             signal_hook::low_level::raise(signal_hook::consts::SIGWINCH).expect("the signal");
             let (tx, rx) = mpsc::channel();
-            thread::spawn(move || read_events(early, &tx, columns_of));
+            thread::spawn(move || read_events(early, tx, columns_of));
             assert_eq!(rx.recv_timeout(testwait::EVENT_BOUND), Ok(80));
             child_ran();
             return;
@@ -638,7 +704,7 @@ mod tests {
                     _ => Forward::Skip,
                 }
             });
-            keyboard.type_ahead(b"x");
+            keyboard.type_keys(b"x");
             assert_eq!(
                 rx.recv_timeout(testwait::EVENT_BOUND),
                 Ok(KeyCode::Char('x'))
