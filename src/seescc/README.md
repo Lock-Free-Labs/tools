@@ -32,8 +32,9 @@
     cache location that seescc does not know, the row shows `-` and no sparkline.
   - It needs the live view. One poll is not sufficient, thus `--one-shot` shows `-`, and
     `--format json` gives `null`.
-  - seescc counts the files 10 seconds after the end of the last count, on a thread of its own.
-    Thus an eviction appears some seconds late.
+  - seescc counts the files on a thread of its own, at the first poll that comes 10 seconds or more
+    after the end of the last count. An eviction thus appears some seconds late, or up to one
+    `poll_interval` late when that is longer.
   - It is an estimate. A build that writes during a count can make it too low by some entries. A
     write that replaces an entry with no forced recache makes it too high, and so does a forced
     recache whose write takes longer than the whole first count.

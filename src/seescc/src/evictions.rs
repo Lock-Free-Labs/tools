@@ -45,8 +45,8 @@ use walkdir::WalkDir;
 
 use crate::stats::Stats;
 
-/// The pause between the end of one walk of the cache directory and the start of the
-/// next one.
+/// The shortest pause between the end of one walk of the cache directory and the start
+/// of the next one, which starts at a poll.
 ///
 /// A walk of 17,016 files took approximately 90 ms, thus a walk at each poll costs too
 /// much.
@@ -102,7 +102,8 @@ struct Count {
 /// The state of the walk of the cache directory.
 #[derive(Clone, Copy)]
 enum Walk {
-    /// No walk runs. The next one starts one pause after `last_end`, or at once.
+    /// No walk runs. The next one starts at the first poll that is one pause or more
+    /// after `last_end`, or at the next poll when there is no `last_end`.
     Idle { last_end: Option<Instant> },
     /// A walk runs. It started when the counters were at `before`.
     Running { before: Counters },
