@@ -8,10 +8,20 @@
 //! # The caller gives the time zone
 //!
 //! Each function takes a time and the time zone of the reader. The time is an
-//! instant, or RFC 3339 text for [`rfc3339_date_clock_seconds`]. A tool gives
-//! [`chrono::Local`], and a test gives a fixed zone. The zone of the time itself
+//! instant, or RFC 3339 text for [`rfc3339_date_clock_seconds`]. A tool gives the
+//! zone of the system, and a test gives a fixed zone. The zone of the time itself
 //! does not reach the result. Thus a time that arrives in UTC cannot print as UTC
 //! by accident.
+//!
+//! # The two time crates
+//!
+//! Each function takes a time of `jiff` or a time of `chrono`, together with a zone
+//! of the same crate. The text of one instant is the same for the two:
+//!
+//! | The crate | The instant | The zone of the system |
+//! | --- | --- | --- |
+//! | `jiff` | [`jiff::Timestamp`] or [`jiff::ZonedDateTime`] | [`jiff::tz::TimeZone::system`] |
+//! | `chrono` | [`chrono::DateTime`] | [`chrono::Local`] |
 //!
 //! # Columns
 //!
@@ -20,19 +30,20 @@
 //! matching width constant:
 //!
 //! ```
-//! use chrono::{TimeZone, Utc};
 //! use clocktext::{clock_seconds, CLOCK_SECONDS_WIDTH};
+//! use jiff::{tz::TimeZone, Timestamp};
 //!
-//! let at = Utc.with_ymd_and_hms(2026, 12, 3, 13, 5, 9).unwrap();
-//! let cell = format!("{:<CLOCK_SECONDS_WIDTH$}|", clock_seconds(&at, &Utc));
+//! let at: Timestamp = "2026-12-03T13:05:09Z".parse()?;
+//! let cell = format!("{:<CLOCK_SECONDS_WIDTH$}|", clock_seconds(&at, &TimeZone::UTC));
 //! assert_eq!(cell, "1:05:09 PM |");
+//! # Ok::<(), jiff::Error>(())
 //! ```
 //!
 //! # What this crate is not for
 //!
 //! A time that a program reads keeps the format of that program: a file name, an
 //! API parameter, a signature, or a log field. The `clippy.toml` of the workspace
-//! bans the `format` methods of chrono, and such a call states its reason with an
+//! bans the `format` methods of `chrono`, and such a call states its reason with an
 //! `#[expect]`.
 
 use std::fmt::Display;
@@ -99,14 +110,14 @@ where
 }
 
 impl At<jiff::tz::TimeZone> for jiff::Timestamp {
-    fn text(&self, _zone: &jiff::tz::TimeZone, _form: Form) -> String {
-        String::new()
+    fn text(&self, zone: &jiff::tz::TimeZone, form: Form) -> String {
+        zone.to_datetime(*self).strftime(form.0).to_string()
     }
 }
 
 impl At<jiff::tz::TimeZone> for jiff::ZonedDateTime {
-    fn text(&self, _zone: &jiff::tz::TimeZone, _form: Form) -> String {
-        String::new()
+    fn text(&self, zone: &jiff::tz::TimeZone, form: Form) -> String {
+        self.timestamp().text(zone, form)
     }
 }
 
@@ -127,8 +138,8 @@ impl<Zone: TimeZone> ReadsRfc3339<DateTime<FixedOffset>> for Zone {
 }
 
 impl ReadsRfc3339<jiff::Timestamp> for jiff::tz::TimeZone {
-    fn read(_text: &str) -> Option<jiff::Timestamp> {
-        None
+    fn read(text: &str) -> Option<jiff::Timestamp> {
+        text.parse().ok()
     }
 }
 
@@ -162,7 +173,10 @@ pub fn date_clock_seconds<Zone>(at: &impl At<Zone>, zone: &Zone) -> String {
 /// for example `2026-12-03 3:45:12 PM`. The offset that `text` carries does not
 /// reach the result.
 ///
-/// Text that is not an RFC 3339 time comes back unchanged.
+/// Text that is not an RFC 3339 time comes back unchanged. The crate of `zone` reads
+/// the text, and the two crates part company on some text. `jiff` also reads a time
+/// with no seconds, for example `2026-12-03T13:05Z`. It does not read a fraction of
+/// more than 9 digits, which `chrono` cuts.
 #[must_use]
 pub fn rfc3339_date_clock_seconds<Zone, Instant>(text: &str, zone: &Zone) -> String
 where
