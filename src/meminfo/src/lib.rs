@@ -102,8 +102,16 @@ impl std::error::Error for ParseError {}
 /// Returns a [`ParseError`] when `text` has no such line, or when its value is not
 /// a whole number that fits in 64 bits.
 pub fn kib(text: &str, key: Key) -> Result<u64, ParseError> {
-    let _ = (text, key);
-    Ok(0)
+    let rest = text
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find_map(|(name, rest)| (name == key.name()).then_some(rest))
+        .ok_or(ParseError { key, word: None })?;
+    let word = rest.split_ascii_whitespace().next().unwrap_or_default();
+    word.parse().map_err(|_| ParseError {
+        key,
+        word: Some(word.to_owned()),
+    })
 }
 
 #[cfg(test)]
