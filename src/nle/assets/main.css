@@ -104,8 +104,12 @@ body,
 
 .terminal {
   font-family: "JetBrains Mono", Monaco, Menlo, "Ubuntu Mono", "DejaVu Sans Mono", monospace;
+  /* A ligature changes to its characters while the cursor is on it. */
+  font-variant-ligatures: none;
   line-height: 1.2;
   white-space: pre;
+  /* The layers of the cursor below stay in the terminal. */
+  isolation: isolate;
   /* Fit the grid into the pane: a monospace cell is about 0.6em wide and 1.2em high. */
   font-size: min(calc(100cqw / (var(--columns) * 0.6)), calc(100cqh / (var(--rows) * 1.2)));
 }
@@ -124,6 +128,46 @@ body,
 
 .terminal .cell.wide {
   width: 2ch;
+}
+
+/* The cursor. The program gives the place, the colors, and the opacity of each part
+   for the time of the playhead, thus this file has no animation of it.
+
+   The effect goes over the background of each cell and below the text of each cell. A
+   background has no layer, thus only the text near the effect gets one. */
+.cursor-cell {
+  position: relative;
+  display: inline-block;
+}
+
+.cursor {
+  position: absolute;
+  top: 0;
+  width: 1ch;
+  height: 1.2em;
+  pointer-events: none;
+  user-select: none;
+}
+
+.cursor-effect {
+  position: absolute;
+  z-index: 0;
+}
+
+.above-effect {
+  position: relative;
+  z-index: 1;
+}
+
+.cursor-shape {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+
+/* The effect goes outside the row of the cursor. */
+.terminal-row.near-effect {
+  overflow: visible;
 }
 
 .timeline {

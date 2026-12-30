@@ -10,8 +10,9 @@ use super::renderers::PreviewNotice;
 use super::Document;
 use crate::format::format_duration;
 use crate::pipeline::TimeMap;
+use crate::preview::cursor::Mark;
 use crate::preview::playback::{advance, play_from, step_frame, Playhead, Rate, FRAME_INTERVAL};
-use crate::preview::screen::{hex, Screen};
+use crate::preview::screen::hex;
 use crate::preview::{Preview, PreviewTheme};
 use crate::types::{Recording, Seconds};
 
@@ -319,7 +320,7 @@ pub(super) fn PreviewPane(
             let preview = slot.insert(
                 current.unwrap_or_else(|| Preview::new(Arc::clone(&rendered.recording), theme)),
             );
-            Some(Ok(Screen::of(preview.seek(at))))
+            Some(Ok(preview.screen_at(at)))
         }
         Some(Err(error)) => {
             // The pane cannot show the old engine, so drop it and its snapshots.
@@ -393,19 +394,26 @@ pub(super) fn PreviewPane(
                             class: "terminal",
                             style: "--columns:{screen.columns};--rows:{screen.rows.len()}",
                             for (index, row) in screen.rows.iter().enumerate() {
-                                div { class: "terminal-row", key: "{index}",
+                                div {
+                                    class: if row.near_effect {
+                                        "terminal-row near-effect"
+                                    } else {
+                                        "terminal-row"
+                                    },
+                                    key: "{index}",
                                     for (column, run) in row.runs.iter().enumerate() {
                                         span {
                                             key: "{column}",
-                                            class: if run.wide {
-                                                "cell wide"
-                                            } else if run.single_cell {
-                                                "cell"
-                                            } else {
-                                                ""
-                                            },
+                                            class: "{run.classes()}",
                                             style: "{run.style.css()}",
-                                            "{run.text}"
+                                            if row.near_effect {
+                                                span { class: "above-effect", "{run.text}" }
+                                            } else {
+                                                "{run.text}"
+                                            }
+                                            if let Some(cursor) = &run.cursor {
+                                                CursorOfPreview { cursor: cursor.clone() }
+                                            }
                                         }
                                     }
                                 }
@@ -414,6 +422,20 @@ pub(super) fn PreviewPane(
                     }
                 },
             }
+        }
+    }
+}
+
+/// The cursor of the preview, in the run that holds its cell. It has no motion of its
+/// own: each frame of the preview gives it the phase of the playhead.
+#[component]
+fn CursorOfPreview(cursor: Mark) -> Element {
+    rsx! {
+        span { class: "cursor", style: "left:{cursor.offset}ch", aria_hidden: true,
+            if let Some(effect) = &cursor.effect {
+                span { class: "cursor-effect", style: "{effect}" }
+            }
+            span { class: "cursor-shape", style: "{cursor.shape}", "{cursor.text}" }
         }
     }
 }

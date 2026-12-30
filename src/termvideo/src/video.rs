@@ -1,6 +1,6 @@
 use super::annotation_layer::AnnotationLayer;
 use super::canvas::Canvas;
-use super::cursor_layer::Cursor;
+use super::cursor::Cursor;
 use super::layout::{pixel_coord, FrameLayout, PixelBox};
 use super::source::{Chapter, EventType, Source};
 use super::tmux::{debug_status_bar, is_status_bar_row, protect_status_bar_area};

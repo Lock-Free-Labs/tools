@@ -1489,6 +1489,8 @@ let frames = termvideo::export_video(&source, &settings, &mut report, Some(&mut 
   of the crate. Each function clips to the frame.
 - An error of the hook stops the export, and the caller gets that error, thus it
   can `downcast` it. After an error or a panic, no FFmpeg process stays.
+- `termvideo::cursor` holds the rules of the cursor of a frame: when it shows, where it
+  is, and how it paints its cell. The preview of `nle` draws the same cursor in CSS.
 - `termvideo::annotation` holds the rules of an annotation that a video and
   `beta play` share. `termvideo::zoom::ZoomTrack` holds the rules of the view of a
   zoom at a time, and `beta play` uses the dim of that view.
@@ -1517,7 +1519,7 @@ A test gives a fake `ffmpeg` in `Settings::ffmpeg`, thus it does not change the
 - `beta` - `beta export video`, with no hook, and the annotations and the zooms of
   `beta play`
 - `nle` - the MP4 and GIF export, with a hook that gives each frame to the
-  renderers of the project
+  renderers of the project, and the rules of the cursor of the preview
 - `nle-plugins` - the `Canvas`, which is the resource `frame` of a renderer plugin
 
 ## Stop Signals

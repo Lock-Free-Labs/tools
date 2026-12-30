@@ -4610,6 +4610,142 @@ async fn the_toolbar_shows_the_time_and_stop_returns_to_the_start() {
     assert!(!page.contains(&x_run(2)), "{page}");
 }
 
+/// The window of the fixture with `output` as its only event, at the start.
+async fn open_with_output(output: &str) -> Window {
+    let mut loaded = fixture();
+    loaded.recording.events = vec![Event {
+        time: 0.0,
+        event_type: EventType::Output,
+        data: output.to_string(),
+    }];
+    open_loaded(loaded).await
+}
+
+/// The markup of the terminal of the preview. The page also holds the style sheet, which
+/// names each class.
+fn terminal_markup(window: &Window) -> String {
+    text_between(
+        &window.html(),
+        "<div class=\"terminal\"",
+        "<div class=\"timeline\">",
+    )
+}
+
+/// The markup of the cursor in `page`, or `None` when it shows no cursor.
+fn cursor_markup(page: &str) -> Option<String> {
+    let (_, after) = page.split_once("<span class=\"cursor\"")?;
+    let (markup, _) = after.split_once("</span></span></span>")?;
+    Some(markup.to_owned())
+}
+
+#[tokio::test]
+async fn the_page_draws_the_cursor_in_its_cell() {
+    let window = open_with_output("\x1b[2 qabc\x1b[1;2H").await;
+    let page = terminal_markup(&window);
+    assert!(
+        page.contains(
+            "<span class=\"cursor-cell\" style=\"color:#ffffff;background-color:#000000\">b"
+        ),
+        "{page}"
+    );
+    let cursor = cursor_markup(&page).expect("the page shows a cursor");
+    // The copy of the character is not one more character for a screen reader.
+    assert!(cursor.contains("aria-hidden=true"), "{cursor}");
+    assert!(cursor.contains("style=\"left:0ch\""), "{cursor}");
+    assert!(
+        cursor.ends_with(
+            "<span class=\"cursor-shape\" style=\"color:#000000;background-color:#ffffff;\
+             clip-path:inset(0% 0% 0% 0% round 0)\">b"
+        ),
+        "{cursor}"
+    );
+    assert!(!page.contains("cursor-effect"), "{page}");
+    assert!(!page.contains("near-effect"), "{page}");
+}
+
+#[tokio::test]
+async fn the_page_draws_the_cursor_on_the_second_cell_of_a_wide_character() {
+    let window = open_with_output("\x1b[2 q日\x1b[1;2H").await;
+    let page = terminal_markup(&window);
+    assert!(
+        page.contains("<span class=\"cell wide cursor-cell\""),
+        "{page}"
+    );
+    let cursor = cursor_markup(&page).expect("the page shows a cursor");
+    assert!(cursor.contains("style=\"left:1ch\""), "{cursor}");
+}
+
+#[tokio::test]
+async fn the_page_draws_the_effect_of_the_cursor_between_the_cells_and_their_text() {
+    let window = open_with_output("\x1b[2 q\x1b]7990;effect=glow\x07one\r\ntwo\r\n").await;
+    let page = terminal_markup(&window);
+    let cursor = cursor_markup(&page).expect("the page shows a cursor");
+    let effect = cursor.find("<span class=\"cursor-effect\" style=\"inset:");
+    let shape = cursor.find("<span class=\"cursor-shape\"");
+    assert!(effect.is_some() && effect < shape, "{cursor}");
+    // The cursor is in the third row, thus its effect cannot reach the first row.
+    assert_eq!(
+        page.matches("terminal-row near-effect").count(),
+        3,
+        "{page}"
+    );
+    assert!(page.contains("\">one"), "{page}");
+    assert!(page.contains("<span class=\"above-effect\">two"), "{page}");
+}
+
+#[tokio::test]
+async fn a_pause_holds_the_cursor_in_the_exact_phase_of_the_playhead() {
+    let mut window = open_with_output("\x1b[1 qab").await;
+    for (at, shown) in [(0.2, true), (0.7, false), (1.2, true), (3.7, false)] {
+        window.seek(at);
+        let page = terminal_markup(&window);
+        assert_eq!(cursor_markup(&page).is_some(), shown, "{at} s: {page}");
+        // The cursor does not continue to blink.
+        window.settle().await;
+        assert_eq!(terminal_markup(&window), page, "{at} s");
+    }
+}
+
+#[test]
+fn the_style_sheet_puts_the_effect_between_the_cells_and_their_text() {
+    let layer = |selector: &str| -> i32 {
+        let rule = rule_body(selector);
+        // A `z-index` has no effect on an element with no position.
+        let position = text_between(&rule, "position: ", ";");
+        assert!(
+            ["relative", "absolute"].contains(&position.as_str()),
+            "{selector}: {position}"
+        );
+        text_between(&rule, "z-index: ", ";")
+            .parse()
+            .expect("a number")
+    };
+    // A cell with no z-index is below each layer from 0.
+    let layers = [".cursor-effect", ".above-effect", ".cursor-shape"].map(layer);
+    assert!(
+        layers[0] >= 0 && layers.is_sorted_by(|a, b| a < b),
+        "{layers:?}"
+    );
+    // No layer goes outside the terminal, and no element between makes layers of its own.
+    assert!(rule_body(".terminal").contains("isolation: isolate"));
+    for selector in [".cursor-cell", ".cursor", ".terminal-row"] {
+        assert!(!rule_body(selector).contains("z-index"), "{selector}");
+    }
+    // A row clips its text, but not the effect.
+    assert!(rule_body(".terminal-row").contains("overflow: hidden"));
+    assert!(rule_body(".terminal-row.near-effect").contains("overflow: visible"));
+}
+
+/// The cursor makes its cell a run of its own, thus a ligature such as `=>` changes to
+/// two characters below it. A cursor that blinks then changes the text at each blink. A
+/// video has no ligature.
+#[test]
+fn the_terminal_has_no_ligatures() {
+    let terminal = rule_body(".terminal");
+    let declaration = "font-variant-ligatures: none;";
+    assert!(terminal.contains(declaration), "{terminal}");
+}
+
 #[tokio::test]
 async fn play_moves_the_playhead_and_pause_holds_it() {
     let mut window = open_recording().await;

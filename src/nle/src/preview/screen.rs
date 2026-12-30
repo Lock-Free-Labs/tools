@@ -7,7 +7,12 @@
 
 use std::collections::HashMap;
 
+use termstate::cursor_settings::Effect;
+use termvideo::cursor::Cursor;
 use unicode_width::UnicodeWidthChar;
+
+use super::cursor::Mark;
+use super::playback::FRAMES_PER_SECOND;
 
 /// The CSS property of the text color.
 const CSS_COLOR: &str = "color";
@@ -19,6 +24,10 @@ const CSS_BOLD: &str = "font-weight:bold";
 const CSS_ITALIC: &str = "font-style:italic";
 /// The CSS declaration of underlined text.
 const CSS_UNDERLINE: &str = "text-decoration:underline";
+
+/// The most rows between the cursor and a row that its effect goes over. A glow and a
+/// shadow reach less than one row.
+const EFFECT_ROWS: usize = 1;
 
 /// A color as red, green, and blue.
 pub type Rgb = (u8, u8, u8);
@@ -75,6 +84,24 @@ pub struct Run {
     /// Whether the run is one wide character, which the UI draws in a box of
     /// two cells.
     pub wide: bool,
+    /// The cursor, when it is on this run. The run is then one character.
+    pub cursor: Option<Mark>,
+}
+
+impl Run {
+    /// The CSS classes of the box of this run.
+    pub fn classes(&self) -> String {
+        let classes = [
+            (self.single_cell, "cell"),
+            (self.wide, "wide"),
+            (self.cursor.is_some(), "cursor-cell"),
+        ];
+        let set: Vec<&str> = classes
+            .into_iter()
+            .filter_map(|(is_set, class)| is_set.then_some(class))
+            .collect();
+        set.join(" ")
+    }
 }
 
 /// One row of the screen.
@@ -82,6 +109,9 @@ pub struct Run {
 pub struct Row {
     /// The runs of the row, from left to right.
     pub runs: Vec<Run>,
+    /// Whether the effect of the cursor can go over this row. The UI then draws the
+    /// text of the row above the effect.
+    pub near_effect: bool,
 }
 
 /// The screen of a terminal, ready to draw.
@@ -96,28 +126,31 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// The screen of `state`.
-    pub fn of(state: &termstate::TerminalState) -> Self {
-        Self::of_with(&mut Colors::new(state))
+    /// The screen of `state`, `since_output` seconds after the last output event. The
+    /// cursor is the one that a video shows at that time.
+    pub fn of(state: &termstate::TerminalState, since_output: f64) -> Self {
+        let cursor = Cursor::at(state, since_output, FRAMES_PER_SECOND);
+        Self::of_with(&mut Colors::new(state), cursor.as_ref())
     }
 
-    /// The screen of the state of `colors`. `colors` resolves the cell colors.
-    fn of_with(colors: &mut Colors<'_>) -> Self {
+    /// The screen of the state of `colors` with `cursor`. `colors` resolves the cell
+    /// colors.
+    fn of_with(colors: &mut Colors<'_>, cursor: Option<&Cursor>) -> Self {
         let state = colors.state;
-        let cursor = state
-            .is_cursor_visible()
-            .then(|| state.get_cursor_position());
         let rows = state
             .get_grid()
             .iter()
             .enumerate()
-            .map(|(row_index, cells)| {
-                let cursor_column = cursor
-                    .filter(|&(_, cursor_row)| cursor_row == row_index)
-                    .map(|(column, _)| column);
-                Row {
-                    runs: runs_of(colors, cells, cursor_column),
-                }
+            .map(|(row_index, cells)| Row {
+                runs: runs_of(
+                    colors,
+                    cells,
+                    cursor.filter(|cursor| cursor.row == row_index),
+                ),
+                near_effect: cursor.is_some_and(|cursor| {
+                    cursor.look.settings.effect != Effect::None
+                        && cursor.row.abs_diff(row_index) <= EFFECT_ROWS
+                }),
             })
             .collect();
         let theme = state.get_theme();
@@ -217,11 +250,11 @@ fn style_of(colors: &mut Colors<'_>, cell: &termstate::Cell) -> Style {
 }
 
 /// The runs of one row of cells. Cells next to each other with one style merge.
-/// The cell at `cursor_column` swaps its foreground and its background.
+/// The character at the column of `cursor` is a run of its own.
 fn runs_of(
     colors: &mut Colors<'_>,
     cells: &[termstate::Cell],
-    cursor_column: Option<usize>,
+    cursor: Option<&Cursor>,
 ) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     let mut column = 0;
@@ -235,18 +268,20 @@ fn runs_of(
         } else {
             column..column + 1
         };
-        let mut style = style_of(colors, cell);
-        if cursor_column.is_some_and(|cursor| covered.contains(&cursor)) {
-            style = Style {
-                foreground: style.background,
-                background: style.foreground,
-                ..style
-            };
-        }
+        let style = style_of(colors, cell);
         let ch = if cell.ch.is_control() { ' ' } else { cell.ch };
+        let cursor = cursor
+            .filter(|cursor| covered.contains(&cursor.column))
+            .map(|cursor| Mark::new(cursor, style, ch, cursor.column - column));
         let single_cell = wide || ch.width() != Some(1);
         match runs.last_mut() {
-            Some(run) if run.style == style && !run.single_cell && !single_cell => {
+            Some(run)
+                if run.style == style
+                    && !run.single_cell
+                    && !single_cell
+                    && run.cursor.is_none()
+                    && cursor.is_none() =>
+            {
                 run.text.push(ch);
             }
             _ => runs.push(Run {
@@ -254,6 +289,7 @@ fn runs_of(
                 style,
                 single_cell,
                 wide,
+                cursor,
             }),
         }
         column = covered.end;

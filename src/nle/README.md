@@ -18,7 +18,8 @@ time of the playhead and the duration of the edited recording. The **Theme**
 menu selects one of the palettes of `beta export --theme`: Auto, Dracula,
 Monokai, Solarized Dark, or Solarized Light. The terminal grows or shrinks to
 fit the pane, and each edit shows in the preview at once. A new recording opens
-stopped, at time zero.
+stopped, at time zero. The terminal has
+[the cursor that a video shows](#the-cursor-in-the-preview) at that time.
 
 The timeline shows the clips of the project on their tracks, in project time:
 the times before the filters change them. Each clip is a block with the title
@@ -663,7 +664,9 @@ The editing engine of the crate has eight parts:
   export of `beta` also uses. On the way it keeps snapshots of the terminal,
   about one for each second of the recording, so a seek replays only from the
   nearest snapshot and not from time zero. The number of snapshots has a
-  limit that depends on the size of the grid.
+  limit that depends on the size of the grid. The rules of the cursor come from
+  `termvideo::cursor`, which the video export uses too, and `preview::cursor`
+  writes the cursor as CSS.
 - **Playback** (`preview::playback`): a `Rate` moves the playhead forward or
   back at 1, 2, 4, or 8 times the normal speed, in frames of 1/30 s. The
   `Playhead` holds its time of the rendered recording, its time of the
@@ -977,8 +980,8 @@ The `cursor` filter sets how the cursor looks in the rendered recording. It
 rewrites the escape sequences that set the cursor in the output events. Thus
 `beta play` shows the visibility, the shape, the blink, and the color as your
 terminal shows them. No standard sequence sets the other options, thus `beta play`
-does not show them. The web export and the video export of `beta` show each option.
-The README of `beta` gives the rules of the draw
+does not show them. The [preview pane](#the-cursor-in-the-preview), the web export, and
+the video export show each option. The README of `beta` gives the rules of the draw
 [in a video](../beta/README.md#the-cursor-in-a-video) and
 [in the HTML player](../beta/README.md#the-cursor-in-the-html-player).
 
@@ -1034,6 +1037,31 @@ With `shape`, the start of the range also writes the field `shape`, because an
 earlier filter can leave a custom shape. After a full reset (RIS) or a soft reset
 (DECSTR or DECSCL) of the terminal in the recording, the filter sets the cursor
 again.
+
+### The cursor in the preview
+
+The preview pane shows the cursor that an MP4 shows at the time of the playhead, by
+[the rules of the video](../beta/README.md#the-cursor-in-a-video). It obeys the
+visibility, the shape, the blink, and the color, and each setting of the
+[private cursor sequence](../beta/README.md#the-private-cursor-sequence). The cursor
+can come from the `cursor` filter or from the recording itself.
+
+- **The time**: the time since the last output event gives the phase of the blink and
+  of the animation. It is a time of the edited recording. Thus the cursor blinks
+  faster when the playback is faster, and each output event starts the blink again.
+- **A pause**: the preview holds the exact frame at the playhead. The cursor does not
+  continue to blink or to move. If the blink is off at that time, the preview shows no
+  cursor. Press the left arrow key or the right arrow key to move the playhead one frame.
+- **The rate**: the preview has 30 frames each second, thus at the normal speed it shows
+  a blink at each rate. A faster playback can miss blinks. For example, at 8 times the
+  normal speed, a rate above 1.875 has fewer than 2 frames for each blink. A video with
+  few frames [can keep the cursor on](../beta/README.md#the-cursor-in-a-video).
+- **A wide character**: the cursor covers only its own cell, as in a video.
+- **The status bar of `tmux`**: if the last row has the colors of that bar, a cursor
+  in it does not show, as in a video.
+
+The font of the window gives the size of a cell. Thus the parts of a cell are the same
+as in a video, but the pixels are not.
 
 ## The color scheme filter
 

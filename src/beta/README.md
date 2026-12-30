@@ -331,9 +331,10 @@ most 15 frames each second, thus its cursor stays on at each rate above 7.5.
 No standard escape sequence sets the blink rate, the opacity, or a round shape of
 a cursor. `beta` reads a private OSC sequence for these settings, and the
 [cursor filter of `nle`](../nle/README.md#the-cursor-filter) writes that sequence
-into a recording. The video export and [the HTML player](#the-cursor-in-the-html-player)
-obey each setting. A terminal ignores the sequence, thus `beta play` shows the cursor
-of your terminal.
+into a recording. The video export, [the HTML player](#the-cursor-in-the-html-player),
+and [the preview of `nle`](../nle/README.md#the-cursor-in-the-preview) obey each
+setting. A terminal ignores the sequence, thus `beta play` shows the cursor of your
+terminal.
 
 | Sequence | Effect |
 |---|---|
