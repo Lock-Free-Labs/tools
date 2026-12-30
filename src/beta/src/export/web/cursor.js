@@ -100,9 +100,12 @@ class Cursor {
         });
     }
 
-    // Give the cursor the look that it has in a new terminal. The color stays, as in
-    // xterm.
+    // Show the cursor, and give it the look that it has in a new terminal. The color
+    // stays, as in xterm.
     reset() {
+        // xterm.js 5.3.0 shows a hidden cursor at DECSTR, but not at RIS or at DECSCL.
+        // It has no public function for this step.
+        this.terminal._core.coreService.isCursorHidden = false;
         this.setAttribute('style', CURSOR_STYLES[0]);
         this.setAttribute('blink', false);
         this.resetSettings();
