@@ -1,5 +1,5 @@
 use buildinfo::version_string;
-use chrono::{DateTime, Datelike, Local, NaiveDateTime, TimeZone};
+use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
 use clap::Parser;
 use crossterm::event::{self, Event, KeyCode};
 use ratatui::{
@@ -246,11 +246,6 @@ fn parse_time_string<Tz: TimeZone>(
         "%H:%M",
     ];
 
-    let today = zone
-        .with_ymd_and_hms(now.year(), now.month(), now.day(), 0, 0, 0)
-        .single()
-        .unwrap();
-
     for format in &formats {
         if let Ok(naive_dt) = NaiveDateTime::parse_from_str(time_str, format) {
             let dt = zone
@@ -264,7 +259,7 @@ fn parse_time_string<Tz: TimeZone>(
         if format == &"%H:%M:%S" || format == &"%H:%M" {
             if let Ok(naive_time) = chrono::NaiveTime::parse_from_str(time_str, format) {
                 // Create datetime in local timezone directly
-                let today_at_time = today.date_naive().and_time(naive_time);
+                let today_at_time = now.date_naive().and_time(naive_time);
                 let dt_today = zone
                     .from_local_datetime(&today_at_time)
                     .single()
