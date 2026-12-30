@@ -1,11 +1,33 @@
 //! The reader of the files below one root directory.
+//!
+//! The root of a host is `/`. A test gives a tree in a temporary directory, thus
+//! this module compiles on each platform, and its tests also run on macOS.
 
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use meminfo::Key;
+use shellquote::shell_quote;
 use thiserror::Error;
 
-use crate::sources::{Fault, InFlight, Thresholds, Transferred};
+use crate::sources::{self, Fault, InFlight, Thresholds, Transferred};
+
+/// The file with the two thresholds, relative to the root.
+const VMSTAT: &str = "proc/vmstat";
+
+/// The directory with one entry for each device, relative to the root.
+const BLOCK: &str = "sys/block";
+
+/// The entry of a device that links to its hardware. The devices `loop`, `dm`,
+/// `md`, `zram`, and `ram` have no such link.
+const HARDWARE_LINK: &str = "device";
+
+/// The program that shows the content of a file.
+const SHOW_FILE: &str = "cat";
+
+/// The program that shows the content of a directory.
+const SHOW_DIRECTORY: &str = "ls";
 
 /// One reading of the kernel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,11 +55,17 @@ pub struct Device {
     pub in_flight: InFlight,
 }
 
-/// The reason why the reader gives no reading.
+/// The reason why the reader gives no reading. Each message gives the fact, and
+/// then the next step.
 #[derive(Debug, Error)]
 pub enum Error {
     /// A file or a directory cannot be read.
-    #[error("cannot read")]
+    #[error(
+        "cannot read {}: {source}\n\nMake sure that /proc and /sys are mounted, and that this \
+         command works:\n\n    {program} {}\n\nIf a disk went away during the run, run dca again.",
+        path.display(),
+        quoted(path)
+    )]
     Read {
         /// The path that the reader asked for.
         path: PathBuf,
@@ -47,7 +75,12 @@ pub enum Error {
         source: io::Error,
     },
     /// The text of a file does not parse.
-    #[error("cannot parse")]
+    #[error(
+        "cannot parse {}: {fault}\n\nNo fix is known. Report this problem with the output of these \
+         commands:\n\n    {SHOW_FILE} {}\n    uname -r",
+        path.display(),
+        quoted(path)
+    )]
     Parse {
         /// The path of the file.
         path: PathBuf,
@@ -55,7 +88,11 @@ pub enum Error {
         fault: Fault,
     },
     /// The person picked a device that does not exist.
-    #[error("no device")]
+    #[error(
+        "{} has no device `{name}`\n\nUse one of these names: {}",
+        directory.display(),
+        listed(entries)
+    )]
     UnknownDevice {
         /// The name that the person gave.
         name: String,
@@ -64,8 +101,14 @@ pub enum Error {
         /// Each device that exists, sorted.
         entries: Vec<String>,
     },
-    /// The person picked no device, and no device is a physical disk.
-    #[error("no disk")]
+    /// The person picked no device, and no device is a physical disk. A report has a
+    /// write rate of 0 then, which is false.
+    #[error(
+        "no entry of {} has a `{HARDWARE_LINK}` link, thus dca finds no physical disk\n\nName each \
+         device with `--device <NAME>`. These devices exist: {}",
+        directory.display(),
+        listed(entries)
+    )]
     NoDisk {
         /// The directory with the devices.
         directory: PathBuf,
@@ -74,22 +117,76 @@ pub enum Error {
     },
 }
 
+/// `path` as one word of a shell command.
+fn quoted(path: &Path) -> String {
+    shell_quote(&path.display().to_string())
+}
+
+/// The names of the devices, for an error.
+fn listed(entries: &[String]) -> String {
+    if entries.is_empty() {
+        "none".to_owned()
+    } else {
+        entries.join(", ")
+    }
+}
+
 /// Reads the memory values and the counters of a fixed list of devices.
 #[derive(Debug)]
 pub struct Reader {
-    /// The names of the devices.
+    /// The directory that holds `proc` and `sys`.
+    root: PathBuf,
+    /// The bytes of one page.
+    page_size: u64,
+    /// The names of the devices. Each one is an entry of `/sys/block`.
     devices: Vec<String>,
 }
 
 impl Reader {
     /// Makes a reader of the files below `root`.
     ///
+    /// The reader reads the devices `picked`, each one time. If `picked` is empty,
+    /// the reader reads each physical disk: each entry of `/sys/block` with a
+    /// `device` link. A write to a `dm` device also arrives at its disk, thus a sum
+    /// over both counts that write two times.
+    ///
     /// # Errors
     ///
-    /// Returns an [`Error`].
-    pub fn open(_root: &Path, _page_size: u64, _picked: &[String]) -> Result<Self, Error> {
+    /// Returns [`Error::Read`] when the list of the devices cannot be read,
+    /// [`Error::UnknownDevice`] when a name of `picked` is not in the list, and
+    /// [`Error::NoDisk`] when `picked` is empty and the host has no physical disk.
+    pub fn open(root: &Path, page_size: u64, picked: &[String]) -> Result<Self, Error> {
+        let directory = root.join(BLOCK);
+        let entries = names_in(&directory)?;
+        let mut devices: Vec<String> = Vec::new();
+        for name in picked {
+            // The name goes into a path only after this check, thus it cannot name a
+            // file outside the directory.
+            if !entries.contains(name) {
+                return Err(Error::UnknownDevice {
+                    name: name.clone(),
+                    directory,
+                    entries,
+                });
+            }
+            if !devices.contains(name) {
+                devices.push(name.clone());
+            }
+        }
+        if picked.is_empty() {
+            for name in &entries {
+                if has_hardware(&directory.join(name))? {
+                    devices.push(name.clone());
+                }
+            }
+        }
+        if devices.is_empty() {
+            return Err(Error::NoDisk { directory, entries });
+        }
         Ok(Self {
-            devices: Vec::new(),
+            root: root.to_owned(),
+            page_size,
+            devices,
         })
     }
 
@@ -103,18 +200,84 @@ impl Reader {
     ///
     /// # Errors
     ///
-    /// Returns an [`Error`].
+    /// Returns [`Error::Read`] when a file cannot be read, and [`Error::Parse`] when
+    /// its text does not parse.
     pub fn read(&self) -> Result<Reading, Error> {
+        let meminfo = meminfo::PATH.trim_start_matches('/');
+        let (dirty, writeback) = self.parse(Path::new(meminfo), |text| {
+            Ok((
+                sources::memory_bytes(text, Key::Dirty)?,
+                sources::memory_bytes(text, Key::Writeback)?,
+            ))
+        })?;
         Ok(Reading {
-            dirty: 0,
-            writeback: 0,
-            thresholds: Thresholds {
-                background: 0,
-                hard: 0,
-            },
-            page_size: 0,
-            devices: Vec::new(),
+            dirty,
+            writeback,
+            thresholds: self.parse(Path::new(VMSTAT), sources::thresholds)?,
+            page_size: self.page_size,
+            devices: self
+                .devices
+                .iter()
+                .map(|name| self.read_device(name))
+                .collect::<Result<_, _>>()?,
         })
+    }
+
+    /// Reads the counters of the device `name`.
+    fn read_device(&self, name: &str) -> Result<Device, Error> {
+        let directory = Path::new(BLOCK).join(name);
+        Ok(Device {
+            name: name.to_owned(),
+            transferred: self.parse(&directory.join("stat"), sources::transferred)?,
+            in_flight: self.parse(&directory.join("inflight"), sources::in_flight)?,
+        })
+    }
+
+    /// Gives the text of the file at `path`, which is relative to the root, to
+    /// `parser`.
+    fn parse<T>(
+        &self,
+        path: &Path,
+        parser: impl FnOnce(&str) -> Result<T, Fault>,
+    ) -> Result<T, Error> {
+        let path = self.root.join(path);
+        match fs::read_to_string(&path) {
+            Ok(text) => parser(&text).map_err(|fault| Error::Parse { path, fault }),
+            Err(source) => Err(Error::Read {
+                path,
+                program: SHOW_FILE,
+                source,
+            }),
+        }
+    }
+}
+
+/// The names of the entries of `directory`, sorted.
+fn names_in(directory: &Path) -> Result<Vec<String>, Error> {
+    let names = || {
+        fs::read_dir(directory)?
+            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+            .collect::<io::Result<Vec<String>>>()
+    };
+    let mut names = names().map_err(|source| Error::Read {
+        path: directory.to_owned(),
+        program: SHOW_DIRECTORY,
+        source,
+    })?;
+    names.sort_unstable();
+    Ok(names)
+}
+
+/// Tells if the device in `directory` is a physical disk: it has a `device` link.
+fn has_hardware(directory: &Path) -> Result<bool, Error> {
+    match fs::symlink_metadata(directory.join(HARDWARE_LINK)) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(Error::Read {
+            path: directory.to_owned(),
+            program: SHOW_DIRECTORY,
+            source,
+        }),
     }
 }
 
@@ -218,7 +381,8 @@ mod tests {
 
     #[test]
     fn a_picked_device_needs_no_device_link() {
-        let reader = open(&host(), &["dm-0", "sda"]).expect("a reader");
+        let fixture = host();
+        let reader = open(&fixture, &["dm-0", "sda"]).expect("a reader");
         assert_eq!(reader.devices(), ["dm-0", "sda"]);
         assert_eq!(reader.read().expect("a reading").devices.len(), 2);
     }
