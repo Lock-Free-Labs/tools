@@ -848,6 +848,23 @@ dca · stalled · writers wait              1:32:23 PM
         }
     }
 
+    /// The count of the hidden devices is a line too. The terminal wraps a line that
+    /// is too wide, and the frame is then higher than the terminal.
+    #[test]
+    fn the_count_of_the_hidden_devices_is_not_wider_than_the_terminal() {
+        let view = View::quiet(&["sda", "sdb", "sdc", "sdd"]);
+        for width in 0..=30 {
+            for height in 0..=15 {
+                let frame = view.glyphs(width, height);
+                let widest = frame.lines().map(UnicodeWidthStr::width).max();
+                assert!(widest <= Some(width), "{width} x {height}: {frame}");
+            }
+        }
+        let lines = |width: usize| view.glyphs(width, 5);
+        assert_eq!(lines(16).lines().last(), Some(" +4 more devices"));
+        assert_eq!(lines(10).lines().last(), Some(" +4 more …"));
+    }
+
     #[test]
     fn no_frame_is_higher_than_the_terminal() {
         for view in [writers_that_wait(), writers_that_wait().with_error()] {
