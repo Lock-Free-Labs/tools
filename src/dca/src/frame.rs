@@ -31,10 +31,10 @@ use crate::history::{Cell, Columns, History};
 use crate::report::{rate, size, state_name, trend_name};
 
 /// The label of the row of the dirty bytes.
-pub const DIRTY: &str = "Dirty";
+pub const DIRTY: &str = meminfo::Key::Dirty.name();
 
 /// The label of the row of the writeback bytes.
-pub const WRITEBACK: &str = "Writeback";
+pub const WRITEBACK: &str = meminfo::Key::Writeback.name();
 
 /// The label of the row of the time to drain.
 pub const TIME_TO_DRAIN: &str = "Time to drain";
