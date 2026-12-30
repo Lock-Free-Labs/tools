@@ -4,23 +4,24 @@ use repowalker::{find_git_repo, RepoWalker};
 use std::path::{Path, PathBuf};
 use std::process::exit;
 
-fn run_command_in_directory(dir: &Path, command: &[&str]) -> Result<(), std::io::Error> {
-    let output = childenv::command(command[0])
-        .args(&command[1..])
+/// Runs `cargo` with `args` in `dir`.
+fn run_cargo(dir: &Path, args: &[&str]) -> Result<(), std::io::Error> {
+    let output = childenv::command("cargo")
+        .args(args)
         .current_dir(dir)
         .output()?;
 
     if !output.status.success() {
         eprintln!(
-            "Warning: Error running {} in {}: {}",
-            command.join(" "),
+            "Warning: Error running cargo {} in {}: {}",
+            args.join(" "),
             dir.display(),
             String::from_utf8_lossy(&output.stderr)
         );
         return Err(std::io::Error::other("Command failed"));
     }
 
-    println!("Ran {} in {}", command.join(" "), dir.display());
+    println!("Ran cargo {} in {}", args.join(" "), dir.display());
     Ok(())
 }
 
@@ -97,21 +98,21 @@ fn main() {
 
         if args.latest && check_cargo_edit_installed() {
             // First run cargo upgrade to update Cargo.toml to latest versions
-            if let Err(e) = run_command_in_directory(&dir_path, &["cargo", "upgrade"]) {
+            if let Err(e) = run_cargo(&dir_path, &["upgrade"]) {
                 eprintln!("Warning: Failed to run cargo upgrade: {}", e);
                 eprintln!("         Falling back to cargo update");
-                if let Err(e) = run_command_in_directory(&dir_path, &["cargo", "update"]) {
+                if let Err(e) = run_cargo(&dir_path, &["update"]) {
                     eprintln!("Warning: {}", e);
                 }
             } else {
                 // Then run cargo update to update Cargo.lock
-                if let Err(e) = run_command_in_directory(&dir_path, &["cargo", "update"]) {
+                if let Err(e) = run_cargo(&dir_path, &["update"]) {
                     eprintln!("Warning: {}", e);
                 }
             }
         } else {
             // Standard cargo update (respects version constraints)
-            if let Err(e) = run_command_in_directory(&dir_path, &["cargo", "update"]) {
+            if let Err(e) = run_cargo(&dir_path, &["update"]) {
                 eprintln!("Warning: {}", e);
             }
         }
