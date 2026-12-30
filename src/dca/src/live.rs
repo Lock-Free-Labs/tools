@@ -216,7 +216,7 @@ mod tests {
                 count += 1;
                 match count {
                     3 => Err(reader::Error::NoDisk {
-                        directory: "/sys/block".into(),
+                        directory: blockdev::PATH.into(),
                         entries: Vec::new(),
                     }),
                     4 => {
@@ -240,7 +240,7 @@ mod tests {
             [
                 "1 good",
                 "2 good",
-                "2 no entry of /sys/block has a `device` link",
+                format!("2 no entry of {} has a `device` link", blockdev::PATH).as_str(),
                 "4 good"
             ]
         );

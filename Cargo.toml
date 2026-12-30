@@ -163,6 +163,9 @@ libc = "0.2"
 signal-hook = "0.3"
 # Safe calls of the system for a crate that permits no unsafe code.
 rustix = "1.1"
+# `seessd` sends one ioctl with it. `rustix` drops the return value of an ioctl, and
+# there the NVMe driver gives the status of a command that failed.
+nix = { version = "0.32", default-features = false, features = ["ioctl"] }
 which = "8.0"
 listeners = "0.6"
 if-addrs = "0.16"
@@ -332,6 +335,7 @@ specta = { version = "=2.0.0-rc.22", features = ["derive", "chrono"] }
 specta-typescript = "=0.0.9"
 
 # Internal crates
+blockdev = { path = "src/blockdev" }
 buildinfo = { path = "src/buildinfo" }
 cdva = { path = "src/cdva" }
 childenv = { path = "src/childenv" }

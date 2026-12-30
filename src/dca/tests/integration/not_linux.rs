@@ -13,7 +13,7 @@ fn dca_says_that_it_needs_linux() {
         assert_eq!(output.status.code(), Some(1), "{arguments:?}");
         assert_eq!(
             plain(&output.stderr),
-            "dca needs Linux: it reads /proc and /sys/block.\n"
+            format!("dca needs Linux: it reads /proc and {}.\n", blockdev::PATH)
         );
         assert!(output.stdout.is_empty(), "{arguments:?}");
     }

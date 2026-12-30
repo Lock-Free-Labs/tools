@@ -382,9 +382,11 @@ fn sparkline(cells: &[Cell]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use blockdev::{InFlight, Transferred};
+
     use super::*;
     use crate::reader::{self, Device, Reading};
-    use crate::sources::{InFlight, Thresholds, Transferred};
+    use crate::sources::Thresholds;
 
     /// The bytes of one page of the readings here.
     const PAGE: u64 = 4096;
@@ -403,6 +405,16 @@ mod tests {
 
     /// The end of the codes of each text.
     const RESET: &str = "\x1b[0m";
+
+    /// The file that the failed readings here name.
+    fn stat_path() -> String {
+        format!("{}/sda/stat", blockdev::PATH)
+    }
+
+    /// The first line of the error of such a reading.
+    fn unreadable() -> String {
+        format!("cannot read {}: the disk went away", stat_path())
+    }
 
     /// A height that fits each frame here.
     const TALL: usize = 60;
@@ -487,7 +499,7 @@ mod tests {
         /// The same view after a reading that failed.
         fn with_error(mut self) -> Self {
             let error = reader::Error::Read {
-                path: "/sys/block/sda/stat".into(),
+                path: stat_path().into(),
                 program: "cat",
                 source: std::io::Error::other("the disk went away"),
             };
@@ -695,9 +707,9 @@ dca · stalled · writers wait              1:32:23 PM
         let view = draining().with_error();
         let failed = view.glyphs(80, TALL);
         let banner = [
-            " cannot read /sys/block/sda/stat: the disk went away",
+            &format!(" {}", unreadable()),
             " Make sure that /proc and /sys are mounted, and that this command works:",
-            " cat '/sys/block/sda/stat'",
+            &format!(" cat '{}'", stat_path()),
             " If a disk went away during the run, run dca again.",
         ]
         .join("\n");
@@ -708,8 +720,8 @@ dca · stalled · writers wait              1:32:23 PM
         let red = red(&painted);
         assert_eq!(red.len(), 4, "{painted:?}");
         assert_eq!(
-            red.first(),
-            Some(&" cannot read /sys/block/sda/stat: the disk went away")
+            red.first().copied(),
+            Some(format!(" {}", unreadable()).as_str())
         );
     }
 
@@ -802,7 +814,7 @@ dca · stalled · writers wait              1:32:23 PM
             labels(&lowest),
             [
                 "dca · clear",
-                "cannot read /sys/block/sda/stat: the disk went away",
+                unreadable().as_str(),
                 "Dirty",
                 "Writeback",
                 "Time to drain",
@@ -824,7 +836,7 @@ dca · stalled · writers wait              1:32:23 PM
             labels(&lines(&failed, 5)),
             [
                 "dca · clear",
-                "cannot read /sys/block/sda/stat: the disk went away",
+                unreadable().as_str(),
                 "Dirty",
                 "Writeback",
                 "Time to drain",

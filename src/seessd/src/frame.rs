@@ -1,0 +1,1252 @@
+//! One frame, as text.
+//!
+//! [`frame`] is a pure function: the history, the time, and the size of the terminal
+//! come from the caller.
+//!
+//! ```text
+//! nvme0  Samsung SSD 990 PRO 4TB   41 °C   spare 100 % (threshold 10 %)   used 7 %
+//!   read      95,132,873,178,112 B    86.52 TiB
+//!   written  100,606,314,412,544 B    91.50 TiB
+//!   write  (sparkline)   312.4 MiB/s   41.20 GiB in 15m
+//!   read   (sparkline)     3.1 MiB/s  430.08 MiB in 15m
+//! ```
+//!
+//! An error is a sentence with the fact, and then `Run:` with one command. It is above
+//! the disks, or in the block of its disk when the disk never gave the value.
+//!
+//! Each sparkline has the same width, and the width does not change with a value.
+//! Thus each column covers the same time in each row, and it stays in place from one
+//! frame to the next.
+
+use std::time::{Duration, Instant};
+
+use blockdev::Transferred;
+use colored::Colorize;
+use sparkline::Scale;
+use textfit::{pad_right, truncate_to_budget};
+use unicode_width::UnicodeWidthStr;
+
+use crate::disks::Controller;
+use crate::history::{DiskHistory, History, Problem};
+use crate::poll;
+use crate::smart::{DataUnits, Fault, Health, DRIVER_MESSAGES};
+use crate::units::{exact, Units};
+
+/// The space before each line of a disk but its title.
+const INDENT: &str = "  ";
+
+/// The space between two parts of a title, and before a scaled total.
+const GAP: &str = "   ";
+
+/// The columns of the longer label of a total.
+const TOTAL_LABEL_WIDTH: usize = 7;
+
+/// The columns of a usual scaled total, `105.37 TiB`.
+const TOTAL_WIDTH: usize = 10;
+
+/// The columns of the longer label of a rate.
+const RATE_LABEL_WIDTH: usize = 5;
+
+/// The columns of the widest rate, `1023.9 MiB/s`, and the space before it.
+const RATE_WIDTH: usize = 14;
+
+/// The columns of the widest count of bytes, `1023.99 GiB`, and the space before it.
+const BYTES_WIDTH: usize = 12;
+
+/// The text between the bytes and the time that they cover.
+const IN: &str = " in ";
+
+/// The columns of the widest time that `durations::elapsed` writes, `12m 03s`.
+const ELAPSED_WIDTH: usize = 7;
+
+/// One frame names its interval when the measured time differs from the interval by
+/// less than 1 part in this count, which is 1 %. A sleep always takes a little longer
+/// than the interval, and a text such as `1001ms` helps no person.
+const INTERVAL_TOLERANCE_PARTS: u32 = 100;
+
+/// The smallest count of columns of a sparkline. A shorter one shows no shape.
+const MIN_SPARKLINE_WIDTH: usize = 8;
+
+/// Why the block of a disk with no block device has no rates.
+const NO_BLOCK_DEVICE: &str = "No rates: the disk has no block device.";
+
+/// The glyph of a column with no reading.
+const NO_READING: char = ' ';
+
+/// The form of a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Style {
+    /// The units of the scaled values.
+    pub units: Units,
+    /// The kind of the frame.
+    pub form: Form,
+}
+
+/// The kind of a frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    /// A frame of the live view. It has a sparkline for each rate, and the bytes of the
+    /// window.
+    Live,
+    /// One frame that stays. It has no sparkline, because two readings are no history.
+    /// Its bytes are those between the two readings.
+    Once {
+        /// The time that the command line gives between the two readings. The measured
+        /// time is longer.
+        interval: Duration,
+    },
+}
+
+/// The size of the area that a frame can use, in cells of the terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    /// The count of the columns.
+    pub width: usize,
+    /// The count of the rows.
+    pub height: usize,
+}
+
+/// The frame of `history` at `now`: one block for each disk, in the order of the
+/// history.
+///
+/// No line is wider than the terminal, and the frame is not higher than it. The last
+/// line has no newline, because a newline there moves the screen of a full terminal.
+/// [`fit`] gives the blocks that a low terminal loses.
+pub fn frame(history: &History, now: Instant, style: Style, size: Size) -> String {
+    let names: Vec<Controller> = history
+        .disks()
+        .iter()
+        .map(|disk| disk.disk().controller)
+        .collect();
+    let banner = history
+        .disks()
+        .iter()
+        .flat_map(|disk| {
+            let controller = disk.disk().controller;
+            disk.errors()
+                .into_iter()
+                .map(move |problem| (controller, problem))
+        })
+        .flat_map(|(controller, problem)| banner_lines(controller, problem, &names, size.width))
+        .collect();
+    let blocks: Vec<Vec<String>> = history
+        .disks()
+        .iter()
+        .map(|disk| block(disk, &names, now, style, size.width))
+        .collect();
+    fit(banner, &blocks, size).join("\n")
+}
+
+/// The red lines of the banner for `problem` of the disk `controller`. They break
+/// between words, because the end of an error holds its cause. A part that is wider than
+/// the terminal loses its end.
+///
+/// `disks` holds each disk of the frame, for the command that starts `seessd` as root.
+fn banner_lines(
+    controller: Controller,
+    problem: Problem<'_>,
+    disks: &[Controller],
+    width: usize,
+) -> Vec<String> {
+    let (error, command) = match problem {
+        Problem::Counters(error) => (error.to_string(), poll::command_for(error)),
+        Problem::Smart(fault) => (fault.to_string(), fault.command(disks)),
+    };
+    let parts = with_command(&format!("{controller}: {error}."), &command);
+    let lines = match parts.split_first() {
+        Some((first, others)) => flow(first.clone(), others, " ", width),
+        None => Vec::new(),
+    };
+    lines
+        .iter()
+        .map(|line| truncate_to_budget(line, width).red().to_string())
+        .collect()
+}
+
+/// The lines of a frame in a terminal of the size `size`: the errors, and then the
+/// blocks with an empty line between two of them.
+///
+/// A low terminal loses whole blocks from the bottom, and one line gives their count.
+/// The first block always stays. If it does not fit, then the empty lines go away. The
+/// banner keeps the lines that fit above that block, and at least its first line. An
+/// error can thus lose its end. The block then loses its last lines.
+fn fit(mut banner: Vec<String>, blocks: &[Vec<String>], size: Size) -> Vec<String> {
+    let more = |hidden: usize| {
+        let noun = if hidden == 1 { "disk" } else { "disks" };
+        (hidden > 0).then(|| truncate_to_budget(&format!("+{hidden} more {noun}"), size.width))
+    };
+    for shown in (1..=blocks.len()).rev() {
+        let mut parts: Vec<Vec<String>> = Vec::new();
+        parts.extend((!banner.is_empty()).then(|| banner.clone()));
+        parts.extend(blocks.iter().take(shown).cloned());
+        parts.extend(more(blocks.len() - shown).map(|line| vec![line]));
+        let lines = parts.join(&String::new());
+        if lines.len() <= size.height {
+            return lines;
+        }
+    }
+    let hidden = more(blocks.len().saturating_sub(1)).filter(|_| size.height > 1);
+    let free = size
+        .height
+        .saturating_sub(blocks.first().map_or(0, Vec::len))
+        .saturating_sub(usize::from(hidden.is_some()));
+    banner.truncate(free.max(1));
+    let mut lines = banner;
+    lines.extend(blocks.first().into_iter().flatten().cloned());
+    lines.truncate(size.height - usize::from(hidden.is_some()));
+    lines.extend(hidden);
+    lines
+}
+
+/// The lines of one disk: its summary, and then its rates. A disk with no block device
+/// has a text in the place of its rates.
+///
+/// `disks` holds each disk of the frame, for the command that starts `seessd` as root.
+fn block(
+    disk: &DiskHistory,
+    disks: &[Controller],
+    now: Instant,
+    style: Style,
+    width: usize,
+) -> Vec<String> {
+    let title = format!("{}  {}", disk.disk().controller, disk.disk().model);
+    let mut lines = match disk.smart() {
+        Ok(health) => summary(title, health, style.units, width),
+        Err(fault) => without_smart(title, fault, disks, width),
+    };
+    if disk.disk().has_block_device() {
+        lines.extend(rates(disk, now, style, width));
+    } else {
+        lines.extend(indented(
+            &with_command(NO_BLOCK_DEVICE, DRIVER_MESSAGES),
+            width,
+        ));
+    }
+    lines
+        .iter()
+        .map(|line| truncate_to_budget(line, width))
+        .collect()
+}
+
+/// The title with the values of `health`, and the two totals.
+fn summary(title: String, health: &Health, units: Units, width: usize) -> Vec<String> {
+    let parts = [
+        format!("{} °C", health.temperature),
+        format!(
+            "spare {} % (threshold {} %)",
+            health.spare, health.spare_threshold
+        ),
+        format!("used {} %", health.used),
+    ];
+    let mut lines = flow(title, &parts, GAP, width);
+    lines.extend(totals(health, units));
+    lines
+}
+
+/// The title with the reason why the disk gives no SMART values, and a command.
+///
+/// The reason starts on a line of its own when it does not fit after the title. A person
+/// copies the command, thus a line break is never inside it.
+fn without_smart(title: String, fault: &Fault, disks: &[Controller], width: usize) -> Vec<String> {
+    let sentence = match fault {
+        Fault::NeedsRoot => format!("{fault}."),
+        Fault::Open { .. }
+        | Fault::Command { .. }
+        | Fault::Page { .. }
+        | Fault::NoAnswer { .. } => {
+            format!("No SMART data: {fault}.")
+        }
+    };
+    let parts = with_command(&sentence, &fault.command(disks));
+    let whole = format!("{title}{GAP}{}", parts.join(" "));
+    if whole.width() <= width {
+        return vec![whole];
+    }
+    let mut lines = vec![title];
+    lines.extend(indented(&parts, width));
+    lines
+}
+
+/// The parts for [`flow`] of `sentence` and of the command that a person runs next.
+/// Each word of the sentence is one part. The command is one part, because a person
+/// copies it.
+fn with_command(sentence: &str, command: &str) -> Vec<String> {
+    sentence
+        .split(' ')
+        .map(str::to_owned)
+        .chain([format!("Run: {command}")])
+        .collect()
+}
+
+/// The lines of `parts` with one space between them, each line with the indent.
+fn indented(parts: &[String], width: usize) -> Vec<String> {
+    match parts.split_first() {
+        Some((first, others)) => flow(format!("{INDENT}{first}"), others, " ", width),
+        None => Vec::new(),
+    }
+}
+
+/// `start` and `parts` with `separator` between them. A part that does not fit in
+/// `width` starts a new line.
+fn flow(start: String, parts: &[String], separator: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = start;
+    for part in parts {
+        let longer = format!("{line}{separator}{part}");
+        if longer.width() <= width {
+            line = longer;
+        } else {
+            lines.push(line);
+            line = format!("{INDENT}{part}");
+        }
+    }
+    lines.push(line);
+    lines
+}
+
+/// The exact and the scaled total of the reads and of the writes. A total that has no
+/// count of bytes shows its error.
+fn totals(health: &Health, units: Units) -> Vec<String> {
+    let rows = [("read", health.read), ("written", health.written)]
+        .map(|(label, total)| (label, texts_of(total, units)));
+    let widest = |text: fn(&(String, String)) -> &str| {
+        let texts = rows.iter().filter_map(|(_, texts)| texts.as_ref().ok());
+        texts.map(|texts| text(texts).width()).max()
+    };
+    let exact_width = widest(|(exact, _)| exact).unwrap_or_default();
+    let scaled_width = widest(|(_, scaled)| scaled)
+        .unwrap_or_default()
+        .max(TOTAL_WIDTH);
+    rows.iter()
+        .map(|(label, texts)| {
+            let label = pad_right(label, TOTAL_LABEL_WIDTH);
+            match texts {
+                Ok((exact, scaled)) => {
+                    format!("{INDENT}{label}  {exact:>exact_width$}{GAP}{scaled:>scaled_width$}")
+                }
+                Err(error) => format!("{INDENT}{label}  {error}"),
+            }
+        })
+        .collect()
+}
+
+/// The exact and the scaled text of `total`, or the text of its error.
+fn texts_of(total: DataUnits, units: Units) -> Result<(String, String), String> {
+    let bytes = total.bytes().map_err(|error| error.to_string())?;
+    Ok((exact(bytes), units.size(bytes)))
+}
+
+/// The row of the writes and the row of the reads: the sparkline, the rate of now, and
+/// the bytes of the window. [`Form::Once`] has no sparkline, and its bytes are those
+/// between the two readings.
+///
+/// The two sparklines have one scale, thus their heights compare. The scale starts at 0,
+/// because half of a rate must look like half of it. A terminal with no space for a
+/// sparkline gets only the numbers.
+fn rates(disk: &DiskHistory, now: Instant, style: Style, width: usize) -> [String; 2] {
+    let covered = covered(disk, style.form);
+    let time_width = durations::write(disk.window()).width().max(ELAPSED_WIDTH);
+    let label_width = INDENT.width() + RATE_LABEL_WIDTH + INDENT.width();
+    let numbers_width = RATE_WIDTH + BYTES_WIDTH + IN.width() + time_width;
+    let peaks = width
+        .checked_sub(label_width + numbers_width)
+        .filter(|count| style.form == Form::Live && *count >= MIN_SPARKLINE_WIDTH)
+        .map(|count| disk.peaks(now, count));
+    let written = row_values(peaks.as_deref(), |peak| peak.written);
+    let read = row_values(peaks.as_deref(), |peak| peak.read);
+    let scale = Scale::from_zero(&[&written[..], &read[..]].concat());
+
+    let (rate, bytes) = (disk.rate(), disk.bytes());
+    [
+        ("write", written, rate.written, bytes.written),
+        ("read", read, rate.read, bytes.read),
+    ]
+    .map(|(label, values, rate, bytes)| {
+        let label = pad_right(label, RATE_LABEL_WIDTH);
+        let chart = if peaks.is_some() {
+            format!("{INDENT}{}", sparkline(&values, &scale))
+        } else {
+            String::new()
+        };
+        let rate = style.units.rate(rate);
+        let bytes = style.units.size(u128::from(bytes));
+        format!("{INDENT}{label}{chart}{rate:>RATE_WIDTH$}{bytes:>BYTES_WIDTH$}{IN}{covered}")
+    })
+}
+
+/// The text of the time that the bytes of `disk` cover in a frame of the form `form`.
+///
+/// The text of [`Form::Live`] is exact for the whole window, and for a time below 1
+/// second. The text of [`Form::Once`] is the interval when the measured time is within
+/// [`INTERVAL_TOLERANCE_PARTS`] of it, and else the measured time.
+fn covered(disk: &DiskHistory, form: Form) -> String {
+    let covered = disk.covered();
+    match form {
+        Form::Once { interval }
+            if covered.abs_diff(interval) < interval / INTERVAL_TOLERANCE_PARTS =>
+        {
+            durations::write(interval)
+        }
+        Form::Once { .. } => durations::write(covered),
+        Form::Live if covered >= disk.window() || covered < Duration::from_secs(1) => {
+            durations::write(covered)
+        }
+        Form::Live => durations::elapsed(covered),
+    }
+}
+
+/// One value for each column of `peaks`, or [`f64::NAN`] for a column with no reading.
+fn row_values(peaks: Option<&[Option<Transferred>]>, value: fn(&Transferred) -> u64) -> Vec<f64> {
+    peaks
+        .unwrap_or_default()
+        .iter()
+        .map(|peak| peak.as_ref().map_or(f64::NAN, |peak| value(peak) as f64))
+        .collect()
+}
+
+/// One glyph for each of `values`.
+fn sparkline(values: &[f64], scale: &Scale) -> String {
+    values
+        .iter()
+        .map(|value| {
+            if value.is_nan() {
+                NO_READING
+            } else {
+                scale.glyph(*value)
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use unicode_width::UnicodeWidthStr;
+
+    use super::*;
+    use crate::fixture::{counters, disks, disks_without_block_device, health, unreadable};
+    use crate::poll::{Counters, Poll};
+    use crate::smart::{Fault, Health};
+
+    /// The bytes of 1 MiB.
+    const MIB: u64 = 1 << 20;
+
+    /// The start of the codes of red text.
+    const RED: &str = "\x1b[31m";
+
+    /// A height that fits each frame here.
+    const TALL: usize = 60;
+
+    /// The form of the live view.
+    const LIVE: Style = Style {
+        units: Units::Iec,
+        form: Form::Live,
+    };
+
+    /// The form of one frame that stays.
+    const ONE_SHOT: Style = Style {
+        units: Units::Iec,
+        form: Form::Once {
+            interval: Duration::from_secs(34),
+        },
+    };
+
+    /// One disk of a test.
+    struct Load {
+        /// The name of the controller.
+        name: &'static str,
+        /// The model name.
+        model: &'static str,
+        /// The SMART values of each reading.
+        smart: fn() -> Result<Health, Fault>,
+        /// The MiB that the disk read and wrote in each second.
+        mebibytes: Vec<(u64, u64)>,
+        /// The disk has a block device. A disk with none has no counter.
+        block_device: bool,
+    }
+
+    /// A history, and the time at which its frame is drawn.
+    struct View {
+        history: History,
+        now: Instant,
+    }
+
+    impl View {
+        /// The view of `loads`, with one reading each second. The window has one second
+        /// for each reading but the first. Thus a sparkline with as many columns shows
+        /// one reading in each column.
+        fn of(loads: &[Load]) -> Self {
+            let start = Instant::now();
+            let names: Vec<_> = loads.iter().map(|load| (load.name, load.model)).collect();
+            let seconds = loads.first().expect("a disk").mebibytes.len();
+            let window = Duration::from_secs(seconds as u64);
+            let first: Vec<Counters> = loads.iter().map(|load| load.counters(start, 0)).collect();
+            let without: Vec<_> = loads
+                .iter()
+                .filter(|load| !load.block_device)
+                .map(|load| load.name)
+                .collect();
+            let mut polls = (1..=seconds).map(|second| {
+                let at = start + Duration::from_secs(second as u64);
+                loads.iter().map(|load| load.poll(at, second)).collect()
+            });
+            let second = polls.next().expect("a second reading");
+            let disks = disks_without_block_device(&names, &without);
+            let mut history = History::new(window, &disks, first, second).expect("a history");
+            polls.for_each(|poll| history.record(poll));
+            Self {
+                history,
+                now: start + window + Duration::from_millis(500),
+            }
+        }
+
+        /// The same view after a reading that failed for each disk.
+        fn after_a_failure(mut self) -> Self {
+            let polls = self
+                .history
+                .disks()
+                .iter()
+                .map(|_| Poll {
+                    counters: Err(unreadable()),
+                    health: Ok(health(43, 9, 0, 0)),
+                })
+                .collect();
+            self.history.record(polls);
+            self
+        }
+
+        /// The same view after a reading whose SMART values failed for each disk with
+        /// `fault`. Its counters are good.
+        fn after_a_smart_fault(mut self, fault: fn() -> Fault) -> Self {
+            let polls = self
+                .history
+                .disks()
+                .iter()
+                .map(|_| Poll {
+                    counters: Ok(counters(self.now, 0, 0)),
+                    health: Err(fault()),
+                })
+                .collect();
+            self.history.record(polls);
+            self
+        }
+
+        /// The frame without its colors.
+        fn glyphs(&self, style: Style, width: usize, height: usize) -> String {
+            testcolor::strip_ansi(&self.painted(style, width, height))
+        }
+
+        /// The frame with its colors.
+        fn painted(&self, style: Style, width: usize, height: usize) -> String {
+            testcolor::with_forced_ansi(|| {
+                frame(&self.history, self.now, style, Size { width, height })
+            })
+        }
+    }
+
+    impl Load {
+        /// The reading at the second `second`, which is at the time `at`.
+        fn poll(&self, at: Instant, second: usize) -> Poll {
+            Poll {
+                counters: Ok(self.counters(at, second)),
+                health: (self.smart)(),
+            }
+        }
+
+        /// The counters after `second` seconds, at the time `at`.
+        fn counters(&self, at: Instant, second: usize) -> Counters {
+            if !self.block_device {
+                return Counters {
+                    at,
+                    namespaces: Vec::new(),
+                };
+            }
+            let sum = |bytes: fn(&(u64, u64)) -> u64| {
+                self.mebibytes.iter().take(second).map(bytes).sum::<u64>() * MIB
+            };
+            counters(at, sum(|moved| moved.0), sum(|moved| moved.1))
+        }
+    }
+
+    /// The disk `nvme0` of the fixtures, with writes that rise and one short read.
+    fn busy() -> Load {
+        let mut mebibytes: Vec<(u64, u64)> = [50, 150, 250, 350, 450, 550, 650, 700]
+            .into_iter()
+            .flat_map(|written| [(3, written); 4])
+            .chain([(3, 312); 2])
+            .collect();
+        mebibytes.get_mut(9).expect("34 seconds").0 = 150;
+        Load {
+            name: "nvme0",
+            model: "Samsung SSD 990 PRO 4TB",
+            smart: || Ok(health(43, 3, 188_751_535, 204_796_126)),
+            mebibytes,
+            block_device: true,
+        }
+    }
+
+    /// The disk `nvme1` of the fixtures, with no traffic.
+    fn quiet() -> Load {
+        Load {
+            name: "nvme1",
+            model: "T-FORCE TM8FGQ004T",
+            smart: || Ok(health(50, 0, 75_259_328, 60_750_708)),
+            mebibytes: vec![(0, 0); 34],
+            block_device: true,
+        }
+    }
+
+    /// A disk that a run with no root sees.
+    fn without_root(name: &'static str) -> Load {
+        Load {
+            name,
+            model: "A third disk",
+            smart: || Err(Fault::NeedsRoot),
+            ..quiet()
+        }
+    }
+
+    /// The disk `nvme3`, whose controller has no block device.
+    fn without_block_device() -> Load {
+        Load {
+            name: "nvme3",
+            block_device: false,
+            ..quiet()
+        }
+    }
+
+    /// The file of the counters of a disk, with a short root.
+    fn counter_file() -> std::path::PathBuf {
+        std::path::Path::new("/x").join(blockdev::testing::path_of("nvme0n1", "stat"))
+    }
+
+    /// A SMART fault whose text is longer than one line of 80 columns.
+    fn refused_command() -> Fault {
+        Fault::Command {
+            device: "/dev/nvme0".into(),
+            source: std::io::Error::other(
+                "the controller refused the command with the NVMe status 0x4002",
+            ),
+        }
+    }
+
+    /// The lines of `text`.
+    fn lines(text: &str) -> Vec<&str> {
+        text.lines().collect()
+    }
+
+    /// The block of [`busy`] at the width 80.
+    fn busy_block() -> [&'static str; 5] {
+        [
+            "nvme0  Samsung SSD 990 PRO 4TB   43 °C   spare 100 % (threshold 10 %)   used 3 %",
+            "  read      96,640,785,920,000 B    87.89 TiB",
+            "  written  104,855,616,512,000 B    95.36 TiB",
+            "  write  ▁▁▁▁▂▂▂▂▃▃▃▃▄▄▄▄▅▅▅▅▆▆▆▆▇▇▇▇▇▇▇▇▄▄   312.0 MiB/s   12.91 GiB in 34s",
+            "  read   ▁▁▁▁▁▁▁▁▁▂▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁     3.0 MiB/s  249.00 MiB in 34s",
+        ]
+    }
+
+    /// The block of [`quiet`] at the width 80.
+    fn quiet_block() -> [&'static str; 5] {
+        [
+            "nvme1  T-FORCE TM8FGQ004T   50 °C   spare 100 % (threshold 10 %)   used 0 %",
+            "  read     38,532,775,936,000 B    35.04 TiB",
+            "  written  31,104,362,496,000 B    28.28 TiB",
+            "  write  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁         0 B/s         0 B in 34s",
+            "  read   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁         0 B/s         0 B in 34s",
+        ]
+    }
+
+    /// The two charts of one disk have one scale, thus the read of 150 MiB/s is low.
+    #[test]
+    fn one_disk_has_a_summary_and_two_charts() {
+        let glyphs = View::of(&[busy()]).glyphs(LIVE, 80, TALL);
+        assert_eq!(lines(&glyphs), busy_block());
+    }
+
+    #[test]
+    fn two_disks_stack_in_the_order_of_the_arguments() {
+        let glyphs = View::of(&[quiet(), busy()]).glyphs(LIVE, 80, TALL);
+        assert_eq!(
+            lines(&glyphs),
+            [&quiet_block()[..], &[""], &busy_block()].concat()
+        );
+    }
+
+    /// Such a disk has no counter, thus a rate of 0 is not true. The other disk does not
+    /// change.
+    #[test]
+    fn a_disk_with_no_block_device_says_so_in_the_place_of_its_rates() {
+        let view = View::of(&[busy(), without_block_device()]);
+        let [_, read, written, ..] = quiet_block();
+        let block = [
+            "nvme3  T-FORCE TM8FGQ004T   50 °C   spare 100 % (threshold 10 %)   used 0 %",
+            read,
+            written,
+            "  No rates: the disk has no block device. Run: sudo dmesg",
+        ];
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, TALL)),
+            [&busy_block()[..], &[""], &block].concat()
+        );
+    }
+
+    /// A person copies the command, thus it stays in one piece.
+    #[test]
+    fn the_text_of_no_block_device_breaks_only_outside_the_command() {
+        let view = View::of(&[without_block_device()]);
+        for style in [LIVE, ONE_SHOT] {
+            let text = |width| {
+                let glyphs = view.glyphs(style, width, TALL);
+                glyphs
+                    .lines()
+                    .skip_while(|line| !line.starts_with("  No rates"))
+                    .map(str::to_owned)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(
+                text(50),
+                [
+                    "  No rates: the disk has no block device.",
+                    "  Run: sudo dmesg"
+                ]
+            );
+            assert_eq!(
+                text(40),
+                [
+                    "  No rates: the disk has no block",
+                    "  device. Run: sudo dmesg"
+                ]
+            );
+        }
+    }
+
+    /// The command names each disk of the screen, because each of them needs root.
+    #[test]
+    fn three_disks_stack_and_a_disk_that_needs_root_says_so() {
+        let view = View::of(&[busy(), without_root("nvme7"), quiet()]);
+        let [_, _, _, write, read] = quiet_block();
+        let needs_root = [
+            "nvme7  A third disk",
+            "  SMART data needs root. Run: sudo \"$(command -v seessd)\" nvme0 nvme7 nvme1",
+            write,
+            read,
+        ];
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, TALL)),
+            [&busy_block()[..], &[""], &needs_root, &[""], &quiet_block()].concat()
+        );
+    }
+
+    /// A person copies the command, thus it stays in one piece.
+    #[test]
+    fn the_command_for_root_is_never_in_two_lines() {
+        let view = View::of(&[without_root("nvme0")]);
+        let command = "Run: sudo \"$(command -v seessd)\" nvme0";
+        let title = |width| {
+            let glyphs = view.glyphs(ONE_SHOT, width, TALL);
+            let mut title: Vec<String> = glyphs.lines().map(str::to_owned).collect();
+            title.truncate(title.len() - 2);
+            title
+        };
+        assert_eq!(
+            title(100),
+            [format!(
+                "nvme0  A third disk   SMART data needs root. {command}"
+            )]
+        );
+        assert_eq!(
+            title(70),
+            [
+                "nvme0  A third disk".to_owned(),
+                format!("  SMART data needs root. {command}")
+            ]
+        );
+        assert_eq!(
+            title(45),
+            [
+                "nvme0  A third disk".to_owned(),
+                "  SMART data needs root.".to_owned(),
+                format!("  {command}")
+            ]
+        );
+    }
+
+    /// The error of the system is at the end of the text, thus a cut loses it.
+    #[test]
+    fn a_smart_fault_shows_each_word_of_the_error_of_the_system() {
+        let view = View::of(&[Load {
+            smart: || {
+                Err(Fault::Command {
+                    device: "/dev/nvme1".into(),
+                    source: std::io::Error::from_raw_os_error(5),
+                })
+            },
+            ..quiet()
+        }]);
+        let [_, _, _, write, read] = quiet_block();
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, TALL)),
+            [
+                "nvme1  T-FORCE TM8FGQ004T",
+                "  No SMART data: cannot read the log page of /dev/nvme1: Input/output error (os",
+                "  error 5). Run: sudo dmesg",
+                write,
+                read,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_device_file_that_does_not_open_gives_the_command_that_shows_it() {
+        let view = View::of(&[Load {
+            smart: || {
+                Err(Fault::Open {
+                    device: "/dev/nvme1".into(),
+                    source: std::io::Error::from_raw_os_error(2),
+                })
+            },
+            ..quiet()
+        }]);
+        let [_, _, _, write, read] = quiet_block();
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, TALL)),
+            [
+                "nvme1  T-FORCE TM8FGQ004T",
+                "  No SMART data: cannot open /dev/nvme1: No such file or directory (os error 2).",
+                "  Run: ls -l '/dev/nvme1'",
+                write,
+                read,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_disk_that_does_not_answer_says_so_and_keeps_its_rates() {
+        let view = View::of(&[Load {
+            smart: || Err(Fault::NoAnswer { late: None }),
+            ..quiet()
+        }]);
+        let [_, _, _, write, read] = quiet_block();
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, TALL)),
+            [
+                "nvme1  T-FORCE TM8FGQ004T",
+                "  No SMART data: the disk does not answer the command for its log page.",
+                "  Run: sudo dmesg",
+                write,
+                read,
+            ]
+        );
+    }
+
+    #[test]
+    fn a_total_that_does_not_fit_is_an_error_in_its_row() {
+        let view = View::of(&[Load {
+            smart: || Ok(health(50, 255, u128::MAX, 60_750_708)),
+            ..quiet()
+        }]);
+        let glyphs = view.glyphs(LIVE, 120, TALL);
+        let [title, read, written, ..] = lines(&glyphs)[..] else {
+            panic!("{glyphs}");
+        };
+        assert!(title.ends_with("used 255 %"), "{title}");
+        assert_eq!(
+            read,
+            "  read     340282366920938463463374607431768211455 data units are too many for a count \
+             of bytes"
+        );
+        assert_eq!(written, "  written  31,104,362,496,000 B    28.28 TiB");
+    }
+
+    #[test]
+    fn a_narrow_terminal_moves_the_end_of_the_title_to_the_next_line() {
+        let glyphs = View::of(&[busy()]).glyphs(LIVE, 79, TALL);
+        assert_eq!(
+            lines(&glyphs).get(..2),
+            Some(
+                &[
+                    "nvme0  Samsung SSD 990 PRO 4TB   43 °C   spare 100 % (threshold 10 %)",
+                    "  used 3 %",
+                ][..]
+            )
+        );
+        let glyphs = View::of(&[busy()]).glyphs(LIVE, 40, TALL);
+        assert_eq!(
+            lines(&glyphs).get(..3),
+            Some(
+                &[
+                    "nvme0  Samsung SSD 990 PRO 4TB   43 °C",
+                    "  spare 100 % (threshold 10 %)",
+                    "  used 3 %",
+                ][..]
+            )
+        );
+    }
+
+    #[test]
+    fn one_frame_that_stays_has_no_sparkline() {
+        let glyphs = View::of(&[busy()]).glyphs(ONE_SHOT, usize::MAX, usize::MAX);
+        let [title, read, written, ..] = busy_block();
+        assert_eq!(
+            lines(&glyphs),
+            [
+                title,
+                read,
+                written,
+                "  write   312.0 MiB/s   12.91 GiB in 34s",
+                "  read      3.0 MiB/s  249.00 MiB in 34s",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_terminal_with_no_space_for_a_sparkline_shows_the_numbers() {
+        let view = View::of(&[busy()]);
+        let charts = |width| {
+            let glyphs = view.glyphs(LIVE, width, TALL);
+            let mut charts: Vec<String> = glyphs.lines().map(str::to_owned).collect();
+            charts.split_off(charts.len() - 2)
+        };
+        let columns = |line: &String| line.chars().filter(|glyph| is_bar(*glyph)).count();
+        assert_eq!(charts(54).iter().map(columns).collect::<Vec<_>>(), [8, 8]);
+        assert_eq!(
+            charts(53),
+            [
+                "  write   312.0 MiB/s   12.91 GiB in 34s",
+                "  read      3.0 MiB/s  249.00 MiB in 34s"
+            ]
+        );
+    }
+
+    /// Tells if `glyph` is a glyph of a sparkline.
+    fn is_bar(glyph: char) -> bool {
+        sparkline::GLYPHS.contains(&glyph)
+    }
+
+    #[test]
+    fn the_units_of_the_command_line_are_those_of_each_value() {
+        let style = Style {
+            units: Units::Si,
+            ..LIVE
+        };
+        let glyphs = View::of(&[busy()]).glyphs(style, 80, TALL);
+        for text in ["96.64 TB\n", "104.85 TB\n", "327.1 MB/s", "13.86 GB in 34s"] {
+            assert!(glyphs.contains(text), "no {text:?} in {glyphs}");
+        }
+        assert!(!glyphs.contains("iB"), "{glyphs}");
+    }
+
+    /// The text of the time of the bytes of a frame of the form `form`. The history has
+    /// the window `window`, and two readings that are `measured` apart.
+    fn time_of_bytes(window: Duration, measured: Duration, form: Form) -> String {
+        let start = Instant::now();
+        let at = start + measured;
+        let poll = Poll {
+            counters: Ok(counters(at, 0, 0)),
+            health: Ok(health(1, 1, 1, 1)),
+        };
+        let history = History::new(
+            window,
+            &disks(&[("nvme0", "A model")]),
+            vec![counters(start, 0, 0)],
+            vec![poll],
+        );
+        let size = Size {
+            width: 80,
+            height: TALL,
+        };
+        let style = Style { form, ..LIVE };
+        let text = frame(&history.expect("a history"), at, style, size);
+        let (_, time) = text.rsplit_once(" in ").expect("a time");
+        time.to_owned()
+    }
+
+    /// Until the run is as long as the window, the bytes cover only the time of the run.
+    #[test]
+    fn the_bytes_name_the_time_that_they_cover() {
+        let covered = |millis: u64| {
+            let measured = Duration::from_millis(millis);
+            time_of_bytes(Duration::from_mins(15), measured, Form::Live)
+        };
+        assert_eq!(covered(250), "250ms");
+        assert_eq!(covered(3400), "3s");
+        assert_eq!(covered(723_000), "12m 03s");
+        assert_eq!(covered(899_999), "14m 59s");
+        assert_eq!(covered(900_000), "15m");
+        assert_eq!(covered(5_000_000), "15m");
+    }
+
+    /// One frame names its interval when the measured time differs from it by less
+    /// than 1 %, and the measured time in each other condition.
+    #[test]
+    fn one_frame_names_its_interval_or_the_measured_time() {
+        let millis = Duration::from_millis;
+        let micros = Duration::from_micros;
+        let cases = [
+            (millis(1000), micros(1_000_100), "1s"),
+            (millis(1000), millis(1009), "1s"),
+            (millis(1000), millis(1010), "1010ms"),
+            (millis(500), micros(500_100), "500ms"),
+            (millis(1500), micros(1_500_900), "1500ms"),
+            (millis(60_000), millis(60_300), "1m"),
+            (millis(1000), millis(2000), "2s"),
+        ];
+        for (interval, measured, text) in cases {
+            let time = time_of_bytes(Duration::MAX, measured, Form::Once { interval });
+            assert_eq!(time, text, "{interval:?} {measured:?}");
+        }
+    }
+
+    /// The text of this window is wider than each elapsed time.
+    #[test]
+    fn a_window_with_a_long_text_takes_its_columns_from_the_sparkline() {
+        let (start, window) = (Instant::now(), Duration::from_millis(1_500_001));
+        let (now, earlier) = (start + window, vec![counters(start, 0, 0)]);
+        let disks = disks(&[("nvme1", "A model")]);
+        let history = History::new(window, &disks, earlier, vec![quiet().poll(now, 0)]);
+        let history = history.expect("a history");
+        let text = View { history, now }.glyphs(LIVE, 56, TALL);
+        assert!(text.ends_with(" 0 B in 1500001ms"), "{text}");
+        assert_eq!(lines(&text).pop().map(UnicodeWidthStr::width), Some(56));
+    }
+
+    /// An empty column has no reading, and a column with the lowest glyph has one.
+    #[test]
+    fn a_column_with_no_reading_is_empty() {
+        let mut view = View::of(&[quiet()]);
+        view.now += Duration::from_secs(10);
+        let glyphs = view.glyphs(LIVE, 80, TALL);
+        let row = lines(&glyphs).pop().expect("a row");
+        assert_eq!(
+            row,
+            "  read   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁                   0 B/s         0 B in 34s"
+        );
+    }
+
+    /// The error is above the disks, and it names its disk. The values stay.
+    #[test]
+    fn a_reading_that_fails_shows_a_red_error_and_the_last_numbers() {
+        let view = View::of(&[busy()]).after_a_failure();
+        let glyphs = view.glyphs(LIVE, 120, TALL);
+        let blockdev::Error::ReadFile { path, .. } = unreadable() else {
+            panic!("the error of a file");
+        };
+        let error = format!("nvme0: {}. Run: cat '{}'", unreadable(), path.display());
+        let banner = glyphs.split("\n\n").next().expect("a banner");
+        assert_eq!(banner.replace("\n  ", " "), error);
+        assert!(
+            glyphs.contains("  312.0 MiB/s   12.91 GiB in 34s\n"),
+            "{glyphs}"
+        );
+        let painted = view.painted(LIVE, 120, TALL);
+        assert!(
+            painted.starts_with(&format!("{RED}nvme0: cannot read ")),
+            "{painted:?}"
+        );
+    }
+
+    /// The status of the disk is at the end of the text, thus a cut loses it.
+    #[test]
+    fn the_banner_breaks_a_long_error_between_words_and_each_line_is_red() {
+        let view = View::of(&[busy()]).after_a_smart_fault(refused_command);
+        let banner = [
+            "nvme0: cannot read the log page of /dev/nvme0: the controller refused the",
+            "  command with the NVMe status 0x4002. Run: sudo dmesg",
+        ];
+        let glyphs = view.glyphs(LIVE, 80, TALL);
+        assert_eq!(
+            lines(&glyphs).get(..3),
+            Some(&[banner[0], banner[1], ""][..])
+        );
+        let painted = view.painted(LIVE, 80, TALL);
+        for (line, glyphs) in painted.lines().zip(banner) {
+            assert!(line.starts_with(&format!("{RED}{glyphs}")), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_counter_that_fails_gives_its_command_in_one_piece() {
+        let mut view = View::of(&[busy()]);
+        view.history.record(vec![Poll {
+            counters: Err(blockdev::Error::ReadFile {
+                path: counter_file(),
+                source: std::io::Error::from_raw_os_error(2),
+            }),
+            health: Ok(health(43, 3, 0, 0)),
+        }]);
+        let file = counter_file();
+        let file = file.display();
+        let banner = |width| {
+            let glyphs = view.glyphs(LIVE, width, TALL);
+            glyphs
+                .lines()
+                .take_while(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            banner(80),
+            [
+                format!("nvme0: cannot read {file}: No such file or directory (os"),
+                format!("  error 2). Run: cat '{file}'"),
+            ]
+        );
+        // `Run: cat` fits after the sentence, and the whole command does not.
+        assert_eq!(
+            banner(60),
+            [
+                format!("nvme0: cannot read {file}: No such file"),
+                "  or directory (os error 2).".to_owned(),
+                format!("  Run: cat '{file}'"),
+            ]
+        );
+    }
+
+    /// The command names each disk of the screen, also after good values.
+    #[test]
+    fn a_disk_that_needs_root_after_good_values_names_each_disk() {
+        let view = View::of(&[busy(), quiet()]).after_a_smart_fault(|| Fault::NeedsRoot);
+        let glyphs = view.glyphs(LIVE, 80, TALL);
+        let command = "Run: sudo \"$(command -v seessd)\" nvme0 nvme1";
+        assert_eq!(
+            lines(&glyphs).get(..3),
+            Some(
+                &[
+                    format!("nvme0: SMART data needs root. {command}").as_str(),
+                    &format!("nvme1: SMART data needs root. {command}"),
+                    "",
+                ][..]
+            )
+        );
+    }
+
+    /// A low terminal loses whole blocks from the bottom, and one line gives their count.
+    #[test]
+    fn a_low_terminal_loses_whole_disks_from_the_bottom() {
+        let view = View::of(&[busy(), quiet(), without_root("nvme2")]);
+        let (first, second) = (busy_block(), quiet_block());
+        let all = view.glyphs(LIVE, 80, 16);
+        assert_eq!(lines(&all).len(), 16);
+        assert!(!all.contains("more disk"), "{all}");
+
+        let two = [&first[..], &[""], &second, &["", "+1 more disk"]].concat();
+        for height in [13, 15] {
+            assert_eq!(lines(&view.glyphs(LIVE, 80, height)), two, "{height}");
+        }
+        let one = [&first[..], &["", "+2 more disks"]].concat();
+        for height in [7, 12] {
+            assert_eq!(lines(&view.glyphs(LIVE, 80, height)), one, "{height}");
+        }
+    }
+
+    /// The first disk always stays. The count of the other disks and the first error
+    /// stay before the end of its block.
+    #[test]
+    fn a_terminal_lower_than_one_disk_shows_the_start_of_the_first_disk() {
+        let view = View::of(&[busy(), quiet()]);
+        let [title, read, written, write, bottom] = busy_block();
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, 6)),
+            [title, read, written, write, bottom, "+1 more disk"]
+        );
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, 3)),
+            [title, read, "+1 more disk"]
+        );
+        assert_eq!(lines(&view.glyphs(LIVE, 80, 2)), [title, "+1 more disk"]);
+        assert_eq!(view.glyphs(LIVE, 80, 1), title);
+        assert_eq!(view.glyphs(LIVE, 80, 0), "");
+
+        let view = View::of(&[busy(), quiet()]).after_a_failure();
+        let glyphs = view.glyphs(LIVE, 80, 4);
+        let [error, title, read, "+1 more disk"] = lines(&glyphs)[..] else {
+            panic!("{glyphs}");
+        };
+        assert!(error.starts_with("nvme0: cannot read "), "{error}");
+        assert!(title.starts_with("nvme0  Samsung"), "{title}");
+        assert!(read.starts_with("  read "), "{read}");
+    }
+
+    /// The empty lines go away first. The banner then keeps each line that fits above
+    /// the first block and the count of the hidden disks.
+    #[test]
+    fn a_low_terminal_keeps_each_line_of_the_banner_that_fits() {
+        let first = [
+            "nvme0: cannot read the log page of /dev/nvme0: the controller refused the",
+            "  command with the NVMe status 0x4002. Run: sudo dmesg",
+        ];
+        let second = [
+            "nvme1: cannot read the log page of /dev/nvme0: the controller refused the",
+            "  command with the NVMe status 0x4002. Run: sudo dmesg",
+        ];
+
+        let view = View::of(&[busy()]).after_a_smart_fault(refused_command);
+        let tall = view.glyphs(LIVE, 80, TALL);
+        // The two lines of the banner and the empty line are before the block.
+        let block: Vec<&str> = tall.lines().skip(3).collect();
+        assert_eq!(block.len(), 5, "{tall}");
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, 7)),
+            [&first[..], &block].concat()
+        );
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, 6)),
+            [&first[..1], &block].concat()
+        );
+
+        let view = View::of(&[busy(), quiet()]).after_a_smart_fault(refused_command);
+        let tall = view.glyphs(LIVE, 80, TALL);
+        // The four lines of the banner and the empty line are before the first block.
+        let block: Vec<&str> = tall.lines().skip(5).take(5).collect();
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, 11)),
+            [&first[..], &second, &block, &["+1 more disk"]].concat()
+        );
+        // The count of the hidden disks takes a row from the banner, not from the block.
+        assert_eq!(
+            lines(&view.glyphs(LIVE, 80, 9)),
+            [&first[..], &second[..1], &block, &["+1 more disk"]].concat()
+        );
+    }
+
+    #[test]
+    fn no_frame_is_larger_than_the_terminal() {
+        let views = [
+            View::of(&[busy(), quiet(), without_root("nvme2")]),
+            View::of(&[busy(), quiet()]).after_a_failure(),
+            View::of(&[without_block_device(), busy()]),
+            View::of(&[busy(), quiet()]).after_a_smart_fault(|| Fault::NeedsRoot),
+        ];
+        for view in views {
+            for (width, height) in (0..130).flat_map(|width| [(width, TALL), (width, width / 5)]) {
+                let glyphs = view.glyphs(LIVE, width, height);
+                let widest = glyphs.lines().map(UnicodeWidthStr::width).max();
+                assert!(widest.unwrap_or_default() <= width, "{width}: {glyphs}");
+                assert!(glyphs.lines().count() <= height, "{height}: {glyphs}");
+            }
+        }
+    }
+
+    /// A value with more digits moves no column.
+    #[test]
+    fn the_sparkline_has_the_same_width_for_each_value() {
+        let width_with = |mebibytes: u64| {
+            let glyphs = View::of(&[Load {
+                mebibytes: vec![(mebibytes, 1); 40],
+                ..quiet()
+            }])
+            .glyphs(LIVE, 100, TALL);
+            let counts: Vec<usize> = glyphs
+                .lines()
+                .map(|line| line.chars().filter(|glyph| is_bar(*glyph)).count())
+                .filter(|count| *count > 0)
+                .collect();
+            let widest = glyphs.lines().map(UnicodeWidthStr::width).max();
+            (counts, widest)
+        };
+        assert_eq!(width_with(0).0.len(), 2);
+        for mebibytes in [1, 1023, 1024 * 1023 + 1023, 1 << 32] {
+            assert_eq!(width_with(mebibytes), width_with(0), "{mebibytes}");
+        }
+    }
+}

@@ -1,0 +1,617 @@
+//! What the screen knows of each disk: the newest good values, the traffic of the
+//! window, and the errors of the newest reading.
+//!
+//! This module reads no file and no clock.
+
+use std::time::{Duration, Instant};
+
+use blockdev::Transferred;
+
+use crate::poll::{Counters, Disk, Poll, Traffic};
+use crate::smart::{Fault, Health};
+
+/// The samples that a window holds, approximately. Each frame visits each sample.
+/// 4096 is much more than the columns of a wide terminal, and the default window of 15m
+/// with the shortest interval of 250ms stays below it.
+const MOST_SAMPLES: u32 = 4096;
+
+/// A source of the newest reading that failed.
+#[derive(Debug, Clone, Copy)]
+pub enum Problem<'a> {
+    /// The counters failed.
+    Counters(&'a blockdev::Error),
+    /// The SMART values failed, after a reading that gave them.
+    Smart(&'a Fault),
+}
+
+/// The history of each disk of one run.
+#[derive(Debug)]
+pub struct History {
+    /// The disks, in the order of the command line.
+    disks: Vec<DiskHistory>,
+}
+
+/// The history of one disk.
+#[derive(Debug)]
+pub struct DiskHistory {
+    /// The disk.
+    disk: Disk,
+    /// The length of the history.
+    window: Duration,
+    /// The time of the first reading.
+    start: Instant,
+    /// The newest counters that did not fail.
+    last: Counters,
+    /// The rates between the two newest readings that did not fail.
+    rate: Transferred,
+    /// The traffic of the readings of the window. A sample holds the sums of its bytes
+    /// and of its times, and the largest of its rates.
+    samples: timeseries::History<Traffic>,
+    /// The error of the newest reading of the counters, if it failed.
+    error: Option<blockdev::Error>,
+    /// The SMART values.
+    smart: Smart,
+}
+
+/// The SMART values of one disk.
+#[derive(Debug)]
+struct Smart {
+    /// The newest good values. Before the first good values, the newest fault.
+    shown: Result<Health, Fault>,
+    /// The fault of the newest reading, when `shown` holds older good values.
+    fault: Option<Fault>,
+}
+
+impl History {
+    /// Makes the history of the last `window` from the first two readings of `disks`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of the counters of `later`, because one reading gives no rate.
+    pub fn new(
+        window: Duration,
+        disks: &[Disk],
+        earlier: Vec<Counters>,
+        later: Vec<Poll>,
+    ) -> Result<Self, blockdev::Error> {
+        let disks = disks
+            .iter()
+            .zip(earlier)
+            .zip(later)
+            .map(|((disk, earlier), later)| {
+                let last = later.counters?;
+                let traffic = Traffic::between(&earlier, &last);
+                let mut samples = timeseries::History::new(window, last.at);
+                samples.push(last.at, traffic);
+                Ok(DiskHistory {
+                    disk: disk.clone(),
+                    window,
+                    start: earlier.at,
+                    rate: traffic.rate,
+                    samples,
+                    last,
+                    error: None,
+                    smart: Smart {
+                        shown: later.health,
+                        fault: None,
+                    },
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self { disks })
+    }
+
+    /// Takes one reading of each disk, in the order of the disks.
+    ///
+    /// A value that failed keeps its last good value, and its error shows until the next
+    /// good one.
+    pub fn record(&mut self, polls: Vec<Poll>) {
+        for (disk, poll) in self.disks.iter_mut().zip(polls) {
+            disk.record(poll);
+        }
+    }
+
+    /// The disks, in the order of the command line.
+    pub fn disks(&self) -> &[DiskHistory] {
+        &self.disks
+    }
+}
+
+impl DiskHistory {
+    /// Takes one reading of the disk.
+    fn record(&mut self, poll: Poll) {
+        self.error = match poll.counters {
+            Ok(counters) => {
+                let traffic = Traffic::between(&self.last, &counters);
+                self.rate = traffic.rate;
+                self.samples.push_merged(
+                    counters.at,
+                    traffic,
+                    self.window / MOST_SAMPLES,
+                    Traffic::merge,
+                );
+                self.last = counters;
+                None
+            }
+            Err(error) => Some(error),
+        };
+        self.smart.record(poll.health);
+    }
+
+    /// The disk.
+    pub fn disk(&self) -> &Disk {
+        &self.disk
+    }
+
+    /// The newest good SMART values, or the reason why the disk gave none yet.
+    pub fn smart(&self) -> Result<&Health, &Fault> {
+        self.smart.shown.as_ref()
+    }
+
+    /// The rates between the two newest good readings, in bytes for each second.
+    pub fn rate(&self) -> Transferred {
+        self.rate
+    }
+
+    /// The bytes that the disk moved in the window.
+    ///
+    /// The oldest samples can start before the window. Such a sample gives only the part
+    /// of its bytes that agrees with its time inside the window. That part is an estimate,
+    /// because the counters do not tell when in that time the bytes moved.
+    pub fn bytes(&self) -> Transferred {
+        // Each sample starts at the end of the one before it. Thus the time that is more
+        // than the window is at the start of the oldest samples.
+        let total = self.samples.iter().fold(Duration::ZERO, |total, sample| {
+            total.saturating_add(sample.time)
+        });
+        let mut outside = total.saturating_sub(self.window);
+        self.samples
+            .iter()
+            .map(|sample| {
+                let inside = sample.time.saturating_sub(outside);
+                outside = outside.saturating_sub(sample.time);
+                sample.bytes_of_last(inside)
+            })
+            .sum()
+    }
+
+    /// The length of the history.
+    pub fn window(&self) -> Duration {
+        self.window
+    }
+
+    /// The time that [`bytes`](Self::bytes) covers: the window, or the time since the
+    /// start of a run that is shorter.
+    pub fn covered(&self) -> Duration {
+        let run = self.last.at.saturating_duration_since(self.start);
+        run.min(self.window)
+    }
+
+    /// The largest rates of each of `count` columns of the window at `now`, or `None`
+    /// for a column with no reading.
+    pub fn peaks(&self, now: Instant, count: usize) -> Vec<Option<Transferred>> {
+        self.samples
+            .columns(now, count)
+            .iter()
+            .map(|column| {
+                let peaks = column.iter().copied().reduce(|mut held, later| {
+                    held.merge(later);
+                    held
+                });
+                peaks.map(|traffic| traffic.rate)
+            })
+            .collect()
+    }
+
+    /// The errors of the newest reading. The values on the screen are then older.
+    pub fn errors(&self) -> Vec<Problem<'_>> {
+        let counters = self.error.as_ref().map(Problem::Counters);
+        let smart = self.smart.fault.as_ref().map(Problem::Smart);
+        counters.into_iter().chain(smart).collect()
+    }
+}
+
+impl Smart {
+    /// Takes one reading of the values. The late values of a disk that does not answer
+    /// are good values, and its fault stays the fault of the newest reading.
+    fn record(&mut self, health: Result<Health, Fault>) {
+        if let Err(Fault::NoAnswer { late: Some(late) }) = health {
+            self.shown = Ok(late);
+        }
+        self.fault = match health {
+            Err(fault) if self.shown.is_ok() => Some(fault),
+            newest => {
+                self.shown = newest;
+                None
+            }
+        };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::fixture::{self, counters, disks, moved, unreadable};
+
+    /// The window of the histories here: 10 columns of 1 s.
+    const WINDOW: Duration = Duration::from_secs(10);
+
+    /// The disks `nvme0` and `nvme1`.
+    fn two_disks() -> Vec<Disk> {
+        disks(&[("nvme0", "A model"), ("nvme1", "A model")])
+    }
+
+    /// The time `millis` after `start`.
+    fn after(start: Instant, millis: u64) -> Instant {
+        start + Duration::from_millis(millis)
+    }
+
+    /// Good SMART values with the temperature `temperature`.
+    fn health(temperature: i32) -> Health {
+        fixture::health(temperature, 7, 1, 2)
+    }
+
+    /// A good reading: the bytes read and written at the time `at`.
+    fn good(at: Instant, read: u64, written: u64) -> Poll {
+        Poll {
+            counters: Ok(counters(at, read, written)),
+            health: Ok(health(41)),
+        }
+    }
+
+    /// The history of one disk, whose first two readings are at `start` and 1 s later.
+    /// It wrote 100 bytes and read 10 bytes between them.
+    fn history(start: Instant, window: Duration) -> History {
+        let disks = two_disks();
+        History::new(
+            window,
+            disks.get(..1).expect("one disk"),
+            vec![counters(start, 1000, 1000)],
+            vec![good(after(start, 1000), 1010, 1100)],
+        )
+        .expect("a history")
+    }
+
+    /// The one disk of `history`.
+    fn only(history: &History) -> &DiskHistory {
+        let [disk] = history.disks() else {
+            panic!("one disk: {history:?}");
+        };
+        disk
+    }
+
+    #[test]
+    fn the_first_two_readings_give_a_rate() {
+        let start = Instant::now();
+        let history = history(start, WINDOW);
+        let disk = only(&history);
+        assert_eq!(disk.disk().controller.to_string(), "nvme0");
+        assert_eq!(disk.rate(), moved(10, 100));
+        assert_eq!(disk.bytes(), moved(10, 100));
+        assert_eq!(disk.covered(), Duration::from_secs(1));
+        assert_eq!(disk.smart().expect("values"), &health(41));
+        assert!(disk.errors().is_empty());
+    }
+
+    #[test]
+    fn a_first_reading_that_fails_gives_no_history() {
+        let start = Instant::now();
+        let disks = two_disks();
+        let poll = Poll {
+            counters: Err(unreadable()),
+            health: Ok(health(41)),
+        };
+        let result = History::new(
+            WINDOW,
+            disks.get(..1).expect("one disk"),
+            vec![counters(start, 0, 0)],
+            vec![poll],
+        );
+        assert!(result.is_err());
+    }
+
+    /// The rate is that of the two newest readings, and the bytes are those of the
+    /// window. At 11 s, the time of the first sample is outside the window. At 12 s,
+    /// half of the time of the second sample is outside it.
+    #[test]
+    fn the_bytes_are_those_of_the_window() {
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        history.record(vec![good(after(start, 3000), 1010, 1500)]);
+        assert_eq!(only(&history).rate(), moved(0, 200));
+        assert_eq!(only(&history).bytes(), moved(10, 500));
+        assert_eq!(only(&history).covered(), Duration::from_secs(3));
+
+        history.record(vec![good(after(start, 11_000), 1010, 1500)]);
+        assert_eq!(only(&history).rate(), moved(0, 0));
+        assert_eq!(only(&history).bytes(), moved(0, 400));
+        assert_eq!(only(&history).covered(), WINDOW);
+
+        history.record(vec![good(after(start, 12_000), 1012, 1500)]);
+        assert_eq!(only(&history).bytes(), moved(2, 200));
+        assert_eq!(only(&history).covered(), WINDOW);
+    }
+
+    /// The counters fail, and the next good reading comes 40 s after the last good one.
+    /// The window holds a quarter of that time, thus a quarter of its bytes.
+    #[test]
+    fn a_gap_longer_than_the_window_gives_only_the_bytes_of_the_window() {
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        history.record(vec![Poll {
+            counters: Err(unreadable()),
+            health: Ok(health(41)),
+        }]);
+        history.record(vec![good(after(start, 41_000), 1410, 5100)]);
+        assert_eq!(only(&history).bytes(), moved(100, 1000));
+        assert_eq!(only(&history).covered(), WINDOW);
+    }
+
+    /// A window of 10.5 intervals of 1 minute holds 10.5 minutes of traffic, and not
+    /// the 11 readings that are not older than the window.
+    #[test]
+    fn a_window_that_is_no_multiple_of_the_interval_holds_only_its_time() {
+        let start = Instant::now();
+        let minute = |count: u64| after(start, count * 60_000);
+        let window = Duration::from_secs(630);
+        let disks = two_disks();
+        let mut history = History::new(
+            window,
+            disks.get(..1).expect("one disk"),
+            vec![counters(start, 0, 0)],
+            vec![good(minute(1), 0, 600)],
+        )
+        .expect("a history");
+        for count in 2..=12 {
+            history.record(vec![good(minute(count), 0, count * 600)]);
+        }
+        assert_eq!(only(&history).bytes(), moved(0, 6300));
+        assert_eq!(only(&history).covered(), window);
+    }
+
+    /// The first sample holds three readings of 1.5 s together. At 4097 s, 0.5 s of it
+    /// is inside the window of 4096 s, thus a third of its bytes.
+    #[test]
+    fn a_merged_sample_at_the_start_of_the_window_gives_the_part_of_its_time() {
+        let start = Instant::now();
+        let mut history = history(start, Duration::from_secs(4096));
+        history.record(vec![good(after(start, 1250), 1010, 1200)]);
+        history.record(vec![good(after(start, 1500), 1010, 1300)]);
+        history.record(vec![good(after(start, 4_097_000), 1010, 1300)]);
+        assert_eq!(only(&history).samples.iter().count(), 2);
+        assert_eq!(only(&history).bytes(), moved(3, 100));
+    }
+
+    /// The next good reading covers the time of the failed one, thus no byte is lost.
+    #[test]
+    fn a_failed_reading_keeps_the_last_good_numbers() {
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        history.record(vec![Poll {
+            counters: Err(unreadable()),
+            health: Ok(health(43)),
+        }]);
+        let disk = only(&history);
+        assert_eq!(disk.rate(), moved(10, 100));
+        assert_eq!(disk.bytes(), moved(10, 100));
+        assert!(matches!(disk.errors()[..], [Problem::Counters(_)]));
+        assert_eq!(disk.smart().expect("values"), &health(43));
+
+        history.record(vec![good(after(start, 5000), 1010, 1500)]);
+        let disk = only(&history);
+        assert_eq!(disk.rate(), moved(0, 100));
+        assert_eq!(disk.bytes(), moved(10, 500));
+        assert!(disk.errors().is_empty());
+    }
+
+    #[test]
+    fn a_smart_fault_after_good_values_is_an_error_and_the_values_stay() {
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        history.record(vec![Poll {
+            health: Err(Fault::NeedsRoot),
+            ..good(after(start, 2000), 1010, 1200)
+        }]);
+        let disk = only(&history);
+        assert_eq!(disk.smart().expect("the last values"), &health(41));
+        assert!(matches!(
+            disk.errors()[..],
+            [Problem::Smart(Fault::NeedsRoot)]
+        ));
+        assert_eq!(disk.bytes(), moved(10, 200));
+
+        history.record(vec![good(after(start, 3000), 1010, 1200)]);
+        assert!(only(&history).errors().is_empty());
+    }
+
+    /// A late answer comes with the fault of its reading: its values are on the screen,
+    /// and the fault is above the disks until the next good reading.
+    #[test]
+    fn late_values_show_together_with_the_problem() {
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        history.record(vec![Poll {
+            health: Err(Fault::NoAnswer {
+                late: Some(health(43)),
+            }),
+            ..good(after(start, 2000), 1010, 1200)
+        }]);
+        let disk = only(&history);
+        assert_eq!(disk.smart().expect("the late values"), &health(43));
+        assert!(matches!(
+            disk.errors()[..],
+            [Problem::Smart(Fault::NoAnswer { .. })]
+        ));
+
+        history.record(vec![good(after(start, 3000), 1010, 1200)]);
+        assert!(only(&history).errors().is_empty());
+    }
+
+    #[test]
+    fn late_values_are_the_first_values_of_a_disk_with_none() {
+        let start = Instant::now();
+        let no_answer = |poll, late| Poll {
+            health: Err(Fault::NoAnswer { late }),
+            ..poll
+        };
+        let disks = two_disks();
+        let mut history = History::new(
+            WINDOW,
+            disks.get(..1).expect("one disk"),
+            vec![counters(start, 0, 0)],
+            vec![no_answer(good(after(start, 1000), 0, 0), None)],
+        )
+        .expect("a history");
+        history.record(vec![no_answer(
+            good(after(start, 2000), 0, 5),
+            Some(health(43)),
+        )]);
+        let disk = only(&history);
+        assert_eq!(disk.smart().expect("the late values"), &health(43));
+        assert!(matches!(
+            disk.errors()[..],
+            [Problem::Smart(Fault::NoAnswer { .. })]
+        ));
+
+        history.record(vec![good(after(start, 3000), 0, 5)]);
+        assert!(only(&history).errors().is_empty());
+    }
+
+    #[test]
+    fn each_source_that_fails_gives_its_own_kind_of_problem() {
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        history.record(vec![Poll {
+            counters: Err(unreadable()),
+            health: Err(Fault::NeedsRoot),
+        }]);
+        assert!(matches!(
+            only(&history).errors()[..],
+            [
+                Problem::Counters(blockdev::Error::ReadFile { .. }),
+                Problem::Smart(Fault::NeedsRoot)
+            ]
+        ));
+    }
+
+    /// A disk that never gave SMART values has no old value to keep. The fault is then
+    /// in the place of the values, and it is no error above the disks.
+    #[test]
+    fn a_smart_fault_with_no_good_values_is_in_the_place_of_the_values() {
+        let start = Instant::now();
+        let no_smart = |poll| Poll {
+            health: Err(Fault::NeedsRoot),
+            ..poll
+        };
+        let disks = two_disks();
+        let mut history = History::new(
+            WINDOW,
+            disks.get(..1).expect("one disk"),
+            vec![counters(start, 0, 0)],
+            vec![no_smart(good(after(start, 1000), 0, 0))],
+        )
+        .expect("a history");
+        history.record(vec![no_smart(good(after(start, 2000), 0, 5))]);
+        let disk = only(&history);
+        assert!(matches!(disk.smart(), Err(Fault::NeedsRoot)));
+        assert!(disk.errors().is_empty());
+        assert_eq!(disk.rate(), moved(0, 5));
+
+        // The newest fault takes the place of the older one.
+        history.record(vec![Poll {
+            health: Err(Fault::Command {
+                device: "/dev/nvme0".into(),
+                source: std::io::Error::from_raw_os_error(5),
+            }),
+            ..good(after(start, 2500), 0, 5)
+        }]);
+        let disk = only(&history);
+        assert!(matches!(disk.smart(), Err(Fault::Command { .. })));
+        assert!(disk.errors().is_empty());
+
+        history.record(vec![good(after(start, 3000), 0, 5)]);
+        assert_eq!(only(&history).smart().expect("values"), &health(41));
+    }
+
+    #[test]
+    fn a_disk_that_fails_does_not_stop_the_other_disk() {
+        let start = Instant::now();
+        let disks = two_disks();
+        let mut history = History::new(
+            WINDOW,
+            &disks,
+            vec![counters(start, 0, 0), counters(start, 0, 0)],
+            vec![
+                good(after(start, 1000), 0, 1),
+                good(after(start, 1000), 0, 2),
+            ],
+        )
+        .expect("a history");
+        history.record(vec![
+            Poll {
+                counters: Err(unreadable()),
+                health: Ok(health(41)),
+            },
+            good(after(start, 2000), 0, 32),
+        ]);
+        let rates: Vec<Transferred> = history.disks().iter().map(DiskHistory::rate).collect();
+        assert_eq!(rates, [moved(0, 1), moved(0, 30)]);
+        let errors: Vec<usize> = history
+            .disks()
+            .iter()
+            .map(|disk| disk.errors().len())
+            .collect();
+        assert_eq!(errors, [1, 0]);
+    }
+
+    /// A column holds the largest rate of its readings, thus a short peak stays
+    /// visible. A column with no reading is empty, and it is not 0.
+    #[test]
+    fn a_column_shows_the_largest_rates_of_its_readings() {
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        for (millis, read, written) in [
+            (3250, 1010, 1100),
+            (3500, 1010, 1300),
+            (3750, 1020, 1301),
+            (6500, 1020, 1301),
+        ] {
+            history.record(vec![good(after(start, millis), read, written)]);
+        }
+        assert_eq!(
+            only(&history).peaks(after(start, 7000), 10),
+            [
+                None,
+                None,
+                None,
+                None,
+                Some(moved(10, 100)),
+                None,
+                Some(moved(40, 800)),
+                None,
+                None,
+                Some(moved(0, 0)),
+            ]
+        );
+    }
+
+    /// The window of 4096 s merges the readings of 1 s. The sample keeps the sum of the
+    /// bytes and the largest rates.
+    #[test]
+    fn a_long_window_loses_no_byte_and_no_peak() {
+        let start = Instant::now();
+        let mut history = history(start, Duration::from_secs(4096));
+        for (millis, read, written) in [
+            (1250, 1010, 1200),
+            (1500, 1060, 1200),
+            (1750, 1060, 1201),
+            (2000, 1060, 1201),
+        ] {
+            history.record(vec![good(after(start, millis), read, written)]);
+        }
+        let disk = only(&history);
+        assert_eq!(disk.samples.iter().count(), 2);
+        assert_eq!(disk.bytes(), moved(60, 201));
+        assert_eq!(disk.peaks(after(start, 2000), 1), [Some(moved(200, 400))]);
+    }
+}

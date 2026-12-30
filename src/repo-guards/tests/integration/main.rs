@@ -15,6 +15,7 @@
 mod alternate_screen;
 mod arboard_ban;
 mod audit_ignore_list;
+mod blockdev_wall;
 mod build_scripts;
 mod bundled_c;
 mod chrono_format_ban;

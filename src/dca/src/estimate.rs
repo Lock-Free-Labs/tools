@@ -13,8 +13,10 @@
 use std::num::NonZeroU64;
 use std::time::Duration;
 
+use blockdev::per_second;
+
 use crate::reader::{Device, Reading, Timed};
-use crate::sources::{Thresholds, Transferred};
+use crate::sources::Thresholds;
 
 /// The nanoseconds of one second.
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
@@ -130,14 +132,11 @@ impl DeviceRates {
             .iter()
             .find(|device| device.name == later.name)
             .map_or(later.transferred, |device| device.transferred);
-        let rate = |count: fn(Transferred) -> u64| {
-            let moved = count(later.transferred).saturating_sub(count(before));
-            per_second(moved, elapsed)
-        };
+        let moved = later.transferred.since(before);
         Self {
             name: later.name.clone(),
-            read: rate(|transferred| transferred.read),
-            write: rate(|transferred| transferred.written),
+            read: per_second(moved.read, elapsed),
+            write: per_second(moved.written, elapsed),
             reads_in_flight: later.in_flight.reads,
             writes_in_flight: later.in_flight.writes,
         }
@@ -213,15 +212,6 @@ fn backlog_of(reading: &Reading) -> u64 {
     reading.dirty.saturating_add(reading.writeback)
 }
 
-/// The rate of `bytes` in the time `elapsed`, for one second.
-///
-/// The rate rounds up, thus only 0 bytes give a rate of 0. No time counts as 1 ns.
-fn per_second(bytes: u64, elapsed: Duration) -> u64 {
-    // The product is below 2^94, thus it fits.
-    let rate = (u128::from(bytes) * NANOS_PER_SECOND).div_ceil(elapsed.as_nanos().max(1));
-    u64::try_from(rate).unwrap_or(u64::MAX)
-}
-
 /// The time that `bytes` need at the speed of `speed` bytes in each second.
 fn time_for(bytes: u64, speed: NonZeroU64) -> Duration {
     let seconds = bytes / speed;
@@ -233,9 +223,11 @@ fn time_for(bytes: u64, speed: NonZeroU64) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    use blockdev::{InFlight, Transferred};
+
     use super::*;
     use crate::reader::Device;
-    use crate::sources::{InFlight, Thresholds, Transferred};
+    use crate::sources::Thresholds;
 
     /// One second.
     const SECOND: Duration = Duration::from_secs(1);

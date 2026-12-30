@@ -149,6 +149,15 @@ impl<T> History<T> {
         self.remove_old(at);
     }
 
+    /// Each sample of the window, oldest first.
+    ///
+    /// The window ends at the last push, and not at the time of this call. Use this
+    /// method for a value of the whole window, for example a sum. A merged value is
+    /// one sample.
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.samples.iter().map(|(_, value)| value)
+    }
+
     /// The samples of each of `columns` equal parts of the window, oldest column
     /// first.
     ///
@@ -408,6 +417,26 @@ mod tests {
             held(&history, base),
             [(Duration::from_secs(1), 1), (Duration::from_secs(1), 2)]
         );
+    }
+
+    /// The sum over a window needs each sample one time, and no sample that is older
+    /// than the window.
+    #[test]
+    fn iter_gives_each_sample_of_the_window_oldest_first() {
+        let base = Instant::now();
+        assert_eq!(merged(base, 10, 0, &[]).iter().count(), 0);
+
+        let history = merged(base, 10, 0, &[(0, 1), (5, 2), (12, 3), (15, 4)]);
+        let numbers: Vec<u64> = history.iter().map(|sample| sample.0).collect();
+        assert_eq!(
+            numbers,
+            [2, 3, 4],
+            "the sample at 0 s is not in 5 s to 15 s"
+        );
+
+        let history = merged(base, 10, 2, &[(0, 1), (1, 2), (2, 3)]);
+        let numbers: Vec<u64> = history.iter().map(|sample| sample.0).collect();
+        assert_eq!(numbers, [12, 3], "a merged group is one sample");
     }
 
     #[test]

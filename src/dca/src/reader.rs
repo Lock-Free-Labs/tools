@@ -8,21 +8,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
+use blockdev::{InFlight, Transferred, HARDWARE_LINK};
 use meminfo::Key;
 use shellquote::shell_quote;
 use thiserror::Error;
 
-use crate::sources::{self, Fault, InFlight, Thresholds, Transferred};
+use crate::sources::{self, Fault, Thresholds};
 
 /// The file with the two thresholds, relative to the root.
 const VMSTAT: &str = "proc/vmstat";
-
-/// The directory with one entry for each device, relative to the root.
-const BLOCK: &str = "sys/block";
-
-/// The entry of a device that links to its hardware. The devices `loop`, `dm`,
-/// `md`, `zram`, and `ram` have no such link.
-const HARDWARE_LINK: &str = "device";
 
 /// The program that shows the content of a file.
 const SHOW_FILE: &str = "cat";
@@ -51,7 +45,7 @@ pub type Timed = (Instant, Reading);
 /// The counters of one device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Device {
-    /// The name of the entry in `/sys/block`.
+    /// The name of the entry in [`blockdev::PATH`].
     pub name: String,
     /// The bytes that the device moved since its start.
     pub transferred: Transferred,
@@ -121,6 +115,27 @@ pub enum Error {
     },
 }
 
+impl From<blockdev::Error> for Error {
+    fn from(error: blockdev::Error) -> Self {
+        match error {
+            blockdev::Error::ReadFile { path, source } => Self::Read {
+                path,
+                program: SHOW_FILE,
+                source,
+            },
+            blockdev::Error::ReadDirectory { path, source } => Self::Read {
+                path,
+                program: SHOW_DIRECTORY,
+                source,
+            },
+            blockdev::Error::Parse { path, fault } => Self::Parse {
+                path,
+                fault: fault.into(),
+            },
+        }
+    }
+}
+
 /// `path` as one word of a shell command.
 fn quoted(path: &Path) -> String {
     shell_quote(&path.display().to_string())
@@ -142,7 +157,10 @@ pub struct Reader {
     root: PathBuf,
     /// The bytes of one page.
     page_size: u64,
-    /// The names of the devices. Each one is an entry of `/sys/block`.
+    /// Reads the files of the devices.
+    blocks: blockdev::Reader,
+    /// The names of the devices. Each one is an entry of
+    /// [`blockdev::PATH`].
     devices: Vec<String>,
 }
 
@@ -150,7 +168,7 @@ impl Reader {
     /// Makes a reader of the files below `root`.
     ///
     /// The reader reads the devices `picked`, each one time. If `picked` is empty,
-    /// the reader reads each physical disk: each entry of `/sys/block` with a
+    /// the reader reads each physical disk: each entry of [`blockdev::PATH`] with a
     /// `device` link. A write to a `dm` device also arrives at its disk, thus a sum
     /// over both counts that write two times.
     ///
@@ -165,8 +183,9 @@ impl Reader {
     /// the list, and [`Error::NoDisk`] when `picked` is empty and the host has no
     /// physical disk.
     pub fn open(root: &Path, page_size: u64, picked: &[String]) -> Result<Self, Error> {
-        let directory = root.join(BLOCK);
-        let entries = names_in(&directory)?;
+        let blocks = blockdev::Reader::new(root);
+        let directory = blocks.directory().to_owned();
+        let entries = blocks.names()?;
         let mut devices: Vec<String> = Vec::new();
         for name in picked {
             // The name goes into a path only after this check, thus it cannot name a
@@ -183,16 +202,7 @@ impl Reader {
             }
         }
         if picked.is_empty() {
-            for name in &entries {
-                if has_hardware(&directory.join(name))? {
-                    devices.push(name.clone());
-                }
-            }
-            let disks_with_a_path: Vec<String> = devices
-                .iter()
-                .filter_map(|name| disk_of_path(name))
-                .collect();
-            devices.retain(|name| !disks_with_a_path.contains(name));
+            devices = blocks.physical_disks()?;
         }
         if devices.is_empty() {
             return Err(Error::NoDisk { directory, entries });
@@ -200,6 +210,7 @@ impl Reader {
         Ok(Self {
             root: root.to_owned(),
             page_size,
+            blocks,
             devices,
         })
     }
@@ -258,11 +269,10 @@ impl Reader {
 
     /// Reads the counters of the device `name`.
     fn read_device(&self, name: &str) -> Result<Device, Error> {
-        let directory = Path::new(BLOCK).join(name);
         Ok(Device {
             name: name.to_owned(),
-            transferred: self.parse(&directory.join("stat"), sources::transferred)?,
-            in_flight: self.parse(&directory.join("inflight"), sources::in_flight)?,
+            transferred: self.blocks.transferred(name)?,
+            in_flight: self.blocks.in_flight(name)?,
         })
     }
 
@@ -273,64 +283,22 @@ impl Reader {
         path: &Path,
         parser: impl FnOnce(&str) -> Result<T, Fault>,
     ) -> Result<T, Error> {
-        parse_file(self.root.join(path), parser)
+        let path = self.root.join(path);
+        match fs::read_to_string(&path) {
+            Ok(text) => parser(&text).map_err(|fault| Error::Parse { path, fault }),
+            Err(source) => Err(Error::Read {
+                path,
+                program: SHOW_FILE,
+                source,
+            }),
+        }
     }
-}
-
-/// Gives the text of the file at `path` to `parser`.
-fn parse_file<T>(path: PathBuf, parser: impl FnOnce(&str) -> Result<T, Fault>) -> Result<T, Error> {
-    match fs::read_to_string(&path) {
-        Ok(text) => parser(&text).map_err(|fault| Error::Parse { path, fault }),
-        Err(source) => Err(Error::Read {
-            path,
-            program: SHOW_FILE,
-            source,
-        }),
-    }
-}
-
-/// The names of the entries of `directory`, sorted.
-fn names_in(directory: &Path) -> Result<Vec<String>, Error> {
-    let names = || {
-        fs::read_dir(directory)?
-            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
-            .collect::<io::Result<Vec<String>>>()
-    };
-    let mut names = names().map_err(|source| Error::Read {
-        path: directory.to_owned(),
-        program: SHOW_DIRECTORY,
-        source,
-    })?;
-    names.sort_unstable();
-    Ok(names)
-}
-
-/// Tells if the device in `directory` has a `device` link.
-fn has_hardware(directory: &Path) -> Result<bool, Error> {
-    match fs::symlink_metadata(directory.join(HARDWARE_LINK)) {
-        Ok(_) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
-        Err(source) => Err(Error::Read {
-            path: directory.to_owned(),
-            program: SHOW_DIRECTORY,
-            source,
-        }),
-    }
-}
-
-/// The disk of an NVMe multipath path, from the name of the path: `nvme0n1` for
-/// `nvme0c1n1`. Each other name gives `None`.
-fn disk_of_path(name: &str) -> Option<String> {
-    let (subsystem, rest) = name.strip_prefix("nvme")?.split_once('c')?;
-    let (controller, namespace) = rest.split_once('n')?;
-    [subsystem, controller, namespace]
-        .iter()
-        .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
-        .then(|| format!("nvme{subsystem}n{namespace}"))
 }
 
 #[cfg(test)]
 mod tests {
+    use blockdev::testing::{directory, path_of};
+
     use super::*;
     use crate::fixture::{Fixture, PAGE_SIZE};
 
@@ -397,7 +365,7 @@ mod tests {
             "physical_block_size",
             "hw_sector_size",
         ] {
-            fixture.write(&format!("sys/block/nvme0n1/queue/{file}"), "4096\n");
+            fixture.write(&path_of("nvme0n1", &format!("queue/{file}")), "4096\n");
         }
         let reading = open(&fixture, &[])
             .expect("a reader")
@@ -425,40 +393,6 @@ mod tests {
     fn the_default_is_each_device_with_a_device_link() {
         let reader = open(&host(), &[]).expect("a reader");
         assert_eq!(reader.devices(), ["nvme0n1", "sda"]);
-    }
-
-    #[test]
-    fn the_name_of_a_path_gives_the_name_of_its_disk() {
-        for (path, disk) in [
-            ("nvme0c0n1", "nvme0n1"),
-            ("nvme0c1n1", "nvme0n1"),
-            ("nvme10c0n1", "nvme10n1"),
-            ("nvme1c10n12", "nvme1n12"),
-        ] {
-            assert_eq!(disk_of_path(path).as_deref(), Some(disk), "{path}");
-        }
-    }
-
-    #[test]
-    fn a_name_that_is_not_a_path_gives_no_disk() {
-        for name in [
-            "nvme0n1",
-            "nvme10n1",
-            "sda",
-            "loop0",
-            "nvmec0n1",
-            "nvme0cn1",
-            "nvme0c0n",
-            "nvme0c0",
-            "nvme0c0n1p1",
-            "nvme0cxn1",
-            "nvme0c+1n1",
-            "xnvme0c0n1",
-            "nvme日c0n1",
-            "",
-        ] {
-            assert_eq!(disk_of_path(name), None, "{name}");
-        }
     }
 
     #[test]
@@ -494,7 +428,7 @@ mod tests {
                 ("nvme0c1n1", 30, "1\n"),
             ] {
                 fixture.disk(name, 0, written);
-                fixture.write(&format!("sys/block/{name}/hidden"), hidden);
+                fixture.write(&path_of(name, "hidden"), hidden);
             }
             let reading = open(&fixture, &[])
                 .expect("a reader")
@@ -523,7 +457,7 @@ mod tests {
     fn a_path_with_no_disk_is_in_the_default_list() {
         let fixture = Fixture::new();
         fixture.disk("nvme0c0n1", 1, 2);
-        fixture.write("sys/block/nvme0c0n1/hidden", "1\n");
+        fixture.write(&path_of("nvme0c0n1", "hidden"), "1\n");
         fixture.device("loop0", 5, 6);
         let reader = open(&fixture, &[]).expect("a reader");
         assert_eq!(reader.devices(), ["nvme0c0n1"]);
@@ -554,7 +488,7 @@ mod tests {
                 format!(
                     "{} has no device `{name}`\n\nUse one of these names: dm-0, loop0, nvme0n1, \
                      sda, zram0",
-                    fixture.root().join("sys/block").display()
+                    fixture.root().join(directory()).display()
                 )
             );
         }
@@ -571,7 +505,7 @@ mod tests {
             format!(
                 "no entry of {} has a `device` link, thus dca finds no physical disk\n\n\
                  Name each device with `--device <NAME>`. These devices exist: loop0, zram0",
-                fixture.root().join("sys/block").display()
+                fixture.root().join(directory()).display()
             )
         );
     }
@@ -590,8 +524,8 @@ mod tests {
         for path in [
             "proc/meminfo",
             "proc/vmstat",
-            "sys/block/sda/stat",
-            "sys/block/sda/inflight",
+            &path_of("sda", "stat"),
+            &path_of("sda", "inflight"),
         ] {
             let fixture = host();
             let reader = open(&fixture, &[]).expect("a reader");
@@ -610,11 +544,11 @@ mod tests {
 
     #[test]
     fn a_missing_directory_of_the_devices_is_named_with_the_next_step() {
-        let directory = tempfile::TempDir::new().expect("a temporary directory");
-        let error = Reader::open(directory.path(), PAGE_SIZE, &[])
+        let root = tempfile::TempDir::new().expect("a temporary directory");
+        let error = Reader::open(root.path(), PAGE_SIZE, &[])
             .expect_err("no directory")
             .to_string();
-        let full = directory.path().join("sys/block").display().to_string();
+        let full = root.path().join(directory()).display().to_string();
         assert!(
             error.starts_with(&format!("cannot read {full}: ")),
             "{error}"
@@ -641,12 +575,12 @@ mod tests {
                 "the file has no line nr_dirty_threshold",
             ),
             (
-                "sys/block/sda/stat",
+                &path_of("sda", "stat"),
                 "1 2 3\n",
                 "line 1 has 3 fields, and dca needs 7",
             ),
             (
-                "sys/block/sda/inflight",
+                &path_of("sda", "inflight"),
                 "1 y\n",
                 "field 2 of line 1 holds \"y\", which is not a count",
             ),

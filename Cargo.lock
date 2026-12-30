@@ -1221,6 +1221,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "blockdev"
+version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "bm"
 version = "0.1.0"
 dependencies = [
@@ -2896,6 +2904,7 @@ name = "dca"
 version = "0.1.0"
 dependencies = [
  "altscreen",
+ "blockdev",
  "buildinfo",
  "childenv",
  "chrono",
@@ -10804,6 +10813,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 name = "repo-guards"
 version = "0.1.0"
 dependencies = [
+ "blockdev",
  "childenv",
  "gitscratch",
  "glob",
@@ -11429,6 +11439,36 @@ dependencies = [
  "wait-timeout",
  "walkdir",
  "which",
+]
+
+[[package]]
+name = "seessd"
+version = "0.1.0"
+dependencies = [
+ "altscreen",
+ "blockdev",
+ "buildinfo",
+ "childenv",
+ "clap",
+ "colored",
+ "crossterm",
+ "durations",
+ "gitscratch",
+ "liveframe",
+ "nix 0.32.0",
+ "num-format",
+ "rustix 1.1.6",
+ "serde_json",
+ "shellquote",
+ "sparkline",
+ "termsize",
+ "termwindow",
+ "testcolor",
+ "testwait",
+ "textfit",
+ "thiserror 2.0.21",
+ "timeseries",
+ "unicode-width",
 ]
 
 [[package]]
