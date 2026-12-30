@@ -1051,9 +1051,11 @@ can come from the `cursor` filter or from the recording itself.
   faster when the playback is faster, and each output event starts the blink again.
 - **A pause**: the preview holds the exact frame at the playhead. The cursor does not
   continue to blink or to move. If the blink is off at that time, the preview shows no
-  cursor. Press an arrow key to move the playhead one frame.
-- **The rate**: the preview has 30 frames each second, thus it shows a blink at each
-  rate. A video with fewer frames [can keep the cursor on](../beta/README.md#the-cursor-in-a-video).
+  cursor. Press the left arrow key or the right arrow key to move the playhead one frame.
+- **The rate**: the preview has 30 frames each second, thus at the normal speed it shows
+  a blink at each rate. A faster playback can miss blinks. For example, at 8 times the
+  normal speed, a rate above 1.875 has fewer than 2 frames for each blink. A video with
+  few frames [can keep the cursor on](../beta/README.md#the-cursor-in-a-video).
 - **A wide character**: the cursor covers only its own cell, as in a video.
 - **The status bar of `tmux`**: if the last row has the colors of that bar, a cursor
   in it does not show, as in a video.
