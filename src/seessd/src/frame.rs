@@ -4,6 +4,9 @@
 //! come from the caller.
 //!
 //! ```text
+//! host   Dirty        1.10 GiB  (sparkline)
+//!        Writeback   10.00 MiB  (sparkline)
+//!
 //! nvme0  Samsung SSD 990 PRO 4TB   41 °C   spare 100 % (threshold 10 %)   used 7 %
 //!   read      95,132,873,178,112 B    86.52 TiB
 //!   written  100,606,314,412,544 B    91.50 TiB
@@ -12,7 +15,7 @@
 //! ```
 //!
 //! An error is a sentence with the fact, and then `Run:` with one command. It is above
-//! the disks, or in the block of its disk when the disk never gave the value.
+//! the host, or in the block of its disk when the disk never gave the value.
 //!
 //! Each sparkline has the same width, and the width does not change with a value.
 //! Thus each column covers the same time in each row, and it stays in place from one
@@ -20,14 +23,14 @@
 
 use std::time::{Duration, Instant};
 
-use blockdev::Transferred;
 use colored::Colorize;
+use meminfo::Key;
 use sparkline::Scale;
 use textfit::{pad_right, truncate_to_budget};
 use unicode_width::UnicodeWidthStr;
 
 use crate::disks::Controller;
-use crate::history::{DiskHistory, History, Problem};
+use crate::history::{DiskHistory, History, Level, Problem};
 use crate::poll;
 use crate::smart::{DataUnits, Fault, Health, DRIVER_MESSAGES};
 use crate::units::{exact, Units};
@@ -37,6 +40,19 @@ const INDENT: &str = "  ";
 
 /// The space between two parts of a title, and before a scaled total.
 const GAP: &str = "   ";
+
+/// The title of the block of the host.
+const HOST: &str = "host";
+
+/// The columns of the title of the host and the space after it. The labels of the host
+/// start in the column of the model of a disk such as `nvme0`.
+const HOST_WIDTH: usize = 7;
+
+/// The columns of the longer label of the host.
+const HOST_LABEL_WIDTH: usize = Key::Writeback.name().len();
+
+/// The text of a value that the host does not give.
+const NOT_AVAILABLE: &str = "n/a";
 
 /// The columns of the longer label of a total.
 const TOTAL_LABEL_WIDTH: usize = 7;
@@ -106,8 +122,56 @@ pub struct Size {
     pub height: usize,
 }
 
-/// The frame of `history` at `now`: one block for each disk, in the order of the
-/// history.
+/// What each row of a frame needs from the frame.
+#[derive(Debug, Clone, Copy)]
+struct Layout {
+    /// The time of the frame.
+    now: Instant,
+    /// The form of the frame.
+    style: Style,
+    /// The count of the columns of the terminal.
+    width: usize,
+    /// The count of the columns of each sparkline, or `None` for a frame with no
+    /// sparkline.
+    sparkline: Option<usize>,
+}
+
+impl Layout {
+    /// The layout of a frame at `now` with a history of the length `window`.
+    ///
+    /// A frame has no sparkline when it is [`Form::Once`], or when the terminal has no
+    /// space for one. The rows of the rates have the longest numbers, thus a sparkline
+    /// that fits there fits in each other row.
+    fn new(window: Duration, now: Instant, style: Style, width: usize) -> Self {
+        let time_width = durations::write(window).width().max(ELAPSED_WIDTH);
+        let label_width = INDENT.width() + RATE_LABEL_WIDTH + INDENT.width();
+        let numbers_width = RATE_WIDTH + BYTES_WIDTH + IN.width() + time_width;
+        let sparkline = width
+            .checked_sub(label_width + numbers_width)
+            .filter(|count| style.form == Form::Live && *count >= MIN_SPARKLINE_WIDTH);
+        Self {
+            now,
+            style,
+            width,
+            sparkline,
+        }
+    }
+
+    /// The sparkline of `level` after an indent, or no text in a frame with no sparkline.
+    ///
+    /// The scale goes from 0 to the largest value of this row. A scale from the smallest
+    /// value makes a steady level with small changes look like large changes.
+    fn chart(self, level: &Level) -> String {
+        let Some(count) = self.sparkline else {
+            return String::new();
+        };
+        let values = row_values(&level.peaks(self.now, count), |peak| *peak);
+        format!("{INDENT}{}", sparkline(&values, &Scale::from_zero(&values)))
+    }
+}
+
+/// The frame of `history` at `now`: the block of the host, and then one block for each
+/// disk, in the order of the history.
 ///
 /// No line is wider than the terminal, and the frame is not higher than it. The last
 /// line has no newline, because a newline there moves the screen of a full terminal.
@@ -129,12 +193,13 @@ pub fn frame(history: &History, now: Instant, style: Style, size: Size) -> Strin
         })
         .flat_map(|(controller, problem)| banner_lines(controller, problem, &names, size.width))
         .collect();
-    let blocks: Vec<Vec<String>> = history
+    let layout = Layout::new(history.window(), now, style, size.width);
+    let disks: Vec<Vec<String>> = history
         .disks()
         .iter()
-        .map(|disk| block(disk, &names, now, style, size.width))
+        .map(|disk| block(disk, &names, layout))
         .collect();
-    fit(banner, &blocks, size).join("\n")
+    fit(banner, &host(history, layout), &disks, size).join("\n")
 }
 
 /// The red lines of the banner for `problem` of the disk `controller`. They break
@@ -163,59 +228,79 @@ fn banner_lines(
         .collect()
 }
 
-/// The lines of a frame in a terminal of the size `size`: the errors, and then the
-/// blocks with an empty line between two of them.
+/// The lines of a frame in a terminal of the size `size`: the errors, the block of the
+/// host, and the blocks of the disks, with an empty line between two of them.
 ///
-/// A low terminal loses whole blocks from the bottom, and one line gives their count.
-/// The first block always stays. If it does not fit, then the empty lines go away. The
-/// banner keeps the lines that fit above that block, and at least its first line. An
-/// error can thus lose its end. The block then loses its last lines.
-fn fit(mut banner: Vec<String>, blocks: &[Vec<String>], size: Size) -> Vec<String> {
+/// A low terminal loses whole disks from the bottom, and one line gives their count. If
+/// the first disk does not fit, then the empty lines go away. The banner keeps the lines
+/// that fit above the host and that disk, and at least its first line. An error can thus
+/// lose its end. The disk then loses its last lines.
+///
+/// Thus the first line of the banner, the host, and the count of the hidden disks stay
+/// before the first disk. If the terminal is too low for them too, it shows the first
+/// ones of them.
+fn fit(mut banner: Vec<String>, host: &[String], disks: &[Vec<String>], size: Size) -> Vec<String> {
     let more = |hidden: usize| {
         let noun = if hidden == 1 { "disk" } else { "disks" };
         (hidden > 0).then(|| truncate_to_budget(&format!("+{hidden} more {noun}"), size.width))
     };
-    for shown in (1..=blocks.len()).rev() {
+    for shown in (1..=disks.len()).rev() {
         let mut parts: Vec<Vec<String>> = Vec::new();
         parts.extend((!banner.is_empty()).then(|| banner.clone()));
-        parts.extend(blocks.iter().take(shown).cloned());
-        parts.extend(more(blocks.len() - shown).map(|line| vec![line]));
+        parts.push(host.to_vec());
+        parts.extend(disks.iter().take(shown).cloned());
+        parts.extend(more(disks.len() - shown).map(|line| vec![line]));
         let lines = parts.join(&String::new());
         if lines.len() <= size.height {
             return lines;
         }
     }
-    let hidden = more(blocks.len().saturating_sub(1)).filter(|_| size.height > 1);
-    let free = size
-        .height
-        .saturating_sub(blocks.first().map_or(0, Vec::len))
-        .saturating_sub(usize::from(hidden.is_some()));
-    banner.truncate(free.max(1));
+    let first = disks.first().map(Vec::as_slice).unwrap_or_default();
+    let others = disks.len().saturating_sub(1);
+    // The rows above the line with the count.
+    let height = size.height.saturating_sub(usize::from(others > 0));
+    banner.truncate(height.saturating_sub(host.len() + first.len()).max(1));
     let mut lines = banner;
-    lines.extend(blocks.first().into_iter().flatten().cloned());
-    lines.truncate(size.height - usize::from(hidden.is_some()));
-    lines.extend(hidden);
+    lines.extend_from_slice(host);
+    let room = height.saturating_sub(lines.len());
+    lines.extend(first.iter().take(room).cloned());
+    // With no line of the first disk, that disk is hidden too.
+    lines.extend(more(if room == 0 { disks.len() } else { others }));
+    lines.truncate(size.height);
     lines
+}
+
+/// The two rows of the backlog of the host: the value of now and the sparkline.
+fn host(history: &History, layout: Layout) -> [String; 2] {
+    [
+        (HOST, Key::Dirty, history.dirty()),
+        ("", Key::Writeback, history.writeback()),
+    ]
+    .map(|(title, key, level)| {
+        let title = pad_right(title, HOST_WIDTH);
+        let label = pad_right(key.name(), HOST_LABEL_WIDTH);
+        let value = level.now().map_or_else(
+            || NOT_AVAILABLE.to_owned(),
+            |bytes| layout.style.units.size(u128::from(bytes)),
+        );
+        let row = format!("{title}{label}{value:>BYTES_WIDTH$}{}", layout.chart(level));
+        truncate_to_budget(&row, layout.width)
+    })
 }
 
 /// The lines of one disk: its summary, and then its rates. A disk with no block device
 /// has a text in the place of its rates.
 ///
 /// `disks` holds each disk of the frame, for the command that starts `seessd` as root.
-fn block(
-    disk: &DiskHistory,
-    disks: &[Controller],
-    now: Instant,
-    style: Style,
-    width: usize,
-) -> Vec<String> {
+fn block(disk: &DiskHistory, disks: &[Controller], layout: Layout) -> Vec<String> {
+    let width = layout.width;
     let title = format!("{}  {}", disk.disk().controller, disk.disk().model);
     let mut lines = match disk.smart() {
-        Ok(health) => summary(title, health, style.units, width),
+        Ok(health) => summary(title, health, layout.style.units, width),
         Err(fault) => without_smart(title, fault, disks, width),
     };
     if disk.disk().has_block_device() {
-        lines.extend(rates(disk, now, style, width));
+        lines.extend(rates(disk, layout));
     } else {
         lines.extend(indented(
             &with_command(NO_BLOCK_DEVICE, DRIVER_MESSAGES),
@@ -343,17 +428,12 @@ fn texts_of(total: DataUnits, units: Units) -> Result<(String, String), String> 
 /// The two sparklines have one scale, thus their heights compare. The scale starts at 0,
 /// because half of a rate must look like half of it. A terminal with no space for a
 /// sparkline gets only the numbers.
-fn rates(disk: &DiskHistory, now: Instant, style: Style, width: usize) -> [String; 2] {
-    let covered = covered(disk, style.form);
-    let time_width = durations::write(disk.window()).width().max(ELAPSED_WIDTH);
-    let label_width = INDENT.width() + RATE_LABEL_WIDTH + INDENT.width();
-    let numbers_width = RATE_WIDTH + BYTES_WIDTH + IN.width() + time_width;
-    let peaks = width
-        .checked_sub(label_width + numbers_width)
-        .filter(|count| style.form == Form::Live && *count >= MIN_SPARKLINE_WIDTH)
-        .map(|count| disk.peaks(now, count));
-    let written = row_values(peaks.as_deref(), |peak| peak.written);
-    let read = row_values(peaks.as_deref(), |peak| peak.read);
+fn rates(disk: &DiskHistory, layout: Layout) -> [String; 2] {
+    let units = layout.style.units;
+    let covered = covered(disk, layout.style.form);
+    let peaks = layout.sparkline.map(|count| disk.peaks(layout.now, count));
+    let written = row_values(peaks.as_deref().unwrap_or_default(), |peak| peak.written);
+    let read = row_values(peaks.as_deref().unwrap_or_default(), |peak| peak.read);
     let scale = Scale::from_zero(&[&written[..], &read[..]].concat());
 
     let (rate, bytes) = (disk.rate(), disk.bytes());
@@ -368,8 +448,8 @@ fn rates(disk: &DiskHistory, now: Instant, style: Style, width: usize) -> [Strin
         } else {
             String::new()
         };
-        let rate = style.units.rate(rate);
-        let bytes = style.units.size(u128::from(bytes));
+        let rate = units.rate(rate);
+        let bytes = units.size(u128::from(bytes));
         format!("{INDENT}{label}{chart}{rate:>RATE_WIDTH$}{bytes:>BYTES_WIDTH$}{IN}{covered}")
     })
 }
@@ -396,9 +476,8 @@ fn covered(disk: &DiskHistory, form: Form) -> String {
 }
 
 /// One value for each column of `peaks`, or [`f64::NAN`] for a column with no reading.
-fn row_values(peaks: Option<&[Option<Transferred>]>, value: fn(&Transferred) -> u64) -> Vec<f64> {
+fn row_values<T>(peaks: &[Option<T>], value: fn(&T) -> u64) -> Vec<f64> {
     peaks
-        .unwrap_or_default()
         .iter()
         .map(|peak| peak.as_ref().map_or(f64::NAN, |peak| value(peak) as f64))
         .collect()
@@ -1080,8 +1159,8 @@ mod tests {
         };
         let glyphs = View::of(&[busy()]).glyphs(style, 80, TALL);
         for text in [
-            "Dirty        1.18 GB  ",
-            "Writeback   10.48 MB  ",
+            "Dirty         1.18 GB  ",
+            "Writeback    10.48 MB  ",
             "96.64 TB\n",
             "104.85 TB\n",
             "327.1 MB/s",
