@@ -2,11 +2,12 @@ use crate::Recording;
 use anyhow::{Context, Result};
 use base64::{engine::general_purpose, Engine as _};
 use minijinja::{context, Environment};
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::Write;
 use std::path::PathBuf;
-use termstate::cursor_settings::{BlinkRate, BLINK_RATE, OSC_NUMBER};
-use termstate::{TerminalTheme, SOFT_RESET_LEVELS};
+use termstate::cursor_settings::{Values, OSC_NUMBER, RULES};
+use termstate::{parse_color_spec, TerminalTheme, SOFT_RESET_LEVELS};
 use termvideo::EventType;
 
 const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
@@ -196,12 +197,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
             mix-blend-mode: plus-lighter;
         }
         {%- endif %}
-        {%- if cursor_settings %}
-        /* xterm.js blinks its cursor through an animation of 1 s. */
-        #terminal .xterm-cursor.xterm-cursor-blink {
-            animation-duration: var(--cursor-blink-period);
-        }
-        {%- endif %}
+        {%- include "cursor style" %}
     </style>
 </head>
 <body>
@@ -627,62 +623,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
         }
         {%- endif %}
 
-        {%- if cursor_settings %}
-
-        // Reads the private OSC sequence of the cursor settings, which the module
-        // `cursor_settings` of the crate `termstate` describes, and sets each
-        // setting through CSS, because xterm.js has no option for it.
-        class CursorSettings {
-            constructor(terminal, host) {
-                this.style = host.style;
-                const { parser } = terminal;
-                parser.registerOscHandler({{ cursor_settings.osc_number }}, (data) => {
-                    this.apply(data);
-                    return true;
-                });
-                // RIS, DECSTR, and DECSCL also reset the settings. The answer
-                // `false` lets xterm.js run its own reset too.
-                const reset = () => {
-                    this.reset();
-                    return false;
-                };
-                parser.registerEscHandler({ final: 'c' }, reset);
-                parser.registerCsiHandler({ intermediates: '!', final: 'p' }, reset);
-                parser.registerCsiHandler({ intermediates: '"', final: 'p' }, ([level]) => {
-                    const [first, last] = {{ cursor_settings.soft_reset_levels }};
-                    return level >= first && level <= last ? reset() : false;
-                });
-                this.reset();
-            }
-
-            reset() {
-                this.setBlinkRate({{ cursor_settings.default_blink_rate }});
-            }
-
-            // Obey the sequence with `data` after its number. A field that is not
-            // known, or that has a bad value, changes nothing.
-            apply(data) {
-                if (data === '') {
-                    this.reset();
-                    return;
-                }
-                for (const field of data.split(';')) {
-                    const [name, ...rest] = field.split('=');
-                    const value = rest.join('=');
-                    if (name === '{{ cursor_settings.blink_rate }}' && /^[0-9]+(\.[0-9]+)?$/.test(value)) {
-                        this.setBlinkRate(Number(value));
-                    }
-                }
-            }
-
-            // Set the number of blinks in each second.
-            setBlinkRate(blinks) {
-                const [min, max] = {{ cursor_settings.blink_rate_limits }};
-                if (blinks < min || blinks > max) return;
-                this.style.setProperty('--cursor-blink-period', `${1 / blinks}s`);
-            }
-        }
-        {%- endif %}
+        {% include "cursor script" %}
 
         class TerminalPlayer {
             constructor(recording) {
@@ -740,9 +681,7 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.fitAddon.fit();
                 {%- endif %}
                 
-                {%- if cursor_settings %}
-                this.cursorSettings = new CursorSettings(this.terminal, document.getElementById('terminal'));
-                {%- endif %}
+                this.cursor = new Cursor(this.terminal, document.getElementById('terminal'));
                 
                 // Get DOM elements
                 this.playPauseBtn = document.getElementById('play-pause');
@@ -875,10 +814,12 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
                 this.playPauseBtn.textContent = '▶️ Play';
             }
             
-            // Write RIS into the stream. xterm.js parses each write later, and
-            // its `reset()` does not wait for the writes before it.
+            // Write a reset into the stream. xterm.js parses each write later, and
+            // its `reset()` does not wait for the writes before it. RIS keeps the
+            // palette and the colors of the text, the background, and the cursor,
+            // thus the four sequences before it reset them.
             resetTerminal() {
-                this.terminal.write('\x1bc');
+                this.terminal.write('\x1b]104\x07\x1b]110\x07\x1b]111\x07\x1b]112\x07\x1bc');
             }
             
             restart() {
@@ -996,6 +937,14 @@ const HTML_TEMPLATE: &str = r#"<!DOCTYPE html>
 /// values are numbers and theme colors, which the escape does not change.
 const TEMPLATE_NAME: &str = "main.html";
 
+/// The parts of the page that draw the cursor, each with the name that the page
+/// template includes. No name has an extension, because minijinja can also escape a
+/// template for its extension, for example for `.js`.
+const CURSOR_PARTS: [(&str, &str); 2] = [
+    ("cursor style", include_str!("web/cursor.css")),
+    ("cursor script", include_str!("web/cursor.js")),
+];
+
 /// Build the HTML page of a recording.
 ///
 /// # Errors
@@ -1040,8 +989,13 @@ fn render_page(recording: &Recording, theme: &str, compress: bool) -> Result<Str
     // Create template environment
     let mut env = Environment::new();
     env.add_template(TEMPLATE_NAME, HTML_TEMPLATE)?;
+    for (name, part) in CURSOR_PARTS {
+        env.add_template(name, part)?;
+    }
     let template = env.get_template(TEMPLATE_NAME)?;
 
+    let cursor_rules = serde_json::to_string(&CursorRules::new(&output_of(recording)))
+        .context("Failed to serialize the rules of the cursor")?;
     let has_annotations = !recording.annotations.is_empty();
     let has_zooms = !recording.zooms.is_empty();
 
@@ -1059,52 +1013,94 @@ fn render_page(recording: &Recording, theme: &str, compress: bool) -> Result<Str
             // columns and the rows of the recording.
             fixed_grid => has_annotations || has_zooms,
             theme => theme_colors,
-            cursor_settings => sets_cursor(recording).then(CursorSettingsRules::new),
+            cursor_rules => cursor_rules,
         })
         .context("Failed to render the page")
 }
 
-/// Tells if the output of `recording` sets a cursor setting with the private OSC
-/// sequence of [`termstate::cursor_settings`]. The reset of that sequence alone
-/// does not count, because it changes nothing.
-///
-/// Two events can split a sequence, thus this function joins the output first.
-fn sets_cursor(recording: &Recording) -> bool {
-    let output: String = recording
+/// The output of `recording`. Two events can split an escape sequence, thus this
+/// function joins them.
+fn output_of(recording: &Recording) -> String {
+    recording
         .events
         .iter()
         .filter(|event| matches!(event.event_type, EventType::Output))
         .map(|event| event.data.as_str())
-        .collect();
-    output.contains(&format!("\x1b]{OSC_NUMBER};"))
+        .collect()
 }
 
-/// The rules of the private OSC sequence that the player obeys. They come from
-/// [`termstate::cursor_settings`], thus the page holds no copy that can differ.
+/// The rules of the cursor that the script of the player obeys. They come from the
+/// crates that make the video, thus the page holds no copy that can differ.
 #[derive(Debug, serde::Serialize)]
-struct CursorSettingsRules {
-    /// The number of the sequence.
+struct CursorRules<'a> {
+    /// The number of the private OSC sequence of [`termstate::cursor_settings`].
     osc_number: &'static str,
-    /// The name of the field that holds the blink rate.
-    blink_rate: &'static str,
-    /// The lowest and the highest blink rate.
-    blink_rate_limits: [f64; 2],
-    /// The blink rate after a reset.
-    default_blink_rate: f64,
+    /// The values of each setting of that sequence.
+    settings: BTreeMap<&'static str, SettingRule>,
+    /// The CSS color of each text that gives a color in the output.
+    colors: BTreeMap<&'a str, String>,
     /// The first and the last level of a DECSCL that runs a soft reset.
     soft_reset_levels: [u16; 2],
 }
 
-impl CursorSettingsRules {
-    fn new() -> Self {
+/// The values of one cursor setting. The default is a text, as in the sequence.
+#[derive(Debug, serde::Serialize)]
+#[serde(untagged)]
+enum SettingRule {
+    Words {
+        words: &'static [&'static str],
+        default: Option<&'static str>,
+    },
+    Number {
+        min: f64,
+        max: f64,
+        default: String,
+    },
+}
+
+impl From<Values> for SettingRule {
+    fn from(values: Values) -> Self {
+        match values {
+            Values::Words(words) => Self::Words {
+                words,
+                default: words.first().copied(),
+            },
+            Values::Number { min, max, default } => Self::Number {
+                min,
+                max,
+                default: default.to_string(),
+            },
+        }
+    }
+}
+
+impl<'a> CursorRules<'a> {
+    /// The rules for a recording with `output`.
+    fn new(output: &'a str) -> Self {
         Self {
             osc_number: OSC_NUMBER,
-            blink_rate: BLINK_RATE,
-            blink_rate_limits: [BlinkRate::MIN, BlinkRate::MAX],
-            default_blink_rate: BlinkRate::default().get(),
+            settings: RULES
+                .iter()
+                .map(|rule| (rule.name, rule.values.into()))
+                .collect(),
+            colors: cursor_colors(output),
             soft_reset_levels: [*SOFT_RESET_LEVELS.start(), *SOFT_RESET_LEVELS.end()],
         }
     }
+}
+
+/// The CSS color of each text that can set the cursor color in `output`: each color of
+/// an OSC 10, an OSC 11, or an OSC 12. xterm.js does not know the color names of X11,
+/// thus the player takes each color from the emulator of the video.
+fn cursor_colors(output: &str) -> BTreeMap<&str, String> {
+    output
+        .split("\x1b]")
+        .skip(1)
+        .filter_map(|text| text.split(char::is_control).next()?.split_once(';'))
+        .filter(|(number, _)| ["10", "11", "12"].contains(number))
+        .flat_map(|(_, colors)| colors.split(';'))
+        .filter_map(|text| Some((text, css_hex(parse_color_spec(text)?))))
+        .collect()
 }
 
 pub async fn export_web(

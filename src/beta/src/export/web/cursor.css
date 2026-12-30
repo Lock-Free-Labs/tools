@@ -1,0 +1,5 @@
+
+/* xterm.js blinks its cursor through an animation of 1 s. */
+#terminal .xterm-cursor.xterm-cursor-blink {
+    animation-duration: calc(1s / var(--cursor-blink-rate));
+}
