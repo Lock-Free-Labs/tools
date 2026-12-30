@@ -140,11 +140,11 @@
 /* The light of a glow decreases to 0 at its reach. The blur of CSS decreases in a
    different way, and these factors put the two curves near each other. */
 #terminal[data-cursor-effect="glow"] .xterm-cursor::before {
-    --cursor-halo: 0 0 calc({{ cursor_design.glow_reach }}em * 0.6) calc({{ cursor_design.glow_reach }}em * 0.2) var(--cursor-color);
-    opacity: calc(var(--cursor-level) * var(--cursor-opacity) * {{ cursor_design.glow_opacity }} * 4 / 3);
+    --cursor-halo: 0 0 calc({{ cursor_design.glow_reach }}em * {{ cursor_design.css_glow_blur }}) calc({{ cursor_design.glow_reach }}em * {{ cursor_design.css_glow_spread }}) var(--cursor-color);
+    opacity: calc(var(--cursor-level) * var(--cursor-opacity) * {{ cursor_design.css_glow_opacity }});
 }
 #terminal[data-cursor-effect="shadow"] .xterm-cursor::before {
-    --cursor-halo: {{ cursor_design.shadow_offset }}em {{ cursor_design.shadow_offset }}em calc({{ cursor_design.shadow_blur }}em * 0.8) black;
+    --cursor-halo: {{ cursor_design.shadow_offset }}em {{ cursor_design.shadow_offset }}em calc({{ cursor_design.shadow_blur }}em * {{ cursor_design.css_shadow_blur }}) black;
     opacity: calc(var(--cursor-level) * var(--cursor-opacity) * {{ cursor_design.shadow_opacity }});
 }
 /* An effect is outside the cell too, but xterm.js clips each row. */

@@ -1030,9 +1030,12 @@ fn render_page(recording: &Recording, theme: &str, compress: bool) -> Result<Str
                 pulse_size => cursor_design::PULSE_SIZE,
                 bounce_size => cursor_design::BOUNCE_SIZE,
                 glow_reach => cursor_design::GLOW_REACH,
-                glow_opacity => cursor_design::GLOW_OPACITY,
+                css_glow_blur => cursor_design::CSS_GLOW_BLUR,
+                css_glow_spread => cursor_design::CSS_GLOW_SPREAD,
+                css_glow_opacity => cursor_design::CSS_GLOW_OPACITY,
                 shadow_offset => cursor_design::SHADOW_OFFSET,
                 shadow_blur => cursor_design::SHADOW_BLUR,
+                css_shadow_blur => cursor_design::CSS_SHADOW_BLUR,
                 shadow_opacity => cursor_design::SHADOW_OPACITY,
             },
         })

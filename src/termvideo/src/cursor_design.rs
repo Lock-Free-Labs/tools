@@ -1,8 +1,8 @@
 //! The design of the cursor: how large its parts are, how strong its effects are, and
 //! how long its animations last.
 //!
-//! The draw of a video and the HTML player of `beta export web` take these values
-//! from here, thus a cursor looks the same in both. The module
+//! The draw of a video, the HTML player of `beta export web`, and the preview of `nle`
+//! take these values from here, thus a cursor looks the same in each of them. The module
 //! [`termstate::cursor_settings`] holds the settings that select them.
 //!
 //! Each length is a part of the size of the terminal text, as an `em` of CSS is.
@@ -42,3 +42,21 @@ pub const SHADOW_OPACITY: f64 = 0.6;
 /// color. An opaque cursor shows it in the background color, and a cursor near
 /// that opacity does too, thus a smooth blink does not change it near each peak.
 pub const TEXT_COLOR_OPACITY: f64 = 0.75;
+
+/// The blur of the `box-shadow` of CSS that shows a glow, as a part of [`GLOW_REACH`].
+///
+/// A shadow of CSS decreases in a different way than the light of a video. The four
+/// `CSS_` values put the two curves near each other.
+pub const CSS_GLOW_BLUR: f64 = 0.6;
+
+/// The spread of the `box-shadow` of CSS that shows a glow, as a part of
+/// [`GLOW_REACH`].
+pub const CSS_GLOW_SPREAD: f64 = 0.2;
+
+/// The opacity of the `box-shadow` of CSS that shows a glow. It is 4/3 of
+/// [`GLOW_OPACITY`].
+pub const CSS_GLOW_OPACITY: f64 = 0.8;
+
+/// The blur of the `box-shadow` of CSS that shows a shadow, as a part of
+/// [`SHADOW_BLUR`].
+pub const CSS_SHADOW_BLUR: f64 = 0.8;
