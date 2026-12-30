@@ -30,10 +30,14 @@ use crate::estimate::{Estimate, State, Trend, Writers};
 use crate::history::{Cell, Columns, History};
 use crate::report::{rate, size, state_name, trend_name};
 
-/// The labels of the rows that each host has.
-const DIRTY: &str = "Dirty";
-const WRITEBACK: &str = "Writeback";
-const TIME_TO_DRAIN: &str = "Time to drain";
+/// The label of the row of the dirty bytes.
+pub const DIRTY: &str = "Dirty";
+
+/// The label of the row of the writeback bytes.
+pub const WRITEBACK: &str = "Writeback";
+
+/// The label of the row of the time to drain.
+pub const TIME_TO_DRAIN: &str = "Time to drain";
 
 /// The text between two parts of the header or of the footer.
 const SEPARATOR: &str = " · ";
@@ -58,7 +62,7 @@ const NO_READING: char = ' ';
 
 /// The glyph of a column in which the disk had to write, but did not. It is not a
 /// bar, as the mark of a lost probe in `krt`.
-const STALLED: char = '╳';
+pub const STALLED: char = '╳';
 
 /// The size of the area that a frame can use, in cells of the terminal.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -283,6 +283,36 @@ mod tests {
     }
 
     #[test]
+    fn the_help_describes_each_row_and_each_glyph_of_the_live_view() {
+        let help = testcolor::strip_ansi(&Cli::command().render_long_help().to_string());
+        let (_, view) = help
+            .split_once("The live view:\n")
+            .unwrap_or_else(|| panic!("no live view in {help}"));
+        let [lowest, .., highest] = sparkline::GLYPHS;
+        for name in [
+            "Header",
+            frame::DIRTY,
+            frame::WRITEBACK,
+            frame::TIME_TO_DRAIN,
+            "<NAME> reads",
+            "<NAME> writes",
+            "Footer",
+            &format!("{lowest} to {highest}"),
+            "Red",
+            &frame::STALLED.to_string(),
+            "Empty",
+        ] {
+            let has_entry = view
+                .lines()
+                .any(|line| line.trim_start().starts_with(&format!("{name}  ")));
+            assert!(has_entry, "no entry for {name} in {view}");
+        }
+        assert!(view.contains("q, Esc, or Ctrl-C"), "{view}");
+        let widest = view.lines().map(|line| line.chars().count()).max();
+        assert!(widest <= Some(80), "{view}");
+    }
+
+    #[test]
     fn the_defaults_are_one_second_and_the_text_for_a_person() {
         let cli = cli(&[]).expect("a command line");
         assert_eq!(cli.interval, Duration::from_secs(1));
