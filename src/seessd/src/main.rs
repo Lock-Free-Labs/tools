@@ -394,6 +394,30 @@ mod tests {
         assert!(widest <= Some(80), "{widest:?}");
     }
 
+    /// The labels come from a frame of a host that gives no backlog, and not from the help.
+    #[test]
+    fn the_help_describes_each_row_of_a_frame() {
+        let tree = tree_with(&["nvme0"]);
+        tree.remove(meminfo::PATH.trim_start_matches('/'));
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        let values = |_| Ok(fixture::health(41, 7, 1, 2));
+        let history = first_history(&reader, Duration::MAX, Instant::now, || (), values);
+        let history = history.expect("a history");
+        let frame = one_frame(&history, Duration::from_secs(1), Units::Iec, usize::MAX);
+        let mut labels = vec!["host", "n/a"];
+        for line in frame.lines().filter(|line| !line.starts_with("nvme0 ")) {
+            let row = line.strip_prefix("host").unwrap_or(line).trim_start();
+            labels.extend(row.split("  ").next().filter(|label| !label.is_empty()));
+        }
+        assert_eq!(labels.len(), 2 + 2 + 6, "{labels:?}");
+        for label in labels {
+            let has_entry = BLOCK_HELP
+                .lines()
+                .any(|line| line.trim_start().starts_with(&format!("{label}  ")));
+            assert!(has_entry, "no entry for {label:?} in {BLOCK_HELP}");
+        }
+    }
+
     #[test]
     fn the_defaults_are_each_disk_and_one_second_and_the_iec_units() {
         let cli = cli(&[]).expect("a command line");
