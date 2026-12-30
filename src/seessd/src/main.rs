@@ -107,8 +107,9 @@ The block of each disk:
   1m, 5m, 15m, and 1h, and then whole disks.
 
   The SMART values need root. Without root, the other values continue, and the
-  block gives the command for root. If a reading of a disk fails, its error and
-  a command are above the disks. The last SMART values and rates stay.
+  block gives the command for root. If a reading of the counters or of the SMART
+  values of a disk fails, its error and a command are above the disks. The last
+  SMART values, rates, and bytes of the last 1m, 5m, 15m, and 1h stay.
 
   Press q, Esc, or Ctrl-C to stop.";
 
@@ -117,8 +118,9 @@ The block of each disk:
 ///
 /// The write backlog is the data that waits in RAM for the disks of the host. On a
 /// terminal, seessd shows a live view with a history of the rates, of the requests in
-/// flight, and of the backlog, and with the bytes of the last 1m, 5m, 15m, and 1h. With `--one-shot`, or when standard output is not a terminal,
-/// seessd takes two readings, prints one frame with no history, and stops.
+/// flight, and of the backlog, and with the bytes of the last 1m, 5m, 15m, and 1h. With
+/// `--one-shot`, or when standard output is not a terminal, seessd takes two readings,
+/// prints one frame with no history, and stops.
 #[derive(Debug, Parser)]
 #[command(name = "seessd", version = version_string!(), after_long_help = BLOCK_HELP)]
 struct Cli {
