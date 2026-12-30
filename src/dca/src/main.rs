@@ -16,16 +16,26 @@ mod reader;
 mod report;
 mod sources;
 
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use buildinfo::version_string;
-use clap::{Parser, ValueEnum};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser, ValueEnum};
 use thiserror::Error;
 
 use crate::estimate::Estimate;
 use crate::reader::Reader;
+
+/// The directory that holds `proc` and `sys` on a host.
+const ROOT: &str = "/";
+
+/// The shortest time between the two readings. A shorter time gives a rate with too
+/// much noise.
+const MIN_INTERVAL: Duration = Duration::from_millis(250);
 
 /// Tells how much data waits in the RAM of this Linux host for its disks, and how
 /// long the disks need to write it.
@@ -35,13 +45,27 @@ use crate::reader::Reader;
 #[derive(Debug, Parser)]
 #[command(name = "dca", version = version_string!())]
 struct Cli {
-    #[arg(skip = Duration::ZERO)]
+    /// The time between the two readings, for example `500ms` or `1s`. The minimum
+    /// is 250ms.
+    #[arg(
+        long,
+        value_name = "DURATION",
+        default_value = "1s",
+        value_parser = |text: &str| {
+            durations::parse(text)
+                .map_err(|error| error.to_string())
+                .and_then(at_least_the_minimum)
+        }
+    )]
     interval: Duration,
 
-    #[arg(skip)]
+    /// A device of `/sys/block` to read, for example `nvme0n1`. Give the flag again
+    /// for each more device. The default is each physical disk.
+    #[arg(long = "device", value_name = "NAME")]
     devices: Vec<String>,
 
-    #[arg(skip = Format::Human)]
+    /// The form of the report.
+    #[arg(long, value_enum, default_value_t = Format::Human)]
     format: Format,
 }
 
@@ -58,48 +82,113 @@ enum Format {
 #[derive(Debug, Error)]
 enum Failure {
     /// This host is not a Linux host.
-    #[error("")]
+    #[error("dca needs Linux: it reads /proc and /sys/block.")]
     NotLinux,
     /// A file of the kernel gives no reading.
-    #[error("")]
+    #[error("dca: {0}")]
     Reader(#[from] reader::Error),
     /// The report does not become JSON.
-    #[error("")]
+    #[error(
+        "dca: cannot write the report as JSON: {0}\n\nThis failure is a bug in dca. No fix is \
+         recommended, because the cause needs a debug session.\nReport the bug with this message \
+         and the output of `dca --version`."
+    )]
     Json(#[from] serde_json::Error),
 }
 
-/// Refuses an interval that is too short.
+/// Refuses an interval below [`MIN_INTERVAL`].
 fn at_least_the_minimum(interval: Duration) -> Result<Duration, String> {
+    if interval < MIN_INTERVAL {
+        let minimum = durations::write(MIN_INTERVAL);
+        return Err(format!(
+            "the interval {} is below the minimum of {minimum}, and a shorter interval gives a \
+             rate with too much noise: give {minimum} or more",
+            durations::write(interval)
+        ));
+    }
     Ok(interval)
+}
+
+/// The bytes of one page of this host, or `None` when this host is not a Linux host.
+#[cfg(target_os = "linux")]
+fn page_size() -> Option<u64> {
+    Some(procfs::page_size())
+}
+
+/// The bytes of one page of this host, or `None` when this host is not a Linux host.
+#[cfg(not(target_os = "linux"))]
+fn page_size() -> Option<u64> {
+    None
 }
 
 /// Takes one reading, waits with `wait`, takes a second reading, and gives the
 /// estimate of the two. `clock` gives the time of each reading.
 fn observe(
     reader: &Reader,
-    _clock: impl FnMut() -> Instant,
-    _wait: impl FnOnce(),
+    mut clock: impl FnMut() -> Instant,
+    wait: impl FnOnce(),
 ) -> Result<Estimate, reader::Error> {
-    let reading = reader.read()?;
-    Ok(Estimate::between(&reading, &reading, Duration::ZERO))
+    let start = clock();
+    let earlier = reader.read()?;
+    wait();
+    let end = clock();
+    let later = reader.read()?;
+    let elapsed = end.saturating_duration_since(start);
+    Ok(Estimate::between(&earlier, &later, elapsed))
 }
 
 /// The report that `cli` asks for, from the files below `root`.
 ///
 /// `page_size` is `None` on a host that is not a Linux host.
-fn run(_cli: &Cli, _root: &Path, _page_size: Option<u64>) -> Result<String, Failure> {
-    Ok(String::new())
+fn run(cli: &Cli, root: &Path, page_size: Option<u64>) -> Result<String, Failure> {
+    let page_size = page_size.ok_or(Failure::NotLinux)?;
+    let reader = Reader::open(root, page_size, &cli.devices)?;
+    let estimate = observe(&reader, Instant::now, || thread::sleep(cli.interval))?;
+    Ok(match cli.format {
+        Format::Human => report::text(&estimate),
+        Format::Json => report::json(&estimate)?,
+    })
+}
+
+/// Writes the report to standard output.
+///
+/// A reader that closed the pipe, for example `dca | head -1`, took what it wanted,
+/// thus a closed pipe is a success. `print!` panics on it.
+fn write_output(report: &str) -> ExitCode {
+    let mut stdout = io::stdout().lock();
+    match stdout
+        .write_all(report.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {
+            eprintln!(
+                "dca: cannot write the report to standard output: {error}\n\nMake sure that the \
+                 target of the output takes more data, for example that its disk is not full."
+            );
+            ExitCode::FAILURE
+        }
+        Ok(()) | Err(_) => ExitCode::SUCCESS,
+    }
 }
 
 fn main() -> ExitCode {
-    let _ = Cli::parse();
-    ExitCode::SUCCESS
+    let cli = Cli::parse();
+    match run(&cli, Path::new(ROOT), page_size()) {
+        Ok(report) => write_output(&report),
+        // The name comes from the command line, thus clap prints the usage too, and
+        // the exit status is 2.
+        Err(Failure::Reader(error @ reader::Error::UnknownDevice { .. })) => Cli::command()
+            .error(ErrorKind::ValueValidation, error)
+            .exit(),
+        Err(failure) => {
+            eprintln!("{failure}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use clap::CommandFactory;
-
     use super::*;
     use crate::estimate::{State, Trend};
     use crate::fixture::{Fixture, PAGE_SIZE};

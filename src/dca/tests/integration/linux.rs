@@ -62,9 +62,9 @@ fn the_json_report_has_each_key_and_its_values_agree() {
     assert_eq!(
         keys(&report),
         [
+            "background_limit_bytes",
             "backlog_bytes",
             "backlog_trend",
-            "background_limit_bytes",
             "devices",
             "dirty_bytes",
             "drain_seconds",
@@ -224,4 +224,24 @@ fn a_closed_pipe_is_not_an_error() {
     let error = plain(&output.stderr);
     assert!(output.status.success(), "{error}");
     assert!(error.is_empty(), "{error}");
+}
+
+#[test]
+fn an_output_that_takes_no_data_is_an_error() {
+    let full = fs::OpenOptions::new()
+        .write(true)
+        .open("/dev/full")
+        .expect("the device that is always full");
+    let output = childenv::fixture_command(env!("CARGO_BIN_EXE_dca"))
+        .args(SHORT)
+        .stdout(full)
+        .output()
+        .expect("dca starts");
+    let error = plain(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{error}");
+    assert!(
+        error.starts_with("dca: cannot write the report to standard output: "),
+        "{error}"
+    );
+    assert!(error.contains("\n\nMake sure that the target"), "{error}");
 }
