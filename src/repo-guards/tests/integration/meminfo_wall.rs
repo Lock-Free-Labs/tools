@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use crate::support::write;
+use crate::support::{repository_root, write};
 use meminfo::Key;
 use repo_guards::meminfo_wall::{self, Form, MeminfoWallError};
 use tempfile::TempDir;
@@ -318,5 +318,19 @@ fn the_report_names_the_place_and_the_remedy() {
     let place = format!("{LIBRARY}:2: {}", Form::Key);
     for part in [place.as_str(), "`meminfo::kib`", "`meminfo::PATH`"] {
         assert!(text.contains(part), "{part:?} is not in: {text}");
+    }
+}
+
+/// Only the crate `meminfo` reads `/proc/meminfo` in this workspace.
+#[test]
+fn this_workspace_reads_the_memory_values_only_through_meminfo() {
+    let report = meminfo_wall::audit(&repository_root()).expect("the audit reaches a verdict");
+
+    assert!(report.is_compliant(), "{report}");
+    for tool in ["src/drun/src/survey.rs", "src/glance/src/procfs.rs"] {
+        assert!(
+            report.files().iter().any(|file| file == Path::new(tool)),
+            "the guard did not read {tool}"
+        );
     }
 }
