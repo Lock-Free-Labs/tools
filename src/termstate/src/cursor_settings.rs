@@ -31,8 +31,8 @@
 //! Thus a new setting needs only a new name. The last field of a name counts.
 //!
 //! The HTML player of `beta export web` has a reader of its own, in JavaScript.
-//! It gets the number, the names, and the limits from this module. It obeys only
-//! `blink-rate`.
+//! It gets the number, the names, the words, and the limits from [`OSC_NUMBER`] and
+//! [`RULES`], thus it obeys each setting.
 
 use std::fmt;
 use std::str::FromStr;
@@ -44,7 +44,7 @@ pub const OSC_NUMBER: &str = "7990";
 pub const RESET: &str = "\x1b]7990\x1b\\";
 
 /// The name of the field that holds the [`BlinkRate`].
-pub const BLINK_RATE: &str = "blink-rate";
+const BLINK_RATE: &str = "blink-rate";
 
 /// The name and the values of one setting, for a reader of the sequence that is not
 /// in Rust.

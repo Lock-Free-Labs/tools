@@ -975,12 +975,12 @@ open.
 
 The `cursor` filter sets how the cursor looks in the rendered recording. It
 rewrites the escape sequences that set the cursor in the output events. Thus
-`beta play` and the web export of `beta` show the visibility, the shape, the
-blink, and the color as a terminal shows them. The video export of `beta` also
-draws them. No standard sequence sets the other options, thus only the exports show
-them: the video export shows each one, and the web export shows only the blink
-rate. The [README of beta](../beta/README.md#the-cursor-in-a-video) gives the rules
-of the draw in a video.
+`beta play` shows the visibility, the shape, the blink, and the color as your
+terminal shows them. No standard sequence sets the other options, thus `beta play`
+does not show them. The web export and the video export of `beta` show each option.
+The README of `beta` gives the rules of the draw
+[in a video](../beta/README.md#the-cursor-in-a-video) and
+[in the HTML player](../beta/README.md#the-cursor-in-the-html-player).
 
 The window cannot add this filter to a project yet. A project file names it in
 its `filters` list:
@@ -997,7 +997,7 @@ its `filters` list:
 |---|---|---|
 | `visibility` | `honor` (the default), `always-visible`, `always-hidden`, `smart` | `honor` obeys the DECTCEM sequences (`CSI ? 25 h` and `CSI ? 25 l`) of the recording. `always-visible` and `always-hidden` drop them and set the cursor. `smart` obeys the recording, but hides the cursor during a burst of output. |
 | `burst_gap` | seconds, above zero, 0.1 by default | For `smart` only. A burst is two or more output events, each less than `burst_gap` after the one before it, with no input event between them. Thus the echo of typed keys is not a burst. |
-| `shape` | `block`, `underline`, `bar`, `rounded-block`, `circle` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. A recording that sets no blink has a steady cursor. For `rounded-block` and `circle`, DECSCUSR gives a block, and the private sequence below gives the shape. Thus `beta play` and the web export show a block. |
+| `shape` | `block`, `underline`, `bar`, `rounded-block`, `circle` | Sets the shape through DECSCUSR (`CSI Ps SP q`). The blink of the recording stays, unless `blink` is set. A recording that sets no blink has a steady cursor. For `rounded-block` and `circle`, DECSCUSR gives a block, and the private sequence below gives the shape. Thus `beta play` shows a block. |
 | `size` | `thin`, `half`, `full` | Sets the thickness of an underline (its height) or of a bar (its width): a thin line, half of the cell, or the full cell. The filter refuses this option together with a `shape` that is not `underline` or `bar`. With no `shape`, the option has no effect while the recording shows a block. |
 | `fill` | `filled`, `outline` | `outline` draws only a line along the edge of the shape. |
 | `opacity` | a number from 0 to 1 | Sets how much the cursor and its effect hide what is below them. |
