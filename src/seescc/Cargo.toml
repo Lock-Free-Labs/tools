@@ -32,11 +32,13 @@ thiserror.workspace = true
 timeseries.workspace = true
 toml.workspace = true
 unicode-width.workspace = true
+walkdir.workspace = true
 wait-timeout.workspace = true
 which.workspace = true
 
 [dev-dependencies]
 gitscratch = { workspace = true, features = ["testing"] }
+portable-pty.workspace = true
 tempfile.workspace = true
 testcolor.workspace = true
 testwait.workspace = true

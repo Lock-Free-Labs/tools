@@ -7,6 +7,7 @@
 //! sccache upgrades — a new field never breaks `seescc`.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use serde::Deserialize;
 
@@ -90,12 +91,23 @@ pub(crate) struct Stats {
     /// The nested counter object.
     #[serde(default, deserialize_with = "null_to_default")]
     pub stats: Counters,
+    /// Where the cache is, as text for a person. For a cache on the local disk, it
+    /// is `Local disk: "<path>"`. [`Stats::local_cache_directory`] reads it.
+    #[serde(default, deserialize_with = "null_to_default")]
+    pub cache_location: String,
     /// Current on-disk cache size, in bytes.
     #[serde(default, deserialize_with = "null_to_default")]
     pub cache_size: u64,
     /// Configured maximum cache size, in bytes.
     #[serde(default, deserialize_with = "null_to_default")]
     pub max_cache_size: u64,
+    /// How many entries sccache removed from its full local cache, or `None` when
+    /// seescc has no count.
+    ///
+    /// sccache does not give this value, thus the payload never sets it. A poll
+    /// alone cannot give it either, thus it stays `None` in one-shot mode.
+    #[serde(skip)]
+    pub cache_evictions: Option<u64>,
     /// The reporting sccache version string (e.g. `"0.15.0"`).
     ///
     /// Deliberately parsed and retained as part of the modeled payload — it
@@ -112,6 +124,54 @@ pub(crate) struct Stats {
     )]
     #[serde(default, deserialize_with = "null_to_default")]
     pub version: String,
+}
+
+/// The text before the path in the location of a cache on the local disk.
+const LOCAL_DISK: &str = "Local disk: ";
+
+impl Stats {
+    /// The directory of the cache, or `None` when the cache is not on the local
+    /// disk or when the location has a form that seescc does not know.
+    ///
+    /// A relative path gives `None` too. It is relative to the directory of the
+    /// sccache server, which sccache does not give.
+    pub(crate) fn local_cache_directory(&self) -> Option<PathBuf> {
+        let quoted = self.cache_location.strip_prefix(LOCAL_DISK)?;
+        let path = PathBuf::from(unquote(quoted)?);
+        path.is_absolute().then_some(path)
+    }
+}
+
+/// Reads text that Rust wrote with `{:?}`, as sccache writes the path of its cache.
+///
+/// Gives `None` for text with no quotes, for text with more than one quoted part,
+/// and for an escape that does not name a character. A path that is not UTF-8 has
+/// such an escape (`\xff`).
+fn unquote(quoted: &str) -> Option<String> {
+    let inner = quoted.strip_prefix('"')?.strip_suffix('"')?;
+    let mut characters = inner.chars();
+    let mut text = String::with_capacity(inner.len());
+    while let Some(character) = characters.next() {
+        text.push(match character {
+            '"' => return None,
+            '\\' => match characters.next()? {
+                '0' => '\0',
+                't' => '\t',
+                'r' => '\r',
+                'n' => '\n',
+                same @ ('\\' | '"' | '\'') => same,
+                'u' => {
+                    let rest = characters.as_str().strip_prefix('{')?;
+                    let (code, rest) = rest.split_once('}')?;
+                    characters = rest.chars();
+                    char::from_u32(u32::from_str_radix(code, 16).ok()?)?
+                }
+                _ => return None,
+            },
+            plain => plain,
+        });
+    }
+    Some(text)
 }
 
 /// Parse an sccache `--show-stats --stats-format=json` payload into [`Stats`].
@@ -210,6 +270,80 @@ mod tests {
         assert_eq!(stats.stats.cache_hits.counts["Rust"], 1718);
         assert_eq!(stats.stats.cache_misses.counts["Rust"], 963);
         assert_eq!(stats.version, "0.15.0");
+    }
+
+    /// A payload whose cache is at `location`.
+    fn located(location: &str) -> Stats {
+        let payload = serde_json::json!({ "cache_location": location });
+        parse(&payload.to_string()).expect("the payload should parse")
+    }
+
+    #[test]
+    fn the_fixture_names_its_cache_directory() {
+        let stats = parse(FIXTURE).expect("fixture should parse");
+        assert_eq!(
+            stats.local_cache_directory(),
+            Some(PathBuf::from("/Users/example/sccache"))
+        );
+    }
+
+    /// sccache writes the path with `{:?}`, which escapes a part of the characters.
+    #[test]
+    fn a_local_cache_directory_survives_the_escapes_of_sccache() {
+        for path in [
+            "/cache",
+            "/Volumes/My Disk/sccache",
+            r#"/odd/"quoted"\back"#,
+            "/tab\there/new\nline/\u{7f}",
+            "/日本語/🎉/café",
+            // The accent of this `é` is a character of its own, as in a file name
+            // of an older macOS volume. `{:?}` writes it as `\u{301}`.
+            "/cafe\u{301}/\u{301}x",
+        ] {
+            let location = format!("Local disk: {:?}", PathBuf::from(path));
+            assert_eq!(
+                located(&location).local_cache_directory(),
+                Some(PathBuf::from(path)),
+                "{location}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_remote_or_unknown_location_has_no_directory() {
+        let remote = parse(FIXTURE_NULL_SIZES).expect("fixture should parse");
+        assert_eq!(remote.local_cache_directory(), None);
+
+        for location in [
+            "",
+            "Redis: redis://localhost",
+            "Local disk",
+            "Local disk: ",
+            "Local disk: /no/quotes",
+            r#"Local disk: ""#,
+            r#"Local disk: "/no/end"#,
+            r#"Local disk: "/the/end/is/escaped\""#,
+            r#"Local disk: "/one", "/two""#,
+            r#"Local disk: "/not/utf-8/\xff""#,
+            r#"Local disk: "/not/a/character/\u{d800}""#,
+            r#"Local disk: "/no/braces/\u301""#,
+            // The path is relative to the server, and seescc does not know where
+            // the server runs.
+            r#"Local disk: "relative/cache""#,
+            r#"Multi-level: Local disk: "/one", S3"#,
+        ] {
+            assert_eq!(
+                located(location).local_cache_directory(),
+                None,
+                "{location}"
+            );
+        }
+        assert_eq!(
+            parse(r#"{"cache_location":null}"#)
+                .expect("null is no location")
+                .local_cache_directory(),
+            None
+        );
     }
 
     #[test]

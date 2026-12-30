@@ -229,7 +229,7 @@ The guest side of a plugin of `nle`: the crate that the author of a plugin uses.
 - [rr](src/rr/README.md) — Rust Remover — runs `cargo clean` across all Rust projects to free disk space.
 - [runat](src/runat/README.md) — TUI to run a command at a specified time with a live countdown.
 - [safeboard](src/safeboard/README.md) — Monitors the clipboard for dangerous/invisible Unicode used in copy-paste attacks.
-- [seescc](src/seescc/README.md) — Self-refreshing terminal viewer for sccache statistics, with sparklines and a one-shot JSON mode.
+- [seescc](src/seescc/README.md) — Self-refreshing viewer for sccache statistics, with sparklines, one-shot JSON, and `cache_evictions`, an estimate for local caches in the live view.
 - [sf](src/sf/README.md) — Size of Files — total size of files in directories, with optional suffix/prefix/substring filters.
 - [sidecar](src/sidecar/README.md) — Makes, clones, and links the private data repositories (sidecars) of a host repository.
 - [sirn](src/sirn/README.md) — Serve It Right Now — a zero-config HTTP file server; serves files or the current directory on a git-derived port.

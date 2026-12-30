@@ -8,7 +8,9 @@
 //! wrapper needs forced colors.
 
 use std::io;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -16,14 +18,17 @@ use crossterm::event::Event as CtEvent;
 use liveframe::{is_quit_key, Forward, Painter};
 use termwindow::effective_terminal_width;
 
+use crate::config::MetricKey;
+use crate::evictions::{count_entries, EvictionCounter, WALK_INTERVAL};
+
 /// An external event the watch loop reacts to between polls.
 ///
 /// Unlike `gsw` (which is filesystem-event driven), seescc's loop is
 /// **timer-driven**: sccache exposes nothing to subscribe to, so a fresh poll is
-/// triggered by a `recv_timeout` *timeout*, not by an event. The only events
-/// carried on the channel are the two things a poll can't produce on its own — a
-/// terminal resize and a user quit — both originating from the keyboard /
-/// resize reader thread wired in by a later slice.
+/// triggered by a `recv_timeout` *timeout*, or by the end of a walk. The channel
+/// carries only the things a poll can't produce on its own. A terminal resize and a
+/// user quit come from the reader thread of the terminal, and the end of a walk comes
+/// from the thread of that walk.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Event {
     /// The terminal was resized. The previously-painted bytes are now laid out
@@ -33,6 +38,9 @@ pub(crate) enum Event {
     Resize,
     /// The user asked to quit (`q`, `Esc`, or Ctrl-C). The loop returns cleanly.
     Quit,
+    /// A walk of the cache directory ended. It holds the count of the entries, or
+    /// `None` when the walk failed.
+    WalkEnded(Option<u64>),
 }
 
 /// The poll-outcome state machine that backs the watch loop's rendering.
@@ -68,6 +76,8 @@ pub(crate) struct WatchState {
     /// sparkline columns by [`compose_watch_frame`]. Empty at launch and filled
     /// in over the first `window` of runtime.
     history: timeseries::History<crate::stats::Stats>,
+    /// Calculates the evictions, or `None` when no row shows them.
+    evictions: Option<EvictionCounter>,
 }
 
 impl WatchState {
@@ -87,6 +97,22 @@ impl WatchState {
             last_good: None,
             error: None,
             history: timeseries::History::new(window, epoch),
+            evictions: None,
+        }
+    }
+
+    /// Gives this state the counter of the evictions. Without one, no poll starts a
+    /// walk of the cache directory.
+    pub(crate) fn with_evictions(mut self, evictions: Option<EvictionCounter>) -> Self {
+        self.evictions = evictions;
+        self
+    }
+
+    /// Takes the result of the walk of the cache directory: the count of its entries,
+    /// or `None` when the walk failed. The next poll uses it.
+    fn finish_walk(&mut self, entries: Option<u64>) {
+        if let Some(evictions) = &mut self.evictions {
+            evictions.finish_walk(entries);
         }
     }
 
@@ -121,7 +147,8 @@ impl WatchState {
 
     /// Fold a poll outcome into the state, timestamped at `at`.
     ///
-    /// - `Ok(stats)` is a successful poll: it becomes the new `last_good`, is
+    /// - `Ok(stats)` is a successful poll: it gets the count of the evictions from
+    ///   the [`EvictionCounter`], when there is one. It becomes the new `last_good`, is
     ///   *also* pushed into `history` at `at` (so the sparklines accumulate a
     ///   sample per successful poll), and clears any error banner (recovery — a
     ///   prior failure must not linger once the server is back). The stats are
@@ -136,7 +163,11 @@ impl WatchState {
     /// without sleeping.
     pub(crate) fn apply_poll(&mut self, outcome: anyhow::Result<crate::stats::Stats>, at: Instant) {
         match outcome {
-            Ok(stats) => {
+            Ok(mut stats) => {
+                stats.cache_evictions = self
+                    .evictions
+                    .as_mut()
+                    .and_then(|evictions| evictions.observe(&stats, at));
                 // Success: record the sample in the history ring (for the
                 // sparklines) and adopt the fresh numbers as last_good, then
                 // clear any banner — a recovered poll must not keep showing a
@@ -160,8 +191,8 @@ impl WatchState {
 ///
 /// seescc's loop is **timer-driven** (sccache has no events to subscribe to), so
 /// the structure differs from `gsw`'s fs-event loop in two ways: a poll is
-/// triggered by a `recv_timeout` *timeout* rather than an event, and the channel
-/// only ever carries [`Event::Resize`] / [`Event::Quit`]. Three closures keep
+/// triggered by a `recv_timeout` *timeout* or by the end of a walk, and the channel
+/// only ever carries an [`Event`] of this module. Three closures keep
 /// the loop unit-testable with no TTY, no real sccache, and no real time:
 ///
 /// - `poll` fetches fresh stats (production: shell out to sccache); its outcome
@@ -187,6 +218,10 @@ impl WatchState {
 ///   (no poll — the numbers haven't changed) and paints **unconditionally**,
 ///   even when the bytes match the frame on the screen, because that layout is
 ///   stale after the resize and suppression would wrongly skip the redraw.
+/// - **End of a walk ⇒ poll.** [`Event::WalkEnded`] gives the count of the cache
+///   entries to the state and then does the work of a tick. The new count is thus on
+///   the screen at once, also with a long `poll_interval`, and the counters of that
+///   poll are as close to the walk as possible.
 /// - **Quit / disconnect ⇒ clean return.** [`Event::Quit`] returns `Ok(())`
 ///   with no further work; a disconnected channel (every sender dropped) is
 ///   likewise a clean shutdown.
@@ -226,6 +261,11 @@ where
                 painter.force_next();
                 paint(painter, &render(state))?;
             }
+            // The poll after a walk uses its result.
+            Ok(Event::WalkEnded(entries)) => {
+                state.finish_walk(entries);
+                poll_once(state, painter, &mut poll, &mut render, &mut paint)?;
+            }
             // Quit, or every sender gone: clean shutdown.
             Ok(Event::Quit) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
         }
@@ -234,11 +274,11 @@ where
 
 /// Run one poll → apply → render → paint cycle.
 ///
-/// The immediate first frame and each timeout-driven tick share this one code
-/// path, so they can never drift apart. The `painter` skips the paint of a frame
-/// that did not change. A failed poll is absorbed by [`WatchState::apply_poll`]
-/// into a non-fatal banner, so this returns `Err` only when `paint` itself fails —
-/// never for a poll error.
+/// The immediate first frame, each timeout-driven tick, and the end of each walk
+/// share this one code path, so they can never drift apart. The `painter` skips the
+/// paint of a frame that did not change. A failed poll is absorbed by
+/// [`WatchState::apply_poll`] into a non-fatal banner, so this returns `Err` only
+/// when `paint` itself fails — never for a poll error.
 fn poll_once<P, R, Pa>(
     state: &mut WatchState,
     painter: &mut Painter,
@@ -385,7 +425,8 @@ pub(crate) fn compose_watch_frame(
 /// metric's row gets `metric_sparkline(kind, metric_series(..))` — the
 /// kind-aware renderer that draws rate cells green/red by the direction the
 /// windowed rate moved (see [`crate::sparkline::metric_sparkline`]).
-/// `spark == false` rows keep the `None` that [`build_rows`] gave them.
+/// `spark == false` rows keep the `None` that [`build_rows`] gave them, and so does a
+/// metric that has no value in each bucket ([`crate::history::has_values`]).
 fn attach_sparklines(
     rows: &mut [crate::render::Row],
     state: &WatchState,
@@ -404,7 +445,7 @@ fn attach_sparklines(
     // the metric extracted from each bucket differs.
     let buckets = state.bucket_history(now, budget);
     for (spec, row) in config.metrics.iter().zip(rows.iter_mut()) {
-        if spec.spark {
+        if spec.spark && crate::history::has_values(spec.key, &buckets) {
             let series = crate::history::metric_series(spec.key, &buckets, &config.languages);
             row.spark = Some(crate::sparkline::metric_sparkline(spec.key.kind(), &series));
         }
@@ -437,14 +478,15 @@ pub(crate) fn run(
     let _session = altscreen::Session::enter(altscreen::Options::default())?;
 
     let (tx, rx) = mpsc::channel();
-    liveframe::spawn_event_reader(tx, forward_input);
+    liveframe::spawn_event_reader(tx.clone(), forward_until_the_end(tx.clone()));
 
     // Anchor the sparkline slice grid once, here at watch startup, so every frame
     // buckets against the same grid and completed columns never shift under the
     // user. `Instant::now()` is captured a single time and threaded into the
     // history ring via `WatchState::new`.
     let epoch = Instant::now();
-    let mut state = WatchState::new(config.window, epoch);
+    let mut state =
+        WatchState::new(config.window, epoch).with_evictions(eviction_counter(config, tx));
     let mut painter = Painter::new();
     event_loop(
         &rx,
@@ -479,6 +521,68 @@ pub(crate) fn run(
 fn current_watch_width() -> usize {
     let tty_width = termsize::stdout_columns().map(usize::from);
     effective_terminal_width(tty_width, None, true, NO_WIDTH_OFFSET)
+}
+
+/// The counter of the evictions for `config`, or `None` when no row shows them.
+fn eviction_counter(
+    config: &crate::config::Config,
+    events: Sender<Event>,
+) -> Option<EvictionCounter> {
+    let has_row = config
+        .metrics
+        .iter()
+        .any(|spec| spec.key == MetricKey::CacheEvictions);
+    has_row.then(|| {
+        EvictionCounter::new(WALK_INTERVAL, move |directory| {
+            start_walk(directory, &events, count_entries);
+        })
+    })
+}
+
+/// Runs `count` on `directory` in a thread of its own, and sends the result to
+/// `events` as an [`Event::WalkEnded`].
+///
+/// The function returns at once, thus a slow disk stops no poll and no paint. The
+/// event always comes, also when the count fails or when the thread does not start.
+fn start_walk(
+    directory: PathBuf,
+    events: &Sender<Event>,
+    count: impl FnOnce(&Path) -> io::Result<u64> + Send + 'static,
+) {
+    let result = events.clone();
+    let walk = thread::Builder::new()
+        .name("seescc-walk".to_string())
+        .spawn(move || {
+            // The send fails when the loop ended, and then no one needs the count.
+            let _ = result.send(Event::WalkEnded(count(&directory).ok()));
+        });
+    if walk.is_err() {
+        let _ = events.send(Event::WalkEnded(None));
+    }
+}
+
+/// Sends [`Event::Quit`] when it is dropped.
+struct QuitOnDrop(Sender<Event>);
+
+impl Drop for QuitOnDrop {
+    fn drop(&mut self) {
+        // The send fails when the loop ended already.
+        let _ = self.0.send(Event::Quit);
+    }
+}
+
+/// [`forward_input`] for the reader thread, which also ends the loop when that thread
+/// ends.
+///
+/// The thread ends when the terminal is gone. It drops this function then, and the
+/// drop sends [`Event::Quit`]. The loop cannot see a closed channel in its place,
+/// because the counter of the evictions holds a sender for the whole run.
+fn forward_until_the_end(events: Sender<Event>) -> impl Fn(CtEvent) -> Forward<Event> + Send {
+    let end = QuitOnDrop(events);
+    move |event| {
+        let _held_until_the_end = &end;
+        forward_input(event)
+    }
 }
 
 /// What the reader thread sends to the watch loop for one terminal event.
@@ -931,6 +1035,109 @@ mod tests {
         );
     }
 
+    /// A config with the row of the evictions and one other row with a sparkline.
+    fn evictions_config() -> crate::config::Config {
+        crate::config::Config::from_toml(
+            r#"
+languages = []
+metrics = [
+  { key = "cache_writes", spark = true },
+  { key = "cache_evictions", spark = true },
+]
+"#,
+        )
+        .expect("the config is correct")
+    }
+
+    /// The payload of the fixture with `writes` cache writes and a cache at `location`.
+    fn written(writes: u64, location: &str) -> crate::stats::Stats {
+        let mut stats = fixture_stats();
+        stats.stats.cache_writes = writes;
+        stats.cache_location = location.to_string();
+        stats
+    }
+
+    /// A state with a counter of evictions that starts no real walk.
+    fn state_with_evictions(epoch: Instant) -> WatchState {
+        WatchState::new(TEST_WINDOW, epoch)
+            .with_evictions(Some(EvictionCounter::new(WALK_INTERVAL, |_directory| {})))
+    }
+
+    /// The glyphs of the sparkline in `line`.
+    fn glyphs(line: &str) -> String {
+        line.chars().filter(|c| GLYPHS.contains(c)).collect()
+    }
+
+    /// The bar of the evictions is in the column of the poll that saw them. The first
+    /// count and a new count after a restart draw no bar.
+    #[test]
+    fn the_row_of_the_evictions_shows_the_count_and_its_trend() {
+        const LOCATION: &str = r#"Local disk: "/cache""#;
+        let config = evictions_config();
+        let base = Instant::now();
+        let mut state = state_with_evictions(base);
+        let row = |state: &WatchState, now: Instant| {
+            let frame = compose_watch_frame(state, &config, 80, "12:34:56 PM", now);
+            row_line(&frame, "Cache evictions")
+                .expect("the row of the evictions")
+                .to_string()
+        };
+        // One poll starts the walk, and the next poll takes its result.
+        let round = |state: &mut WatchState, step: u32, writes: u64, entries: u64| {
+            let at = base + POLL_STEP * step;
+            state.apply_poll(Ok(written(writes, LOCATION)), at);
+            state.finish_walk(Some(entries));
+            state.apply_poll(Ok(written(writes, LOCATION)), at);
+            at
+        };
+
+        state.apply_poll(Ok(written(2000, LOCATION)), base);
+        assert!(row(&state, base).contains("  -"), "no walk ended yet");
+
+        let now = round(&mut state, 0, 2000, 50);
+        let first = row(&state, now);
+        assert!(first.contains("  0  "), "{first}");
+        assert!(!has_above_baseline_glyph(&first), "{first}");
+
+        let now = round(&mut state, 1, 3234, 50);
+        let full = row(&state, now);
+        assert!(full.contains("  1,234  "), "{full}");
+        assert!(has_above_baseline_glyph(&full), "{full}");
+        let bars = |line: &str| {
+            glyphs(line)
+                .chars()
+                .filter(|c| *c != BASELINE_GLYPH)
+                .count()
+        };
+        assert_eq!(bars(&full), 1, "{full}");
+
+        // The server starts again, and some writes find free space.
+        round(&mut state, 2, 5, 40);
+        let now = round(&mut state, 3, 9, 44);
+        let restarted = row(&state, now);
+        assert!(restarted.contains("  0  "), "{restarted}");
+        assert_eq!(bars(&restarted), 1, "a false eviction: {restarted}");
+    }
+
+    /// A flat sparkline says that nothing occurred, and seescc does not know that.
+    #[test]
+    fn a_cache_with_no_directory_shows_no_count_and_no_trend() {
+        let config = evictions_config();
+        let base = Instant::now();
+        let mut state = state_with_evictions(base);
+        for (step, writes) in [(0, 100), (1, 200), (2, 250)] {
+            let stats = written(writes, "Redis: redis://localhost");
+            state.apply_poll(Ok(stats), base + POLL_STEP * step);
+        }
+        let now = base + POLL_STEP * 2;
+        let frame = compose_watch_frame(&state, &config, 80, "12:34:56 PM", now);
+
+        let row = row_line(&frame, "Cache evictions").expect("the row of the evictions");
+        assert!(row.ends_with(" -"), "{row}");
+        let writes = row_line(&frame, "Cache writes").expect("the row of the writes");
+        assert!(has_above_baseline_glyph(writes), "{writes}");
+    }
+
     #[test]
     fn apply_poll_ok_stores_stats_and_clears_a_prior_error() {
         // A successful poll must (1) record its stats as the new last-good frame
@@ -1320,6 +1527,150 @@ mod tests {
             "a resize must paint unconditionally even when bytes are identical",
         );
         assert_eq!(displayed, "steady", "displayed holds the re-rendered frame");
+    }
+
+    #[test]
+    fn event_loop_polls_at_once_when_a_walk_ends() {
+        // The poll interval is longer than the test, thus only the end of the walk
+        // can cause the second poll.
+        let (tx, rx) = mpsc::channel();
+        tx.send(Event::WalkEnded(Some(50))).expect("queue the walk");
+        tx.send(Event::Quit).expect("queue quit");
+
+        let mut state = state_with_evictions(Instant::now());
+        let mut shown = Vec::new();
+        event_loop(
+            &rx,
+            testwait::EVENT_BOUND,
+            &mut state,
+            &mut Painter::new(),
+            || Ok(written(100, r#"Local disk: "/cache""#)),
+            |state| {
+                let evictions = state.last_good().and_then(|stats| stats.cache_evictions);
+                format!("{evictions:?}")
+            },
+            |_painter, frame| {
+                shown.push(frame.to_string());
+                Ok(())
+            },
+        )
+        .expect("loop");
+        assert_eq!(shown, ["None", "Some(0)"]);
+    }
+
+    /// The loop, the thread of the walk, and a real cache directory together. The test
+    /// does the work of sccache: it adds two entries and removes three.
+    #[test]
+    fn event_loop_counts_the_evictions_of_a_cache_directory() {
+        use std::cell::RefCell;
+        use std::fs;
+
+        let cache = tempfile::tempdir().expect("tempdir");
+        let entry = |name: &str| {
+            let path = cache.path().join(name);
+            fs::create_dir_all(path.parent().expect("a parent")).expect("make the directory");
+            path
+        };
+        let old = ["0/a/0a1", "7/b/7b2", "f/c/fc3", "f/d/fd4"].map(entry);
+        for path in &old {
+            fs::write(path, "entry").expect("write the entry");
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let walker = tx.clone();
+        let counter = EvictionCounter::new(Duration::ZERO, move |directory| {
+            start_walk(directory, &walker, count_entries);
+        });
+        let mut state = WatchState::new(TEST_WINDOW, Instant::now()).with_evictions(Some(counter));
+        let location = format!("Local disk: {:?}", cache.path());
+        let writes = Cell::new(100);
+        let counts = RefCell::new(Vec::new());
+        let deadline = Instant::now() + testwait::EVENT_BOUND;
+        event_loop(
+            &rx,
+            TEST_POLL_INTERVAL,
+            &mut state,
+            &mut Painter::new(),
+            || Ok(written(writes.get(), &location)),
+            |state| {
+                let evictions = state.last_good().and_then(|stats| stats.cache_evictions);
+                if counts.borrow().last() != Some(&evictions) {
+                    counts.borrow_mut().push(evictions);
+                }
+                if evictions == Some(0) && writes.get() == 100 {
+                    for name in ["1/a/1a5", "2/b/2b6", "preprocessor/a/b/ab7"] {
+                        fs::write(entry(name), "entry").expect("write the entry");
+                    }
+                    writes.set(102);
+                    for path in &old[..3] {
+                        fs::remove_file(path).expect("remove the entry");
+                    }
+                }
+                if evictions >= Some(3) || Instant::now() >= deadline {
+                    let _ = tx.send(Event::Quit);
+                }
+                String::new()
+            },
+            |_painter, _frame| Ok(()),
+        )
+        .expect("loop");
+
+        let counts = counts.into_inner();
+        assert_eq!(counts.get(..2), Some(&[None, Some(0)][..]), "{counts:?}");
+        assert_eq!(counts.last(), Some(&Some(3)), "{counts:?}");
+    }
+
+    #[test]
+    fn a_walk_does_not_block_its_caller() {
+        let (tx, rx) = mpsc::channel();
+        let (open, gate) = mpsc::channel::<()>();
+        start_walk(PathBuf::from("/cache"), &tx, move |directory| {
+            assert_eq!(directory, Path::new("/cache"));
+            gate.recv_timeout(testwait::EVENT_BOUND)
+                .map_err(io::Error::other)?;
+            Ok(7)
+        });
+        // A walk on this thread waits for a gate that no one can open, and it fails.
+        let _ = open.send(());
+        assert_eq!(
+            rx.recv_timeout(testwait::EVENT_BOUND),
+            Ok(Event::WalkEnded(Some(7)))
+        );
+    }
+
+    #[test]
+    fn a_failed_walk_also_ends() {
+        let (tx, rx) = mpsc::channel();
+        start_walk(PathBuf::from("/cache"), &tx, |_directory| {
+            Err(io::ErrorKind::PermissionDenied.into())
+        });
+        assert_eq!(
+            rx.recv_timeout(testwait::EVENT_BOUND),
+            Ok(Event::WalkEnded(None))
+        );
+    }
+
+    #[test]
+    fn only_a_config_with_the_row_of_the_evictions_walks_the_cache() {
+        let (tx, _rx) = mpsc::channel();
+        assert!(eviction_counter(&crate::config::Config::default(), tx.clone()).is_none());
+        assert!(eviction_counter(&evictions_config(), tx).is_some());
+    }
+
+    /// The counter of the evictions holds a sender for the whole run. Thus the loop
+    /// gets no disconnect when the reader of a closed terminal ends.
+    #[test]
+    fn the_end_of_the_reader_quits_while_a_sender_stays() {
+        let (tx, rx) = mpsc::channel();
+        let sender_of_the_walks = tx.clone();
+        let forward = forward_until_the_end(tx.clone());
+        assert_eq!(
+            forward(CtEvent::Resize(80, 24)),
+            Forward::Send(Event::Resize)
+        );
+        forward_events(|| Err(io::ErrorKind::BrokenPipe.into()), &tx, forward);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Event::Quit]);
+        drop(sender_of_the_walks);
     }
 
     #[test]

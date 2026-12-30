@@ -281,12 +281,14 @@ pub(crate) fn build_watch(
     out
 }
 
-/// A JSON number for one field of the one-shot JSON report.
+/// The value of one field of the one-shot JSON report.
 pub(crate) enum JsonValue {
     /// An integer count or byte size, emitted as a JSON integer.
     Int(u64),
     /// A rate/percentage, emitted as a JSON floating-point number.
     Float(f64),
+    /// A metric with no value, emitted as `null`.
+    Null,
 }
 
 /// One key/value field of the one-shot JSON object, in display order.
@@ -312,14 +314,15 @@ pub(crate) fn build_json(fields: &[JsonField]) -> String {
                 match field.value {
                     JsonValue::Int(n) => map.serialize_entry(field.key, &n)?,
                     // serde_json emits `null` for non-finite floats rather than
-                    // erroring, which would silently break the numbers-only
-                    // contract. Nothing upstream produces NaN/infinity today
-                    // (hit_rate guards 0/0), so clamp the never-happens case to
-                    // 0.0 and keep every field a JSON number.
+                    // erroring, and `null` means a metric with no value. Nothing
+                    // upstream produces NaN/infinity today (hit_rate guards 0/0),
+                    // so clamp the never-happens case to 0.0 and keep every rate a
+                    // JSON number.
                     JsonValue::Float(x) => {
                         let finite = if x.is_finite() { x } else { 0.0 };
                         map.serialize_entry(field.key, &finite)?
                     }
+                    JsonValue::Null => map.serialize_entry(field.key, &())?,
                 }
             }
             map.end()

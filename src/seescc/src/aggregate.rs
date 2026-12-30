@@ -11,9 +11,10 @@ use crate::stats;
 
 /// A single metric's extracted value, tagged with how it should be rendered.
 ///
-/// The three variants mirror [`crate::config::MetricKind`]: `Count` and `Size`
+/// Three variants mirror [`crate::config::MetricKind`]: `Count` and `Size`
 /// both wrap a `u64` but format differently (thousands separators vs.
 /// human-readable bytes), while `Rate` carries the already-computed percentage.
+/// `Missing` is a metric that has no value now.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum MetricValue {
     /// A plain tally, formatted with thousands separators.
@@ -22,7 +23,13 @@ pub(crate) enum MetricValue {
     Size(u64),
     /// A percentage rate, formatted to one decimal place with a `%` suffix.
     Rate(f64),
+    /// No value. A `0` in its place says that nothing occurred, and seescc does
+    /// not know that.
+    Missing,
 }
+
+/// The mark that a row shows in place of a value that does not exist.
+const NO_VALUE: &str = "-";
 
 impl MetricValue {
     /// Render this value as the user-facing display string.
@@ -30,12 +37,14 @@ impl MetricValue {
     /// `Count` uses thousands separators (`4786 -> "4,786"`), `Size` uses
     /// human-readable byte units (`809_212_237 -> "771.7 MiB"`), and `Rate` is
     /// formatted to one decimal place with a trailing `%` (`64.08 -> "64.1%"`).
+    /// `Missing` is a dash.
     pub(crate) fn format(&self) -> String {
         use num_format::{Locale, ToFormattedString};
         match *self {
             MetricValue::Count(n) => n.to_formatted_string(&Locale::en),
             MetricValue::Size(n) => format_size(n),
             MetricValue::Rate(r) => format!("{r:.1}%"),
+            MetricValue::Missing => NO_VALUE.to_string(),
         }
     }
 }
@@ -87,6 +96,9 @@ pub(crate) fn metric_value(
         MetricKey::Compilations => MetricValue::Count(counters.compilations),
         MetricKey::CompileFails => MetricValue::Count(counters.compile_fails),
         MetricKey::ForcedRecaches => MetricValue::Count(counters.forced_recaches),
+        MetricKey::CacheEvictions => stats
+            .cache_evictions
+            .map_or(MetricValue::Missing, MetricValue::Count),
         MetricKey::CacheSize => MetricValue::Size(stats.cache_size),
         MetricKey::MaxCacheSize => MetricValue::Size(stats.max_cache_size),
     }

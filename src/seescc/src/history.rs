@@ -76,6 +76,19 @@ pub(crate) fn metric_series(
     }
 }
 
+/// Tells if a sparkline of `key` over `buckets` has something to show.
+///
+/// Only the evictions can have no value in a snapshot. If no bucket holds a count,
+/// for example with a remote cache, a flat sparkline says that no eviction occurred,
+/// and seescc does not know that.
+pub(crate) fn has_values(key: MetricKey, buckets: &[Option<&Stats>]) -> bool {
+    key != MetricKey::CacheEvictions
+        || buckets
+            .iter()
+            .flatten()
+            .any(|stats| stats.cache_evictions.is_some())
+}
+
 /// The per-bucket cumulative value of the `Count` metric `key`, one `Option<u64>`
 /// per bucket: `Some(value)` when a sample landed in that slice, `None` for a gap.
 ///
@@ -98,6 +111,12 @@ fn count_cumulatives(
         MetricKey::CacheErrors => {
             lang_cumulatives(buckets, languages, |stats| &stats.stats.cache_errors.counts)
         }
+        // A snapshot with no count is the same as no snapshot: the last count
+        // stays the baseline of the next one.
+        MetricKey::CacheEvictions => buckets
+            .iter()
+            .map(|bucket| bucket.and_then(|stats| stats.cache_evictions))
+            .collect(),
         // Every remaining `Count` key is a global scalar counter: read the field
         // and ignore `languages`. `kind()` guarantees the size/rate keys never
         // reach here, so the catch-all only ever sees globals.
@@ -127,12 +146,14 @@ fn global_count(key: MetricKey, stats: &Stats) -> u64 {
         MetricKey::Compilations => counters.compilations,
         MetricKey::CompileFails => counters.compile_fails,
         MetricKey::ForcedRecaches => counters.forced_recaches,
-        // Unreachable for global `Count` keys; per-language counters, sizes, and
-        // the rate are handled before `global_count` is ever called.
+        // Unreachable for global `Count` keys; per-language counters, the
+        // evictions, sizes, and the rate are handled before `global_count` is ever
+        // called.
         MetricKey::CacheHits
         | MetricKey::CacheMisses
         | MetricKey::CacheErrors
         | MetricKey::HitRate
+        | MetricKey::CacheEvictions
         | MetricKey::CacheSize
         | MetricKey::MaxCacheSize => 0,
     }
