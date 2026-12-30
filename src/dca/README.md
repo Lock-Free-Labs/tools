@@ -75,7 +75,7 @@ The same report as JSON:
 }
 ```
 
-A time that does not apply is `null`. A rate rounds up to the next whole byte, thus a rate of 0 means that the device moved no data.
+A time that does not apply is `null`. A rate rounds up to the next whole byte, thus a small rate is never 0. A rate of 0 means that the device moved no data, or that its counter decreased. A counter decreases when the device goes away and comes back between the two readings.
 
 ## The states
 
