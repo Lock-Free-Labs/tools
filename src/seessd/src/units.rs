@@ -49,15 +49,29 @@ impl Units {
 
     /// `bytes` in the largest unit that gives a value of 1 or more.
     fn scaled(self, bytes: u128, decimals: u32) -> String {
-        let (_, _) = (self.scale(), decimals);
-        format!("{bytes} B")
+        let (step, names) = self.scale();
+        let mut unit = 1;
+        let mut name = None;
+        for next in names {
+            if bytes / unit < step {
+                break;
+            }
+            unit *= step;
+            name = Some(next);
+        }
+        let Some(name) = name else {
+            return format!("{bytes} B");
+        };
+        // The rest is less than the unit, which is 2^60 at most, thus the product fits.
+        let parts = bytes % unit * 10_u128.pow(decimals) / unit;
+        let places = decimals as usize;
+        format!("{}.{parts:0places$} {name}", bytes / unit)
     }
 }
 
 /// Each digit of `bytes`, in groups of three, for example `95,132,873,178,112 B`.
 pub fn exact(bytes: u128) -> String {
-    let _ = bytes.to_formatted_string(&Locale::en);
-    format!("{bytes} B")
+    format!("{} B", bytes.to_formatted_string(&Locale::en))
 }
 
 #[cfg(test)]
