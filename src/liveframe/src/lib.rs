@@ -134,11 +134,14 @@ pub enum Forward<E> {
 /// No call of this function waits for the terminal on the thread of the caller.
 /// Thus typed-ahead bytes that give no event do not delay the first frame.
 ///
-/// The thread stops as [`forward_events`] does. It also stops when the terminal
+/// The reader stops as [`forward_events`] does. It also stops when the terminal
 /// closes, also when the parent set `SIGHUP` to ignore. A second thread looks for
 /// that close each second. When the reader stops, it sends `end` to `tx` one time,
 /// and then it drops `tx` and `forward`. Thus the loop of the tool gets `end`, also
 /// when the tool holds more senders.
+///
+/// After the terminal closes, the first thread can stay in a read of `crossterm`
+/// that uses one CPU core. Thus end the process soon after the loop.
 ///
 /// A reader that cannot start stops in the same way. Keep the value that the
 /// function gives, and call [`EventReader::finish`] after the loop.
