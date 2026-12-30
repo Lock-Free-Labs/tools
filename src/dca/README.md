@@ -115,7 +115,7 @@ By default, `dca` reads each entry of `/sys/block` that has a `device` link, whi
 | Status | Meaning |
 | --- | --- |
 | 0 | `dca` printed the report. |
-| 1 | `dca` cannot give a report: this host is not a Linux host, it has no physical disk, or a file is missing or does not parse. The error names the file and the line. |
+| 1 | `dca` cannot give a report: this host is not a Linux host, it has no physical disk, a file cannot be read or does not parse, or the output takes no data. A read error names the file. A parse error names the file and the line. |
 | 2 | The command line is wrong. For an unknown device, the error lists the devices that exist. |
 
 ## What the report does not tell
