@@ -332,8 +332,8 @@ lines come from runs with a map and a buffer that were too small.
 | `attached_probes` | The probes operate. The lists start. |
 | `value` with `["name", time, file, depth, text]` | One name of a path of a file. Depth 0 is the file. |
 | `value` with `["end", time, file, depth, ""]` | The path is complete, with `depth` names. |
-| `map` with one map, `@even` or `@odd` | The bytes of each key since the last map. |
-| `value` with `["tick", n]` | One second ended. |
+| `map` with one map, `@even` or `@odd` | The bytes of each key in one second. A second with no bytes has no such line, because `bpftrace` prints nothing for an empty map. |
+| `value` with `["tick", n]` | One second ended. This line comes each second, after the `map` line of that second. |
 | `helper_error` | The map was full, and one write got lost. |
 | `lost_events` | The buffer was full, and `count` names got lost. |
 
@@ -359,7 +359,7 @@ lines come from runs with a map and a buffer that were too small.
 ## Aggregation
 
 One pure function takes the events and a time, and gives the two lists. Its clock is a
-parameter. `seessd` gives each map the time at which it read the line.
+parameter. `seessd` gives each map and each tick the time at which it read the line.
 
 - **`--files-window <DURATION>`:** the default is `2m`. `durations::parse` reads it. A
   window below `10s` is an error, because the events come one time each second.
@@ -406,8 +406,10 @@ directories                               directories
   them.
 - **The title** gives the window, the bytes of the files, and all bytes that the disk got.
   - All bytes come from the write counters of `/sys/block`, through `blockdev`, for the disks
-    whose numbers the program has. `seessd` reads them at `attached_probes` and at each map,
-    and it puts the difference into the same part of the window as the map.
+    whose numbers the program has. `seessd` reads them at `attached_probes` and at each tick,
+    also at a tick with no map before it. It puts the difference into the part of the window
+    of that tick. With a read only at each map, the end of a burst waits for the next write,
+    which can come minutes later. The title then shows those old bytes as lost writes.
   - The difference of the two numbers is the 4 classes and the lost writes. Thus the title
     shows each write that the lists do not have, also when the child lost it.
   - The probe sees a write before the disk completes it, and the counter changes after that.
@@ -452,7 +454,7 @@ Each part is one issue, below the size limit of one review:
 | Part | Its content | Its tests |
 |---|---|---|
 | 1. Events | `writes.bt` moves to `src/seessd/src/`, and `measure.sh` reads it there. `events.jsonl` moves to the fixtures. The parser of the lines, and the start and the end of the child. | The parser reads `events.jsonl`. Two mixed paths, a later path, and a path with no end. A new link gives the later path. Each malformed line adds 1 to a count and causes no panic. A child with a killed reader ends. |
-| 2. Aggregation | The entries, the window, the bound, the new paths, the bytes of `/sys/block`, and the two lists. | Old events expire. A directory includes its subdirectories. The rule of 90%. Three versions of one file are one row. A rename to a different directory moves the bytes. The bound, and the invariant of `/`, also with a file that has no name and a file of a device with no mount. |
+| 2. Aggregation | The entries, the window, the bound, the new paths, the bytes of `/sys/block`, and the two lists. | Old events expire. A directory includes its subdirectories. The rule of 90%. Three versions of one file are one row. A rename to a different directory moves the bytes. The bound, and the invariant of `/`, also with a file that has no name and a file of a device with no mount. A tick with no map, where the counter of a disk increased, puts the bytes into its own part, and a later map does not get them. |
 | 3. Paths | `/proc/self/mountinfo`, the overlay rule, and the mark `(gone)`. The device numbers of the namespaces. | A fixture of `mountinfo` with `dm`, both kinds of loop device, overlay, and an unknown device. Each write counts for the correct disk one time, or for none. A path with nothing at it has the mark `(gone)`, and its row stays until its bytes leave the window. A path with a new inode has no mark, and a row with no path of the host has none. A disk with two namespaces has one column, and a multipath path counts at its disk. |
 | 4. Screen | The columns, the lines without root and without `bpftrace`, the two options, and the README. It needs parts 1 to 3. | A render at a fixed width with 1, 2, and 3 disks, and the `sudo` line. A title where the child has fewer bytes than the disk, and one where it has more. A title with the counts of the malformed lines, of the lost writes, and of the lost names, each one above 0. A shortened path with a complete `(gone)`. |
 | 5. Check on 99-ts | A person compares the lists with a known write, a renamed file, a pack of `git clone`, and a write in a container, and runs `measure.sh` again for the cost of the two probes on names. It has the label `manual-verification`, and it needs part 4. | None. |

@@ -8,7 +8,7 @@
  *
  *     begin { @disks[(uint32)271581184] = 1; @disks[(uint32)271581185] = 1; }
  *
- * Each second it prints one map. The key of an entry is
+ * Each second it prints one map, or nothing if the map is empty. The key of an entry is
  *
  *     disk, device of the file system, inode, generation
  *
@@ -25,7 +25,8 @@
  * file, from the file to the root of its file system, and then the line `end`. When a
  * file that it counted gets a new name, it prints the new path in the same form. Each
  * line of a path holds the time at which the program started to read the path. The path
- * with the latest time is the correct one. After each second it prints the line `tick`.
+ * with the latest time is the correct one. After each second it prints the line `tick`,
+ * also when it printed no map.
  */
 
 config = {
