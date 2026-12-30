@@ -417,15 +417,23 @@ SwapFree:        2097148 kB";
 
     #[test]
     fn a_probe_output_with_a_wrong_memory_number_is_refused() {
-        for (meminfo, key) in [
-            ("MemTotal: 0 kB\nMemAvailable: 0 kB", "MemTotal"),
-            ("MemTotal: x kB\nMemAvailable: 100 kB", "MemTotal"),
-            ("MemTotal: 1000 kB\nMemAvailable: x kB", "MemAvailable"),
+        for (meminfo, fault) in [
+            (
+                "MemTotal: 0 kB\nMemAvailable: 0 kB",
+                "the line MemTotal holds 0",
+            ),
+            (
+                "MemTotal: x kB\nMemAvailable: 100 kB",
+                "the line MemTotal holds \"x\", which is not a size",
+            ),
+            (
+                "MemTotal: 1000 kB\nMemAvailable: x kB",
+                "the line MemAvailable holds \"x\", which is not a size",
+            ),
         ] {
-            let result = Load::parse(&probe_output(meminfo, "0.52 0.58 0.59 1/389 12345", "4"));
-            assert!(
-                result.as_ref().is_err_and(|error| error.contains(key)),
-                "{meminfo:?} must be refused for {key}: {result:?}"
+            assert_eq!(
+                Load::parse(&probe_output(meminfo, "0.52 0.58 0.59 1/389 12345", "4")),
+                Err(format!("/proc/meminfo: {fault}")),
             );
         }
     }
