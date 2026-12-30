@@ -282,7 +282,9 @@ pub(crate) fn splice(project: &EditProject) -> Result<Option<Spliced<'_>>, NleEr
     let mut events = Vec::new();
     let mut end = 0.0_f64;
     let parts: Vec<_> = parts(&order).collect();
-    for (index, &(joined, full_end, part_end)) in parts.iter().enumerate() {
+    let mut rest = parts.as_slice();
+    while let Some((&(joined, full_end, part_end), later)) = rest.split_first() {
+        rest = later;
         let clip = &joined.clip;
         let start = clip.timeline_offset.get();
         end = end.max(part_end);
@@ -312,7 +314,7 @@ pub(crate) fn splice(project: &EditProject) -> Result<Option<Spliced<'_>>, NleEr
         let held = clip
             .timeline_events()
             .filter(|event| !cut || event.time < part_end);
-        match fade_after(&parts[index + 1..]) {
+        match fade_after(later) {
             Some(fade) => events.extend(fade::faded(clip, part_end, fade, held)?),
             None => events.extend(held),
         }

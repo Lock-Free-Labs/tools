@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use base64::{engine::general_purpose, Engine};
 use buildinfo::version_string;
 use clap::{Parser, Subcommand};
-use rand::Rng;
+use rand::{seq::IndexedRandom, Rng};
 use sysclip::Clipboard;
 
 /// The context of a clipboard that does not open.
@@ -357,8 +357,7 @@ fn generate_zalgo_text(chars: usize, config: &TextConfig) -> Result<String> {
             }
 
             // Add a base character
-            let base_char = base_chars[rng.random_range(0..base_chars.len())];
-            result.push(base_char);
+            result.extend(base_chars.choose(&mut rng));
             chars_added += 1;
 
             // Potentially add diacritics
@@ -366,8 +365,7 @@ fn generate_zalgo_text(chars: usize, config: &TextConfig) -> Result<String> {
                 let num_diacritics =
                     rng.random_range(config.min_diacritics..=config.max_diacritics);
                 for _ in 0..num_diacritics {
-                    let mark = combining_marks[rng.random_range(0..combining_marks.len())];
-                    result.push(mark);
+                    result.extend(combining_marks.choose(&mut rng));
                 }
             }
         }
