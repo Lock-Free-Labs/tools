@@ -64,7 +64,7 @@ The block `host` is above the disks. The kernel keeps written data in RAM for th
 
 - **A scaled value drops the digits after its last decimal.** It does not round up, thus it never shows more data than the disk moved.
 - **The rate** is the difference between the two newest readings ÷ the measured time between them. If a counter decreases, the difference is 0. The namespaces of one disk sum, also for the requests in flight.
-- **The newest column of a history** is at the right edge. A column shows the largest value of its readings, thus a short peak stays visible. A space is a column with no reading. Each history has the same count of columns, thus a column covers the same time in each row.
+- **The newest column of a history** is at the right edge. A column shows the largest value of its readings, thus a short peak stays visible. A space is a column in which no reading has a value. Each history has the same count of columns, thus a column covers the same time in each row.
 - **The height** goes from 0 to the largest value of the row in the window, in 7 equal parts. Thus a steady backlog of 1 GiB with changes of 1 MiB draws a flat line. The two rates of a disk have one scale, thus their heights compare. Each other row has its own scale, and so has each disk.
 - **The first frame** comes after two readings that are 250 ms apart, also when the interval is longer.
 - **On a narrow terminal**, the end of the title goes to the next line. The histories go away when fewer than 8 columns stay for them.

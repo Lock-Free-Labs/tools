@@ -1388,7 +1388,7 @@ mod tests {
         assert_eq!(widths, [56, 56], "{text}");
     }
 
-    /// An empty column has no reading, and a column with the lowest glyph has one.
+    /// An empty column has no value, and a column with the lowest glyph has one.
     #[test]
     fn a_column_with_no_reading_is_empty() {
         let mut view = View::of(&[quiet()]);

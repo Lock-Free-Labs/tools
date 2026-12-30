@@ -94,7 +94,7 @@ The block of each disk:
 
   The newest column of a history is at the right edge. A column shows the
   largest value of its readings, from 0 to the largest value of the row. The two
-  rates of a disk have one scale. An empty column has no reading.
+  rates of a disk have one scale. An empty column has no value.
 
   A low terminal first hides the requests in flight, and then whole disks.
 

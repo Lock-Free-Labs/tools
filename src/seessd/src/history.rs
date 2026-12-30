@@ -288,8 +288,8 @@ impl Level {
         level
     }
 
-    /// Takes the value of the reading at `at`. A reading with no value adds no sample, thus
-    /// its column is empty.
+    /// Takes the value of the reading at `at`. A reading with no value adds no sample. A
+    /// column in which no reading has a value is empty.
     fn record(&mut self, at: Instant, value: Option<u64>) {
         self.now = value;
         if let Some(value) = value {
