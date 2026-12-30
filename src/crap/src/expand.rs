@@ -160,11 +160,13 @@ struct Removed {
 
 /// Walk from `start` through the removed uuids to the first kept uuid.
 fn resolve(start: &str, removed: &HashMap<String, Removed>) -> Result<String, ExpandError> {
-    let mut seen = HashSet::new();
-    let mut current = start;
+    let Some(first) = removed.get(start) else {
+        return Ok(start.to_string());
+    };
+    let mut seen = HashSet::from([start]);
+    let mut current = first.effective_parent.as_str();
     while let Some(entry) = removed.get(current) {
         if !seen.insert(current) {
-            let first = &removed[start];
             return Err(ExpandError::HistoryMissing {
                 boundary: first.owner.clone(),
             });

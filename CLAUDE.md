@@ -2760,9 +2760,10 @@ tests.
 
 ### What the Lint Does Not Prove
 
-- An index through a reference to a map or to a `VecDeque`, for example
-  `owners[&name]` when `owners` is a `&HashMap`. The lint reports the same index
-  when the function owns the map.
+- An index through a reference to a map, to a `VecDeque`, or to a
+  `serde_json::Value`, for example `owners[&name]` when `owners` is a `&HashMap`.
+  The lint reports the same index when the function owns the map. The index of a
+  ratatui `Buffer` is out of its view too. Use `get`, or `cell_mut` of the buffer.
 - A method that panics out of bounds: `split_at`, `copy_from_slice`, `drain`,
   `remove`, and `Layout::areas` of ratatui. `areas` panics when the count of the
   names is not the count of the constraints. Both counts are in the source, thus

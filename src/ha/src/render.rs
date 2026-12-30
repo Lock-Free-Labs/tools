@@ -2006,9 +2006,12 @@ fn clear_overlay(buffer: &mut Buffer, rect: Rect) {
     Clear.render(rect, buffer);
     for y in rect.top()..rect.bottom() {
         for column in buffer.area.left()..rect.left() {
-            let reach = usize::from(column) + Span::raw(buffer[(column, y)].symbol()).width();
+            let Some(cell) = buffer.cell_mut((column, y)) else {
+                continue;
+            };
+            let reach = usize::from(column) + Span::raw(cell.symbol()).width();
             if reach > usize::from(rect.left()) {
-                buffer[(column, y)].reset();
+                cell.reset();
             }
         }
     }

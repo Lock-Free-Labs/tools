@@ -81,14 +81,18 @@ pub fn export_conversation_range(
         .zip(messages_json.as_array_mut().into_iter().flatten())
     {
         for (att, att_json) in message.attachments.iter().zip(
-            message_json["attachments"]
-                .as_array_mut()
+            message_json
+                .get_mut("attachments")
+                .and_then(serde_json::Value::as_array_mut)
                 .into_iter()
                 .flatten(),
         ) {
-            att_json["exported_file"] = exported_files
+            let exported_file = exported_files
                 .get(&att.attachment_id)
                 .map_or(serde_json::Value::Null, |path| path.clone().into());
+            if let Some(fields) = att_json.as_object_mut() {
+                fields.insert("exported_file".to_owned(), exported_file);
+            }
         }
     }
     let export_data = serde_json::json!({
