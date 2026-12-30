@@ -260,7 +260,7 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::{
-        busy_threads, error_line, list_json, list_text, set_line, stop_all_line, stop_line,
+        busy_threads, error_line, list_json, list_text, rfc3339, set_line, stop_all_line, stop_line,
     };
     use crate::ids::Uid;
     use crate::protocol::{ListReply, ListedRequest};
@@ -420,6 +420,38 @@ mod tests {
                 ]
             })
         );
+    }
+
+    /// A script reads the times of the document. Each one has three digits of the
+    /// second and a numeric offset, also in UTC.
+    #[test]
+    fn a_time_of_the_document_has_milliseconds_and_a_numeric_offset() {
+        const HOUR: i32 = 3600;
+        for (unix_ms, east, text) in [
+            (1_796_244_312_123, 0, "2026-12-02T20:45:12.123+00:00"),
+            (1_796_244_312_000, 0, "2026-12-02T20:45:12.000+00:00"),
+            (
+                1_796_244_312_050,
+                -5 * HOUR,
+                "2026-12-02T15:45:12.050-05:00",
+            ),
+            (
+                1_796_244_312_999,
+                5 * HOUR + HOUR / 2,
+                "2026-12-03T02:15:12.999+05:30",
+            ),
+            (0, 14 * HOUR, "1970-01-01T14:00:00.000+14:00"),
+            (-1, 0, "1969-12-31T23:59:59.999+00:00"),
+        ] {
+            assert_eq!(rfc3339(unix_ms, &east_of_utc(east)).as_deref(), Some(text));
+        }
+        assert_eq!(rfc3339(i64::MAX, &east_of_utc(0)), None);
+        assert_eq!(rfc3339(i64::MIN, &east_of_utc(0)), None);
+    }
+
+    /// The zone `seconds` east of UTC.
+    fn east_of_utc(seconds: i32) -> FixedOffset {
+        FixedOffset::east_opt(seconds).unwrap()
     }
 
     #[test]
