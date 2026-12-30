@@ -401,7 +401,7 @@ SwapFree:        2097148 kB";
         let meminfo = "MemTotal:       16318592 kB\nMemFree:         1203364 kB";
         let error =
             Load::parse(&probe_output(meminfo, "0.52 0.58 0.59 1/389 12345", "4")).unwrap_err();
-        assert!(error.contains("MemAvailable"), "{error}");
+        assert_eq!(error, "/proc/meminfo: the file has no line MemAvailable");
     }
 
     #[test]

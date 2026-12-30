@@ -514,6 +514,27 @@ btime 1700000000
         }
     }
 
+    #[test]
+    fn the_error_of_a_meminfo_file_names_the_line() {
+        for (text, message) in [
+            (
+                String::new(),
+                "cannot parse /proc/meminfo: the file has no line MemTotal",
+            ),
+            (
+                meminfo_with("1000", "x"),
+                "cannot parse /proc/meminfo: the line MemAvailable holds \"x\", which is not a size",
+            ),
+            (
+                meminfo_with("0", "0"),
+                "cannot parse /proc/meminfo: the line MemTotal holds 0",
+            ),
+        ] {
+            let error = free_percent(&text).expect_err(&text);
+            assert_eq!(error.to_string(), message);
+        }
+    }
+
     /// A `/proc/pressure/memory` with the `avg10` values of its two lines.
     fn pressure_with(some: &str, full: &str) -> String {
         format!(
