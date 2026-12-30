@@ -105,7 +105,7 @@ The backlog and the requests in flight need no root. When the host does not give
 | A red line above the disks, with `Run: …` | The newest reading of the disk failed, and its last good SMART values and rates stay. The requests in flight keep no old value. Run the command that the text gives. The next good reading removes the line. If the disk went away and came back, start `seessd` again. If the command works and the line stays, report the problem with the output of the command and of `uname -r`. |
 | `… data units are too many for a count of bytes` | The disk gives a count that is not possible. No fix is known. |
 
-An error of the first two readings ends `seessd` with the exit status 1. A SMART value that is not available does not.
+An error of a counter in the first two readings ends `seessd` with the exit status 1. A value that shows `n/a` and a SMART value that is not available do not.
 
 ## The sources
 
