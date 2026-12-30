@@ -2170,3 +2170,39 @@ mod closed_terminal {
         assert_eq!(status.exit_code(), 0, "{status:?}");
     }
 }
+
+/// A redirected standard input ends the watch with a message and the status 1.
+///
+/// The test is for macOS only. There `crossterm` opens `/dev/tty`, and the
+/// system cannot poll that file, thus the reader of the keys cannot start. Linux
+/// can poll `/dev/tty`, thus the view continues there.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_redirected_standard_input_ends_the_watch_with_a_message() {
+    let repo = setup_repo();
+    let home = tempfile::tempdir().expect("tempdir");
+    let mut command = childenv::fixture_command(env!("CARGO_BIN_EXE_gsw"));
+    command
+        .arg("--no-pr")
+        .current_dir(repo.path())
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", home.path())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("SHELL", "/bin/sh")
+        .env("TERM", "xterm-256color")
+        .env_remove("COLUMNS")
+        .env_remove("LINES");
+
+    // The helper gives a null standard input, a controlling terminal, and both
+    // output streams on that terminal.
+    let output =
+        gitscratch::testing::pty::Pty::open(100).run_within(testwait::EVENT_BOUND, command);
+
+    let shown = testcolor::strip_ansi(&String::from_utf8_lossy(&output.stdout));
+    assert_eq!(output.status.code(), Some(1), "{shown:?}");
+    assert!(
+        shown.contains("no redirect of its standard input"),
+        "{shown:?}"
+    );
+}

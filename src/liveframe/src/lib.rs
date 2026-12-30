@@ -143,9 +143,28 @@ pub fn spawn_event_reader<E: Send + 'static>(
     tx: Sender<E>,
     end: E,
     forward: impl Fn(Event) -> Forward<E> + Send + 'static,
-) {
+) -> EventReader {
     let early = EarlyResize::register();
     thread::spawn(move || read_events(early, tx, end, forward));
+    EventReader(())
+}
+
+/// The reader that [`spawn_event_reader`] started.
+#[derive(Debug)]
+pub struct EventReader(());
+
+impl EventReader {
+    /// Tells if the reader could read the keys. Call it after the loop of the tool
+    /// ended.
+    ///
+    /// # Errors
+    ///
+    /// Gives an error when `crossterm` could not read the keys at all. It gives
+    /// `Ok` when the terminal closed, when the loop ended, or after
+    /// [`Forward::SendAndStop`].
+    pub fn finish(self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// The sender, the `forward`, and the end event of a reader, or `None` after the end
@@ -707,7 +726,7 @@ mod tests {
             let (tx, rx) = mpsc::channel();
             let (dropped, at_drop) = mpsc::channel();
             let guard = SendOnDrop(dropped);
-            spawn_event_reader(tx, KeyCode::Esc, move |event| {
+            let keys = spawn_event_reader(tx, KeyCode::Esc, move |event| {
                 let _held_until_the_end = &guard;
                 match event {
                     Event::Key(key) => Forward::Send(key.code),
@@ -727,6 +746,8 @@ mod tests {
                 "the reader kept its sender"
             );
             assert_eq!(at_drop.recv_timeout(testwait::EVENT_BOUND), Ok(()));
+            keys.finish()
+                .expect("a closed terminal is not a failed start");
             child_ran();
             return;
         }
@@ -734,6 +755,45 @@ mod tests {
             "tests::a_closed_terminal_sends_the_end_event_and_drops_the_sender_and_the_forward",
             |child| {
                 child.env(CHILD_MARKER, "1");
+            },
+        );
+        if let Err(report) = outcome {
+            panic!("{report}");
+        }
+    }
+
+    /// `crossterm` cannot start with no terminal. The loop of the tool gets the end
+    /// event, and the tool must learn why.
+    #[cfg(unix)]
+    #[test]
+    fn a_reader_that_cannot_start_sends_the_end_event_and_tells_why() {
+        use std::process::Stdio;
+
+        use gitscratch::testing::{child_ran, run_child_half};
+
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            let (tx, rx) = mpsc::channel();
+            let keys = spawn_event_reader(tx, END, columns_of);
+            assert_eq!(rx.recv_timeout(testwait::EVENT_BOUND), Ok(END));
+            let message = keys
+                .finish()
+                .expect_err("the reader could not start")
+                .to_string();
+            for part in [
+                "cannot read the keys of the terminal",
+                "no redirect of its standard input",
+                "--one-shot",
+            ] {
+                assert!(message.contains(part), "no {part:?} in {message:?}");
+            }
+            child_ran();
+            return;
+        }
+        let outcome = run_child_half(
+            "tests::a_reader_that_cannot_start_sends_the_end_event_and_tells_why",
+            |child| {
+                child.env(CHILD_MARKER, "1").stdin(Stdio::null());
+                ttydetach::detach_from_terminal(child);
             },
         );
         if let Err(report) = outcome {

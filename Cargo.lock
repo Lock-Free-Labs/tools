@@ -7580,6 +7580,7 @@ dependencies = [
  "signal-hook 0.3.18",
  "termsize",
  "testwait",
+ "ttydetach",
 ]
 
 [[package]]

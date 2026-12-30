@@ -22,6 +22,8 @@ testwait.workspace = true
 # The tests of the reader on a pseudo-terminal, each one in a process of its own.
 gitscratch = { workspace = true, features = ["testing"] }
 rustix = { workspace = true, features = ["event", "fs", "pty", "stdio"] }
+# The test of a reader that cannot start gives its child no terminal.
+ttydetach.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 libc.workspace = true
