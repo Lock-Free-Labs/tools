@@ -7,7 +7,11 @@
 
 use std::collections::HashMap;
 
+use termvideo::cursor::Cursor;
 use unicode_width::UnicodeWidthChar;
+
+use super::cursor::Mark;
+use super::playback::FRAMES_PER_SECOND;
 
 /// The CSS property of the text color.
 const CSS_COLOR: &str = "color";
@@ -75,6 +79,8 @@ pub struct Run {
     /// Whether the run is one wide character, which the UI draws in a box of
     /// two cells.
     pub wide: bool,
+    /// The cursor, when it is on this run. The run is then one character.
+    pub cursor: Option<Mark>,
 }
 
 /// One row of the screen.
@@ -96,13 +102,16 @@ pub struct Screen {
 }
 
 impl Screen {
-    /// The screen of `state`.
-    pub fn of(state: &termstate::TerminalState) -> Self {
-        Self::of_with(&mut Colors::new(state))
+    /// The screen of `state`, `since_output` seconds after the last output event. The
+    /// cursor is the one that a video shows at that time.
+    pub fn of(state: &termstate::TerminalState, since_output: f64) -> Self {
+        let cursor = Cursor::at(state, since_output, FRAMES_PER_SECOND);
+        Self::of_with(&mut Colors::new(state), cursor.as_ref())
     }
 
-    /// The screen of the state of `colors`. `colors` resolves the cell colors.
-    fn of_with(colors: &mut Colors<'_>) -> Self {
+    /// The screen of the state of `colors` with `cursor`. `colors` resolves the cell
+    /// colors.
+    fn of_with(colors: &mut Colors<'_>, _cursor: Option<&Cursor>) -> Self {
         let state = colors.state;
         let cursor = state
             .is_cursor_visible()
@@ -254,6 +263,7 @@ fn runs_of(
                 style,
                 single_cell,
                 wide,
+                cursor: None,
             }),
         }
         column = covered.end;

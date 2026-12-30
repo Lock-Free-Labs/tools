@@ -267,3 +267,60 @@ fn a_theme_serializes_to_its_name_and_reads_back() {
         assert_eq!(back, theme);
     }
 }
+
+/// Whether `screen` shows a cursor.
+fn shows_cursor(screen: &Screen) -> bool {
+    screen
+        .rows
+        .iter()
+        .flat_map(|row| &row.runs)
+        .any(|run| run.cursor.is_some())
+}
+
+#[test]
+fn a_blink_starts_again_at_each_output_and_not_at_an_input() {
+    let events = vec![
+        event(0.0, EventType::Output, "\x1b[1 qa"),
+        event(1.2, EventType::Input, "q"),
+        event(2.3, EventType::Output, "b"),
+    ];
+    let mut preview = Preview::new(recording(80, 24, events), PreviewTheme::Auto);
+    for (time, shown) in [
+        (0.0, true),
+        (0.4, true),
+        (0.6, false),
+        (1.1, true),
+        // 0.3 s after the input.
+        (1.5, false),
+        (2.2, true),
+        // 0.3 s after the second output.
+        (2.6, true),
+        (2.9, false),
+    ] {
+        assert_eq!(
+            shows_cursor(&preview.screen_at(secs(time))),
+            shown,
+            "{time} s"
+        );
+    }
+}
+
+#[test]
+fn any_order_of_seeks_gives_the_same_cursor_as_a_fresh_replay() {
+    // An output each 0.7 s, thus a snapshot is at each second output.
+    let mut events: Vec<Event> = (0..20)
+        .map(|index| event(f64::from(index) * 0.7, EventType::Output, "x"))
+        .collect();
+    events[0].data = "\x1b[1 q\x1b]7990;animation=pulse;blink-style=smooth\x07".to_string();
+    let recording = recording(80, 24, events);
+    let mut long_lived = Preview::new(Arc::clone(&recording), PreviewTheme::Auto);
+    long_lived.seek(secs(14.0));
+    assert!(long_lived.snapshot_count() > 5);
+    // 1.7 s and 3.1 s are after a snapshot, with no output between the two.
+    for time in [1.7, 0.3, 3.1, 1.6, 9.9, 1.7, 0.0, 13.9] {
+        let mut fresh = Preview::new(Arc::clone(&recording), PreviewTheme::Auto);
+        let want = fresh.screen_at(secs(time));
+        assert_eq!(long_lived.screen_at(secs(time)), want, "{time} s");
+        assert!(shows_cursor(&want), "{time} s");
+    }
+}

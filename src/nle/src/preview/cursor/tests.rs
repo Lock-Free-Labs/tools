@@ -169,3 +169,63 @@ fn an_opacity_mixes_the_color_of_the_cursor_with_the_cell() {
         )
     );
 }
+
+/// The CSS of the shape on a blank cell, `since_output` seconds after the output, without
+/// its color.
+fn moved(look: &str, since_output: f64) -> String {
+    let css = mark_at(look, ' ', since_output).shape;
+    let (place, _) = css
+        .split_once(";background-color")
+        .expect("the shape has a color");
+    place.to_string()
+}
+
+#[test]
+fn a_pulse_changes_the_size_around_the_middle_of_the_cell() {
+    for (look, time, place) in [
+        (BLOCK, 0.0, "inset:0% 0% 0% 0%;border-radius:0".to_string()),
+        (BLOCK, 0.25, "inset:10% 10% 10% 10%;border-radius:0".into()),
+        (BLOCK, 0.5, "inset:20% 20% 20% 20%;border-radius:0".into()),
+        (BLOCK, 1.0, "inset:0% 0% 0% 0%;border-radius:0".into()),
+        (
+            UNDERLINE,
+            0.5,
+            format!("inset:calc(80% + -0.6 * {LINE}) 20% 20% 20%;border-radius:0"),
+        ),
+    ] {
+        let look = format!("{look}|animation=pulse");
+        assert_eq!(moved(&look, time), place, "{look:?} at {time} s");
+    }
+    assert_eq!(
+        moved("\x1b[2 q|animation=pulse;shape=rounded-block", 0.5),
+        "inset:20% 20% 20% 20%;border-radius:0.075em"
+    );
+    assert_eq!(
+        moved("\x1b[2 q|animation=pulse;shape=circle", 0.5),
+        "inset:calc(50% + -0.3ch) 20% calc(50% + -0.3ch) 20%;border-radius:1ch"
+    );
+}
+
+#[test]
+fn a_bounce_moves_a_smaller_shape_from_the_bottom_of_the_cell_to_its_top() {
+    for (look, time, inset) in [
+        (BLOCK, 0.0, "25% 12.5% 0% 12.5%".to_string()),
+        // The sine of 30 degrees is a half.
+        (BLOCK, 1.0 / 6.0, "12.5% 12.5% 12.5% 12.5%".into()),
+        (BLOCK, 0.5, "0% 12.5% 25% 12.5%".into()),
+        (
+            UNDERLINE,
+            0.0,
+            format!("calc(100% + -0.75 * {LINE}) 12.5% 0% 12.5%"),
+        ),
+        (
+            UNDERLINE,
+            0.5,
+            format!("0% 12.5% calc(100% + -0.75 * {LINE}) 12.5%"),
+        ),
+    ] {
+        let look = format!("{look}|animation=bounce");
+        let place = format!("inset:{inset};border-radius:0");
+        assert_eq!(moved(&look, time), place, "{look:?} at {time} s");
+    }
+}

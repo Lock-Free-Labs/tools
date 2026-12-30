@@ -7,6 +7,8 @@ use termstate::{TerminalState, TerminalTheme};
 
 use crate::types::{EventType, Recording, Seconds};
 
+use screen::Screen;
+
 pub mod cursor;
 pub mod playback;
 pub mod screen;
@@ -251,6 +253,12 @@ impl Preview {
             self.take_snapshot_if_due(event.time);
         }
         &self.current
+    }
+
+    /// The screen at `at`: the terminal of [`Self::seek`] with its cursor. A cursor that
+    /// blinks or moves is in the phase that it has at `at` in a video.
+    pub fn screen_at(&mut self, at: Seconds) -> Screen {
+        Screen::of(self.seek(at), 0.0)
     }
 
     /// Puts `current` at the best point to replay forward to `target`.

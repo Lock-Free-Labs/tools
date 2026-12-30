@@ -11,7 +11,7 @@ use super::Document;
 use crate::format::format_duration;
 use crate::pipeline::TimeMap;
 use crate::preview::playback::{advance, play_from, step_frame, Playhead, Rate, FRAME_INTERVAL};
-use crate::preview::screen::{hex, Screen};
+use crate::preview::screen::hex;
 use crate::preview::{Preview, PreviewTheme};
 use crate::types::{Recording, Seconds};
 
@@ -319,7 +319,7 @@ pub(super) fn PreviewPane(
             let preview = slot.insert(
                 current.unwrap_or_else(|| Preview::new(Arc::clone(&rendered.recording), theme)),
             );
-            Some(Ok(Screen::of(preview.seek(at))))
+            Some(Ok(preview.screen_at(at)))
         }
         Some(Err(error)) => {
             // The pane cannot show the old engine, so drop it and its snapshots.

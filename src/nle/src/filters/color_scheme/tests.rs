@@ -982,7 +982,6 @@ fn a_sequence_open_at_the_end_of_a_range_gets_the_restore_before_it() {
 fn the_preview_shows_the_colors_of_the_theme() {
     use std::sync::Arc;
 
-    use crate::preview::screen::Screen;
     use crate::preview::Preview;
     use crate::types::{EditProject, Recording};
 
@@ -996,7 +995,7 @@ fn the_preview_shows_the_colors_of_the_theme() {
 
     let rendered = crate::filters::registry().render(&project).unwrap();
     let mut preview = Preview::new(Arc::new(rendered), PreviewTheme::Dracula);
-    let screen = Screen::of(preview.seek(Seconds::new(2.0).unwrap()));
+    let screen = preview.screen_at(Seconds::new(2.0).unwrap());
 
     let palette = PreviewTheme::SolarizedLight.palette();
     assert_eq!(screen.background, palette.background);
