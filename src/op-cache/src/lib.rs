@@ -313,11 +313,17 @@ struct CacheEntry {
 type CacheFile = HashMap<String, CacheEntry>;
 
 /// Gives the text of the time of a fetch for the cache file: `at` in RFC 3339 and
-/// UTC, with the digits of the second that it needs, for example
-/// `2026-07-01T17:30:05.123456789Z`. A file of an older version can hold `+00:00` in
-/// place of the `Z`.
+/// UTC, with 0, 3, 6, or 9 digits of the second, for example
+/// `2026-07-01T17:30:05.500Z`. A file of an older version can hold `+00:00` in place
+/// of the `Z`.
 fn fetch_time(at: Timestamp) -> String {
-    at.to_string()
+    let digits = match at.subsec_nanosecond() {
+        0 => 0,
+        nanos if nanos % 1_000_000 == 0 => 3,
+        nanos if nanos % 1_000 == 0 => 6,
+        _ => 9,
+    };
+    format!("{at:.digits$}")
 }
 
 /// The cache key prefix that every field list of one item shares.
