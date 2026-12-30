@@ -419,14 +419,16 @@ mod tests {
         );
     }
 
-    /// One frame holds the bytes between its two readings, thus no window limits them.
+    /// The bytes, the rates, and the time of one frame are those of its interval.
     #[test]
-    fn one_frame_has_no_window() {
-        assert_eq!(window(&[], Mode::OneShot), Ok(Duration::MAX));
-        assert_eq!(
-            window(&["--window", "10s"], Mode::OneShot),
-            Ok(Duration::MAX)
-        );
+    fn the_window_of_one_frame_is_its_interval() {
+        for given in [&[][..], &["--window", "1h"]] {
+            let arguments = [&["--interval", "1500ms"], given].concat();
+            assert_eq!(
+                window(&arguments, Mode::OneShot),
+                Ok(Duration::from_millis(1500))
+            );
+        }
     }
 
     #[test]
@@ -447,7 +449,7 @@ mod tests {
     #[test]
     fn the_default_window_is_too_short_only_for_the_live_view() {
         let interval = ["--interval", "2m"];
-        assert_eq!(window(&interval, Mode::OneShot), Ok(Duration::MAX));
+        assert_eq!(window(&interval, Mode::OneShot), Ok(Duration::from_mins(2)));
         let error = window(&interval, Mode::Live).expect_err("a window that is too short");
         assert!(
             error.starts_with(
@@ -499,13 +501,13 @@ mod tests {
                 "nvme1  A model   41 °C   spare 100 % (threshold 10 %)   used 7 %",
                 "  read           512,000,000 B   488.28 MiB",
                 "  written  1,024,000,000,000 B   953.67 GiB",
-                "  write   256.0 MiB/s  512.00 MiB in 2s",
-                "  read    512.0 KiB/s    1.00 MiB in 2s",
+                "  write   256.0 MiB/s  256.00 MiB in 1s",
+                "  read    512.0 KiB/s  512.00 KiB in 1s",
                 "",
                 "nvme0  A model   SMART data needs root. Run: sudo \"$(command -v seessd)\" nvme1 \
                  nvme0",
-                "  write         0 B/s         0 B in 2s",
-                "  read          0 B/s         0 B in 2s",
+                "  write         0 B/s         0 B in 1s",
+                "  read          0 B/s         0 B in 1s",
             ]
         );
         let narrow = one_frame(&history, Units::Iec, 80);
