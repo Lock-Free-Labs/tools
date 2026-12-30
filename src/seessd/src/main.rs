@@ -407,6 +407,25 @@ mod tests {
         assert!(widest <= Some(80), "{widest:?}");
     }
 
+    /// `-h` gives only the first paragraph of the description, thus that paragraph names
+    /// each kind of value.
+    #[test]
+    fn the_short_help_names_each_kind_of_value() {
+        let help = testcolor::strip_ansi(&Cli::command().render_help().to_string());
+        let (description, _) = help.split_once("\n\n").expect("a description");
+        for value in [
+            "SMART values",
+            "write rate",
+            "requests in flight",
+            "backlog",
+        ] {
+            assert!(
+                description.contains(value),
+                "no {value:?} in {description:?}"
+            );
+        }
+    }
+
     /// The labels come from a frame of a host that gives no backlog, and not from the help.
     #[test]
     fn the_help_describes_each_row_of_a_frame() {
