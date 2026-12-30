@@ -74,25 +74,25 @@ skipped: 1 exited before faulte read it (19.6% of the faults), 77 zombies, 2 wer
 │ 39450 ┆ timmattison   ┆ 689      ┆ 15.0% ┆ 19 MB  ┆ 3s      ┆ /Volumes/SamsungSSDs/code/tools-worktrees/issue-510/ta ┆         ┆       ┆           │
 │       ┆               ┆          ┆       ┆        ┆         ┆ rget/debug/deps/repository-e0e5ec02b6d5fc96            ┆         ┆       ┆           │
 ├╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌┤
-│ 40242 ┆ scyloswork    ┆ 573      ┆ 12.5% ┆ 29 MB  ┆ 5h 3m   ┆ gsw                                                    ┆         ┆       ┆           │
+│ 40242 ┆ scyloswork    ┆ 573      ┆ 12.5% ┆ 29 MB  ┆ 5h 03m  ┆ gsw                                                    ┆         ┆       ┆           │
 ├╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌┤
 │ 66335 ┆ timmattison   ┆ 296      ┆ 6.5%  ┆ 8 MB   ┆ 5h 52m  ┆ mosh-server new -c 256 -s -l LANG=en_US.UTF-8 -l       ┆         ┆       ┆           │
 │       ┆               ┆          ┆       ┆        ┆         ┆ MOSH_CLIENT_IMAGES=kitty,sixel,iterm2                  ┆         ┆       ┆           │
 ├╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌┤
-│ 659   ┆ _windowserver ┆ 129      ┆ 2.8%  ┆ 191 MB ┆ 24d 0h  ┆ /System/Library/PrivateFrameworks/SkyLight.framework/R ┆         ┆       ┆           │
+│ 659   ┆ _windowserver ┆ 129      ┆ 2.8%  ┆ 191 MB ┆ 24d 00h ┆ /System/Library/PrivateFrameworks/SkyLight.framework/R ┆         ┆       ┆           │
 │       ┆               ┆          ┆       ┆        ┆         ┆ esources/WindowServer -daemon                          ┆         ┆       ┆           │
 ├╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌┤
-│ 908   ┆ root          ┆ 88       ┆ 1.9%  ┆ 42 MB  ┆ 24d 0h  ┆ /opt/homebrew/opt/tailscale/bin/tailscaled             ┆         ┆       ┆           │
+│ 908   ┆ root          ┆ 88       ┆ 1.9%  ┆ 42 MB  ┆ 24d 00h ┆ /opt/homebrew/opt/tailscale/bin/tailscaled             ┆         ┆       ┆           │
 ├╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌┤
 │ 26222 ┆ scyloswork    ┆ 54       ┆ 1.2%  ┆ 58 MB  ┆ 4h 12m  ┆ /Applications/Stats.app/Contents/MacOS/Stats           ┆         ┆       ┆           │
 ├╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌┤
-│ 68603 ┆ scyloswork    ┆ 47       ┆ 1.0%  ┆ 43 MB  ┆ 8h 3m   ┆ /Applications/Wispr Flow.app/Contents/Resources/swift- ┆         ┆       ┆           │
+│ 68603 ┆ scyloswork    ┆ 47       ┆ 1.0%  ┆ 43 MB  ┆ 8h 03m  ┆ /Applications/Wispr Flow.app/Contents/Resources/swift- ┆         ┆       ┆           │
 │       ┆               ┆          ┆       ┆        ┆         ┆ helper-app-dist/Wispr Flow.app/Contents/MacOS/Wispr    ┆         ┆       ┆           │
 │       ┆               ┆          ┆       ┆        ┆         ┆ Flow                                                   ┆         ┆       ┆           │
 ├╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌┤
 │ 88885 ┆ _coreaudiod   ┆ 44       ┆ 1.0%  ┆ 43 MB  ┆ 10d 19h ┆ /usr/sbin/coreaudiod                                   ┆         ┆       ┆           │
 ├╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌┼╌╌╌╌╌╌╌╌╌╌╌┤
-│ 7205  ┆ timmattison   ┆ 34       ┆ 0.8%  ┆ 11 MB  ┆ 3d 0h   ┆ mosh-server new -c 256 -s -l LANG=en_US.UTF-8 -l       ┆         ┆       ┆           │
+│ 7205  ┆ timmattison   ┆ 34       ┆ 0.8%  ┆ 11 MB  ┆ 3d 00h  ┆ mosh-server new -c 256 -s -l LANG=en_US.UTF-8 -l       ┆         ┆       ┆           │
 │       ┆               ┆          ┆       ┆        ┆         ┆ MOSH_CLIENT_IMAGES=kitty,sixel,iterm2                  ┆         ┆       ┆           │
 └───────┴───────────────┴──────────┴───────┴────────┴─────────┴────────────────────────────────────────────────────────┴─────────┴───────┴───────────┘
 … 1,734 more processes made 10.0% of all faults

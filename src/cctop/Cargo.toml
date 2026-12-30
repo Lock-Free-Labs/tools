@@ -23,6 +23,7 @@ childenv.workspace = true
 clap.workspace = true
 clocktext.workspace = true
 crossterm.workspace = true
+durations.workspace = true
 notify.workspace = true
 proctree.workspace = true
 ratatui.workspace = true

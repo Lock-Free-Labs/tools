@@ -9,6 +9,8 @@
 //! This module holds the data model and the two renders. It reads nothing from
 //! the machine. The caller fills a [`ProcessCard`] and prints it.
 
+use std::time::Duration;
+
 use comfy_table::{presets::UTF8_FULL, ContentArrangement, Table};
 
 /// Key of the PID row.
@@ -354,29 +356,6 @@ pub(crate) fn ancestor_command(snapshot_command: Option<&str>, tree_comm: Option
         .to_string()
 }
 
-/// Formats an elapsed time in its two largest units.
-///
-/// # Arguments
-///
-/// * `seconds` - The elapsed time in seconds
-///
-/// # Returns
-///
-/// For example `59s`, `9m 23s`, `2h 5m`, or `3d 4h`.
-pub(crate) fn format_elapsed(seconds: u64) -> String {
-    let (days, hours) = (seconds / 86_400, seconds % 86_400 / 3_600);
-    let (minutes, rest) = (seconds % 3_600 / 60, seconds % 60);
-    if seconds < 60 {
-        format!("{rest}s")
-    } else if seconds < 3_600 {
-        format!("{minutes}m {rest}s")
-    } else if seconds < 86_400 {
-        format!("{hours}h {minutes}m")
-    } else {
-        format!("{days}d {hours}h")
-    }
-}
-
 /// Formats the start time as a time in `zone`, with the elapsed time.
 ///
 /// # Arguments
@@ -406,7 +385,7 @@ where
     Some(format!(
         "{} ({} ago)",
         clocktext::date_clock_seconds(&time, zone),
-        format_elapsed(run_seconds)
+        durations::elapsed(Duration::from_secs(run_seconds))
     ))
 }
 
@@ -529,25 +508,6 @@ mod tests {
         let raw = card.raw_lines();
         let want = format!("command: {cmd}");
         assert_eq!(raw.iter().filter(|l| **l == want).count(), 1);
-    }
-
-    #[test]
-    fn format_elapsed_gives_the_two_largest_units() {
-        let cases: [(u64, &str); 10] = [
-            (0, "0s"),
-            (59, "59s"),
-            (60, "1m 0s"),
-            (563, "9m 23s"),
-            (3599, "59m 59s"),
-            (3600, "1h 0m"),
-            (7500, "2h 5m"),
-            (86399, "23h 59m"),
-            (86400, "1d 0h"),
-            (273_600, "3d 4h"),
-        ];
-        for (seconds, want) in cases {
-            assert_eq!(format_elapsed(seconds), want, "for {seconds}");
-        }
     }
 
     #[test]
@@ -779,5 +739,24 @@ mod tests {
             Some("2001-09-09 3:46:40 AM (9m 23s ago)".to_string())
         );
         assert_eq!(started(0, 5, &chrono::Utc), None);
+    }
+
+    /// The elapsed time has the shared form of [`durations::elapsed`]: two digits in
+    /// the second unit, and a cap at 100 days.
+    #[test]
+    fn started_gives_the_elapsed_time_in_the_shared_form() {
+        for (run_seconds, elapsed) in [
+            (59, "59s"),
+            (60, "1m 00s"),
+            (7_500, "2h 05m"),
+            (273_600, "3d 04h"),
+            (100 * 86_400, ">99d"),
+        ] {
+            assert_eq!(
+                started(1_000_000_000, run_seconds, &chrono::Utc),
+                Some(format!("2001-09-09 1:46:40 AM ({elapsed} ago)")),
+                "for {run_seconds}"
+            );
+        }
     }
 }

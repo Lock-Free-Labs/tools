@@ -38,33 +38,6 @@ pub struct Report {
     pub unreadable: usize,
 }
 
-/// Renders a duration as the two largest units that carry information.
-///
-/// # Examples
-///
-/// ```
-/// use occ::format_uptime;
-///
-/// assert_eq!(format_uptime(45), "45s");
-/// assert_eq!(format_uptime(3_930), "1h 5m");
-/// ```
-#[must_use]
-pub fn format_uptime(seconds: u64) -> String {
-    const MINUTE: u64 = 60;
-    const HOUR: u64 = 60 * MINUTE;
-    const DAY: u64 = 24 * HOUR;
-
-    if seconds >= DAY {
-        format!("{}d {}h", seconds / DAY, (seconds % DAY) / HOUR)
-    } else if seconds >= HOUR {
-        format!("{}h {}m", seconds / HOUR, (seconds % HOUR) / MINUTE)
-    } else if seconds >= MINUTE {
-        format!("{}m {}s", seconds / MINUTE, seconds % MINUTE)
-    } else {
-        format!("{seconds}s")
-    }
-}
-
 /// Builds the report: every running session, oldest release first, and a count
 /// of what the rows leave out.
 ///
@@ -120,7 +93,7 @@ pub fn build(facts: &[ProcessFact], registry: &dyn Registry) -> Report {
 
 #[cfg(test)]
 mod tests {
-    use super::{build, format_uptime, SessionReport};
+    use super::{build, SessionReport};
     use crate::registry::Registry;
     use crate::session::SessionId;
     use crate::ProcessFact;
@@ -182,18 +155,6 @@ mod tests {
         rows.iter()
             .map(|row| row.session.as_ref().map(SessionId::to_string))
             .collect()
-    }
-
-    #[test]
-    fn renders_a_duration_in_its_two_largest_units() {
-        assert_eq!(format_uptime(0), "0s");
-        assert_eq!(format_uptime(45), "45s");
-        assert_eq!(format_uptime(90), "1m 30s");
-        assert_eq!(format_uptime(3_600), "1h 0m");
-        assert_eq!(format_uptime(3_930), "1h 5m");
-        assert_eq!(format_uptime(86_400), "1d 0h");
-        // The longest-running session observed on a live machine: 45 days.
-        assert_eq!(format_uptime(3_913_140), "45d 6h");
     }
 
     #[test]

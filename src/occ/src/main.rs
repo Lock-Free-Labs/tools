@@ -8,7 +8,8 @@ use colored::Colorize;
 use comfy_table::{Attribute, Cell, Color, ContentArrangement, Table};
 use occ::report::{Report, SessionReport};
 use occ::session::SessionId;
-use occ::{build, format_uptime, gather_processes, SessionRegistry};
+use occ::{build, gather_processes, SessionRegistry};
+use std::time::Duration;
 
 /// Shown when a value could not be read.
 const ABSENT: &str = "—";
@@ -78,7 +79,7 @@ fn render(sessions: &[SessionReport]) -> Table {
         table.add_row([
             Cell::new(row.pid),
             release,
-            Cell::new(format_uptime(row.uptime_secs)),
+            Cell::new(durations::elapsed(Duration::from_secs(row.uptime_secs))),
             render_session(row.session.as_ref()),
             directory,
         ]);
@@ -304,6 +305,31 @@ mod tests {
             drawn.contains(ABSENT),
             "the table must mark the session that recorded nothing, found:\n{drawn}"
         );
+    }
+
+    /// The time has the shared form of [`durations::elapsed`]: two digits in the
+    /// second unit, and a cap at 100 days.
+    #[test]
+    fn the_table_shows_the_open_time_in_the_shared_form() {
+        for (uptime_secs, text) in [
+            (45, "45s"),
+            (3_930, "1h 05m"),
+            // The longest session that one Mac showed: 45 days.
+            (3_913_140, "45d 06h"),
+            (100 * 86_400, ">99d"),
+        ] {
+            let session = SessionReport {
+                uptime_secs,
+                ..row(1, "2.1.196", None)
+            };
+            let mut table = render(&[session]);
+            table.force_no_tty().set_width(120);
+            let drawn = visible(&table.to_string());
+            assert!(
+                drawn.contains(&format!(" {text} ")),
+                "{uptime_secs} s must show as {text:?}, found:\n{drawn}"
+            );
+        }
     }
 
     #[test]

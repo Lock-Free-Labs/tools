@@ -1,8 +1,11 @@
-//! A duration as text: the text of a flag or of a setting, and the same text back.
+//! A duration as text: the text of a flag or of a setting, the same text back, and
+//! the elapsed time that a person reads.
 //!
 //! Eight tools of this workspace read a duration from text, and each one had its
 //! own parser. The parsers did not accept the same units, and their messages did
-//! not agree. This crate holds the two grammars and the one writer.
+//! not agree. Four tools wrote an elapsed time in its two largest units, and two of
+//! them did not pad the second unit. This crate holds the two grammars and the two
+//! writers.
 //!
 //! ```
 //! use std::time::Duration;
@@ -10,6 +13,7 @@
 //! let window = durations::parse("90m").unwrap();
 //! assert_eq!(window, Duration::from_mins(90));
 //! assert_eq!(durations::write(window), "90m");
+//! assert_eq!(durations::elapsed(window), "1h 30m");
 //! ```
 //!
 //! # The two grammars
@@ -21,13 +25,20 @@
 //!
 //! In each grammar, spaces around the text do not count. No input causes a panic.
 //!
+//! # The two writers
+//!
+//! - [`write()`] is for a duration that a person chose, such as a window or an
+//!   interval. The text is exact to 1 ms.
+//! - [`elapsed`] is for a time that the tool measured, such as an age. The text is
+//!   short, and it is never wider than 7 columns.
+//!
 //! # What stays with the caller
 //!
 //! A maximum, a minimum for [`parse`], a default, and the name of the flag or of
 //! the setting. A tool that has an error type wraps [`ParseError`] in it. But a
 //! tool that accepts different forms builds its message from
-//! [`ParseError::fault`]. `repo_guards::duration_wall` refuses a second parser in
-//! this workspace.
+//! [`ParseError::fault`]. `repo_guards::duration_wall` refuses a second parser and
+//! a second writer in this workspace.
 
 use std::fmt;
 use std::time::Duration;
@@ -264,12 +275,44 @@ pub fn write(duration: Duration) -> String {
     format!("{}{name}", millis / millis_per_unit)
 }
 
+/// The seconds in one minute.
+const MINUTE: u64 = 60;
+
+/// The seconds in one hour.
+const HOUR: u64 = 60 * MINUTE;
+
+/// The seconds in one day.
+const DAY: u64 = 24 * HOUR;
+
+/// The first duration that [`elapsed`] does not count, in seconds. A count of
+/// three digits makes the text wider than 7 columns.
+const HUNDRED_DAYS: u64 = 100 * DAY;
+
+/// Writes the two largest units of the duration, the second one with two digits:
+/// `45s`, `12m 03s`, `2h 14m`, `3d 04h`. From 100 days, the text is `>99d`.
+///
+/// The text is never wider than 7 columns, thus a column of times has a fixed
+/// width. A part below 1 second is lost. [`parse`] refuses `0s`, `>99d`, and each
+/// text of two units.
+#[must_use]
+pub fn elapsed(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    if seconds < MINUTE {
+        format!("{seconds}s")
+    } else if seconds < HOUR {
+        format!("{}m {:02}s", seconds / MINUTE, seconds % MINUTE)
+    } else if seconds < DAY {
+        format!("{}h {:02}m", seconds / HOUR, seconds % HOUR / MINUTE)
+    } else if seconds < HUNDRED_DAYS {
+        format!("{}d {:02}h", seconds / DAY, seconds % DAY / HOUR)
+    } else {
+        ">99d".to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The seconds in one day.
-    const DAY: u64 = 86_400;
 
     /// The largest number of days that a `Duration` holds.
     const MOST_DAYS: u64 = u64::MAX / DAY;
@@ -485,6 +528,60 @@ mod tests {
     fn write_gives_the_text_of_parse_back_in_each_unit() {
         for text in ["500ms", "45s", "90m", "8h", "2d"] {
             assert_eq!(parse(text).map(write).as_deref(), Ok(text));
+        }
+    }
+
+    /// Each edge of [`elapsed`] in seconds, and its text.
+    const ELAPSED_CASES: [(u64, &str); 17] = [
+        (0, "0s"),
+        (45, "45s"),
+        (59, "59s"),
+        (60, "1m 00s"),
+        (723, "12m 03s"),
+        (3_599, "59m 59s"),
+        (3_600, "1h 00m"),
+        (3_930, "1h 05m"),
+        (8_040, "2h 14m"),
+        (86_399, "23h 59m"),
+        (86_400, "1d 00h"),
+        (3 * DAY + 4 * HOUR, "3d 04h"),
+        (99 * DAY, "99d 00h"),
+        (100 * DAY - 1, "99d 23h"),
+        (100 * DAY, ">99d"),
+        (1_000 * DAY, ">99d"),
+        (u64::MAX, ">99d"),
+    ];
+
+    #[test]
+    fn elapsed_writes_the_two_largest_units_and_a_cap() {
+        for (seconds, expected) in ELAPSED_CASES {
+            assert_eq!(
+                elapsed(Duration::from_secs(seconds)),
+                expected,
+                "{seconds} s"
+            );
+        }
+    }
+
+    #[test]
+    fn elapsed_drops_the_part_below_1_second() {
+        assert_eq!(elapsed(Duration::from_millis(999)), "0s");
+        assert_eq!(elapsed(Duration::new(59, 999_999_999)), "59s");
+        assert_eq!(elapsed(Duration::MAX), ">99d");
+    }
+
+    /// The text is ASCII, thus one byte is one column.
+    #[test]
+    fn elapsed_is_never_wider_than_7_columns() {
+        let edges = ELAPSED_CASES.map(|(seconds, _)| seconds);
+        for seconds in edges.into_iter().chain((0..200 * DAY).step_by(997)) {
+            let text = elapsed(Duration::from_secs(seconds));
+            assert!(text.is_ascii(), "{seconds} s gave {text:?}");
+            assert!(
+                (2..=7).contains(&text.len()),
+                "{seconds} s gave {text:?}, which has {} columns",
+                text.len()
+            );
         }
     }
 

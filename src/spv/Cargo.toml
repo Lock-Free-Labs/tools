@@ -11,6 +11,7 @@ path = "src/main.rs"
 [dependencies]
 childenv.workspace = true
 clocktext.workspace = true
+durations.workspace = true
 sysinfo.workspace = true
 clap.workspace = true
 anyhow.workspace = true

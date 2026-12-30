@@ -88,8 +88,8 @@ impl fmt::Display for SessionState {
     /// `idle 3h 12m`, `idle ?`, the text of another status as is, or
     /// `unknown`.
     ///
-    /// The idle time is in the format of `occ`, so the two tools print an age
-    /// the same way. That format drops the part of a second.
+    /// The idle time is in the form of [`durations::elapsed`], which drops the part
+    /// of a second.
     ///
     /// The text obeys the width and the alignment of the format, the same as
     /// a bare `str`.
@@ -99,7 +99,7 @@ impl fmt::Display for SessionState {
             Self::Busy => BUSY,
             Self::Waiting => WAITING,
             Self::Idle { for_: Some(for_) } => {
-                idle = format!("{IDLE} {}", occ::format_uptime(for_.as_secs()));
+                idle = format!("{IDLE} {}", durations::elapsed(*for_));
                 &idle
             }
             Self::Idle { for_: None } => {
@@ -181,8 +181,8 @@ mod tests {
         }
     }
 
-    /// The text of each state: the name of the status, the idle time as `occ`
-    /// prints an age, `?` for an unknown idle time, and the text of a status
+    /// The text of each state: the name of the status, the idle time in the
+    /// form of `durations::elapsed`, `?` for an unknown idle time, and the text of a status
     /// that `occ` does not know, as is.
     #[test]
     fn each_state_prints_as_the_ranking_shows_it() {
@@ -199,7 +199,7 @@ mod tests {
                 SessionState::Idle {
                     for_: Some(Duration::from_secs(2 * 86_400 + 5 * 3_600)),
                 },
-                "idle 2d 5h",
+                "idle 2d 05h",
             ),
             (
                 SessionState::Idle {

@@ -1136,7 +1136,9 @@ signature, or the prompt of a model. Such a call says so at its site with
 
 Every tool in this repository that reads a duration from text **must** read it
 through the `durations` library crate at `src/durations/`, and it **must** write
-that form back through the same crate. A second parser fails the guard.
+that form back through the same crate. A tool that shows an elapsed time to a
+person **must** write it with `durations::elapsed`. A second parser or a second
+writer fails the guard.
 
 ### Why
 
@@ -1145,16 +1147,21 @@ agree: `2d` was an error for `seescc` and `krt`, and `500ms` was an error for
 `ha`. A person learns one form, and then a different tool refuses it. Issue #925
 moved the copies into one crate.
 
+Four tools each had a function that wrote an elapsed time in its two largest
+units. For the same time, `ha` gave `2h 05m`, and `spv` and `occ` gave `2h 5m`.
+Issue #926 moved them into the same crate.
+
 ### Usage
 
-Take the crate with `durations.workspace = true`. It has two grammars and one
-writer:
+Take the crate with `durations.workspace = true`. It has two grammars and two
+writers:
 
 | Function | Text |
 | --- | --- |
 | `parse(text)` | a whole number above 0 and one unit: `ms`, `s`, `m`, `h` or `d` |
 | `parse_seconds(text, min)` | a decimal number of seconds, at least `min` |
 | `write(duration)` | the largest unit that divides the duration exactly: `2d`, `90m`, `500ms` |
+| `elapsed(duration)` | the two largest units, the second one with two digits: `45s`, `12m 03s`, `2h 14m`, `3d 04h`. `>99d` from 100 days |
 
 ```rust
 #[arg(long, default_value = "15m", value_parser = durations::parse)]
@@ -1166,6 +1173,11 @@ refresh: Duration,
 
 - **Use `parse` for a new flag.** `parse_seconds` is for a flag that takes a
   number of seconds already.
+- **Use `write` for a duration that a person chose**, such as a window or an
+  interval. **Use `elapsed` for a time that the tool measured**, such as an age.
+- `elapsed` is never wider than 7 columns, and it drops a part below 1 second. A
+  tool that holds an integer makes a `Duration` from it first, with
+  `Duration::from_secs` or `Duration::from_millis`.
 - `parse` reads each text of `write` back, except `0s`. `write` drops a part below
   1 ms.
 - `ParseError` names the text, the fault, and the accepted forms. A tool with an
@@ -1178,16 +1190,47 @@ refresh: Duration,
 ### The Guard
 
 `repo_guards::duration_wall` parses each file that cargo compiles, except the
-files of `src/durations/`. It refuses a function or a method that has one
-parameter of the type `&str` and that returns `Result<Duration, _>` or
-`Option<Duration>`. A `self` does not count as a parameter. The rule includes test
+files of `src/durations/`. It refuses three forms of a function or a method:
+
+1. **A parser**: one parameter of the type `&str`, and the result
+   `Result<Duration, _>` or `Option<Duration>`.
+2. **A writer by its types**: one parameter of the type `Duration` or `&Duration`,
+   and the result `String` or `Option<String>`.
+3. **A writer by its name**: the name starts with `format_`, and it has the word
+   `elapsed`, `duration`, `age` or `uptime` between its underscores. The types do
+   not matter. A function with no parameter and no `self` passes, because the tests
+   of a writer have such names.
+
+In the forms 1 and 2, a `self` does not count as a parameter. The rules include test
 code and the body of a macro call.
 
 A file that does not parse is a refusal and not a clean report.
 
+### The Exemptions
+
 `repo_guards::duration_wall::EXEMPTIONS` keys each entry on (file, function), and
-one entry excuses one function. An entry that matches nothing fails too. The list
-is empty.
+one entry excuses one function. An entry that matches nothing fails too. Each entry
+is a writer of a form that `durations` does not hold:
+
+| Function | Its form |
+| --- | --- |
+| `seconds` in `src/faulte/src/render.rs` | seconds with one decimal (`4.0 s`) |
+| `format_duration` in `src/gitrdun/src/ollama.rs` | the largest unit only, as a word for the prompt of a model (`3 days`) |
+| `clock` in `src/gitscratch/src/console/progress.rs` | a clock with colons (`1:02:05`) |
+| `format_duration_seconds` in `src/gr8/src/main.rs` | three units (`1h 23m 45s`) |
+| `format_age_detailed` in `src/gsw/src/age.rs` | years and months, no space, and a column of its own width (`5y6mo`) |
+| `format_duration` in `src/nle/src/format.rs` | tenths of a second (`1m 0.0s`) |
+| `format_positive_duration` in `src/nle/src/format.rs` | the same, and words for less than one tenth |
+| `did_not_close_within` in `src/popstop/src/message.rs` | a full message that holds the time |
+| `seconds_text` in `src/popstop/src/message.rs` | a count of seconds as words (`1 second`) |
+| `format_duration` in `src/prcp/src/main.rs` | parts of a second (`1.23s`, `45.6ms`) |
+| `format_duration` in `src/prgz/src/lib.rs` | parts of a second, in the form of a locale |
+| `format_uptime` in `src/ufa/src/commands/devices.rs` | three units with no seconds, and a mark for no data (`3d 4h 5m`) |
+| `elapsed` in `src/wn/src/envelope.rs` | tenths of a second below one minute, and three units (`1h 2m 3s`) |
+| `spelled` in `src/wn/src/progress.rs` | three units and no space (`1h2m3s`) |
+
+**Add an entry only for a different form.** A function that writes the two largest
+units moves to `durations::elapsed`.
 
 ### What the Guard Does Not Prove
 
@@ -1195,27 +1238,37 @@ is empty.
   of seconds. `diskhog`, `faulte` and `glance` had such copies.
 - A parser with a different parameter, such as the `Option<&str>` of `seconds` in
   `src/wn/src/build.rs`, or with a second parameter.
-- A closure, a `Duration` with a different name, and a `Duration` that is deeper in
-  the return type, for example `Result<Option<Duration>, _>`.
-- A second writer.
+- A writer that takes a number and has a different name, such as `left_cell` in
+  `src/lg/src/render.rs`, or a writer that takes a `Duration` and a second
+  parameter.
+- A writer that gives a different type, such as a `Cow<str>`, or that writes into a
+  buffer or a formatter.
+- A closure, a `Duration` with a different name, such as `chrono::TimeDelta`, and a
+  `Duration` that is deeper in a type, for example `Result<Option<Duration>, _>`.
 
 ### Guards Enforcing This
 
 - `repo_guards::duration_wall` (`src/repo-guards/src/duration_wall.rs`) — no file
-  that cargo compiles holds a parser of a duration outside the crate `durations`.
+  that cargo compiles holds a parser or a writer of a duration outside the crate
+  `durations`, other than the exempt ones.
   `src/repo-guards/tests/integration/duration_wall.rs` holds one fixture for each
   form, and one test that audits this workspace.
 
 ### Tools Currently Using durations
 
+- `cctop` - the `TIME` column of the table
 - `cwt` - the time limits `CWT_PR_TIMEOUT` and `CWT_STATUS_TIMEOUT`, in seconds
 - `diskhog` - `--refresh`, in seconds
-- `faulte` - each flag of a `Span`, which also reads a bare number as seconds
+- `faulte` - each flag of a `Span`, which also reads a bare number as seconds, and
+  each age, each idle time, and the length of the history
 - `glance` - `--interval`, in seconds
-- `ha` - `window` and `interval`, and the window in the titles
+- `ha` - `window` and `interval`, the window in the titles, and each time that is
+  not an estimate
 - `krt` - each flag of a duration, and each period that it prints
+- `occ` - the `OPEN FOR` column of the table
 - `portcul` - `--refresh`, in seconds
 - `seescc` - `poll_interval` and `window`, and the window in the footer
+- `spv` - the time since the start of a process, in the card
 
 ## Video Frames
 

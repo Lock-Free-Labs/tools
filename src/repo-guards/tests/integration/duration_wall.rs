@@ -23,7 +23,8 @@ const LIBRARY: &str = "src/one/src/lib.rs";
 /// The file that [`ONE_EXEMPTION`] names.
 const EXEMPT_FILE: &str = "src/one/src/date.rs";
 
-/// An exemption list of the tests. The list of the workspace is empty.
+/// An exemption list of the tests, thus a change of the list of the workspace changes
+/// no result here.
 const ONE_EXEMPTION: &[Exemption] = &[Exemption {
     file: EXEMPT_FILE,
     function: "parse_duration",
@@ -33,7 +34,7 @@ const ONE_EXEMPTION: &[Exemption] = &[Exemption {
 /// A file of this workspace that reads a duration through the crate `durations`.
 const PRODUCT_FILE: &str = "src/portcul/src/main.rs";
 
-/// The library root of the one crate that reads a duration from text.
+/// The library root of the one crate that reads and writes a duration.
 const OWNER_LIBRARY: &str = "src/durations/src/lib.rs";
 
 /// Build a workspace with one member for each of `files`, whose paths have the
@@ -57,7 +58,7 @@ fn workspace(files: &[(&str, &str)]) -> TempDir {
     directory
 }
 
-/// The parsers that the audit reports for a workspace with `files`, as
+/// The functions that the audit reports for a workspace with `files`, as
 /// `path:line: function`.
 fn reported(files: &[(&str, &str)]) -> Vec<String> {
     reported_with(files, duration_wall::EXEMPTIONS)
@@ -85,14 +86,19 @@ fn reported_with(files: &[(&str, &str)], exemptions: &'static [Exemption]) -> Ve
 
 /// Asserts that a library with `source` gives one parser: `parse`, on `line`.
 fn assert_refuses(source: &str, line: usize) {
+    assert_finds(source, line, "parse");
+}
+
+/// Asserts that a library with `source` gives one finding: `function`, on `line`.
+fn assert_finds(source: &str, line: usize, function: &str) {
     assert_eq!(
         reported(&[(LIBRARY, source)]),
-        [format!("{LIBRARY}:{line}: parse")],
+        [format!("{LIBRARY}:{line}: {function}")],
         "for the source:\n{source}"
     );
 }
 
-/// Asserts that a library with `source` gives no parser.
+/// Asserts that a library with `source` gives no finding.
 fn assert_passes(source: &str) {
     assert_eq!(
         reported(&[(LIBRARY, source)]),
@@ -102,7 +108,7 @@ fn assert_passes(source: &str) {
 }
 
 // ---------------------------------------------------------------------------
-// The refused forms.
+// The refused forms of a parser.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -207,8 +213,160 @@ fn reports_each_parser_in_the_order_of_the_files_and_the_lines() {
 }
 
 // ---------------------------------------------------------------------------
+// The refused forms of a writer.
+// ---------------------------------------------------------------------------
+
+#[test]
+fn refuses_a_function_that_takes_a_duration_and_returns_a_string() {
+    assert_finds(
+        "/// Writes.\nfn text(span: Duration) -> String { todo!() }",
+        2,
+        "text",
+    );
+}
+
+#[test]
+fn refuses_a_function_that_takes_a_duration_and_returns_an_optional_string() {
+    assert_finds(
+        "fn text(span: Duration) -> Option<String> { None }",
+        1,
+        "text",
+    );
+}
+
+#[test]
+fn refuses_a_method_that_writes_a_duration() {
+    for receiver in ["", "self, ", "&self, ", "&mut self, "] {
+        let signature = format!("fn text({receiver}span: Duration) -> String");
+        assert_finds(
+            &format!("struct One;\nimpl One {{\n    {signature} {{ todo!() }}\n}}"),
+            3,
+            "text",
+        );
+        assert_finds(&format!("trait Write {{\n    {signature};\n}}"), 2, "text");
+    }
+}
+
+#[test]
+fn refuses_each_path_and_each_reference_of_the_types_of_a_writer() {
+    let signatures = [
+        "fn text(span: std::time::Duration) -> std::string::String",
+        "fn text(span: chrono::Duration) -> ::core::option::Option<String>",
+        "fn text(span: &Duration) -> Option<std::string::String>",
+        "fn text<'a>(span: &'a Duration) -> String",
+        "fn text(span: (Duration)) -> (Option<(String)>)",
+        "fn text(mut span: Duration) -> String",
+        "fn text(_: Duration) -> String",
+        "pub(crate) const fn text(span: Duration) -> String",
+        "async fn text(span: Duration) -> String",
+    ];
+    for signature in signatures {
+        assert_finds(&format!("{signature} {{ todo!() }}"), 1, "text");
+    }
+}
+
+/// The name tells what the function does, thus the types do not matter. A number
+/// of seconds, a second parameter, and a buffer are such types.
+#[test]
+fn refuses_a_function_whose_name_says_that_it_formats_a_duration() {
+    let functions = [
+        ("format_elapsed", "(seconds: u64) -> String"),
+        ("format_elapsed", "(&self) -> String"),
+        ("format_elapsed", "(out: &mut String, seconds: u64)"),
+        ("format_duration", "(total_seconds: f64) -> String"),
+        (
+            "format_duration",
+            "(span: Duration, locale: &Locale) -> String",
+        ),
+        ("format_positive_duration", "(total_seconds: f64) -> String"),
+        ("format_duration_seconds", "(left: i64) -> Option<String>"),
+        ("format_age", "(age: Option<u64>) -> Cow<'static, str>"),
+        ("format_age_detailed", "(age: Duration) -> String"),
+        ("format_uptime", "(seconds: u64) -> String"),
+    ];
+    for (function, rest) in functions {
+        assert_finds(
+            &format!("struct One;\nimpl One {{\n    fn {function}{rest} {{ todo!() }}\n}}"),
+            3,
+            function,
+        );
+    }
+}
+
+#[test]
+fn refuses_a_writer_in_each_place() {
+    for (function, writer) in [
+        ("text", "fn text(span: Duration) -> String { todo!() }"),
+        (
+            "format_age",
+            "fn format_age(seconds: u64) -> String { todo!() }",
+        ),
+    ] {
+        assert_finds(
+            &format!("#[cfg(test)]\nmod tests {{\n    {writer}\n}}"),
+            3,
+            function,
+        );
+        assert_finds(&format!("fn outer() {{\n    {writer}\n}}"), 2, function);
+        assert_finds(&format!("items! {{\n    {writer}\n}}"), 2, function);
+        let file = "src/one/tests/cli.rs";
+        assert_eq!(
+            reported(&[(LIBRARY, ""), (file, writer)]),
+            [format!("{file}:1: {function}")]
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The forms that pass.
 // ---------------------------------------------------------------------------
+
+#[test]
+fn passes_a_function_that_takes_a_duration_and_returns_a_number() {
+    assert_passes("fn nanos(span: Duration) -> f64 { todo!() }");
+    assert_passes("fn whole_minutes(span: Duration) -> u64 { todo!() }");
+}
+
+#[test]
+fn passes_a_function_with_a_duration_that_is_not_a_writer() {
+    let signatures = [
+        "fn half(span: Duration) -> Duration",
+        "fn wait(&self, span: Duration)",
+        "fn line(name: &str, span: Duration) -> String",
+        "fn range(first: Duration, last: Duration) -> String",
+        "fn text(span: Option<Duration>) -> String",
+        "fn text(spans: &[Duration]) -> String",
+        "fn text() -> String",
+        "fn text(&self) -> String",
+        "fn text(seconds: u64) -> String",
+        "fn read(limit: Duration) -> Result<String, Error>",
+        "fn lines(limit: Duration) -> Vec<String>",
+    ];
+    for signature in signatures {
+        assert_passes(&format!(
+            "struct One;\nimpl One {{\n    {signature} {{ todo!() }}\n}}"
+        ));
+    }
+}
+
+/// The rule of the name reads whole words between the underscores. A function
+/// with no parameter has no duration to write: it is a test of a writer.
+#[test]
+fn passes_a_name_that_does_not_say_that_the_function_formats_a_duration() {
+    let signatures = [
+        "fn format_percentage(share: f64) -> String",
+        "fn format_message(text: &str) -> String",
+        "fn format_clock(seconds: f64) -> String",
+        "fn reformat_age(seconds: u64) -> String",
+        "fn age_format(seconds: u64) -> String",
+        "fn elapsed(seconds: u64) -> String",
+        "fn format_elapsed_writes_two_units()",
+        "fn format_duration_of_one_second() -> Result<(), String>",
+    ];
+    for signature in signatures {
+        assert_passes(&format!("{signature} {{ todo!() }}"));
+    }
+}
 
 #[test]
 fn passes_a_function_with_two_parameters() {
@@ -252,15 +410,19 @@ fn passes_a_type_a_comment_and_a_string_that_show_a_parser() {
 
 #[test]
 fn passes_the_crate_durations() {
-    let parser = "pub fn parse(text: &str) -> Option<Duration> { None }";
+    let both = "pub fn parse(text: &str) -> Option<Duration> { None }\n\
+                pub fn elapsed(duration: Duration) -> String { todo!() }";
     assert_eq!(
-        reported(&[(LIBRARY, ""), (OWNER_LIBRARY, parser)]),
+        reported(&[(LIBRARY, ""), (OWNER_LIBRARY, both)]),
         Vec::<String>::new()
     );
     // A crate whose name only starts with the same letters is not the owner.
     assert_eq!(
-        reported(&[("src/durations2/src/lib.rs", parser)]),
-        ["src/durations2/src/lib.rs:1: parse"]
+        reported(&[("src/durations2/src/lib.rs", both)]),
+        [
+            "src/durations2/src/lib.rs:1: parse",
+            "src/durations2/src/lib.rs:2: elapsed"
+        ]
     );
 }
 
@@ -336,51 +498,78 @@ fn refuses_a_file_that_does_not_parse() {
     );
 }
 
+/// The part of a report about one parser, `parse`, on line 1 of [`LIBRARY`].
+const PARSER_PART: &str = "\
+Functions that read a duration from text by themselves: 1.
+A second parser accepts different units and gives different messages.
+Call `durations::parse` for a whole number and a unit, or `durations::parse_seconds` for a decimal \
+number of seconds. If the function reads a different grammar, add an entry with its reason to \
+`repo_guards::duration_wall::EXEMPTIONS`.
+
+src/one/src/lib.rs:1: parse";
+
+/// The part of a report about one writer, `text`, on line 2 of [`LIBRARY`].
+const WRITER_PART: &str = "\
+Functions that write a duration for a person by themselves: 1.
+A second writer gives a different text for the same time.
+Call `durations::elapsed` for the two largest units, or `durations::write` for the text of a flag \
+or of a setting. If the function writes a different form, add an entry with its reason to \
+`repo_guards::duration_wall::EXEMPTIONS`.
+
+src/one/src/lib.rs:2: text";
+
+/// The report of a workspace whose library holds `source`.
+fn report_of(source: &str) -> String {
+    let workspace = workspace(&[(LIBRARY, source)]);
+    duration_wall::audit(workspace.path())
+        .expect("the audit reaches a verdict")
+        .to_string()
+}
+
 #[test]
-fn the_report_names_each_parser_and_the_next_step() {
-    let workspace = workspace(&[(
-        LIBRARY,
-        "fn parse(text: &str) -> Result<Duration, String> { todo!() }",
-    )]);
-    let report = duration_wall::audit(workspace.path()).expect("the audit reaches a verdict");
+fn the_report_names_each_function_and_the_next_step() {
+    let parser = "fn parse(text: &str) -> Result<Duration, String> { todo!() }";
+    let writer = "fn text(span: Duration) -> String { todo!() }";
+    let read = "Read 1 Rust source files.";
+    assert_eq!(report_of(parser), format!("{read}\n\n{PARSER_PART}"));
     assert_eq!(
-        report.to_string(),
-        "Read 1 Rust source files; functions that read a duration from text by themselves: 1.\n\
-         A second parser accepts different units and gives different messages.\n\
-         Call `durations::parse` for a whole number and a unit, or `durations::parse_seconds` for \
-         a decimal number of seconds. If the function reads a different grammar, add an entry \
-         with its reason to `repo_guards::duration_wall::EXEMPTIONS`.\n\
-         \n\
-         src/one/src/lib.rs:1: parse"
+        report_of(&format!("\n{writer}")),
+        format!("{read}\n\n{WRITER_PART}")
+    );
+    assert_eq!(
+        report_of(&format!("{parser}\n{writer}")),
+        format!("{read}\n\n{PARSER_PART}\n\n{WRITER_PART}")
     );
 }
 
 #[test]
 fn a_clean_report_gives_the_number_of_the_files() {
-    let workspace = workspace(&[(LIBRARY, "")]);
-    let report = duration_wall::audit(workspace.path()).expect("the audit reaches a verdict");
     assert_eq!(
-        report.to_string(),
-        "Read 1 Rust source files; none reads a duration from text by itself."
+        report_of(""),
+        "Read 1 Rust source files; none reads or writes a duration by itself."
     );
 }
 
-/// The guard finds the real `parse` of the crate `durations` when a different crate
-/// holds it. Thus a clean report on this workspace says something.
+/// The guard finds the real functions of the crate `durations` when a different
+/// crate holds them. Thus a clean report on this workspace says something.
 #[test]
-fn refuses_a_copy_of_the_real_parser() {
+fn refuses_a_copy_of_each_real_function() {
     let library = repository_root().join(OWNER_LIBRARY);
     let source = fs::read_to_string(&library)
         .unwrap_or_else(|error| panic!("cannot read {}: {error}", library.display()));
     let found = reported(&[(LIBRARY, &source)]);
-    assert!(
-        found.iter().any(|parser| parser.ends_with(": parse")),
-        "{found:?}"
-    );
+    for function in ["parse", "write", "elapsed"] {
+        assert!(
+            found
+                .iter()
+                .any(|finding| finding.ends_with(&format!(": {function}"))),
+            "no finding for {function}: {found:?}"
+        );
+    }
 }
 
 #[test]
-fn this_workspace_reads_a_duration_only_through_durations() {
+fn this_workspace_reads_and_writes_a_duration_only_through_durations() {
     let report = duration_wall::audit(&repository_root()).expect("the audit reaches a verdict");
     assert!(report.is_compliant(), "{report}");
     assert!(

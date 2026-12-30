@@ -1,6 +1,8 @@
 //! The screen of cctop: the table of sessions, the change log, and the
 //! status line.
 
+use std::time::Duration;
+
 use chrono::TimeZone;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -232,7 +234,9 @@ fn draw_table(frame: &mut Frame, area: Rect, app: &App, now: EpochMillis) {
             Row::new([
                 Span::styled(STATE_BLOCK, Style::new().fg(state_color(state))).into(),
                 Text::from(line),
-                Text::from(format_elapsed(now.saturating_since(session.since))),
+                Text::from(durations::elapsed(Duration::from_millis(
+                    now.saturating_since(session.since),
+                ))),
                 Text::from(
                     session
                         .file
@@ -266,24 +270,6 @@ fn draw_table(frame: &mut Frame, area: Rect, app: &App, now: EpochMillis) {
         .row_highlight_style(Style::new().add_modifier(Modifier::REVERSED));
     let mut state = TableState::default().with_selected(app.selected_index());
     frame.render_stateful_widget(table, area, &mut state);
-}
-
-/// Format a time span for the screen. A span under one minute shows seconds,
-/// under one hour shows minutes and seconds, under one day shows hours and
-/// minutes, and a longer span shows days and hours.
-#[must_use]
-pub fn format_elapsed(ms: u64) -> String {
-    let seconds = ms / 1000;
-    let (minutes, hours, days) = (seconds / 60, seconds / 3600, seconds / 86_400);
-    if seconds < 60 {
-        format!("{seconds}s")
-    } else if minutes < 60 {
-        format!("{minutes}m {:02}s", seconds % 60)
-    } else if hours < 24 {
-        format!("{hours}h {:02}m", minutes % 60)
-    } else {
-        format!("{days}d {:02}h", hours % 24)
-    }
 }
 
 /// Format a time of day as `3:45:12 PM` in the time zone `zone`.
@@ -356,18 +342,6 @@ mod tests {
             .iter()
             .map(|span| span.content.as_ref())
             .collect()
-    }
-
-    #[test]
-    fn format_elapsed_uses_the_unit_that_fits() {
-        assert_eq!(format_elapsed(0), "0s");
-        assert_eq!(format_elapsed(59_999), "59s");
-        assert_eq!(format_elapsed(MINUTE), "1m 00s");
-        assert_eq!(format_elapsed(3_599_000), "59m 59s");
-        assert_eq!(format_elapsed(HOUR), "1h 00m");
-        assert_eq!(format_elapsed(86_399_000), "23h 59m");
-        assert_eq!(format_elapsed(DAY), "1d 00h");
-        assert_eq!(format_elapsed(2 * DAY + 4 * HOUR), "2d 04h");
     }
 
     #[test]
@@ -537,6 +511,27 @@ mod tests {
         assert!(working_line.contains("2m 06s"));
         assert!(working_line.contains('—'));
         assert!(working_line.contains("dir10"));
+    }
+
+    /// The time of a row has the shared form of [`durations::elapsed`]. From 100
+    /// days, the text has no count.
+    #[test]
+    fn the_table_shows_the_time_in_the_shared_form() {
+        for (elapsed, text) in [
+            (59_999, "59s"),
+            (HOUR + 5 * MINUTE, "1h 05m"),
+            (2 * DAY + 4 * HOUR, "2d 04h"),
+            (100 * DAY, ">99d"),
+        ] {
+            let mut app = App::new();
+            app.board_mut()
+                .load(file(10, "dir10", PaneState::Working, 1_000), None);
+            let (_, line) = line_with(&render(&app, 1_000 + elapsed), "working");
+            assert!(
+                line.contains(&format!(" {text} ")),
+                "{elapsed} ms gave {line:?}"
+            );
+        }
     }
 
     #[test]
