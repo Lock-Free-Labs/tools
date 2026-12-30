@@ -919,6 +919,19 @@ mod tests {
         assert_eq!(covered(5_000_000), "15m");
     }
 
+    /// The text of this window is wider than each elapsed time.
+    #[test]
+    fn a_window_with_a_long_text_takes_its_columns_from_the_sparkline() {
+        let (start, window) = (Instant::now(), Duration::from_millis(1_500_001));
+        let (now, earlier) = (start + window, vec![counters(start, 0, 0)]);
+        let disks = disks(&[("nvme1", "A model")]);
+        let history = History::new(window, &disks, earlier, vec![quiet().poll(now, 0)]);
+        let history = history.expect("a history");
+        let text = View { history, now }.glyphs(LIVE, 56, TALL);
+        assert!(text.ends_with(" 0 B in 1500001ms"), "{text}");
+        assert_eq!(lines(&text).pop().map(UnicodeWidthStr::width), Some(56));
+    }
+
     /// An empty column has no reading, and a column with the lowest glyph has one.
     #[test]
     fn a_column_with_no_reading_is_empty() {
@@ -1067,12 +1080,13 @@ mod tests {
             lines(&view.glyphs(LIVE, 80, 3)),
             [title, read, "+1 more disk"]
         );
+        assert_eq!(lines(&view.glyphs(LIVE, 80, 2)), [title, "+1 more disk"]);
         assert_eq!(view.glyphs(LIVE, 80, 1), title);
         assert_eq!(view.glyphs(LIVE, 80, 0), "");
 
-        let view = View::of(&[busy()]).after_a_failure();
-        let glyphs = view.glyphs(LIVE, 80, 3);
-        let [error, title, read] = lines(&glyphs)[..] else {
+        let view = View::of(&[busy(), quiet()]).after_a_failure();
+        let glyphs = view.glyphs(LIVE, 80, 4);
+        let [error, title, read, "+1 more disk"] = lines(&glyphs)[..] else {
             panic!("{glyphs}");
         };
         assert!(error.starts_with("nvme0: cannot read "), "{error}");
