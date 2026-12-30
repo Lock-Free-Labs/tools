@@ -34,6 +34,10 @@
 //! minutes gives approximately 900 samples, and a picture of 40 columns or of 200
 //! columns shows the same 15 minutes.
 //!
+//! A long window with a short interval gives many samples.
+//! [`History::push_merged`] then puts samples that are close into one, and the
+//! window stays the same.
+//!
 //! # A grid that an epoch anchors
 //!
 //! If the columns started at `now - window`, their edges would move with each
@@ -60,7 +64,8 @@ use std::time::{Duration, Instant};
 
 /// The samples of the last `window` of time, oldest first.
 ///
-/// [`push`](Self::push) adds a sample, and [`columns`](Self::columns) and
+/// [`push`](Self::push) adds a sample, [`push_merged`](Self::push_merged) limits
+/// the count of the samples, and [`columns`](Self::columns) and
 /// [`bucket_last`](Self::bucket_last) read the samples as the columns of a
 /// picture. The [crate documentation](crate) gives the reasons for the rules.
 #[derive(Debug)]
@@ -97,6 +102,11 @@ impl<T> History<T> {
     /// also when no one reads it. A sample that is exactly one window old stays.
     pub fn push(&mut self, at: Instant, value: T) {
         self.samples.push_back((at, value));
+        self.remove_old(at);
+    }
+
+    /// Removes each sample older than the window that ends at `at`.
+    fn remove_old(&mut self, at: Instant) {
         // With no such instant, the window is longer than the clock can go back,
         // and no sample is older than it.
         let Some(oldest) = at.checked_sub(self.window) else {
@@ -113,6 +123,16 @@ impl<T> History<T> {
 
     /// Adds a sample as [`push`](Self::push) does, but puts it into the newest
     /// sample when less than `step` is between the two.
+    ///
+    /// `merge` gets the newest sample and `value`. The sample keeps its instant,
+    /// thus a group of merged values never becomes longer than `step`. A step of
+    /// zero never merges. Each push of a history must use the same method and
+    /// step for this limit: for a window and a step above zero, the history never
+    /// holds more than `window / step + 1` samples.
+    ///
+    /// A merged value shows at the instant of the first sample of its group, which
+    /// is less than `step` too early. It also leaves the window that much early.
+    /// Thus give a step that is much shorter than the window.
     pub fn push_merged(
         &mut self,
         at: Instant,
@@ -120,8 +140,13 @@ impl<T> History<T> {
         step: Duration,
         merge: impl FnOnce(&mut T, T),
     ) {
-        let _ = (step, merge);
-        self.push(at, value);
+        match self.samples.back_mut() {
+            Some((newest_at, newest)) if at.saturating_duration_since(*newest_at) < step => {
+                merge(newest, value);
+            }
+            _ => self.samples.push_back((at, value)),
+        }
+        self.remove_old(at);
     }
 
     /// The samples of each of `columns` equal parts of the window, oldest column
