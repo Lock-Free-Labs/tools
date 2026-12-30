@@ -602,13 +602,22 @@ mod tests {
         ]);
     }
 
+    /// The clocks skip 2:30 AM. Thus the target is the time after the change, as it is
+    /// for a person who writes `2:30`.
     #[test]
-    fn an_opposite_half_of_the_day_that_the_clocks_skip_is_no_target() {
-        assert_targets(&[(
-            "2026-03-08T00:30:00-05:00",
-            "14:30",
-            "2026-03-08T14:30:00-04:00",
-        )]);
+    fn an_opposite_half_of_the_day_that_the_clocks_skip_is_after_the_change() {
+        assert_targets(&[
+            (
+                "2026-03-07T15:10:00-05:00",
+                "14:30",
+                "2026-03-08T03:30:00-04:00",
+            ),
+            (
+                "2026-03-08T00:30:00-05:00",
+                "14:30",
+                "2026-03-08T03:30:00-04:00",
+            ),
+        ]);
     }
 
     /// The clock time from the present time to the target, for a present time of
@@ -626,18 +635,19 @@ mod tests {
 
     #[test]
     fn the_day_before_a_clock_change_gives_the_clock_times_of_each_other_day() {
-        /// The clocks of March 8 skip this time.
-        const SKIPPED: &str = "2:30";
         let ordinary = civil::date(2026, 6, 15);
+        // The clocks skip this time, and the target is one hour later.
+        let skipped = civil::date(2026, 3, 8).at(2, 30, 0, 0);
         for before in [civil::date(2026, 3, 7), civil::date(2026, 10, 31)] {
             for hour in 0..24 {
                 for text in (0..24).map(|typed| format!("{typed}:30")) {
-                    if text == SKIPPED && before.month() == 3 {
-                        continue;
+                    let mut expected = clock_distance(ordinary, hour, &text);
+                    if before.at(hour, 10, 0, 0) + expected == skipped {
+                        expected += SignedDuration::from_hours(1);
                     }
                     assert_eq!(
                         clock_distance(before, hour, &text),
-                        clock_distance(ordinary, hour, &text),
+                        expected,
                         "`runat {text}` at {hour}:10 on {before}"
                     );
                 }
