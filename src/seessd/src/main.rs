@@ -85,10 +85,15 @@ The block of each disk:
                     be above 100 %.
   read              The bytes that the host read in the life of the disk.
   written           The bytes that the host wrote in the life of the disk.
-  write             The write rate: its history, its value of now, and the bytes
-                    of the window. One frame gives the bytes between its two
+  write             The write rate: its history and its value of now. One frame
+                    has no history, and it gives the bytes between its two
                     readings.
   read              The same for the reads.
+  written 1m        The bytes that the host wrote in the last 1m, 5m, 15m, and
+                    1h. ≥ marks a time that is longer than the run: the bytes
+                    are then those since the start of seessd. One frame has no
+                    such row.
+  read 1m           The same for the reads.
   writes in flight  The write requests that the disk did not complete.
   reads in flight   The same for the reads.
 
@@ -96,7 +101,10 @@ The block of each disk:
   largest value of its readings, from 0 to the largest value of the row. The two
   rates of a disk have one scale. An empty column has no value.
 
-  A low terminal first hides the requests in flight, and then whole disks.
+  The history has the length of --window. The screen does not name this length.
+
+  A low terminal first hides the requests in flight, then the bytes of the last
+  1m, 5m, 15m, and 1h, and then whole disks.
 
   The SMART values need root. Without root, the other values continue, and the
   block gives the command for root. If a reading of a disk fails, its error and
@@ -109,7 +117,7 @@ The block of each disk:
 ///
 /// The write backlog is the data that waits in RAM for the disks of the host. On a
 /// terminal, seessd shows a live view with a history of the rates, of the requests in
-/// flight, and of the backlog. With `--one-shot`, or when standard output is not a terminal,
+/// flight, and of the backlog, and with the bytes of the last 1m, 5m, 15m, and 1h. With `--one-shot`, or when standard output is not a terminal,
 /// seessd takes two readings, prints one frame with no history, and stops.
 #[derive(Debug, Parser)]
 #[command(name = "seessd", version = version_string!(), after_long_help = BLOCK_HELP)]
@@ -137,8 +145,9 @@ struct Cli {
     )]
     interval: Duration,
 
-    /// The length of the history of the live view, for example `15m` or `2h`. The
-    /// default is 15m. The minimum is 10 intervals.
+    /// The length of the history in the charts of the live view, for example `15m` or
+    /// `2h`. The default is 15m. The minimum is 10 intervals. The bytes of the last 1m, 5m,
+    /// 15m, and 1h do not depend on it.
     #[arg(long, value_name = "DURATION", value_parser = durations::parse)]
     window: Option<Duration>,
 
