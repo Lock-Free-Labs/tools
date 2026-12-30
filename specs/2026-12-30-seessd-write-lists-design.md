@@ -24,7 +24,7 @@ Tim made these decisions on issue #1095 on 2026-12-30:
 [`writes.bt`](2026-12-30-seessd-write-lists/writes.bt), and it reads the JSON lines of
 that child.
 
-The program has one probe, the tracepoint `block_bio_queue`. The kernel calls it one time
+One probe counts the bytes, the tracepoint `block_bio_queue`. The kernel calls it one time
 for each write command (a `bio`) of each block device. The probe keeps only the commands
 of the NVMe disks that `seessd` shows. A command holds the memory pages of its data, and
 the kernel knows the file of each page of the page cache:
@@ -35,6 +35,9 @@ bio of nvme0n1 → page → first page of its folio → address space → inode 
 
 The probe adds the bytes to the sum of the inode only if the page is in writeback
 (`PG_writeback`). This is decision D-1095-3 as one test of one flag.
+
+A second probe, on the end of the kernel function `vfs_rename`, counts nothing. It only
+gives the [new path of a file](#files-that-get-a-new-name).
 
 ### Why the probe is at the disk
 
@@ -50,7 +53,7 @@ The probe adds the bytes to the sum of the inode only if the page is in writebac
 | Mechanism | Result |
 |---|---|
 | **A `bpftrace` child** | No new toolchain, and no build input. The program reads the types of the running kernel (BTF), thus a field that moves needs no change. |
-| eBPF in the binary with `aya` | The same data. It needs `bpf-linker` and a nightly toolchain, and the build cache needs a recorded exception. It removes the start time and the memory of `bpftrace`. |
+| eBPF in the binary with `aya` | The same data. It needs `bpf-linker` and a nightly toolchain, and the build cache needs a recorded exception. It removes the start time (0.7 s) and the memory (216 MiB) of `bpftrace`. |
 | fanotify with a filesystem mark | It gives no byte count. |
 | `/proc/PID/io` | It gives no file name. |
 
@@ -72,29 +75,85 @@ the inode of the swap file. Thus `/swap.img` is a row as each other file.
 
 ### On 99-ts
 
-The script [`measure.sh`](2026-12-30-seessd-write-lists/measure.sh) runs `writes.bt` during
-a `cargo build` and compares its sum with `/sys/block/<disk>/stat`.
+The script [`measure.sh`](2026-12-30-seessd-write-lists/measure.sh) ran on 2026-12-30 at
+3:09 PM, on the kernel `7.0.0-48-generic` with 32 processors and `bpftrace` 0.25.0. It
+compares the sum of `writes.bt` with `/sys/block/<disk>/stat` during this command, with no
+use of the build cache:
 
-**The result is not here yet.** The script needs root, and Tim runs it (D-1095-1).
+```
+cargo build --locked -p seessd -p gsw -p dca -p krt
+```
+
+The build took 20 s, and the window was 22 s. The other work of the host continued, with a
+load average of 25.
+
+**`writes.bt` saw 100% of the bytes of each disk, to the byte:**
+
+| | `nvme0n1` | `nvme1n1` |
+|---|---|---|
+| Bytes in `/sys/block` | 2,986,889,216 | 20,504,576 |
+| Bytes of `writes.bt` | 2,986,889,216 (100%) | 20,504,576 (100%) |
+| Files | 2,872,717,312 (96.18%) | 19,812,352 (96.62%) |
+| `zeroes` | 0 | 0 |
+| `kernel` | 52,363,264 (1.75%) | 0 |
+| `direct` | 0 | 0 |
+| `metadata` | 61,808,640 (2.07%) | 692,224 (3.38%) |
+| Count of the files | 9,789 | 15 |
+| Part of the bytes of the files that has a path | 99.99% | 100% |
+
+- **The build** wrote 1,173.5 MiB to its target directory. Of the bytes of the files on
+  `nvme0n1`, 1,510.4 MiB went to an XFS on a loop device with direct I/O, and 1,229.3 MiB
+  went to `/`.
+- **Containers** gave no bytes to a disk in this window. Thus only the test machine proves
+  D-1095-4.
+- **Nothing got lost.** The child gave 88,701 lines, and at most 4,050 files in one second.
+- **The cost:** the probe ran 485,754 times, for 0.17 µs each time. `bpftrace` attached its
+  probes after 0.7 s. It used 0.87 s of CPU time with its start, and 216 MiB of memory.
+
+**This run changed the design.** The script also recorded each rename and each delete, and
+it looked at each path at the end of the run:
+
+| The path that the file had at its writeback | `nvme0n1` | `nvme1n1` |
+|---|---|---|
+| holds the file | 95.86% (9,663 files) | 0 |
+| does not hold it, because the file got a new name | 0.53% (46 files) | 100% (15 files) |
+| does not hold it, because the file is deleted | 3.36% (62 files) | 0 |
+| does not hold it, because a parent got a new name, or for an unknown reason | 0.24% (12 files) | 0 |
+
+On `nvme1n1`, a program writes each new version of a file with a temporary name, gives it to
+the disk with `fsync`, and then gives it its real name. Without a probe on renames, each row
+of that disk showed a path that did not exist, and the versions of 3 files took 15 rows.
+`writes.bt` thus got its second probe after this run. The rule that counts the bytes did not
+change. The second probe ran only in the test machine, thus its cost on 99-ts is not known.
+The host had about 290 renames each second.
 
 ### In a test machine
 
-The program ran first in a QEMU machine with the kernel of 99-ts (`7.0.0-48-generic`),
-`bpftrace` 0.25.0, and two emulated NVMe disks. Each test wrote files of a known size. The
-first machine had 6 processors. The second one had 32 processors and the lockdown level
-`integrity`, as 99-ts has.
+The program also ran in a QEMU machine with the kernel of 99-ts, `bpftrace` 0.25.0, and two
+emulated NVMe disks. Each test wrote files of a known size. The first machine had 6
+processors, and it ran the program before the second probe. The second one had 32
+processors and the lockdown level `integrity`, as 99-ts has, and it ran the program with
+both probes.
 
 | Test | Processors | Bytes in `/sys/block` | Bytes of `writes.bt` |
 |---|---|---|---|
 | ext4 on `dm-linear`, XFS on two loop devices, overlay, and `mmap` | 6 | 158,694,400 | 158,694,400 |
 | ext4 on the disk itself, in the same run | 6 | 42,057,728 | 42,057,728 |
 | 3 writers with `fsync` for 14 s, during the flushes of the maps | 6 | 793,588,736 | 793,588,736 |
-| Each case of the first row, a swap file, and `O_DIRECT` | 32 | 308,796,928 | 308,796,928 |
-| ext4 on the disk itself, in the same run, with a `sync` of 8,000 files | 32 | 58,003,456 | 58,003,456 |
+| Each case of the first row, a swap file, and `O_DIRECT` | 32 | 307,240,960 | 307,240,960 |
+| ext4 on the disk itself, in the same run, with a `sync` of 8,000 files | 32 | 57,987,072 | 57,987,072 |
+| Renames on ext4 on `dm-linear`, on the direct loop device, and on overlay | 32 | 69,556,736 | 69,556,736 |
+| Renames on ext4 on the disk itself, in the same run | 32 | 122,982,400 | 122,982,400 |
 
 - Each of 1,000 small files on the direct loop device had its correct size.
-- The swap file got 147,738,624 bytes, which is the count of the kernel (`pswpout`).
+- The swap file got 147,574,784 bytes, which is the count of the kernel (`pswpout`).
 - The `sync` of 8,000 files lost no name. Each file had 12 names in its path.
+- Each renamed file had its new path: in the same directory, with fewer and with more
+  levels, after an exchange of two names, and 4 s after its writeback.
+- 8 processes gave a new name to 8,000 files, and no name got lost.
+- Two processes wrote 1,500 versions of one file each, with `fsync` and then a rename. Each
+  of the 3,000 versions had the path of its real name.
+- A rename that failed, and a rename of a file that got no bytes, gave no line.
 - The emulated processor makes each time too large, thus this machine gives no cost.
 
 ## From an inode to a path
@@ -115,7 +174,7 @@ first machine had 6 processors. The second one had 32 processors and the lockdow
 
    ```
    /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs/snapshots/14/fs/app/log
-   /var/lib/docker/rootfs/overlayfs/4e1a416765d8…/app/log
+   /var/lib/docker/rootfs/overlayfs/<container>/app/log
    ```
 
    A layer with no mount, for example of a build that ended, keeps its first path.
@@ -124,14 +183,35 @@ first machine had 6 processors. The second one had 32 processors and the lockdow
 functions, such as `filp_close`. A file that stays open, for example a log, gives no such
 event.
 
+### Files that get a new name
+
+Many programs write a file with a temporary name, sync it, and then rename it. The names at
+the time of the writeback are then the temporary ones.
+
+- **The probe:** `fexit:vfs_rename`. If the rename was good, and the first probe counted the
+  file, it prints the new path of the file. An exchange of two names gives two paths.
+- **The files that it knows:** the program keeps the last 65,536 files that got bytes. A
+  rename of a different file prints nothing. If a file leaves this map before its rename, its
+  row keeps the old path until the file gets more bytes.
+- **The order:** two processors can print two paths of one file at the same time. Each path
+  thus has the time at which its walk started, and the path with the latest time is the
+  correct one. The first probe puts the file into the map before it reads the path. Thus a
+  rename at that moment gives a second path, with a later time.
+- **A rename of a parent directory** gives no path, because the kernel gives one event for
+  the directory and none for its files. The row keeps the old path until the file gets more
+  bytes. In the measurement, such files had at most 0.24% of the bytes.
+
 ### Files that go away
 
-Each row that is on the screen gets one `lstat` for each new frame. If the path is not
-there, or its device or its inode is different, the row gets the mark `(gone)`, and it
-stays until its bytes leave the window. The word is `gone` and not `deleted`, because a
-rename also frees the path. A probe on each delete and each rename of the host does not
-help here: a rename of a parent directory changes the path of each file below it, and
-gives no event for them.
+**A row is a path, and not an inode.** When a new version replaces a file, the path stays,
+and the bytes of the two versions are in one row.
+
+Each row that is on the screen gets one `lstat` for each new frame. If nothing is at the
+path, the row gets the mark `(gone)`, and it stays until its bytes leave the window. The
+word is `gone` and not `deleted`, because a rename of a parent directory also frees the
+path. A different inode at the path gets no mark, because it is a new version of the file.
+
+A probe on each delete is not necessary, because the `lstat` finds the same fact.
 
 ## From a write to a disk
 
@@ -146,10 +226,8 @@ gives no event for them.
 
 A loop device with direct I/O gives the pages of the inner file to the disk. Without
 direct I/O, the kernel copies the data into the page cache of the backing file, and the
-disk gets those pages. On 99-ts, `loop17` and `loop18` have direct I/O, and `loop19`
-(`/home/ghrunner/.cache/mbx`) does not. Its row is thus
-`/home/ghrunner/.local/share/mbx-cache/cache.img`. The command
-`losetup --direct-io=on /dev/loop19` gives the inner files.
+disk gets those pages. 99-ts has both kinds. For a loop device without direct I/O, the row
+is its image file, and `losetup --direct-io=on /dev/loop<N>` gives the inner files.
 
 `seessd` gives the device number of each namespace of its disks to the program, from
 `/sys/block/<namespace>/dev`. The first number of each key is that device, and it selects
@@ -176,7 +254,7 @@ the disk of the row.
   the error -13. The first run of `measure.sh` on 99-ts stopped for this reason. With 6
   processors, the program loads, and the byte goes into a different buffer. Versions 0.25.1
   and 0.26.0 have the same code.
-- **Versions:** the program ran only with `bpftrace` 0.25.0, which 99-ts has. When
+- **Versions:** the program ran only with `bpftrace` 0.25.0 and the kernel 7.0 of 99-ts. When
   `bpftrace` refuses the program, the line in the place of the lists gives its message.
 
 ## The lines of the child
@@ -188,19 +266,23 @@ lines come from runs with a map and a buffer that were too small.
 | Line | Meaning |
 |---|---|
 | `attached_probes` | The probes operate. The lists start. |
-| `value` with `["name", key, depth, text]` | One name of the path of a file. Depth 0 is the file. |
-| `value` with `["end", key, depth, ""]` | The path is complete, with `depth` names. |
+| `value` with `["name", time, file, depth, text]` | One name of a path of a file. Depth 0 is the file. |
+| `value` with `["end", time, file, depth, ""]` | The path is complete, with `depth` names. |
 | `map` with one map, `@even` or `@odd` | The bytes of each key since the last map. |
 | `value` with `["tick", n]` | One second ended. |
 | `helper_error` | The map was full, and one write got lost. |
 | `lost_events` | The buffer was full, and `count` names got lost. |
 
-- **A key** is the disk, the device of the file system, the inode, and the generation of
-  the inode. The generation keeps a new file apart from a deleted file with the same inode.
-  In a `value` line, the key is an array. In a `map` line, it is text with commas.
+- **A file** is the device of its file system, its inode, and the generation of the inode.
+  The generation keeps a new file apart from a deleted file with the same inode.
+- **A key** of a map is the disk and the file. In a `value` line, the file is an array. In a
+  `map` line, the key is text with commas.
 - **A key with the device 0** is a class: 1 `zeroes`, 2 `kernel`, 3 `direct`, 4 `metadata`.
-- **A name belongs to its depth.** Two processors can print the same path at the same time,
-  thus the parser does not append names in their order.
+- **The names of one path have the same file and the same time.** Lines of two paths can mix,
+  thus the parser puts each name at its depth, and not in the order of the lines.
+- **The complete path with the latest time is the path of the file.** A path with no `end`
+  goes away after 2 ticks. A path of a file with no bytes in the window goes away after 2
+  ticks too.
 - **A byte above `0x7f` arrives as `\uffffffe6`.** A JSON parser reads U+FFFF, and then the
   text `ffe6`. The parser changes each U+FFFF with `ff` and two hexadecimal digits back into
   one byte. No name can hold a different U+FFFF, because its bytes also arrive in this form.
@@ -227,8 +309,12 @@ parameter. `seessd` gives each map the time at which it read the line.
   write goes first. Thus a directory with 100,000 small files keeps its bytes, and the
   memory has a bound of `--max-files` × 120 buckets for each disk. The rest of `/` never
   goes away, and it is not a row of the file list.
-- **The file list** has the files with the most bytes, the largest first. Equal files are
-  in the order of their paths.
+- **A new path** of a file moves all of its bytes, because its buckets belong to the file and
+  not to the path. Bytes that are in the rest of a directory stay there.
+- **The file list** has the paths with the most bytes, the largest first. A row is the sum of
+  each file that has this path now. Thus the versions of one file are one row, but each
+  version is one entry. Equal rows are in the order of their paths. A file with no path is a
+  row of its own.
 - **The directory list** has the directories with the most bytes, the largest first. The
   bytes of a directory are those of each file and each rest below it. A directory is not in
   the list when one of its direct subdirectories has at least 90% of its bytes (D-1095-5),
@@ -237,7 +323,7 @@ parameter. `seessd` gives each map the time at which it read the line.
 - **A path is text of the host**, thus `/` includes a loop device below it.
 
 **The invariant:** for each disk, the bytes of `/` are equal to the bytes of all of the
-files in the window, for each `--max-files`.
+files in the window, for each `--max-files` and after each rename.
 
 ## The screen
 
@@ -279,7 +365,8 @@ directories                               directories
   `kernel`. The title shows it. 99-ts has none of them.
 - **NVMe multipath** has no test.
 - **More than 16,384 files in one second** fill the map. The title gives the count of the
-  lost writes.
+  lost writes. The measurement had at most 4,050.
+- **A file with more than one hard link** shows one of its names.
 - **Three numbers are not in the type data of the kernel:** the shift of the swap entry
   (58), the range of the page types (`0xf0` to `0xfe`), and the two low bits of the address
   space. If a new kernel changes one of them, the bytes go to a wrong class, and
@@ -293,8 +380,8 @@ Each part is one issue, below the size limit of one review:
 
 | Part | Its content | Its tests |
 |---|---|---|
-| 1. Events | `writes.bt` moves to `src/seessd/src/`, and `events.jsonl` moves to the fixtures. The parser of the lines, and the start and the end of the child. | The parser reads `events.jsonl`. Each malformed line adds 1 to a count and causes no panic. A child with a killed reader ends. |
-| 2. Aggregation | The entries, the window, the bound, and the two lists. | Old events expire. A directory includes its subdirectories. The rule of 90%. The bound, and the invariant of `/`. |
-| 3. Paths | `/proc/self/mountinfo`, the overlay rule, and the mark `(gone)`. The device numbers of the namespaces. | A fixture of `mountinfo` with `dm`, both kinds of loop device, overlay, and an unknown device. Each write counts for the correct disk one time, or for none. |
+| 1. Events | `writes.bt` moves to `src/seessd/src/`, and `measure.sh` reads it there. `events.jsonl` moves to the fixtures. The parser of the lines, and the start and the end of the child. | The parser reads `events.jsonl`. Two mixed paths, a later path, and a path with no end. Each malformed line adds 1 to a count and causes no panic. A child with a killed reader ends. |
+| 2. Aggregation | The entries, the window, the bound, the new paths, and the two lists. | Old events expire. A directory includes its subdirectories. The rule of 90%. Three versions of one file are one row. A rename to a different directory moves the bytes. The bound, and the invariant of `/`. |
+| 3. Paths | `/proc/self/mountinfo`, the overlay rule, and the mark `(gone)`. The device numbers of the namespaces. | A fixture of `mountinfo` with `dm`, both kinds of loop device, overlay, and an unknown device. Each write counts for the correct disk one time, or for none. A path with a new inode has no mark. |
 | 4. Screen | The columns, the lines without root and without `bpftrace`, the two options, and the README. It needs parts 1 to 3. | A render at a fixed width with 1, 2, and 3 disks, and the `sudo` line. |
-| 5. Check on 99-ts | A person compares the lists with a known write. It has the label `manual-verification`, and it needs part 4. | None. |
+| 5. Check on 99-ts | A person compares the lists with a known write, a renamed file, and a write in a container, and runs `measure.sh` again for the cost of the second probe. It has the label `manual-verification`, and it needs part 4. | None. |
