@@ -509,6 +509,7 @@ mod tests {
                 .iter()
                 .map(|_| Poll {
                     counters: Err(unreadable()),
+                    in_flight: None,
                     health: Ok(health(43, 9, 0, 0)),
                 })
                 .collect();
@@ -525,6 +526,7 @@ mod tests {
                 .iter()
                 .map(|_| Poll {
                     counters: Ok(counters(self.now, 0, 0)),
+                    in_flight: None,
                     health: Err(fault()),
                 })
                 .collect();
@@ -550,6 +552,7 @@ mod tests {
         fn poll(&self, at: Instant, second: usize) -> Poll {
             Poll {
                 counters: Ok(self.counters(at, second)),
+                in_flight: None,
                 health: (self.smart)(),
             }
         }
@@ -945,6 +948,7 @@ mod tests {
         let at = start + measured;
         let poll = Poll {
             counters: Ok(counters(at, 0, 0)),
+            in_flight: None,
             health: Ok(health(1, 1, 1, 1)),
         };
         let history = History::new(
@@ -1074,6 +1078,7 @@ mod tests {
                 path: counter_file(),
                 source: std::io::Error::from_raw_os_error(2),
             }),
+            in_flight: None,
             health: Ok(health(43, 3, 0, 0)),
         }]));
         let file = counter_file();

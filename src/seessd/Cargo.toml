@@ -19,6 +19,7 @@ colored.workspace = true
 crossterm.workspace = true
 durations.workspace = true
 liveframe.workspace = true
+meminfo.workspace = true
 num-format.workspace = true
 shellquote.workspace = true
 sparkline.workspace = true

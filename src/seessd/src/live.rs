@@ -178,6 +178,7 @@ mod tests {
     fn disk_poll(written: u64) -> Poll {
         Poll {
             counters: Ok(counters(Instant::now(), 0, written)),
+            in_flight: None,
             health: Ok(health(41, 7, 1, 1)),
         }
     }

@@ -255,6 +255,7 @@ mod tests {
     fn good(at: Instant, read: u64, written: u64) -> Poll {
         Poll {
             counters: Ok(counters(at, read, written)),
+            in_flight: None,
             health: Ok(health(41)),
         }
     }
@@ -304,6 +305,7 @@ mod tests {
         let disks = two_disks();
         let poll = Poll {
             counters: Err(unreadable()),
+            in_flight: None,
             health: Ok(health(41)),
         };
         let result = History::new(
@@ -347,6 +349,7 @@ mod tests {
             &mut history,
             vec![Poll {
                 counters: Err(unreadable()),
+                in_flight: None,
                 health: Ok(health(41)),
             }],
         );
@@ -402,6 +405,7 @@ mod tests {
             &mut history,
             vec![Poll {
                 counters: Err(unreadable()),
+                in_flight: None,
                 health: Ok(health(43)),
             }],
         );
@@ -505,6 +509,7 @@ mod tests {
             &mut history,
             vec![Poll {
                 counters: Err(unreadable()),
+                in_flight: None,
                 health: Err(Fault::NeedsRoot),
             }],
         );
@@ -578,6 +583,7 @@ mod tests {
             vec![
                 Poll {
                     counters: Err(unreadable()),
+                    in_flight: None,
                     health: Ok(health(41)),
                 },
                 good(after(start, 2000), 0, 32),

@@ -1,10 +1,10 @@
-//! The readings of the picked disks: the counters of sysfs, and the values of the SMART
-//! log page.
+//! The readings of the host and of the picked disks: the backlog, the counters and the
+//! requests in flight of sysfs, and the values of the SMART log page.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use blockdev::Transferred;
+use blockdev::{InFlight, Transferred};
 use shellquote::shell_quote;
 use thiserror::Error;
 
@@ -95,13 +95,26 @@ pub struct Traffic {
     pub time: Duration,
 }
 
-/// One reading of one disk. The two sources fail independently.
+/// One reading of one disk. The three sources fail independently.
 #[derive(Debug)]
 pub struct Poll {
     /// The counters of sysfs.
     pub counters: Result<Counters, blockdev::Error>,
+    /// The requests in flight of all namespaces together, or `None` when a namespace does
+    /// not give them. A sum with no value of one namespace is too low.
+    pub in_flight: Option<InFlight>,
     /// The values of the SMART log page.
     pub health: Result<Health, smart::Fault>,
+}
+
+/// The data in the memory of the host that waits for its disks, in bytes. The kernel
+/// does not give it for each disk. `None` is a value that the host does not give.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Backlog {
+    /// The data that waits for a write to a disk.
+    pub dirty: Option<u64>,
+    /// The data that the kernel writes to a disk now.
+    pub writeback: Option<u64>,
 }
 
 /// One reading of the host and of each picked disk.
@@ -109,6 +122,8 @@ pub struct Poll {
 pub struct Reading {
     /// The time of each value that is not a counter. A counter has a time of its own.
     pub at: Instant,
+    /// The backlog of the host.
+    pub backlog: Backlog,
     /// The readings of the disks, in the order of the command line.
     pub disks: Vec<Poll>,
 }
@@ -116,6 +131,8 @@ pub struct Reading {
 /// The reader of the picked disks.
 #[derive(Debug)]
 pub struct Reader {
+    /// The file with the memory values of the host.
+    memory: PathBuf,
     /// The reader of the block devices.
     block: blockdev::Reader,
     /// The picked disks, in the order of the command line.
@@ -203,7 +220,11 @@ impl Reader {
                 namespaces: controller.namespaces(&devices),
             })
             .collect();
-        Ok(Self { block, disks })
+        Ok(Self {
+            memory: root.join(meminfo::PATH.trim_start_matches('/')),
+            block,
+            disks,
+        })
     }
 
     /// The picked disks, in the order of the command line.
@@ -247,10 +268,25 @@ impl Reader {
             .zip(&self.disks)
             .map(|(counters, disk)| Poll {
                 counters,
+                in_flight: self.in_flight_of(disk),
                 health: health(disk.controller),
             })
             .collect();
-        Reading { at, disks }
+        Reading {
+            at,
+            backlog: self.backlog(),
+            disks,
+        }
+    }
+
+    /// The backlog of the host.
+    fn backlog(&self) -> Backlog {
+        Backlog::default()
+    }
+
+    /// The requests in flight of `disk`.
+    fn in_flight_of(&self, _disk: &Disk) -> Option<InFlight> {
+        None
     }
 
     /// The counters of `disk` at the time `at`.
@@ -464,6 +500,107 @@ mod tests {
         assert_eq!(counters.at, start + Duration::from_secs(2));
         assert_eq!(counters.namespaces, [units(7, 8)]);
         assert!(second.health.is_err());
+    }
+
+    /// The path of the file with the memory values, relative to a root.
+    const MEMORY: &str = "proc/meminfo";
+
+    /// One reading of `reader`, with no SMART values.
+    fn read(reader: &Reader) -> Reading {
+        reader.poll(Instant::now, |_| Err(smart::Fault::NeedsRoot))
+    }
+
+    #[test]
+    fn a_reading_has_the_backlog_of_the_host_in_bytes() {
+        let tree = host();
+        tree.write(
+            MEMORY,
+            "MemTotal: 62258444 kB\nDirty: 1153434 kB\nWriteback: 10240 kB\nWritebackTmp: 7 kB\n",
+        );
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        assert_eq!(
+            read(&reader).backlog,
+            Backlog {
+                dirty: Some(1_153_434 * 1024),
+                writeback: Some(10_240 * 1024),
+            }
+        );
+    }
+
+    /// Each value fails alone, and no failure stops the reading of the disks.
+    #[test]
+    fn a_memory_value_that_the_host_does_not_give_is_none() {
+        let tree = host();
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        let backlog = |dirty, writeback| Backlog { dirty, writeback };
+        for (text, expected) in [
+            ("Writeback: 2 kB\n", backlog(None, Some(2048))),
+            ("Dirty: 1 kB\n", backlog(Some(1024), None)),
+            ("Dirty: x kB\nWriteback: 2 kB\n", backlog(None, Some(2048))),
+            ("", backlog(None, None)),
+        ] {
+            tree.write(MEMORY, text);
+            let reading = read(&reader);
+            assert_eq!(reading.backlog, expected, "{text:?}");
+            assert_eq!(reading.disks.len(), 2, "{text:?}");
+        }
+        tree.remove(MEMORY);
+        assert_eq!(read(&reader).backlog, Backlog::default());
+    }
+
+    /// Gives the device `name` the requests in flight `reads` and `writes`.
+    fn set_in_flight(tree: &Tree, name: &str, reads: u64, writes: u64) {
+        let text = format!("{reads:>9}{writes:>9}\n");
+        tree.write(&path_of(name, "inflight"), &text);
+    }
+
+    /// The requests in flight of each disk of `reader`.
+    fn in_flight(reader: &Reader) -> Vec<Option<InFlight>> {
+        let reading = read(reader);
+        reading.disks.iter().map(|disk| disk.in_flight).collect()
+    }
+
+    /// The device `sda` is no NVMe disk, thus its requests count for no disk.
+    #[test]
+    fn the_requests_in_flight_of_the_namespaces_of_a_controller_sum() {
+        let tree = host();
+        set_in_flight(&tree, "nvme0n1", 1, 70);
+        set_in_flight(&tree, "nvme0n2", 2, 6);
+        set_in_flight(&tree, "nvme1n1", 0, 5);
+        let requests = |reads, writes| Some(InFlight { reads, writes });
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        assert_eq!(in_flight(&reader), [requests(3, 76), requests(0, 5)]);
+        let reader = Reader::open(tree.root(), &picked(&["nvme1", "nvme0"])).expect("a reader");
+        assert_eq!(in_flight(&reader), [requests(0, 5), requests(3, 76)]);
+    }
+
+    /// The sum of the other namespace alone is too low. The counters of the disk and the
+    /// other disk keep their values.
+    #[test]
+    fn a_disk_with_an_absent_file_of_the_requests_in_flight_has_none() {
+        let tree = host();
+        let reader = Reader::open(tree.root(), &[]).expect("a reader");
+        let other = Some(InFlight {
+            reads: 3,
+            writes: 157,
+        });
+        let file = path_of("nvme0n2", "inflight");
+        tree.write(&file, "1\n");
+        assert_eq!(in_flight(&reader), [None, other]);
+        tree.remove(&file);
+        assert_eq!(in_flight(&reader), [None, other]);
+        for disk in read(&reader).disks {
+            assert!(disk.counters.is_ok(), "{disk:?}");
+        }
+    }
+
+    /// A sum of no namespace is 0, which is not true.
+    #[test]
+    fn a_disk_with_no_block_device_has_no_requests_in_flight() {
+        let tree = host();
+        controller(&tree, "nvme2", "Third\n");
+        let reader = Reader::open(tree.root(), &picked(&["nvme1", "nvme2"])).expect("a reader");
+        assert!(matches!(in_flight(&reader)[..], [Some(_), None]));
     }
 
     /// A controller with no namespace has only its entry in the class directory. Its
