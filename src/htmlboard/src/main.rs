@@ -33,11 +33,10 @@ fn pretty_print_html(html: &str) -> String {
     let mut in_tag = false;
     let mut tag_content = String::new();
 
-    let chars: Vec<char> = html.chars().collect();
-    let mut i = 0;
+    let mut chars = html.chars().peekable();
 
-    while i < chars.len() {
-        match chars[i] {
+    while let Some(character) = chars.next() {
+        match character {
             '<' => {
                 // Trim whitespace before tag
                 let trimmed = result.trim_end();
@@ -48,7 +47,7 @@ fn pretty_print_html(html: &str) -> String {
                 tag_content.push('<');
 
                 // Look ahead to determine tag type
-                if i + 1 < chars.len() && chars[i + 1] == '/' {
+                if chars.peek() == Some(&'/') {
                     // Closing tag
                     indent = indent.saturating_sub(1);
                 }
@@ -75,16 +74,15 @@ fn pretty_print_html(html: &str) -> String {
             }
             _ => {
                 if in_tag {
-                    tag_content.push(chars[i]);
+                    tag_content.push(character);
                 } else {
                     // Skip leading whitespace after tags
-                    if !chars[i].is_whitespace() || !result.ends_with('>') {
-                        result.push(chars[i]);
+                    if !character.is_whitespace() || !result.ends_with('>') {
+                        result.push(character);
                     }
                 }
             }
         }
-        i += 1;
     }
 
     result.trim().to_string()
