@@ -18,7 +18,10 @@ use tempfile::TempDir;
 fn init_on_branch(dir: &Path, branch: &str) -> Repository {
     let mut options = RepositoryInitOptions::new();
     // The template of the person who runs the tests is on by default.
-    options.initial_head(branch).external_template(false);
+    options
+        .initial_head(branch)
+        .expect("the name of a branch holds no NUL byte")
+        .external_template(false);
     Repository::init_opts(dir, &options).expect("the fixture repository must initialize")
 }
 

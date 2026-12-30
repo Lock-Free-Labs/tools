@@ -71,7 +71,7 @@ notify = "8.2"
 # cache, and each Homebrew upgrade then stops the link. The default ssh and
 # https transports are off, because no crate clones or fetches, and ssh links
 # the Homebrew OpenSSL dylib. Held by src/gitrdun/tests/integration/vendored_libgit2.rs.
-git2 = { version = "0.21", default-features = false, features = ["vendored-libgit2"] }
+git2 = { version = "0.22", default-features = false, features = ["vendored-libgit2"] }
 gix = "0.91"
 
 # Hashing
@@ -115,7 +115,7 @@ trippy-privilege = "0.13.0"
 
 # Date/time
 chrono = { version = "0.4", features = ["serde"] }
-chrono-english = "0.1"
+interim = { version = "0.2.3", features = ["chrono_0_4"] }
 # The IANA time zone database, for tests that need a zone with summer time
 # without a change to TZ for the whole process.
 chrono-tz = "0.10.4"
@@ -165,7 +165,7 @@ signal-hook = "0.3"
 rustix = "1.1"
 which = "8.0"
 listeners = "0.6"
-get_if_addrs = "0.5"
+if-addrs = "0.16"
 
 # Memory mapping
 memmap2 = "0.9"

@@ -84,7 +84,7 @@ gitrdun path1 path2 path3
 ## Command Line Options
 
 - `--start <START>`: Start of the search range (default: "24h"). See [Start of the Range](#start-of-the-range)
-- `--end <TIME>`: End time for search range
+- `--end <END>`: End of the search range (default: the current time). See [End of the Range](#end-of-the-range)
 - `--all`: Search all local branches instead of just current
 - `--find-nested`: Also search inside each repository for more repositories. See [Which Repositories](#which-repositories)
 - `--exclude-repo <GLOB>`: Leave out each repository whose directory name matches. It can come more than one time
@@ -117,8 +117,23 @@ gitrdun path1 path2 path3
 
 A start in the future is an error, and so is a text that has none of these forms.
 
-`--end` takes a date or a text such as `yesterday`. A date with no time is
-12:00 AM of that day, thus the commits of that day are not in the range.
+## End of the Range
+
+`--end` takes these forms:
+
+| Form | Example | The end |
+| --- | --- | --- |
+| A day or a week | `yesterday`, `last week` | 24 hours or 7 days before the current time |
+| A count and a unit | `30m`, `24h`, `7d`, `2w`, `2 weeks ago` | That long before the current time |
+| Months or years | `3 months ago`, `last month`, `last year` | 12:00 AM of the same day of that month |
+| A weekday | `friday` | 12:00 AM of the next such day. Today does not count |
+| A date | `2026-01-31`, `2026-01-31T14:30:00` | That time, or 12:00 AM if the date has no time |
+
+A date with no time is 12:00 AM of that day, thus the commits of that day are not
+in the range. A text that names no time is an error.
+
+When the clocks go back, a clock time comes two times. `--start` takes the first
+one, and `--end` takes the second one, thus the range holds the two.
 
 ## Which Repositories
 
@@ -244,7 +259,7 @@ tells how many squash commits do not count.
 - **Git**: Repository operations using `git2`
 - **Lines**: The report of `--lines`, with the rules of `cdva` for the test code
 - **UI**: Terminal interface using `ratatui` and `crossterm`
-- **Date**: Flexible date parsing with `chrono` and `chrono-english`
+- **Date**: Flexible date parsing with `chrono` and `interim`
 - **Ollama**: AI integration using `reqwest` and `tokio`
 - **Stats**: Performance monitoring and statistics
 

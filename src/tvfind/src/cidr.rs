@@ -123,14 +123,14 @@ fn holds_a_neighbour(netmask: Ipv4Addr) -> bool {
 
 /// Every non-loopback IPv4 interface of `interfaces`, with its netmask.
 fn ipv4_interfaces(
-    interfaces: &[get_if_addrs::Interface],
-) -> impl Iterator<Item = (&str, &get_if_addrs::Ifv4Addr)> {
+    interfaces: &[if_addrs::Interface],
+) -> impl Iterator<Item = (&str, &if_addrs::Ifv4Addr)> {
     interfaces
         .iter()
         .filter(|interface| !interface.is_loopback())
         .filter_map(|interface| match interface.addr {
-            get_if_addrs::IfAddr::V4(ref v4) => Some((interface.name.as_str(), v4)),
-            get_if_addrs::IfAddr::V6(_) => None,
+            if_addrs::IfAddr::V4(ref v4) => Some((interface.name.as_str(), v4)),
+            if_addrs::IfAddr::V6(_) => None,
         })
 }
 
@@ -148,7 +148,7 @@ fn ipv4_interfaces(
 ///
 /// Returns `None` if no interface qualifies.
 #[must_use]
-pub fn subnet_of(interfaces: &[get_if_addrs::Interface]) -> Option<String> {
+pub fn subnet_of(interfaces: &[if_addrs::Interface]) -> Option<String> {
     ipv4_interfaces(interfaces)
         .find(|(_, v4)| holds_a_neighbour(v4.netmask))
         .map(|(_, v4)| subnet_from(v4.ip, v4.netmask))
@@ -158,7 +158,7 @@ pub fn subnet_of(interfaces: &[get_if_addrs::Interface]) -> Option<String> {
 ///
 /// The message names each interface that was skipped for a netmask with no room
 /// for a neighbour. That is the case a user cannot see from the outside.
-fn no_subnet_reason(interfaces: &[get_if_addrs::Interface]) -> String {
+fn no_subnet_reason(interfaces: &[if_addrs::Interface]) -> String {
     let skipped: Vec<&str> = ipv4_interfaces(interfaces)
         .filter(|(_, v4)| !holds_a_neighbour(v4.netmask))
         .map(|(name, _)| name)
@@ -184,7 +184,7 @@ fn no_subnet_reason(interfaces: &[get_if_addrs::Interface]) -> String {
 ///
 /// Returns an error if no usable IPv4 interface is present.
 pub fn local_subnet() -> Result<String> {
-    let interfaces = get_if_addrs::get_if_addrs().context("could not enumerate interfaces")?;
+    let interfaces = if_addrs::get_if_addrs().context("could not enumerate interfaces")?;
 
     subnet_of(&interfaces).with_context(|| no_subnet_reason(&interfaces))
 }
@@ -321,29 +321,37 @@ mod tests {
     }
 
     /// One IPv4 interface, in the shape `get_if_addrs` reports.
-    fn ipv4_interface(name: &str, ip: [u8; 4], netmask: [u8; 4]) -> get_if_addrs::Interface {
-        get_if_addrs::Interface {
+    fn ipv4_interface(name: &str, ip: [u8; 4], netmask: [u8; 4]) -> if_addrs::Interface {
+        let netmask = Ipv4Addr::from(netmask);
+        if_addrs::Interface {
             name: name.to_owned(),
-            addr: get_if_addrs::IfAddr::V4(get_if_addrs::Ifv4Addr {
+            addr: if_addrs::IfAddr::V4(if_addrs::Ifv4Addr {
                 ip: Ipv4Addr::from(ip),
-                netmask: Ipv4Addr::from(netmask),
+                netmask,
+                prefixlen: u8::try_from(u32::from(netmask).count_ones()).expect("32 bits at most"),
                 broadcast: None,
             }),
+            index: None,
+            oper_status: if_addrs::IfOperStatus::Up,
+            is_p2p: false,
+            mac_addr: None,
+            #[cfg(windows)]
+            adapter_name: String::new(),
         }
     }
 
     /// The wired LAN of this machine, a `/23`.
-    fn en0() -> get_if_addrs::Interface {
+    fn en0() -> if_addrs::Interface {
         ipv4_interface("en0", [192, 168, 0, 128], [255, 255, 254, 0])
     }
 
     /// A second adapter on the same LAN.
-    fn en1() -> get_if_addrs::Interface {
+    fn en1() -> if_addrs::Interface {
         ipv4_interface("en1", [192, 168, 1, 131], [255, 255, 254, 0])
     }
 
     /// A Tailscale interface. Its netmask holds one address: itself.
-    fn utun2() -> get_if_addrs::Interface {
+    fn utun2() -> if_addrs::Interface {
         ipv4_interface("utun2", [100, 122, 91, 17], [255, 255, 255, 255])
     }
 

@@ -193,6 +193,19 @@ Issue #739 moved `wasmtime` to 48.0.12 and `gix` to 0.91.0 on 2026-12-27, and it
 - **`wasmtime` and `wasmtime-internal-fiber`, with `MBX_BUILD_SCRIPT_EXECUTION=0`:** the 27 files of the libraries are `unconsulted` in the first worktree and hits in the second one. The second worktree had 199 hits and 8 misses, which are the 8 Rust crates of the list above.
 - **`gsw` and `portplz-core`, the two crates that use `gix`:** the second worktree had 215 hits and 0 misses. `gix` compiles no C code.
 
+Issue #1070 moved `git2` to 0.22.0 on 2026-12-29, and `libgit2-sys` 0.19.0 bundles libgit2 2.0.0. The proof ran again for `gitdiggin`, `gitrdun`, `glo` and `inscribe`, the four crates that use `git2`. It used `mbx` 2.6.1-lfl.1 and cargo 1.98.0 on the Linux host 9950x3d2, at commit `0359b9685`:
+
+| Build | Worktree | Hits | Misses | Not looked up | Bypassed | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| normal settings | first | 0 | 0 | 619 | 23 | 27 s |
+| normal settings | second | 343 | 0 | 0 | 0 | 5 s |
+| `MBX_BUILD_SCRIPT_EXECUTION=0` | first | 0 | 0 | 574 | 23 | 29 s |
+| `MBX_BUILD_SCRIPT_EXECUTION=0` | second | 558 | 0 | 16 | 23 | 6 s |
+
+- **The 223 C files of `libgit2-sys` 0.19.0 are hits.** With the restore off, the second worktree compiled the 247 files of the libraries as 247 hits. The other 24 files are from the `tree-sitter-*` crates of `cdva`.
+- **No object of the 223 holds the path of the worktree or of the target directory.** Each one holds `${target}` or `${cargo_registry}` in its place.
+- **The 16 calls that `mbx` did not look up compile `flag_check.c`.** The 23 bypassed calls compile no file of a library.
+
 ### The Kani proofs
 
 These runs are from 2026-12-28, with Kani 0.68.0 and `mbx` 2.5.1-lfl.4 on 99-ts, which has 32 processors. Each run was the `cargo kani` command of `scripts/rust-checks.sh`, for 11 crates and 15 proofs. The two worktrees were at commit `c1584a06e`, and they shared a cache directory that was new for the first one.

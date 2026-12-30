@@ -50,7 +50,10 @@ impl Workspace {
     pub fn repository(&self, name: &str) -> Fixture {
         let mut options = git2::RepositoryInitOptions::new();
         // The template is on by default, and `init.templatedir` names it.
-        options.initial_head("main").external_template(false);
+        options
+            .initial_head("main")
+            .expect("the name of a branch holds no NUL byte")
+            .external_template(false);
         let repo = Repository::init_opts(self.path().join(name), &options)
             .expect("the fixture repository must initialize");
         Fixture { repo }
@@ -232,12 +235,16 @@ impl NewCommit<'_> {
 
     /// Puts any object into the tree.
     pub fn entry(mut self, path: &str, object: Oid, mode: FileMode) -> Self {
-        self.changes.upsert(path, object, mode);
+        self.changes
+            .upsert(path, object, mode)
+            .expect("a fixture path holds no NUL byte");
         self
     }
 
     pub fn remove(mut self, path: &str) -> Self {
-        self.changes.remove(path);
+        self.changes
+            .remove(path)
+            .expect("a fixture path holds no NUL byte");
         self
     }
 
