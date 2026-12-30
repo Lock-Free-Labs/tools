@@ -321,6 +321,27 @@ fn a_value_that_an_option_does_not_take_is_a_usage_error() {
 }
 
 #[test]
+fn a_date_with_a_sign_or_with_white_space_is_a_usage_error() {
+    let fixture = Fixture::new();
+
+    for argument in [
+        "--since=-0001-01-01",
+        "--until=-9999-12-31",
+        "--since=+2026-12-01",
+        "--until=+10000-01-01",
+        "--since= 2026-12-1",
+        "--until=2026-12- 1",
+    ] {
+        let output = run(&mut fixture.stream(&[argument]));
+
+        assert_eq!(output.status.code(), Some(2), "{argument}");
+        let message = message(&output);
+        assert!(message.contains("Give a date as YYYY-MM-DD"), "{message}");
+        assert_no_file(&fixture.output());
+    }
+}
+
+#[test]
 fn a_date_at_an_end_of_the_calendar_causes_no_panic() {
     let fixture = Fixture::new();
     let too_many = |first: &str, last: &str, count: &str| {
