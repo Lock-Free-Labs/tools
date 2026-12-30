@@ -35,8 +35,8 @@ pub struct DiskHistory {
     last: Counters,
     /// The rates between the two newest readings that did not fail.
     rate: Transferred,
-    /// The traffic of the readings of the window. A sample holds the sum of its bytes
-    /// and the largest of its rates.
+    /// The traffic of the readings of the window. A sample holds the sums of its bytes
+    /// and of its times, and the largest of its rates.
     samples: timeseries::History<Traffic>,
     /// The error of the newest reading of the counters, if it failed.
     error: Option<blockdev::Error>,
@@ -145,8 +145,25 @@ impl DiskHistory {
     }
 
     /// The bytes that the disk moved in the window.
+    ///
+    /// The oldest samples can start before the window. Such a sample gives only the part
+    /// of its bytes that agrees with its time inside the window. That part is an estimate,
+    /// because the counters do not tell when in that time the bytes moved.
     pub fn bytes(&self) -> Transferred {
-        self.samples.iter().map(|sample| sample.bytes).sum()
+        // Each sample starts at the end of the one before it. Thus the time that is more
+        // than the window is at the start of the oldest samples.
+        let total = self.samples.iter().fold(Duration::ZERO, |total, sample| {
+            total.saturating_add(sample.time)
+        });
+        let mut outside = total.saturating_sub(self.window);
+        self.samples
+            .iter()
+            .map(|sample| {
+                let inside = sample.time.saturating_sub(outside);
+                outside = outside.saturating_sub(sample.time);
+                sample.bytes_of_last(inside)
+            })
+            .sum()
     }
 
     /// The length of the history.

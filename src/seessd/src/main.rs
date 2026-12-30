@@ -62,6 +62,10 @@ const DEFAULT_WINDOW: Duration = Duration::from_mins(15);
 /// readings to show a change.
 const MIN_INTERVALS_PER_WINDOW: u32 = 10;
 
+/// The window of one frame. One frame has no history, and it holds all of the bytes and
+/// all of the time between its two readings.
+const ONE_FRAME_WINDOW: Duration = Duration::MAX;
+
 /// The part of the long help about the block of one disk.
 const BLOCK_HELP: &str = "\
 The block of each disk:
@@ -71,7 +75,7 @@ The block of each disk:
   read     The bytes that the host read in the life of the disk.
   written  The bytes that the host wrote in the life of the disk.
   write    The write rate: its history, its value of now, and the bytes of the
-           window.
+           window. One frame gives the bytes between its two readings.
   read     The same for the reads.
 
   The newest column of a history is at the right edge. A column shows the
@@ -161,7 +165,8 @@ fn at_least_the_minimum(interval: Duration) -> Result<Duration, String> {
     Ok(interval)
 }
 
-/// The length of the history of a run of `cli` in the mode `mode`.
+/// The length of the history of a run of `cli` in the mode `mode`. For one frame, it is
+/// [`ONE_FRAME_WINDOW`].
 ///
 /// A window that the person gave must hold [`MIN_INTERVALS_PER_WINDOW`] intervals in
 /// each mode. The default window must hold them only for the live view, because one
@@ -183,7 +188,10 @@ fn window_of(cli: &Cli, mode: Mode) -> Result<Duration, String> {
             durations::write(least)
         ));
     }
-    Ok(window)
+    Ok(match mode {
+        Mode::Live => window,
+        Mode::OneShot => ONE_FRAME_WINDOW,
+    })
 }
 
 /// The history of the last `window` from two readings of `reader`. `clock` gives the time
@@ -254,7 +262,7 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
         return Err(Failure::NotLinux);
     }
     let reader = Reader::open(Path::new(ROOT), &cli.disks)?;
-    let start = |window, wait| {
+    let start = |wait| {
         let wait = || thread::sleep(wait);
         first_history(&reader, window, Instant::now, wait, health)
     };
@@ -265,12 +273,12 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
                 units,
                 sparklines: true,
             };
-            let history = start(window, MIN_INTERVAL)?;
+            let history = start(MIN_INTERVAL)?;
             let poll = || reader.poll(Instant::now, health);
             live::show(history, cli.interval, style, poll).map(|()| ExitCode::SUCCESS)
         }
         Mode::OneShot => {
-            let history = start(cli.interval, cli.interval)?;
+            let history = start(cli.interval)?;
             let width = termsize::stdout_columns().map_or(usize::MAX, usize::from);
             let frame = one_frame(&history, units, width);
             Ok(write_output(io::stdout().lock(), &frame))
