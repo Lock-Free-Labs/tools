@@ -1656,23 +1656,51 @@ mod tests {
         );
     }
 
-    /// The host and each disk stay, and no line gives the count of the rows that go away.
+    /// The frame loses one kind of row at a time, and each disk loses it. While each disk
+    /// is on the screen, no line gives the count of the rows that go away.
     #[test]
-    fn a_low_terminal_loses_the_requests_in_flight_of_each_disk_first() {
+    fn a_low_terminal_loses_the_requests_in_flight_and_then_the_spans_and_then_disks() {
         let view = View::of(&[busy(), quiet(), without_root("nvme2")]);
         let is_of_requests = |line: &&str| line.contains(" in flight ");
-        let all = view.glyphs(LIVE, 80, 31);
+        let is_of_spans = |line: &&str| line.contains("  15m ");
+        let all = view.glyphs(LIVE, 80, TALL);
         let mut rows = lines(&all);
         assert_eq!(rows.len(), 31, "{all}");
-        assert_eq!(rows.iter().filter(|line| is_of_requests(line)).count(), 6);
-        rows.retain(|line| !is_of_requests(line) && !line.contains("  15m "));
-        for height in [24, 19] {
-            assert_eq!(lines(&view.glyphs(LIVE, 80, height)), rows, "{height}");
+        for height in (0..=31).rev() {
+            let glyphs = view.glyphs(LIVE, 80, height);
+            let count = |is_of_kind: &dyn Fn(&&str) -> bool| {
+                glyphs.lines().filter(|line| is_of_kind(line)).count()
+            };
+            let shown = [
+                count(&is_of_requests),
+                count(&is_of_spans),
+                count(&|line| line.starts_with("nvme")),
+            ];
+            let expected = match height {
+                31.. => [6, 6, 3],
+                25.. => [0, 6, 3],
+                19.. => [0, 0, 3],
+                16.. => [0, 0, 2],
+                4.. => [0, 0, 1],
+                _ => [0, 0, 0],
+            };
+            assert_eq!(shown, expected, "{height}: {glyphs}");
+            assert!(glyphs.lines().count() <= height, "{height}: {glyphs}");
+            // Each other row stays as it is.
+            if height == 30 {
+                rows.retain(|line| !is_of_requests(line));
+            }
+            if height == 24 {
+                rows.retain(|line| !is_of_spans(line));
+            }
+            if height >= 19 {
+                assert_eq!(lines(&glyphs), rows, "{height}");
+            }
         }
     }
 
     /// A low terminal then loses whole disks from the bottom, and one line gives their
-    /// count. The rows of the requests in flight do not come back.
+    /// count. The rows that went away before do not come back.
     #[test]
     fn a_low_terminal_loses_whole_disks_from_the_bottom() {
         let view = View::of(&[busy(), quiet(), without_root("nvme2")]);
