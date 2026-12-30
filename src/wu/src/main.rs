@@ -114,7 +114,9 @@ fn print_human_readable(processes: &[ProcessInfo], verbose: bool) {
         }
 
         for (pid, procs) in by_pid {
-            let first = procs[0];
+            let Some(first) = procs.first() else {
+                continue;
+            };
             println!("PID: {}", pid);
             println!("Name: {}", first.name);
             if let Some(user) = &first.user {
@@ -340,21 +342,19 @@ fn parse_lsof_detailed_output(output: &str) -> Result<Vec<ProcessInfo>> {
     for line in output.lines().skip(1) {
         // Skip header
         let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() >= 9 {
-            let name = fields[0].to_string();
-            let pid = fields[1].parse::<u32>().context("Failed to parse PID")?;
-            let user = Some(fields[2].to_string());
-            let fd = fields[3].to_string();
-            let access_mode = Some(fields[4].to_string());
-            let file_path = Some(PathBuf::from(fields[8..].join(" "))); // File path may contain spaces
+        if let [name, pid, user, fd, access_mode, _, _, _, path @ ..] = fields.as_slice() {
+            if path.is_empty() {
+                continue;
+            }
+            let pid = pid.parse::<u32>().context("Failed to parse PID")?;
 
             processes.push(ProcessInfo {
                 pid,
-                name,
-                user,
-                access_mode,
-                file_descriptor: Some(fd),
-                file_path,
+                name: (*name).to_string(),
+                user: Some((*user).to_string()),
+                access_mode: Some((*access_mode).to_string()),
+                file_descriptor: Some((*fd).to_string()),
+                file_path: Some(PathBuf::from(path.join(" "))), // File path may contain spaces
             });
         }
     }
