@@ -318,7 +318,7 @@ mod tests {
     fn failure() -> reader::Error {
         reader::Error::UnknownDevice {
             name: "sda".to_owned(),
-            directory: "/sys/block".into(),
+            directory: blockdev::PATH.into(),
             entries: Vec::new(),
         }
     }

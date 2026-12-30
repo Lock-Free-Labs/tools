@@ -120,9 +120,8 @@ struct Cli {
     #[arg(long, value_name = "DURATION", value_parser = durations::parse)]
     window: Option<Duration>,
 
-    /// A device of `/sys/block` to read, for example `nvme0n1`. Give the flag again
-    /// for each more device. The default is each physical disk.
-    #[arg(long = "device", value_name = "NAME")]
+    /// The names of the devices. The default is each physical disk.
+    #[arg(long = "device", value_name = "NAME", help = device_help())]
     devices: Vec<String>,
 
     /// The form of the report. `json` gives the report on a terminal too.
@@ -143,7 +142,7 @@ enum Format {
 #[derive(Debug, Error)]
 enum Failure {
     /// This host is not a Linux host.
-    #[error("dca needs Linux: it reads /proc and /sys/block.")]
+    #[error("dca needs Linux: it reads /proc and {}.", blockdev::PATH)]
     NotLinux,
     /// A file of the kernel gives no reading.
     #[error("dca: {0}")]
@@ -164,6 +163,15 @@ enum Failure {
          and the output of `dca --version`."
     )]
     Json(#[from] serde_json::Error),
+}
+
+/// The help of `--device`.
+fn device_help() -> String {
+    format!(
+        "A device of `{}` to read, for example `nvme0n1`. Give the flag again for each more \
+         device. The default is each physical disk",
+        blockdev::PATH
+    )
 }
 
 /// Refuses an interval below [`MIN_INTERVAL`].
@@ -524,7 +532,7 @@ mod tests {
         let failure = open(&cli(&[]).expect("a command line"), root, None).expect_err("a failure");
         assert_eq!(
             failure.to_string(),
-            "dca needs Linux: it reads /proc and /sys/block."
+            format!("dca needs Linux: it reads /proc and {}.", blockdev::PATH)
         );
     }
 

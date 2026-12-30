@@ -155,7 +155,12 @@ pub fn audit(repo_root: &Path) -> Result<Report, BlockdevWallError> {
 }
 
 /// The number of each line of `source` that names the directory.
-fn lines_of(source: &[u8]) -> impl Iterator<Item = usize> {
-    let _ = source;
-    std::iter::empty()
+fn lines_of(source: &[u8]) -> impl Iterator<Item = usize> + use<'_> {
+    // A reader that takes a root writes the path with no slash before it.
+    let directory = blockdev::PATH.trim_start_matches('/').as_bytes();
+    source
+        .split(|byte| *byte == b'\n')
+        .zip(1..)
+        .filter(move |(line, _)| line.windows(directory.len()).any(|part| part == directory))
+        .map(|(_, number)| number)
 }

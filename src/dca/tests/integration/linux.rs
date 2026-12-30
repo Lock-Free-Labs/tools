@@ -9,11 +9,11 @@ use crate::support::{dca, plain};
 /// The shortest interval, thus the tests wait only a short time.
 const SHORT: [&str; 2] = ["--interval", "250ms"];
 
-/// Each entry of `/sys/block` of this host, sorted, and if it is in the default
+/// Each entry of [`blockdev::PATH`] of this host, sorted, and if it is in the default
 /// list: it has a `device` link, and no other entry is an NVMe multipath path to
 /// it.
 fn devices_of_this_host() -> Vec<(String, bool)> {
-    let mut entries: Vec<(String, bool)> = fs::read_dir("/sys/block")
+    let mut entries: Vec<(String, bool)> = fs::read_dir(blockdev::PATH)
         .expect("the list of the devices")
         .map(|entry| {
             let entry = entry.expect("a device");
@@ -49,7 +49,7 @@ pub fn one_device() -> String {
     let (name, _) = host
         .into_iter()
         .next()
-        .expect("/sys/block is empty, thus the test has no device to give to dca");
+        .expect("this host has no block device, thus the test has none to give to dca");
     name
 }
 
@@ -202,7 +202,7 @@ fn an_unknown_device_is_a_usage_error_that_lists_the_devices() {
     assert_eq!(output.status.code(), Some(2), "{error}");
     assert!(output.stdout.is_empty());
     assert!(
-        error.contains("/sys/block has no device `no-such-disk`"),
+        error.contains(&format!("{} has no device `no-such-disk`", blockdev::PATH)),
         "{error}"
     );
     let list = error

@@ -1,4 +1,4 @@
-//! A tree of `/proc` and `/sys/block` in a temporary directory, for the tests.
+//! A tree of `/proc` and of the block devices in a temporary directory, for the tests.
 
 use std::path::Path;
 
@@ -15,8 +15,8 @@ pub struct Fixture {
 
 impl Fixture {
     /// Makes a root with 1000 kB of dirty memory, 24 kB of writeback memory, a
-    /// background threshold of 100 pages, a hard threshold of 300 pages, and an
-    /// empty `/sys/block`.
+    /// background threshold of 100 pages, a hard threshold of 300 pages, and no
+    /// device.
     pub fn new() -> Self {
         let fixture = Self { tree: Tree::new() };
         fixture.memory(1000, 24);
