@@ -345,9 +345,15 @@ impl<'a> OpRun<'a> {
     }
 }
 
-/// `2026-11-06T15:38:24.333Z`
+/// The time of now, as [`audit_time`] writes it.
 fn now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    audit_time(chrono::Utc::now())
+}
+
+/// Gives the text of a time for the audit trail: `at` in RFC 3339 and UTC, with
+/// three digits of the second, for example `2026-11-06T15:38:24.333Z`.
+fn audit_time(at: chrono::DateTime<chrono::Utc>) -> String {
+    at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 /// A new id for one attempt: process id and nanoseconds since the epoch.
@@ -356,4 +362,25 @@ fn new_request_id() -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_nanos());
     format!("{}-{nanos}", std::process::id())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::audit_time;
+
+    /// A program that reads the audit trail sees one width of the time, also when
+    /// the fraction ends with a zero.
+    #[test]
+    fn a_time_of_the_audit_trail_has_three_digits_of_the_second() {
+        for (at, text) in [
+            ("2026-11-06T15:38:24.333Z", "2026-11-06T15:38:24.333Z"),
+            ("2026-11-06T15:38:24.5Z", "2026-11-06T15:38:24.500Z"),
+            ("2026-01-02T03:04:05Z", "2026-01-02T03:04:05.000Z"),
+            // The digits after the third one go away, and they do not move it.
+            ("2026-11-06T15:38:24.999999999Z", "2026-11-06T15:38:24.999Z"),
+        ] {
+            let at = at.parse().expect("the text is RFC 3339");
+            assert_eq!(audit_time(at), text);
+        }
+    }
 }

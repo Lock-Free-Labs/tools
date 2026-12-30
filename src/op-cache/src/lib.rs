@@ -72,7 +72,7 @@
 //! ```
 
 use crate::op_run::{OpRun, Operation};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -311,6 +311,12 @@ struct CacheEntry {
 }
 
 type CacheFile = HashMap<String, CacheEntry>;
+
+/// Gives the text of the time of a fetch for the cache file: `at` in RFC 3339 and
+/// UTC, with its fraction of a second.
+fn fetch_time(at: DateTime<Utc>) -> String {
+    at.to_rfc3339()
+}
 
 /// The cache key prefix that every field list of one item shares.
 ///
@@ -574,7 +580,7 @@ impl OpCache {
             key,
             CacheEntry {
                 value,
-                fetched_at: Utc::now().to_rfc3339(),
+                fetched_at: fetch_time(Utc::now()),
             },
         );
         self.write_cache(&cache)
@@ -1009,6 +1015,61 @@ mod tests {
         let entries = cache.entries().unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].0, "op://Private/Test/field");
+    }
+
+    #[test]
+    fn the_time_of_a_fetch_is_rfc_3339_in_utc() {
+        for (at, text) in [
+            (
+                "2026-07-01T17:30:05.123456789Z",
+                "2026-07-01T17:30:05.123456789+00:00",
+            ),
+            (
+                "2026-07-01T17:30:05.123456Z",
+                "2026-07-01T17:30:05.123456+00:00",
+            ),
+            ("2026-01-02T03:04:05Z", "2026-01-02T03:04:05+00:00"),
+        ] {
+            let at = at.parse().unwrap();
+            assert_eq!(fetch_time(at), text);
+        }
+    }
+
+    /// `op-cache` with `chrono` wrote this file. Its time ends with `+00:00`.
+    const CACHE_FILE_OF_CHRONO: &str = r#"{
+  "op://Private/Test/field": {
+    "value": "fake-secret-for-tests",
+    "fetchedAt": "2026-12-30T22:18:42.844261181+00:00"
+  }
+}"#;
+
+    #[test]
+    fn a_cache_file_that_chrono_wrote_gives_its_value_and_its_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join(CACHE_FILENAME);
+        fs::write(&cache_path, CACHE_FILE_OF_CHRONO).unwrap();
+        let cache = OpCache::with_path(cache_path.clone());
+
+        let path = OpPath::new("op://Private/Test/field").unwrap();
+        assert_eq!(cache.read(&path, None).unwrap(), "fake-secret-for-tests");
+        assert_eq!(
+            cache.entries().unwrap(),
+            [(
+                "op://Private/Test/field".to_string(),
+                "2026-12-30T22:18:42.844261181+00:00".to_string()
+            )]
+        );
+
+        // A new fetch keeps the text of the old entry.
+        cache
+            .store("op://Private/Test/other".to_string(), "new".to_string())
+            .unwrap();
+        let text = fs::read_to_string(&cache_path).unwrap();
+        assert!(
+            text.contains("\"2026-12-30T22:18:42.844261181+00:00\""),
+            "{text}"
+        );
+        assert_eq!(cache.entries().unwrap().len(), 2);
     }
 
     #[cfg(unix)]
