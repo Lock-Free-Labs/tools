@@ -1,6 +1,7 @@
 //! The integration tests of `dca`, in one binary.
 
 #![forbid(unsafe_code)]
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod cli;
 #[cfg(target_os = "linux")]

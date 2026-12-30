@@ -10,6 +10,9 @@
 //! `dca` on a host that is not a Linux host.
 
 #![forbid(unsafe_code)]
+// A terminal that is gone takes no text, and the print macros panic then. Each
+// message goes through a function that drops that fault.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
 
 mod estimate;
 #[cfg(test)]
