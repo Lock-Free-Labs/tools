@@ -514,7 +514,7 @@ const COLUMN_GAP: &str = "  ";
 /// Each column is as wide as its widest value, in display columns, and the
 /// function cuts no value. A pipe has no width, and `grep` must find the whole
 /// name. No line ends with a space.
-pub fn format_table(listeners: &[&ListeningProcess]) -> String {
+pub fn format_table(listeners: &[ListeningProcess]) -> String {
     let rows = listeners.iter().flat_map(|listener| {
         listener.addresses.iter().map(|address| {
             [
@@ -1234,7 +1234,7 @@ mod tests {
         let node = port_listener(5678, "node", Port::tcp(3000), &["127.0.0.1"]);
         let dns = port_listener(912, "dns", Port::udp(5353), &["::"]);
         assert_eq!(
-            format_table(&[&nginx, &node, &dns]),
+            format_table(&[nginx, node, dns]),
             "Port  Proto  PID   Process  Address\n\
              80    TCP    1234  nginx    0.0.0.0\n\
              3000  TCP    5678  node     127.0.0.1\n\
@@ -1247,7 +1247,7 @@ mod tests {
     fn test_format_table_gives_one_complete_row_for_each_address() {
         let node = port_listener(4_194_304, "node", Port::tcp(49152), &["127.0.0.1", "::1"]);
         assert_eq!(
-            format_table(&[&node]),
+            format_table(&[node]),
             "Port   Proto  PID      Process  Address\n\
              49152  TCP    4194304  node     127.0.0.1\n\
              49152  TCP    4194304  node     ::1\n"
@@ -1266,7 +1266,7 @@ mod tests {
             "cafe\u{301}",
         ];
         let listeners = names.map(|name| port_listener(1, name, Port::tcp(80), &["0.0.0.0"]));
-        let table = format_table(&listeners.each_ref());
+        let table = format_table(&listeners);
 
         let (header, rows) = table.split_once('\n').expect("the table has a header");
         let address_column = header

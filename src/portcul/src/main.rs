@@ -276,7 +276,7 @@ fn cmd_list(ports: Option<PortRange>) -> Result<()> {
         std::process::exit(1);
     }
 
-    let table = format_table(&listeners.iter().collect::<Vec<_>>());
+    let table = format_table(&listeners);
     match io::stdout().write_all(table.as_bytes()) {
         Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(()),
         written => written.context("cannot write the list"),
