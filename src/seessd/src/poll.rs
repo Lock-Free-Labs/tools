@@ -109,8 +109,9 @@ pub struct Poll {
     pub health: Result<Health, smart::Fault>,
 }
 
-/// The data in the memory of the host that waits for its disks, in bytes. The kernel
-/// does not give it for each disk. `None` is a value that the host does not give.
+/// The data in the memory of the host that waits for its disks, in bytes. Its source,
+/// `/proc/meminfo`, does not give it for each disk. `None` is a value that the host does
+/// not give.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Backlog {
     /// The data that waits for a write to a disk.

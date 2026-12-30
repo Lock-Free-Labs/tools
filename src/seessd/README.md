@@ -49,7 +49,7 @@ nvme0  Samsung SSD 990 PRO 4TB   43 °C   spare 100 % (threshold 10 %)   used 3 
   reads in flight   ▁▁▁▁▁▁▁▁▁▇▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    0
 ```
 
-The block `host` is above the disks. The kernel keeps written data in RAM for the whole host, and it does not count this data for each disk. Thus the block shows one time, also with 3 disks, and it includes the data for a disk that `seessd` does not show.
+The block `host` is above the disks. The kernel keeps written data in RAM, and `/proc/meminfo` gives this data only for the whole host, and not for each disk. Thus the block shows one time, also with 3 disks, and it includes the data for a disk that `seessd` does not show.
 
 | Part | Its value |
 | --- | --- |
