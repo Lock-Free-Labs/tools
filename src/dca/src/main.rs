@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use buildinfo::version_string;
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser, ValueEnum};
+use liveframe::Mode;
 use thiserror::Error;
 
 use crate::estimate::Estimate;
@@ -37,6 +38,13 @@ const ROOT: &str = "/";
 /// much noise.
 const MIN_INTERVAL: Duration = Duration::from_millis(250);
 
+/// The length of the history when the command line gives none.
+const DEFAULT_WINDOW: Duration = Duration::from_mins(15);
+
+/// The smallest count of intervals in a window. A shorter history has too few
+/// readings to show a change.
+const MIN_INTERVALS_PER_WINDOW: u32 = 10;
+
 /// Tells how much data waits in the RAM of this Linux host for its disks, and how
 /// long the disks need to write it.
 ///
@@ -45,8 +53,12 @@ const MIN_INTERVAL: Duration = Duration::from_millis(250);
 #[derive(Debug, Parser)]
 #[command(name = "dca", version = version_string!())]
 struct Cli {
-    /// The time between the two readings, for example `500ms` or `1s`. The minimum
-    /// is 250ms.
+    /// Print one report and stop, also when standard output is a terminal.
+    #[arg(long)]
+    one_shot: bool,
+
+    /// The time between two readings, for example `500ms` or `1s`. The minimum is
+    /// 250ms.
     #[arg(
         long,
         value_name = "DURATION",
@@ -58,6 +70,11 @@ struct Cli {
         }
     )]
     interval: Duration,
+
+    /// The length of the history of the live view, for example `15m` or `2h`. The
+    /// default is 15m. The minimum is 10 intervals.
+    #[arg(long, value_name = "DURATION", value_parser = durations::parse)]
+    window: Option<Duration>,
 
     /// A device of `/sys/block` to read, for example `nvme0n1`. Give the flag again
     /// for each more device. The default is each physical disk.
@@ -107,6 +124,16 @@ fn at_least_the_minimum(interval: Duration) -> Result<Duration, String> {
         ));
     }
     Ok(interval)
+}
+
+/// Tells if the run of `cli` prints one report or shows the live view.
+fn mode_of(_cli: &Cli, _stdout_is_tty: bool) -> Mode {
+    Mode::OneShot
+}
+
+/// The length of the history of a run of `cli` in the mode `mode`.
+fn window_of(_cli: &Cli, _mode: Mode) -> Result<Duration, String> {
+    Ok(Duration::ZERO)
 }
 
 /// The bytes of one page of this host, or `None` when this host is not a Linux host.
@@ -214,14 +241,19 @@ mod tests {
         let cli = cli(&[]).expect("a command line");
         assert_eq!(cli.interval, Duration::from_secs(1));
         assert_eq!(cli.format, Format::Human);
+        assert_eq!(cli.window, None);
+        assert!(!cli.one_shot);
         assert!(cli.devices.is_empty());
     }
 
     #[test]
     fn each_flag_has_a_value() {
         let cli = cli(&[
+            "--one-shot",
             "--interval",
             "500ms",
+            "--window",
+            "2h",
             "--device",
             "sda",
             "--device",
@@ -230,7 +262,9 @@ mod tests {
             "json",
         ])
         .expect("a command line");
+        assert!(cli.one_shot);
         assert_eq!(cli.interval, Duration::from_millis(500));
+        assert_eq!(cli.window, Some(Duration::from_hours(2)));
         assert_eq!(cli.format, Format::Json);
         assert_eq!(cli.devices, ["sda", "nvme0n1"]);
     }
@@ -253,6 +287,87 @@ mod tests {
     fn an_interval_that_is_not_a_duration_is_a_usage_error() {
         let error = usage_error(&["--interval", "2"]);
         assert!(error.contains("`2` has no unit"), "{error}");
+    }
+
+    #[test]
+    fn only_a_terminal_with_no_other_flag_gets_the_live_view() {
+        for (arguments, stdout_is_tty, mode) in [
+            (&[][..], true, Mode::Live),
+            (&["--format", "human"], true, Mode::Live),
+            (&["--one-shot"], true, Mode::OneShot),
+            (&["--format", "json"], true, Mode::OneShot),
+            (&[], false, Mode::OneShot),
+            (&["--one-shot", "--format", "json"], false, Mode::OneShot),
+        ] {
+            let cli = cli(arguments).expect("a command line");
+            assert_eq!(
+                mode_of(&cli, stdout_is_tty),
+                mode,
+                "{arguments:?} with a terminal: {stdout_is_tty}"
+            );
+        }
+    }
+
+    /// The window of `arguments` in the mode `mode`.
+    fn window(arguments: &[&str], mode: Mode) -> Result<Duration, String> {
+        window_of(&cli(arguments).expect("a command line"), mode)
+    }
+
+    #[test]
+    fn the_window_is_15_minutes_or_the_window_of_the_command_line() {
+        for mode in [Mode::Live, Mode::OneShot] {
+            assert_eq!(window(&[], mode), Ok(Duration::from_mins(15)));
+            assert_eq!(
+                window(&["--window", "10s"], mode),
+                Ok(Duration::from_secs(10))
+            );
+        }
+    }
+
+    #[test]
+    fn a_window_shorter_than_10_intervals_is_an_error() {
+        for mode in [Mode::Live, Mode::OneShot] {
+            assert_eq!(
+                window(&["--window", "19s", "--interval", "2s"], mode),
+                Err(
+                    "the window 19s is shorter than 10 intervals of 2s: give `--window 20s` or \
+                     more, or a shorter `--interval`"
+                        .to_owned()
+                )
+            );
+        }
+    }
+
+    /// The report has no history. Thus a long interval needs no `--window` there.
+    #[test]
+    fn the_default_window_is_too_short_only_for_the_live_view() {
+        let interval = ["--interval", "2m"];
+        assert_eq!(
+            window(&interval, Mode::OneShot),
+            Ok(Duration::from_mins(15))
+        );
+        let error = window(&interval, Mode::Live).expect_err("a window that is too short");
+        assert!(
+            error.starts_with(
+                "the window 15m is shorter than 10 intervals of 2m: give `--window 20m`"
+            ),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn the_longest_interval_and_the_longest_window_cause_no_panic() {
+        let longest = format!("{}s", u64::MAX);
+        let arguments = ["--interval", &longest, "--window", &longest];
+        let most = Duration::from_secs(u64::MAX);
+        assert_eq!(window(&["--window", &longest], Mode::Live), Ok(most));
+        assert!(window(&arguments, Mode::Live).is_err());
+    }
+
+    #[test]
+    fn a_window_that_is_not_a_duration_is_a_usage_error() {
+        let error = usage_error(&["--window", "15"]);
+        assert!(error.contains("`15` has no unit"), "{error}");
     }
 
     #[test]

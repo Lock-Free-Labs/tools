@@ -2900,6 +2900,7 @@ dependencies = [
  "clap",
  "durations",
  "human_bytes",
+ "liveframe",
  "meminfo",
  "procfs",
  "serde",

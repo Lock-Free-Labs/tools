@@ -15,6 +15,7 @@ buildinfo.workspace = true
 clap.workspace = true
 durations.workspace = true
 human_bytes.workspace = true
+liveframe.workspace = true
 meminfo.workspace = true
 serde.workspace = true
 serde_json.workspace = true
