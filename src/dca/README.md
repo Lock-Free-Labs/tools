@@ -50,7 +50,7 @@ Press `q`, `Esc`, or Ctrl-C to stop. The history is in memory only, thus it star
 
 | Row | Its value |
 | --- | --- |
-| Header | [The state](#the-states) on the left, and the local time on the right. When writers wait, the header adds `writers wait` and the time until writes resume, in red. |
+| Header | [The state](#the-states) on the left, and the local time on the right. When writers wait, the header adds `writers wait` in red. If the disks write, it also adds the time until writes resume. |
 | `Dirty` | The dirty pages: the data that waits for a write. |
 | `Writeback` | The pages that the kernel writes to a disk now. |
 | `Time to drain` | The time that the disks need to write both, if no program writes more data. It is `none` in the states `held` and `stalled`. `trend` gives [the time to drain at the trend](#the-trend), or `steady`, or `growing`. |

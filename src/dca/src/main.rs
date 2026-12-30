@@ -59,12 +59,13 @@ The live view:
   or one interval that is longer. Press q, Esc, or Ctrl-C to stop.
 
   Header         The state: clear, draining, held, or stalled. When writers
-                 wait, also the time until writes resume, in red. At the
-                 right edge, the local time.
+                 wait, a red text says so. If the disks write, it also gives
+                 the time until writes resume. At the right edge, the local
+                 time.
   Dirty          The dirty pages: the data that waits for a write.
   Writeback      The pages that the kernel writes to a disk now.
   Time to drain  The time that the disks need to write both, if no program
-                 writes more data. It is none when the disks do not write.
+                 writes more data. It is none in the states held and stalled.
                  The trend gives the time from the decrease of the backlog.
   <NAME> reads   The read requests in flight at the device <NAME>.
   <NAME> writes  The write requests in flight at the device <NAME>.
