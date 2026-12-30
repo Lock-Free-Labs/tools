@@ -81,14 +81,27 @@ pub struct InFlight {
     pub writes: u64,
 }
 
+/// The bytes of one kB of `/proc/meminfo`.
+const BYTES_PER_KIB: u64 = 1024;
+
+/// The bytes of one unit of `/sys/block/<dev>/stat`. The unit does not change with
+/// the sector size of the disk.
+const BYTES_PER_UNIT: u64 = 512;
+
+/// The name of the line of the background threshold in `/proc/vmstat`.
+const BACKGROUND_LINE: &str = "nr_dirty_background_threshold";
+
+/// The name of the line of the hard threshold in `/proc/vmstat`.
+const HARD_LINE: &str = "nr_dirty_threshold";
+
 /// The value of the line `key` of the text of `/proc/meminfo`, in bytes. A value
 /// that does not fit in 64 bits gives the largest count of bytes.
 ///
 /// # Errors
 ///
 /// Returns [`Fault::Memory`] when the text has no such line, or no size in it.
-pub fn memory_bytes(_meminfo: &str, _key: Key) -> Result<u64, Fault> {
-    Ok(0)
+pub fn memory_bytes(meminfo: &str, key: Key) -> Result<u64, Fault> {
+    Ok(meminfo::kib(meminfo, key)?.saturating_mul(BYTES_PER_KIB))
 }
 
 /// The two thresholds of the text of `/proc/vmstat`.
@@ -96,10 +109,24 @@ pub fn memory_bytes(_meminfo: &str, _key: Key) -> Result<u64, Fault> {
 /// # Errors
 ///
 /// Returns a [`Fault`] when one of the two lines is missing or holds no count.
-pub fn thresholds(_vmstat: &str) -> Result<Thresholds, Fault> {
+pub fn thresholds(vmstat: &str) -> Result<Thresholds, Fault> {
     Ok(Thresholds {
-        background: 0,
-        hard: 0,
+        background: named_count(vmstat, BACKGROUND_LINE)?,
+        hard: named_count(vmstat, HARD_LINE)?,
+    })
+}
+
+/// The count of the line `name` of `text`.
+fn named_count(text: &str, name: &'static str) -> Result<u64, Fault> {
+    let mut words = text
+        .lines()
+        .map(str::split_ascii_whitespace)
+        .find_map(|mut words| (words.next() == Some(name)).then_some(words))
+        .ok_or(Fault::NoLine { name })?;
+    let word = words.next().unwrap_or_default();
+    word.parse().map_err(|_| Fault::NotACount {
+        name,
+        word: word.to_owned(),
     })
 }
 
@@ -109,10 +136,11 @@ pub fn thresholds(_vmstat: &str) -> Result<Thresholds, Fault> {
 ///
 /// Returns a [`Fault`] when line 1 has fewer than 7 fields, or when field 3 or
 /// field 7 holds no count.
-pub fn transferred(_stat: &str) -> Result<Transferred, Fault> {
+pub fn transferred(stat: &str) -> Result<Transferred, Fault> {
+    let [_, _, read, _, _, _, written] = fields(stat)?;
     Ok(Transferred {
-        read: 0,
-        written: 0,
+        read: read.count()?.saturating_mul(BYTES_PER_UNIT),
+        written: written.count()?.saturating_mul(BYTES_PER_UNIT),
     })
 }
 
@@ -122,11 +150,50 @@ pub fn transferred(_stat: &str) -> Result<Transferred, Fault> {
 ///
 /// Returns a [`Fault`] when line 1 has fewer than 2 fields, or when one of them
 /// holds no count.
-pub fn in_flight(_inflight: &str) -> Result<InFlight, Fault> {
+pub fn in_flight(inflight: &str) -> Result<InFlight, Fault> {
+    let [reads, writes] = fields(inflight)?;
     Ok(InFlight {
-        reads: 0,
-        writes: 0,
+        reads: reads.count()?,
+        writes: writes.count()?,
     })
+}
+
+/// One field of line 1.
+#[derive(Debug, Clone, Copy, Default)]
+struct Field<'a> {
+    /// The number of the field, from 1.
+    number: usize,
+    /// The text of the field.
+    word: &'a str,
+}
+
+impl Field<'_> {
+    /// The count that the field holds.
+    fn count(self) -> Result<u64, Fault> {
+        self.word.parse().map_err(|_| Fault::FieldNotACount {
+            field: self.number,
+            word: self.word.to_owned(),
+        })
+    }
+}
+
+/// The first `N` fields of line 1 of `text`.
+fn fields<const N: usize>(text: &str) -> Result<[Field<'_>; N], Fault> {
+    let line = text.lines().next().unwrap_or_default();
+    let mut fields = [Field::default(); N];
+    let mut found = 0;
+    for ((field, number), word) in fields
+        .iter_mut()
+        .zip(1..)
+        .zip(line.split_ascii_whitespace())
+    {
+        *field = Field { number, word };
+        found = number;
+    }
+    if found < N {
+        return Err(Fault::TooFewFields { found, needed: N });
+    }
+    Ok(fields)
 }
 
 #[cfg(test)]
