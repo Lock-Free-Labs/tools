@@ -7,6 +7,9 @@
 #[cfg(target_os = "linux")]
 mod admin;
 mod disks;
+#[cfg(test)]
+mod fixture;
+mod frame;
 mod history;
 mod poll;
 mod smart;

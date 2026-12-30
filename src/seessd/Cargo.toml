@@ -14,9 +14,14 @@ path = "src/main.rs"
 blockdev.workspace = true
 buildinfo.workspace = true
 clap.workspace = true
+colored.workspace = true
+durations.workspace = true
 num-format.workspace = true
+sparkline.workspace = true
+textfit.workspace = true
 thiserror.workspace = true
 timeseries.workspace = true
+unicode-width.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # The ioctl for the SMART log page.
@@ -25,6 +30,7 @@ nix.workspace = true
 [dev-dependencies]
 blockdev = { workspace = true, features = ["testing"] }
 serde_json.workspace = true
+testcolor.workspace = true
 
 [lints]
 workspace = true

@@ -199,25 +199,15 @@ impl Smart {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
-    use blockdev::testing::Tree;
-
     use super::*;
-    use crate::poll::Reader;
-    use crate::smart::DataUnits;
+    use crate::fixture::{self, counters, disks, moved, unreadable};
 
     /// The window of the histories here: 10 columns of 1 s.
     const WINDOW: Duration = Duration::from_secs(10);
 
     /// The disks `nvme0` and `nvme1`.
     fn two_disks() -> Vec<Disk> {
-        let tree = Tree::new();
-        for name in ["nvme0", "nvme1"] {
-            tree.write(&format!("sys/class/nvme/{name}/model"), "A model\n");
-        }
-        let reader = Reader::open(tree.root(), &[]).expect("a reader");
-        reader.disks().to_vec()
+        disks(&[("nvme0", "A model"), ("nvme1", "A model")])
     }
 
     /// The time `millis` after `start`.
@@ -225,36 +215,9 @@ mod tests {
         start + Duration::from_millis(millis)
     }
 
-    /// The counters of a disk that read `read` bytes and wrote `written` bytes.
-    fn counters(at: Instant, read: u64, written: u64) -> Counters {
-        Counters {
-            at,
-            namespaces: vec![moved(read, written)],
-        }
-    }
-
-    /// The bytes, or the rates, of the reads and of the writes.
-    fn moved(read: u64, written: u64) -> Transferred {
-        Transferred { read, written }
-    }
-
     /// Good SMART values with the temperature `temperature`.
     fn health(temperature: i32) -> Health {
-        Health {
-            temperature,
-            spare: 100,
-            spare_threshold: 10,
-            used: 7,
-            read: DataUnits(1),
-            written: DataUnits(2),
-        }
-    }
-
-    /// An error of a counter.
-    fn unreadable() -> blockdev::Error {
-        blockdev::Reader::new(Path::new("/this/root/does/not/exist"))
-            .transferred("nvme0n1")
-            .expect_err("an error")
+        fixture::health(temperature, 7, 1, 2)
     }
 
     /// A good reading: the bytes read and written at the time `at`.

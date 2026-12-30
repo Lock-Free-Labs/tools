@@ -11448,11 +11448,17 @@ dependencies = [
  "blockdev",
  "buildinfo",
  "clap",
+ "colored",
+ "durations",
  "nix 0.32.0",
  "num-format",
  "serde_json",
+ "sparkline",
+ "testcolor",
+ "textfit",
  "thiserror 2.0.21",
  "timeseries",
+ "unicode-width",
 ]
 
 [[package]]
