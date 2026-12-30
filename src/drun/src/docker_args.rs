@@ -569,7 +569,7 @@ pub fn parse_rm(args: &[OsString]) -> Result<Request<RmArgs>, ArgsError> {
         let flags = args
             .iter()
             .enumerate()
-            .filter(|positional| !scan.positionals.contains(positional))
+            .filter(|argument| !scan.positionals.contains(argument))
             .map(|(_, arg)| arg.clone())
             .collect();
         let containers = scan
