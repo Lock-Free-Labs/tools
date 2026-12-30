@@ -567,9 +567,9 @@ fn resolve_target(worktrees: &[Worktree], target: &str, cwd: Option<&Path>) -> R
         .map(|(idx, _)| idx)
         .collect();
 
-    match hits.len() {
-        0 => Resolution::NotFound,
-        1 => Resolution::Single(hits[0]),
+    match hits.as_slice() {
+        [] => Resolution::NotFound,
+        &[only] => Resolution::Single(only),
         _ => Resolution::Multiple(hits),
     }
 }
@@ -1050,9 +1050,18 @@ fn nuke_target(
     let worktrees =
         get_worktrees(repo_root).map_err(|e| NukeError::new(ExitCode::GitCommandError, e))?;
 
+    let not_found = || {
+        NukeError::new(
+            ExitCode::WorktreeNotFound,
+            not_found_message(&worktrees, target),
+        )
+    };
+
     match resolve_target(&worktrees, target, cwd) {
         Resolution::Single(idx) => {
-            let worktree = &worktrees[idx];
+            let Some((main, worktree)) = main_and(&worktrees, idx) else {
+                return Err(not_found());
+            };
 
             // Removing the directory the shell is sitting in leaves that shell
             // in a deleted cwd, where every later git command fails
@@ -1100,26 +1109,24 @@ fn nuke_target(
                 ));
             }
 
-            nuke(
-                repo_root,
-                &worktrees[MAIN_WORKTREE_INDEX],
-                worktree,
-                options,
-            )
+            nuke(repo_root, main, worktree, options)
         }
         Resolution::Multiple(indices) => {
             let mut message =
                 format!("'{target}' matches more than one worktree; use a path instead:");
-            for idx in indices {
-                message.push_str(&format!("\n  {}", worktrees[idx].path));
+            for worktree in indices.into_iter().filter_map(|idx| worktrees.get(idx)) {
+                message.push_str(&format!("\n  {}", worktree.path));
             }
             Err(NukeError::new(ExitCode::MultipleMatches, message))
         }
-        Resolution::NotFound => Err(NukeError::new(
-            ExitCode::WorktreeNotFound,
-            not_found_message(&worktrees, target),
-        )),
+        Resolution::NotFound => Err(not_found()),
     }
+}
+
+/// The main worktree of `worktrees`, and the worktree at `idx`. `None` when the
+/// list does not hold the two.
+fn main_and(worktrees: &[Worktree], idx: usize) -> Option<(&Worktree, &Worktree)> {
+    Some((worktrees.get(MAIN_WORKTREE_INDEX)?, worktrees.get(idx)?))
 }
 
 /// The index of the worktree at `path` in `worktrees`, or `None`.
@@ -1219,7 +1226,9 @@ impl CdFile {
 fn nuke_this(current_root: &Path, options: NukeOptions) -> Result<(), NukeError> {
     let worktrees =
         get_worktrees(current_root).map_err(|e| NukeError::new(ExitCode::GitCommandError, e))?;
-    let Some(idx) = position_of_path(&worktrees, current_root) else {
+    let found = position_of_path(&worktrees, current_root)
+        .and_then(|idx| Some((idx, main_and(&worktrees, idx)?)));
+    let Some((idx, (main, worktree))) = found else {
         return Err(NukeError::new(
             ExitCode::WorktreeNotFound,
             format!(
@@ -1228,7 +1237,6 @@ fn nuke_this(current_root: &Path, options: NukeOptions) -> Result<(), NukeError>
             ),
         ));
     };
-    let main = &worktrees[MAIN_WORKTREE_INDEX];
 
     // The main worktree is not a linked worktree, and git refuses to remove it.
     // This gate says so in the words of `--this`, and it also makes --dry-run
@@ -1245,9 +1253,8 @@ fn nuke_this(current_root: &Path, options: NukeOptions) -> Result<(), NukeError>
         ));
     }
 
-    let cd_file = CdFile::open_from_env(&worktrees[idx].path)?;
+    let cd_file = CdFile::open_from_env(&worktree.path)?;
 
-    let worktree = &worktrees[idx];
     let result = nuke(main.path.as_path(), main, worktree, options);
 
     // The directory is gone after a real run that removed the worktree, also
