@@ -460,10 +460,8 @@ fn a_long_log_shows_its_newest_line() {
 
 #[tokio::test]
 async fn new_limits_go_into_the_settings_file_and_load_the_plugins_again() {
-    static GATE: Gate = Gate::new();
     let home = Home::new(&[("dilation", SPAN_FORM)]);
-    let store = PluginStore::new(Some(home.plugins()), Some(home.settings()), || GATE.host());
-    let mut window = Window::open(&Fakes::new().plugins(store));
+    let mut window = home.open();
     assert!(window.button_is_disabled(APPLY_LIMITS), "during a load");
     window.click(window.apply_limits_button());
     assert!(
@@ -475,11 +473,8 @@ async fn new_limits_go_into_the_settings_file_and_load_the_plugins_again() {
     assert!(!window.button_is_disabled(APPLY_LIMITS));
 
     // The component of a Rust plugin starts with more than 1 MiB of memory.
-    let held = GATE.hold_next();
     window.apply_limits(["1", "20", "600"]);
-    window.holds_a_load(&GATE).await;
     assert!(window.html().contains(LOADING), "{}", window.html());
-    drop(held);
     window.plugins_loaded().await;
     let page = window.html();
     assert!(
