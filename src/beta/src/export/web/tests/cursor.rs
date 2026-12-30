@@ -1,10 +1,13 @@
 //! Tests of the cursor that the player shows.
 
-use serde_json::{json, Value};
-use termstate::{CursorLook, CursorShape, TerminalState, TerminalTheme};
-use termvideo::{Event, EventType};
+use std::collections::BTreeSet;
 
-use super::{recording, run_node};
+use serde_json::{json, Value};
+use termstate::cursor_settings::{Values, RULES};
+use termstate::{CursorLook, CursorShape, TerminalState, TerminalTheme};
+use termvideo::{cursor_design, Event, EventType};
+
+use super::{css_rule, page, recording, run_node};
 use crate::Recording;
 
 /// A recording of 80 by 24 with one output event for each of `outputs`: the
@@ -454,4 +457,111 @@ fn a_screen_with_no_cursor_draws_none_under_node() {
         console.log(observers.length);",
     );
     assert_eq!(lines, ["1"]);
+}
+
+/// The style sheet of a page.
+fn style_sheet() -> String {
+    let html = page(&recording_with_outputs(&["a"]), false);
+    let (_, rest) = html.split_once("<style>").expect("the page has a style");
+    let (style, _) = rest.split_once("</style>").expect("the style ends");
+    style.to_string()
+}
+
+#[test]
+fn xterm_only_marks_the_cell_of_the_cursor_under_node() {
+    // The rows of xterm.js then have no color and no animation of a cursor, with the
+    // focus and without it. DECSCUSR must not change that, thus its handler gives `true`.
+    let lines = run_node(
+        &recording_with_outputs(&["a"]),
+        "const { options, handlers } = player.terminal;
+        console.log(options.cursorStyle, options.cursorInactiveStyle, options.cursorBlink);
+        console.log(options.theme.cursor);
+        console.log([1, 2, 5, 9].map((style) => handlers['[ q']([style])).join());",
+    );
+    assert_eq!(
+        lines,
+        ["bar none false", "undefined", "true,true,true,true"]
+    );
+    let cell = css_rule(&style_sheet(), "#terminal .xterm-cursor").to_string();
+    assert!(cell.contains("box-shadow: none;"), "{cell}");
+}
+
+#[test]
+fn the_style_sheet_has_a_rule_for_each_word_of_a_cursor_setting() {
+    let style = style_sheet();
+    let mut words: Vec<(&str, &str)> =
+        vec![("style", "underline"), ("style", "bar"), ("blink", "true")];
+    for rule in RULES {
+        if let Values::Words([_, others @ ..]) = rule.values {
+            words.extend(others.iter().map(|word| (rule.name, *word)));
+        }
+    }
+    let missing: Vec<String> = words
+        .iter()
+        .map(|(name, word)| format!("[data-cursor-{name}=\"{word}\"]"))
+        .filter(|selector| !style.contains(selector))
+        .collect();
+    assert!(missing.is_empty(), "no rule for {missing:?}");
+}
+
+#[test]
+fn the_style_sheet_uses_each_number_of_the_cursor_and_no_unknown_variable() {
+    let style = style_sheet();
+    let numbers: Vec<String> = RULES
+        .iter()
+        .filter(|rule| matches!(rule.values, Values::Number { .. }))
+        .map(|rule| rule.name.to_string())
+        .collect();
+    // The script sets these on the cell of the cursor.
+    let drawn = ["color", "ground", "character", "width"].map(String::from);
+    let used: BTreeSet<&str> = style
+        .split("var(--cursor-")
+        .skip(1)
+        .filter_map(|rest| rest.split([')', ',']).next())
+        .collect();
+    for name in numbers.iter().chain(&drawn) {
+        assert!(used.contains(name.as_str()), "nothing uses --cursor-{name}");
+    }
+    for name in used {
+        let is_known = numbers.iter().chain(&drawn).any(|known| known == name)
+            || style.contains(&format!(" --cursor-{name}:"));
+        assert!(is_known, "nothing sets --cursor-{name}");
+    }
+}
+
+#[test]
+fn the_style_sheet_moves_and_blinks_the_cursor_with_the_times_of_the_video() {
+    let style = style_sheet();
+    let cell = css_rule(&style, "#terminal .xterm-cursor");
+    let motion = format!("var(--cursor-motion) {}s", cursor_design::ANIMATION_TIME);
+    for part in [
+        motion.as_str(),
+        "var(--cursor-fade) calc(1s / var(--cursor-blink-rate))",
+    ] {
+        assert!(cell.contains(part), "{part}: {cell}");
+    }
+    for (selector, animation) in [
+        (
+            "[data-cursor-animation=\"pulse\"]",
+            "--cursor-motion: cursor-pulse;",
+        ),
+        (
+            "[data-cursor-animation=\"bounce\"]",
+            "--cursor-motion: cursor-bounce;",
+        ),
+        (
+            "[data-cursor-blink=\"true\"]",
+            "--cursor-fade: cursor-blink-hard;",
+        ),
+        (
+            "[data-cursor-blink=\"true\"][data-cursor-blink-style=\"smooth\"]",
+            "--cursor-fade: cursor-blink-smooth;",
+        ),
+    ] {
+        let rule = css_rule(&style, &format!("#terminal{selector} .xterm-cursor"));
+        assert!(rule.contains(animation), "{selector}: {rule}");
+        let (_, name) = animation.split_once(": ").expect("a property");
+        let keyframes = format!("@keyframes {} {{", name.trim_end_matches(';'));
+        assert!(style.contains(&keyframes), "{keyframes}");
+    }
 }
