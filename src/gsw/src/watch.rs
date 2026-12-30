@@ -1856,8 +1856,7 @@ fn listed_paths(watched: &RefCell<Watched>) -> Vec<WorktreePath> {
 /// The `altscreen` session restores the main screen and cursor on every exit path.
 ///
 /// The run gives an error when the reader of the keys cannot start
-/// ([`liveframe::EventReader::finish`]). A terminal that closes later gives no
-/// error.
+/// ([`liveframe::EventReader::finish`]).
 ///
 /// Takes the [`RepoHandle`] **by value**: watch mode owns the repository for
 /// the rest of the process. The handle moves into the [`Watched`] of the home

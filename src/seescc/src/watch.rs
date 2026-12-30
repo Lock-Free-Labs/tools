@@ -474,8 +474,7 @@ fn attach_sparklines(
 /// can never be left wedged. The `poll_interval` comes from the resolved config.
 ///
 /// The run gives an error when the reader of the keys cannot start
-/// ([`liveframe::EventReader::finish`]). A terminal that closes later gives no
-/// error.
+/// ([`liveframe::EventReader::finish`]).
 pub(crate) fn run(
     config: &crate::config::Config,
     poll: impl FnMut() -> Result<crate::stats::Stats>,
