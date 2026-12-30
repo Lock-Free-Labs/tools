@@ -425,6 +425,8 @@ allow_attributes = "warn"
 redundant_clone = "warn"
 # Warn on byte-level string indexing (&s[..n]) which can panic on multi-byte UTF-8
 string_slice = "warn"
+# Warn on an index and on a slice that can panic out of bounds. Use a form that cannot panic, such as `get` or an iterator. CLAUDE.md, "Indexes and Slices", gives the order of preference. clippy.toml excuses each test.
+indexing_slicing = "warn"
 # A banned method is a hard error, not a warning. The ban is how the workspace
 # makes a helper mandatory, and a warning is something a plain `cargo clippy`
 # run prints and a reader skips. The banned methods are listed in the
