@@ -123,10 +123,8 @@ impl Run {
         }
     }
 
-    /// Ends the child, and then fails the test with `problem` and the output.
-    fn fail(&mut self, problem: &str) -> ! {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+    /// Fails the test with `problem` and the output.
+    fn fail(&self, problem: &str) -> ! {
         panic!("{problem} in {:?}", String::from_utf8_lossy(&self.shown));
     }
 
@@ -155,6 +153,17 @@ impl Run {
         }
         let status = self.child.wait().expect("the status of dca");
         (String::from_utf8_lossy(&self.shown).into_owned(), status)
+    }
+}
+
+/// A test can panic at each place, and `dca` does not end by itself.
+impl Drop for Run {
+    fn drop(&mut self) {
+        // After the end of the child, its process ID can be that of a different process.
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
     }
 }
 
