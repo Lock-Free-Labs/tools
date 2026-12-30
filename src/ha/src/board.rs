@@ -3487,25 +3487,26 @@ mod tests {
 
     #[test]
     fn the_job_sum_of_an_active_run_increases_from_one_frame_to_the_next() {
+        let first_frame = now();
         let mut board = board();
         board.replace(
             repo("a/x"),
             vec![run(1, "a/x", RunState::Running, 30, 1)],
-            now(),
+            first_frame,
         );
         board.set_jobs(
             RunId(1),
             vec![Job {
-                started_at: Some(now() - SignedDuration::from_mins(10)),
+                started_at: Some(first_frame - SignedDuration::from_mins(10)),
                 ..job(11, RunState::Running)
             }],
         );
         assert_eq!(
-            run_job_sum(&board.rows(now()), 1),
+            run_job_sum(&board.rows(first_frame), 1),
             Some(Duration::from_secs(600))
         );
         assert_eq!(
-            run_job_sum(&board.rows(now() + SignedDuration::from_secs(1)), 1),
+            run_job_sum(&board.rows(first_frame + SignedDuration::from_secs(1)), 1),
             Some(Duration::from_secs(601))
         );
     }
