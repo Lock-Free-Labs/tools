@@ -4709,7 +4709,14 @@ async fn a_pause_holds_the_cursor_in_the_exact_phase_of_the_playhead() {
 #[test]
 fn the_style_sheet_puts_the_effect_between_the_cells_and_their_text() {
     let layer = |selector: &str| -> i32 {
-        text_between(&rule_body(selector), "z-index: ", ";")
+        let rule = rule_body(selector);
+        // A `z-index` has no effect on an element with no position.
+        let position = text_between(&rule, "position: ", ";");
+        assert!(
+            ["relative", "absolute"].contains(&position.as_str()),
+            "{selector}: {position}"
+        );
+        text_between(&rule, "z-index: ", ";")
             .parse()
             .expect("a number")
     };
