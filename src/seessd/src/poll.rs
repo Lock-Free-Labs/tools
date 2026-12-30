@@ -31,26 +31,27 @@ pub enum Error {
 
 /// The one command that a person runs next for `error`.
 pub fn command_for(error: &blockdev::Error) -> String {
-    let _ = error;
-    String::new()
+    let quoted = |path: &Path| shell_quote(&path.to_string_lossy());
+    match error {
+        blockdev::Error::ReadDirectory { path, .. } => format!("ls {}", quoted(path)),
+        blockdev::Error::ReadFile { path, .. } | blockdev::Error::Parse { path, .. } => {
+            format!("cat {}", quoted(path))
+        }
+    }
 }
 
 /// What a person can do about `error`.
 fn next_step(error: &blockdev::Error) -> String {
-    let quoted = |path: &Path| shell_quote(&path.to_string_lossy());
+    let command = command_for(error);
     let works = "Make sure that /sys is mounted, and that this command works:";
     match error {
-        blockdev::Error::ReadDirectory { path, .. } => {
-            format!("{works}\n\n    ls {}", quoted(path))
+        blockdev::Error::ReadDirectory { .. } => format!("{works}\n\n    {command}"),
+        blockdev::Error::ReadFile { .. } => {
+            format!("{works}\n\n    {command}\n\nIf the disk went away, run seessd again.")
         }
-        blockdev::Error::ReadFile { path, .. } => format!(
-            "{works}\n\n    cat {}\n\nIf the disk went away, run seessd again.",
-            quoted(path)
-        ),
-        blockdev::Error::Parse { path, .. } => format!(
-            "No fix is known. Report this problem with the output of these commands:\n\n    cat \
-             {}\n    uname -r",
-            quoted(path)
+        blockdev::Error::Parse { .. } => format!(
+            "No fix is known. Report this problem with the output of these commands:\n\n    \
+             {command}\n    uname -r"
         ),
     }
 }

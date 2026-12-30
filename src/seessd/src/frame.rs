@@ -11,6 +11,9 @@
 //!   read   (sparkline)     3.1 MiB/s  430.08 MiB in 15m
 //! ```
 //!
+//! An error is a sentence with the fact, and then `Run:` with one command. It is above
+//! the disks, or in the block of its disk when the disk never gave the value.
+//!
 //! Each sparkline has the same width, and the width does not change with a value.
 //! Thus each column covers the same time in each row, and it stays in place from one
 //! frame to the next.
@@ -23,9 +26,10 @@ use sparkline::Scale;
 use textfit::{pad_right, truncate_to_budget};
 use unicode_width::UnicodeWidthStr;
 
-use crate::disks::{self, Controller};
+use crate::disks::Controller;
 use crate::history::{DiskHistory, History, Problem};
-use crate::smart::{DataUnits, Fault, Health};
+use crate::poll;
+use crate::smart::{DataUnits, Fault, Health, DRIVER_MESSAGES};
 use crate::units::{exact, Units};
 
 /// The space before each line of a disk but its title.
@@ -61,9 +65,6 @@ const MIN_SPARKLINE_WIDTH: usize = 8;
 /// Why the block of a disk with no block device has no rates.
 const NO_BLOCK_DEVICE: &str = "No rates: the disk has no block device.";
 
-/// The command that shows the messages of the driver.
-const DRIVER_MESSAGES: &str = "sudo dmesg";
-
 /// The glyph of a column with no reading.
 const NO_READING: char = ' ';
 
@@ -93,22 +94,21 @@ pub struct Size {
 /// line has no newline, because a newline there moves the screen of a full terminal.
 /// [`fit`] gives the blocks that a low terminal loses.
 pub fn frame(history: &History, now: Instant, style: Style, size: Size) -> String {
+    let names: Vec<Controller> = history
+        .disks()
+        .iter()
+        .map(|disk| disk.disk().controller)
+        .collect();
     let banner = history
         .disks()
         .iter()
         .flat_map(|disk| {
             let controller = disk.disk().controller;
-            disk.errors().into_iter().map(move |problem| match problem {
-                Problem::Counters(error) => format!("{controller}: {error}"),
-                Problem::Smart(fault) => format!("{controller}: {fault}"),
-            })
+            disk.errors()
+                .into_iter()
+                .map(move |problem| (controller, problem))
         })
-        .flat_map(|error| banner_lines(&error, size.width))
-        .collect();
-    let names: Vec<Controller> = history
-        .disks()
-        .iter()
-        .map(|disk| disk.disk().controller)
+        .flat_map(|(controller, problem)| banner_lines(controller, problem, &names, size.width))
         .collect();
     let blocks: Vec<Vec<String>> = history
         .disks()
@@ -118,11 +118,23 @@ pub fn frame(history: &History, now: Instant, style: Style, size: Size) -> Strin
     fit(banner, &blocks, size).join("\n")
 }
 
-/// The red lines of the banner for `error`. It breaks between words, because its end
-/// holds the cause. A word that is wider than the terminal loses its end.
-fn banner_lines(error: &str, width: usize) -> Vec<String> {
-    let words: Vec<String> = error.split(' ').map(str::to_owned).collect();
-    let lines = match words.split_first() {
+/// The red lines of the banner for `problem` of the disk `controller`. They break
+/// between words, because the end of an error holds its cause. A part that is wider than
+/// the terminal loses its end.
+///
+/// `disks` holds each disk of the frame, for the command that starts `seessd` as root.
+fn banner_lines(
+    controller: Controller,
+    problem: Problem<'_>,
+    disks: &[Controller],
+    width: usize,
+) -> Vec<String> {
+    let (error, command) = match problem {
+        Problem::Counters(error) => (error.to_string(), poll::command_for(error)),
+        Problem::Smart(fault) => (fault.to_string(), fault.command(disks)),
+    };
+    let parts = with_command(&format!("{controller}: {error}."), &command);
+    let lines = match parts.split_first() {
         Some((first, others)) => flow(first.clone(), others, " ", width),
         None => Vec::new(),
     };
@@ -208,26 +220,18 @@ fn summary(title: String, health: &Health, units: Units, width: usize) -> Vec<St
     lines
 }
 
-/// The title with the reason why the disk gives no SMART values.
+/// The title with the reason why the disk gives no SMART values, and a command.
 ///
 /// The reason starts on a line of its own when it does not fit after the title. A person
-/// copies the command for root, thus a line break is never inside it.
+/// copies the command, thus a line break is never inside it.
 fn without_smart(title: String, fault: &Fault, disks: &[Controller], width: usize) -> Vec<String> {
-    let parts: Vec<String> = match fault {
-        Fault::NeedsRoot => vec![
-            format!("{fault}."),
-            format!(
-                "Run: sudo \"$(command -v seessd)\" {}",
-                disks::names(disks, " ")
-            ),
-        ],
+    let sentence = match fault {
+        Fault::NeedsRoot => format!("{fault}."),
         Fault::Open { .. } | Fault::Command { .. } | Fault::Page { .. } => {
-            format!("No SMART data: {fault}")
-                .split(' ')
-                .map(str::to_owned)
-                .collect()
+            format!("No SMART data: {fault}.")
         }
     };
+    let parts = with_command(&sentence, &fault.command(disks));
     let whole = format!("{title}{GAP}{}", parts.join(" "));
     if whole.width() <= width {
         return vec![whole];
@@ -759,8 +763,8 @@ mod tests {
             lines(&view.glyphs(LIVE, 80, TALL)),
             [
                 "nvme1  T-FORCE TM8FGQ004T",
-                "  No SMART data: cannot open /dev/nvme1: No such file or directory (os error",
-                "  2). Run: ls -l '/dev/nvme1'",
+                "  No SMART data: cannot open /dev/nvme1: No such file or directory (os error 2).",
+                "  Run: ls -l '/dev/nvme1'",
                 write,
                 read,
             ]
@@ -967,17 +971,29 @@ mod tests {
         }]);
         let file = counter_file();
         let file = file.display();
-        let glyphs = view.glyphs(LIVE, 80, TALL);
+        let banner = |width| {
+            let glyphs = view.glyphs(LIVE, width, TALL);
+            glyphs
+                .lines()
+                .take_while(|line| !line.is_empty())
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            lines(&glyphs).get(..4),
-            Some(
-                &[
-                    format!("nvme0: cannot read {file}: No such file or directory (os").as_str(),
-                    "  error 2).",
-                    &format!("  Run: cat '{file}'"),
-                    "",
-                ][..]
-            )
+            banner(80),
+            [
+                format!("nvme0: cannot read {file}: No such file or directory (os"),
+                format!("  error 2). Run: cat '{file}'"),
+            ]
+        );
+        // `Run: cat` fits after the sentence, and the whole command does not.
+        assert_eq!(
+            banner(60),
+            [
+                format!("nvme0: cannot read {file}: No such file"),
+                "  or directory (os error 2).".to_owned(),
+                format!("  Run: cat '{file}'"),
+            ]
         );
     }
 
@@ -1051,6 +1067,7 @@ mod tests {
             View::of(&[busy(), quiet(), without_root("nvme2")]),
             View::of(&[busy(), quiet()]).after_a_failure(),
             View::of(&[without_block_device(), busy()]),
+            View::of(&[busy(), quiet()]).after_a_smart_fault(|| Fault::NeedsRoot),
         ];
         for view in views {
             for (width, height) in (0..130).flat_map(|width| [(width, TALL), (width, width / 5)]) {

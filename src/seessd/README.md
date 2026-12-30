@@ -75,10 +75,10 @@ Only root can read the SMART values. Without root, the rates continue, and each 
 | Text | What to do |
 | --- | --- |
 | `SMART data needs root. Run: …` | Run the command that the text gives. |
-| `No SMART data: cannot open /dev/nvme0: …` | The device file did not open. Make sure that it exists: `ls -l /dev/nvme0`. |
-| `No SMART data: cannot read the log page of /dev/nvme0: …` | The driver or the disk refused the command. The text ends with the error of the system or with the NVMe status. To see the messages of the driver, run `sudo dmesg`. |
+| `No SMART data: cannot open /dev/nvme0: …. Run: ls -l '/dev/nvme0'` | The device file did not open. The command shows if it exists. |
+| `No SMART data: cannot read the log page of /dev/nvme0: …. Run: sudo dmesg` | The driver or the disk refused the command. Before `Run:`, the text gives the error of the system or the NVMe status. The command shows the messages of the driver. |
 | `No rates: the disk has no block device. Run: sudo dmesg` | The disk has no namespace, thus `seessd` reads no counter of it. The driver can remove the device after a fault, and `sudo dmesg` shows its messages. After you make a namespace, start `seessd` again, because it finds the namespaces one time. |
-| A red line above the disks | The newest reading of the disk failed, and its last good values stay. The next good reading removes the line. |
+| A red line above the disks, with `Run: …` | The newest reading of the disk failed, and its last good values stay. Run the command that the text gives. The next good reading removes the line. If the disk went away and came back, start `seessd` again. If the command works and the line stays, report the problem with the output of the command and of `uname -r`. |
 | `… data units are too many for a count of bytes` | The disk gives a count that is not possible. No fix is known. |
 
 An error of the first two readings ends `seessd` with the exit status 1. A SMART value that is not available does not.

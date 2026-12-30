@@ -16,9 +16,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
+use shellquote::shell_quote;
 use thiserror::Error;
 
-use crate::disks::Controller;
+use crate::disks::{self, Controller};
+
+/// The command that shows the messages of the driver.
+pub const DRIVER_MESSAGES: &str = "sudo dmesg";
 
 /// The bytes of the log page.
 pub const LOG_PAGE_LEN: usize = 512;
@@ -99,9 +103,19 @@ pub enum Fault {
 impl Fault {
     /// The one command that a person runs next. `disks` holds each disk of the screen,
     /// because the command for root names each of them.
+    ///
+    /// The `match` has no `_` arm. Thus a new fault does not compile until it has its
+    /// next step.
     pub fn command(&self, disks: &[Controller]) -> String {
-        let _ = disks;
-        String::new()
+        match self {
+            Self::NeedsRoot => {
+                format!("sudo \"$(command -v seessd)\" {}", disks::names(disks, " "))
+            }
+            Self::Open { device, .. } => {
+                format!("ls -l {}", shell_quote(&device.to_string_lossy()))
+            }
+            Self::Command { .. } | Self::Page { .. } => DRIVER_MESSAGES.to_owned(),
+        }
     }
 }
 

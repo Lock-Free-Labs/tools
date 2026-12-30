@@ -79,8 +79,8 @@ The block of each disk:
   column has no reading.
 
   The SMART values need root. Without root, the rates continue, and the block
-  gives the command for root. If a reading fails, its error is above the disks,
-  and the last values stay.
+  gives the command for root. If a reading fails, its error and a command are
+  above the disks, and the last values stay.
 
   Press q, Esc, or Ctrl-C to stop.";
 
