@@ -272,15 +272,16 @@ fn run(cli: &Cli) -> Result<ExitCode, Failure> {
         }
         Mode::OneShot => {
             let history = start(cli.interval, cli.interval)?;
-            Ok(write_output(&one_frame(&history, units)))
+            let width = termsize::stdout_columns().map_or(usize::MAX, usize::from);
+            Ok(write_output(&one_frame(&history, units, width)))
         }
     }
 }
 
 /// The frame of `history` that stays: with no sparkline, and with each disk.
 ///
-/// A terminal gives the width of the frame. In a pipe, no line is too long.
-fn one_frame(history: &History, units: Units) -> String {
+/// `width` is the width of the terminal. In a pipe, no line is too long.
+fn one_frame(history: &History, units: Units, _width: usize) -> String {
     let style = Style {
         units,
         sparklines: false,
@@ -452,6 +453,7 @@ mod tests {
 
     /// The whole one-shot frame of a fixture. The wait takes 2 s of the clock of the
     /// test, but the interval is 1 s. Thus the rate comes from the measured time.
+    /// The test gives the width, thus the terminal of the test run has no effect.
     #[test]
     fn one_frame_has_the_true_rates_and_the_bytes_of_one_interval() {
         let tree = Tree::new();
@@ -475,8 +477,9 @@ mod tests {
             },
         )
         .expect("a history");
+        let frame = one_frame(&history, Units::Iec, usize::MAX);
         assert_eq!(
-            one_frame(&history, Units::Iec).lines().collect::<Vec<_>>(),
+            frame.lines().collect::<Vec<_>>(),
             [
                 "nvme1  A model   41 °C   spare 100 % (threshold 10 %)   used 7 %",
                 "  read           512,000,000 B   488.28 MiB",
@@ -490,6 +493,9 @@ mod tests {
                 "  read          0 B/s         0 B in 1s",
             ]
         );
+        let narrow = one_frame(&history, Units::Iec, 80);
+        let reason = "\n  SMART data needs root. Run: sudo \"$(command -v seessd)\" nvme1 nvme0\n";
+        assert!(narrow.contains(reason), "{narrow}");
     }
 
     #[test]
