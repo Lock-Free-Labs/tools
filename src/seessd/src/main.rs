@@ -483,6 +483,34 @@ mod tests {
         }
     }
 
+    /// The field of the run is in the rows of the spans, and it has no label of its own. Its
+    /// name is a time, thus the entry of these rows describes it.
+    #[test]
+    fn the_help_describes_the_time_and_the_bytes_of_the_run() {
+        let help = on_one_line(BLOCK_HELP);
+        let spans = list_of_spans();
+        for text in [
+            "The last field of the row is the time since the start of seessd, with the bytes of \
+             that time.",
+            &format!(
+                "then the bytes of the last {spans} together with those since the start, and then \
+                 whole disks."
+            ),
+        ] {
+            assert!(help.contains(text), "no {text:?} in {help}");
+        }
+
+        let command = Cli::command();
+        let window = command
+            .get_arguments()
+            .find(|flag| flag.get_id() == "window");
+        let window = window.and_then(clap::Arg::get_help).expect("a help text");
+        let window = on_one_line(&window.to_string());
+        let text =
+            format!("The bytes of the last {spans}, and since the start, do not depend on it");
+        assert!(window.contains(&text), "no {text:?} in {window}");
+    }
+
     /// The names of the spans, as a sentence of the help gives them.
     fn list_of_spans() -> String {
         let [first, second, third, last] = history::SPANS.map(durations::write);
@@ -494,14 +522,19 @@ mod tests {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// The requests in flight have no error above the disks, and they keep no old value.
+    /// The requests in flight have no error above the disks, and they keep no old value. A
+    /// disk that never gave SMART values has their error in the place of the values.
     #[test]
     fn the_help_tells_which_readings_give_an_error_and_which_values_stay() {
         let help = on_one_line(BLOCK_HELP);
         let spans = list_of_spans();
         for text in [
             "If a reading of the counters or of the SMART values of a disk fails, its error",
-            &format!("The last SMART values, rates, and bytes of the last {spans} stay."),
+            &format!(
+                "The last SMART values and rates stay, and so do the bytes of the last {spans}, \
+                 and since the start."
+            ),
+            "Until a disk gives its first SMART values, their error is in its block.",
         ] {
             assert!(help.contains(text), "no {text:?} in {help}");
         }

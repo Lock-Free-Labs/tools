@@ -201,8 +201,8 @@ struct Block {
     /// The lines that stay when the terminal is low.
     lines: Vec<String>,
     /// The parts below these lines: the rows of the spans and of the run, and then those of
-    /// the requests in flight. A low terminal loses the last part first, and it loses each part before
-    /// it loses a disk.
+    /// the requests in flight. A low terminal loses the last part first, and it loses each
+    /// part before it loses a disk.
     parts: [Vec<String>; 2],
 }
 
@@ -276,10 +276,10 @@ fn banner_lines(
 /// host, and the blocks of the disks, with an empty line between two of them.
 ///
 /// A low terminal first loses the requests in flight of each disk, and then the spans and
-/// the run of each disk. Then it loses whole disks from the bottom, and one line gives their count. If
-/// the first disk does not fit, then the empty lines go away. The banner keeps the lines
-/// that fit above the host and that disk, and at least its first line. An error can thus
-/// lose its end. The disk then loses its last lines.
+/// the run of each disk. Then it loses whole disks from the bottom, and one line gives their
+/// count. If the first disk does not fit, then the empty lines go away. The banner keeps the
+/// lines that fit above the host and that disk, and at least its first line. An error can
+/// thus lose its end. The disk then loses its last lines.
 ///
 /// Thus the first line of the banner, the host, and the count of the hidden disks stay
 /// before the first disk. If the terminal is too low for them too, it shows the first
