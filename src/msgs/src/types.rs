@@ -163,6 +163,41 @@ mod tests {
         );
     }
 
+    /// The JSON of the date of the instant `utc` in `zone`.
+    fn json_in<Tz: TimeZone>(utc: &str, zone: &Tz) -> String {
+        serde_json::to_string(&apple_timestamp_in_zone(apple_ns_at(utc), zone)).expect("serialize")
+    }
+
+    /// `new Date()` of the page and a reader of an export file read this text. It ends
+    /// with the offset, and never with the name of the zone.
+    #[test]
+    fn the_json_of_a_date_ends_with_the_offset_of_that_date() {
+        let new_york = chrono_tz::America::New_York;
+        for (utc, json) in [
+            // Summer, and then winter.
+            ("2024-07-15T14:30:00Z", r#""2024-07-15T10:30:00-04:00""#),
+            ("2024-01-15T14:30:00Z", r#""2024-01-15T09:30:00-05:00""#),
+            // Before the zones, the offset was -4:56:02. The text rounds it.
+            ("1800-01-01T12:00:00Z", r#""1800-01-01T07:03:58-04:56""#),
+        ] {
+            assert_eq!(json_in(utc, &new_york), json, "{utc}");
+        }
+    }
+
+    /// The clocks of London show UTC in winter.
+    #[test]
+    fn the_json_of_a_date_with_no_offset_ends_with_z() {
+        let london = chrono_tz::Europe::London;
+        assert_eq!(
+            json_in("2024-01-15T14:30:00Z", &london),
+            r#""2024-01-15T14:30:00Z""#
+        );
+        assert_eq!(
+            json_in("2024-07-15T14:30:00Z", &london),
+            r#""2024-07-15T15:30:00+01:00""#
+        );
+    }
+
     #[test]
     fn the_default_zone_is_local_with_the_offset_of_each_date() {
         // The zone of the process, read and not set, thus parallel tests see
