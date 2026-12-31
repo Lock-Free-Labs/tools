@@ -82,7 +82,7 @@ pub fn run<B, E>(
     updates: &Receiver<Update>,
     signalled: &AtomicBool,
     now: &dyn Fn() -> SystemTime,
-    tz: &TimeZone,
+    zone: &dyn Fn() -> TimeZone,
 ) -> Result<(), RunError>
 where
     B: Backend,
@@ -92,6 +92,7 @@ where
     let mut app = App::new(History::new());
     let mut last_draw: Option<SystemTime> = None;
     let mut changed = false;
+    let tz = zone();
     while !signalled.load(Ordering::SeqCst) {
         while let Ok(update) = updates.try_recv() {
             app.on_update(update);
@@ -99,7 +100,10 @@ where
         }
         let clock = now();
         if changed || ages_moved(last_draw, clock) {
-            let context = ViewContext { now: clock, tz };
+            let context = ViewContext {
+                now: clock,
+                tz: &tz,
+            };
             terminal
                 .draw(|frame| draw(frame, &mut app, &context))
                 .map_err(io::Error::other)?;
@@ -273,11 +277,22 @@ mod tests {
             }
         }
 
-        /// Runs the loop over `events`, with a clock that reads `clock`.
+        /// Runs the loop over `events` in UTC, with a clock that reads `clock`.
         fn run(
             &mut self,
             events: &mut ScriptedEvents,
             clock: &dyn Fn() -> SystemTime,
+        ) -> Result<(), RunError> {
+            self.run_in(events, clock, &|| TimeZone::UTC)
+        }
+
+        /// Runs the loop over `events`, with a clock that reads `clock` and in
+        /// the zone that `zone` gives.
+        fn run_in(
+            &mut self,
+            events: &mut ScriptedEvents,
+            clock: &dyn Fn() -> SystemTime,
+            zone: &dyn Fn() -> TimeZone,
         ) -> Result<(), RunError> {
             run(
                 &mut self.terminal,
@@ -285,7 +300,7 @@ mod tests {
                 &self.updates,
                 &self.signalled,
                 clock,
-                &TimeZone::UTC,
+                zone,
             )
         }
 
@@ -412,6 +427,33 @@ mod tests {
         assert!(
             screen.contains("(2s ago)"),
             "the age moved with the clock:\n{screen}"
+        );
+    }
+
+    #[test]
+    fn a_change_of_the_zone_moves_the_clocks_at_the_next_draw() {
+        let mut harness = Harness::new();
+        harness
+            .sender
+            .send(frame(COMMAND))
+            .expect("the channel is open");
+        let mut events = ScriptedEvents::new(vec![None, Some(key(KeyCode::Char('q')))]);
+        let machine_moved = std::cell::Cell::new(false);
+        let zone = || {
+            if machine_moved.replace(true) {
+                TimeZone::fixed(jiff::tz::offset(1))
+            } else {
+                TimeZone::UTC
+            }
+        };
+
+        let result = harness.run_in(&mut events, &clock_of(&[1_000, 2_100]), &zone);
+
+        assert!(result.is_ok(), "{result:?}");
+        let screen = harness.screen();
+        assert!(
+            screen.contains("11:13:20 PM"),
+            "the second draw shows the time of the frame in the second zone:\n{screen}"
         );
     }
 

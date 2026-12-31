@@ -396,7 +396,7 @@ fn tui(interval: Span) -> ExitCode {
         sampler.updates(),
         &signalled,
         &SystemTime::now,
-        &clocktext::system_zone(),
+        &clocktext::system_zone,
     );
     match result {
         // A draw fails when the terminal closes, and this loop can see that
