@@ -91,8 +91,9 @@ The block of each disk:
   read              The same for the reads.
   written 1m        The bytes that the host wrote in the last 1m, 5m, 15m, and
                     1h. ≥ marks a time that is longer than the run: the bytes
-                    are then those since the start of seessd. One frame has no
-                    such row.
+                    are then those since the start of seessd. The last field of
+                    the row is the time since the start of seessd, with the
+                    bytes of that time. One frame has no such row.
   read 1m           The same for the reads.
   writes in flight  The write requests that the disk did not complete.
   reads in flight   The same for the reads.
@@ -104,12 +105,15 @@ The block of each disk:
   The history has the length of --window. The screen does not name this length.
 
   A low terminal first hides the requests in flight, then the bytes of the last
-  1m, 5m, 15m, and 1h, and then whole disks.
+  1m, 5m, 15m, and 1h together with those since the start, and then whole
+  disks.
 
   The SMART values need root. Without root, the other values continue, and the
   block gives the command for root. If a reading of the counters or of the SMART
   values of a disk fails, its error and a command are above the disks. The last
-  SMART values, rates, and bytes of the last 1m, 5m, 15m, and 1h stay.
+  SMART values and rates stay, and so do the bytes of the last 1m, 5m, 15m, and
+  1h, and since the start. Until a disk gives its first SMART values, their
+  error is in its block.
 
   Press q, Esc, or Ctrl-C to stop.";
 
@@ -118,9 +122,9 @@ The block of each disk:
 ///
 /// The write backlog is the data that waits in RAM for the disks of the host. On a
 /// terminal, seessd shows a live view with a history of the rates, of the requests in
-/// flight, and of the backlog, and with the bytes of the last 1m, 5m, 15m, and 1h. With
-/// `--one-shot`, or when standard output is not a terminal, seessd takes two readings,
-/// prints one frame with no history, and stops.
+/// flight, and of the backlog, and with the bytes of the last 1m, 5m, 15m, and 1h, and
+/// since the start. With `--one-shot`, or when standard output is not a terminal, seessd
+/// takes two readings, prints one frame with no history, and stops.
 #[derive(Debug, Parser)]
 #[command(name = "seessd", version = version_string!(), after_long_help = BLOCK_HELP)]
 struct Cli {
@@ -149,7 +153,7 @@ struct Cli {
 
     /// The length of the history in the charts of the live view, for example `15m` or
     /// `2h`. The default is 15m. The minimum is 10 intervals. The bytes of the last 1m, 5m,
-    /// 15m, and 1h do not depend on it.
+    /// 15m, and 1h, and since the start, do not depend on it.
     #[arg(long, value_name = "DURATION", value_parser = durations::parse)]
     window: Option<Duration>,
 
@@ -483,6 +487,34 @@ mod tests {
         }
     }
 
+    /// The field of the run is in the rows of the spans, and it has no label of its own. Its
+    /// name is a time, thus the entry of these rows describes it.
+    #[test]
+    fn the_help_describes_the_time_and_the_bytes_of_the_run() {
+        let help = on_one_line(BLOCK_HELP);
+        let spans = list_of_spans();
+        for text in [
+            "The last field of the row is the time since the start of seessd, with the bytes of \
+             that time.",
+            &format!(
+                "then the bytes of the last {spans} together with those since the start, and then \
+                 whole disks."
+            ),
+        ] {
+            assert!(help.contains(text), "no {text:?} in {help}");
+        }
+
+        let command = Cli::command();
+        let window = command
+            .get_arguments()
+            .find(|flag| flag.get_id() == "window");
+        let window = window.and_then(clap::Arg::get_help).expect("a help text");
+        let window = on_one_line(&window.to_string());
+        let text =
+            format!("The bytes of the last {spans}, and since the start, do not depend on it");
+        assert!(window.contains(&text), "no {text:?} in {window}");
+    }
+
     /// The names of the spans, as a sentence of the help gives them.
     fn list_of_spans() -> String {
         let [first, second, third, last] = history::SPANS.map(durations::write);
@@ -494,14 +526,19 @@ mod tests {
         text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
-    /// The requests in flight have no error above the disks, and they keep no old value.
+    /// The requests in flight have no error above the disks, and they keep no old value. A
+    /// disk that never gave SMART values has their error in the place of the values.
     #[test]
     fn the_help_tells_which_readings_give_an_error_and_which_values_stay() {
         let help = on_one_line(BLOCK_HELP);
         let spans = list_of_spans();
         for text in [
             "If a reading of the counters or of the SMART values of a disk fails, its error",
-            &format!("The last SMART values, rates, and bytes of the last {spans} stay."),
+            &format!(
+                "The last SMART values and rates stay, and so do the bytes of the last {spans}, \
+                 and since the start."
+            ),
+            "Until a disk gives its first SMART values, their error is in its block.",
         ] {
             assert!(help.contains(text), "no {text:?} in {help}");
         }

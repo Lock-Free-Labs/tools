@@ -1423,8 +1423,8 @@ units moves to `durations::elapsed`.
 - `occ` - the `OPEN FOR` column of the table
 - `portcul` - `--refresh`, in seconds
 - `seescc` - `poll_interval` and `window`, and the window in the footer
-- `seessd` - `--interval` and `--window`, the name of each span of the live view, and
-  the time between the two readings of one frame
+- `seessd` - `--interval` and `--window`, the name of each span of the live view, the
+  time of the run after the spans, and the time between the two readings of one frame
 - `spv` - the time since the start of a process, in the card
 
 ## Memory Values of Linux

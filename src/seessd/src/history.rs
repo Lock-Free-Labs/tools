@@ -304,8 +304,8 @@ impl DiskHistory {
             .collect()
     }
 
-    /// The errors of the newest reading. The SMART values, or the rates and the bytes of the
-    /// spans, are then older on the screen, but a [`Level`] keeps no old value.
+    /// The errors of the newest reading. The SMART values, or the rates, the bytes of the
+    /// spans, and the run, are then older on the screen, but a [`Level`] keeps no old value.
     pub fn errors(&self) -> Vec<Problem<'_>> {
         let counters = self.error.as_ref().map(Problem::Counters);
         let smart = self.smart.fault.as_ref().map(Problem::Smart);
