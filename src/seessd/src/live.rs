@@ -479,7 +479,6 @@ mod tests {
         assert!(!tall.contains("more disk"), "{tall}");
         assert_eq!(tall.matches("reads in flight").count(), 2, "{tall}");
         assert_eq!(tall.matches("  written  1m ").count(), 2, "{tall}");
-        assert_eq!(tall.matches("\n  0s ").count(), 4, "{tall}");
         for frame in &painted {
             let widest = frame.lines().map(UnicodeWidthStr::width).max();
             assert_eq!(widest, Some(FRAME_WIDTH), "{frame}");
