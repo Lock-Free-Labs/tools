@@ -1,27 +1,67 @@
-use chrono::{DateTime, FixedOffset, TimeZone};
-use serde::{Deserialize, Serialize};
-use specta::Type;
+use jiff::{
+    tz::{Offset, TimeZone},
+    Timestamp,
+};
+use serde::{Deserialize, Serialize, Serializer};
+use specta::{datatype::DataType, Generics, Type, TypeCollection};
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+/// An instant, with the UTC offset of a zone at that instant.
+///
+/// The page and an export file get it as RFC 3339 text, for example
+/// `2024-07-15T10:30:00-04:00`. `new Date()` of JavaScript reads this text. It cannot
+/// read the text of a [`jiff::ZonedDateTime`], which ends with the name of the zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalDate {
+    at: Timestamp,
+    offset: Offset,
+}
+
+#[cfg(test)]
+impl LocalDate {
+    /// The instant, with no offset.
+    pub fn timestamp(self) -> Timestamp {
+        self.at
+    }
+}
+
+impl Serialize for LocalDate {
+    /// Writes `Z` for an offset of zero, and each other offset as hours and minutes.
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.offset == Offset::UTC {
+            serializer.collect_str(&self.at)
+        } else {
+            serializer.collect_str(&self.at.display_with_offset(self.offset))
+        }
+    }
+}
+
+/// The page gets a `string`.
+impl Type for LocalDate {
+    fn inline(type_map: &mut TypeCollection, generics: Generics) -> DataType {
+        String::inline(type_map, generics)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
 pub struct Conversation {
     pub chat_id: i64,
     pub chat_identifier: String,
     pub display_name: Option<String>,
     pub is_group: bool,
     pub participants: Vec<String>,
-    pub last_message_date: Option<DateTime<FixedOffset>>,
+    pub last_message_date: Option<LocalDate>,
     pub last_message_preview: String,
     pub message_count: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Type)]
 pub struct Message {
     pub message_id: i64,
     pub text: Option<String>,
     pub sender: String,
     pub is_from_me: bool,
-    pub date: Option<DateTime<FixedOffset>>,
-    pub date_read: Option<DateTime<FixedOffset>>,
+    pub date: Option<LocalDate>,
+    pub date_read: Option<LocalDate>,
     pub is_audio: bool,
     pub attachments: Vec<AttachmentInfo>,
     pub reply_to_guid: Option<String>,
@@ -38,7 +78,7 @@ pub struct AttachmentInfo {
     pub is_sticker: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Type)]
 pub struct SearchResult {
     pub message: Message,
     pub conversation: Conversation,
@@ -60,29 +100,26 @@ pub struct DbStatus {
     pub error: Option<String>,
 }
 
-/// Convert Apple Core Data timestamp (nanoseconds since 2001-01-01) to DateTime.
-pub fn apple_timestamp_to_datetime(apple_ns: i64) -> Option<DateTime<FixedOffset>> {
-    apple_timestamp_in_zone(apple_ns, &chrono::Local)
+/// Convert Apple Core Data timestamp (nanoseconds since 2001-01-01) to a date in
+/// the zone of the reader.
+pub fn apple_timestamp_to_datetime(apple_ns: i64) -> Option<LocalDate> {
+    apple_timestamp_in_zone(apple_ns, &clocktext::system_zone())
 }
 
-/// Convert Apple Core Data timestamp (nanoseconds since 2001-01-01) to a
-/// DateTime in `zone`.
+/// Convert Apple Core Data timestamp (nanoseconds since 2001-01-01) to a date in
+/// `zone`.
 ///
 /// Each date gets the UTC offset of `zone` at that date, not the offset of
 /// now. Thus a summer date keeps its summer offset in winter, and a date near
-/// midnight keeps its own local date. An instant has one local time, but if
-/// the zone gives two, the earlier one wins, and no case panics.
-pub fn apple_timestamp_in_zone<Tz: TimeZone>(
-    apple_ns: i64,
-    zone: &Tz,
-) -> Option<DateTime<FixedOffset>> {
+/// midnight keeps its own local date.
+pub fn apple_timestamp_in_zone(apple_ns: i64, zone: &TimeZone) -> Option<LocalDate> {
     if apple_ns == 0 {
         return None;
     }
     let unix_seconds = apple_ns / 1_000_000_000 + 978_307_200;
-    zone.timestamp_opt(unix_seconds, 0)
-        .earliest()
-        .map(|dt| dt.fixed_offset())
+    let at = Timestamp::from_second(unix_seconds).ok()?;
+    let offset = zone.to_offset(at);
+    Some(LocalDate { at, offset })
 }
 
 /// Truncate a string to max_chars characters, appending "..." if truncated.
@@ -112,67 +149,47 @@ mod tests {
         // (2001-01-01 00:00:00 UTC) is Unix 978_307_200. The difference is
         // 727_012_800 seconds. Noon UTC keeps the UTC date 2024-01-15.
         let ns = 727_012_800_i64 * 1_000_000_000;
-        let dt = apple_timestamp_to_datetime(ns).unwrap();
-        // Convert to UTC for a timezone-independent check
-        let dt_utc = dt.with_timezone(&chrono::Utc);
-        assert_eq!(dt_utc.date_naive().to_string(), "2024-01-15");
+        let date = apple_timestamp_to_datetime(ns).unwrap();
+        // The instant has no zone, thus the check is the same in each zone.
+        assert_eq!(date.timestamp().to_string(), "2024-01-15T12:00:00Z");
     }
 
     /// The Apple date of the instant that `utc` gives as RFC 3339 text.
     fn apple_ns_at(utc: &str) -> i64 {
-        let instant = DateTime::parse_from_rfc3339(utc).expect("RFC 3339 instant");
-        crate::test_fixture::apple_ns(instant.timestamp(), 0)
+        let instant: Timestamp = utc.parse().expect("RFC 3339 instant");
+        crate::test_fixture::apple_ns(instant.as_second(), 0)
     }
 
-    /// The RFC 3339 text of the instant `utc` in `zone`.
-    fn rfc3339_in<Tz: TimeZone>(utc: &str, zone: &Tz) -> String {
-        apple_timestamp_in_zone(apple_ns_at(utc), zone)
-            .expect("date")
-            .to_rfc3339()
+    /// The JSON of the date of the instant `utc` in the zone with the name `zone`.
+    fn json_in(utc: &str, zone: &str) -> String {
+        let zone = TimeZone::get(zone)
+            .expect("the time zone database of the system holds the zone: install tzdata");
+        serde_json::to_string(&apple_timestamp_in_zone(apple_ns_at(utc), &zone)).expect("serialize")
     }
 
-    #[test]
-    fn a_summer_date_gets_the_summer_offset_of_its_zone() {
-        assert_eq!(
-            rfc3339_in("2024-07-15T14:30:00Z", &chrono_tz::America::New_York),
-            "2024-07-15T10:30:00-04:00"
-        );
-    }
-
-    #[test]
-    fn a_winter_date_gets_the_winter_offset_of_its_zone() {
-        assert_eq!(
-            rfc3339_in("2024-01-15T14:30:00Z", &chrono_tz::America::New_York),
-            "2024-01-15T09:30:00-05:00"
-        );
-    }
+    /// A zone with summer time.
+    const NEW_YORK: &str = "America/New_York";
 
     #[test]
     fn a_date_near_midnight_keeps_its_own_local_date() {
         // 00:30 on 16 July in New York. With the winter offset, it reads
         // 23:30 on 15 July.
         assert_eq!(
-            rfc3339_in("2024-07-16T04:30:00Z", &chrono_tz::America::New_York),
-            "2024-07-16T00:30:00-04:00"
+            json_in("2024-07-16T04:30:00Z", NEW_YORK),
+            r#""2024-07-16T00:30:00-04:00""#
         );
         // 23:30 on 15 January in New York. With the summer offset, it reads
         // 00:30 on 16 January.
         assert_eq!(
-            rfc3339_in("2024-01-16T04:30:00Z", &chrono_tz::America::New_York),
-            "2024-01-15T23:30:00-05:00"
+            json_in("2024-01-16T04:30:00Z", NEW_YORK),
+            r#""2024-01-15T23:30:00-05:00""#
         );
-    }
-
-    /// The JSON of the date of the instant `utc` in `zone`.
-    fn json_in<Tz: TimeZone>(utc: &str, zone: &Tz) -> String {
-        serde_json::to_string(&apple_timestamp_in_zone(apple_ns_at(utc), zone)).expect("serialize")
     }
 
     /// `new Date()` of the page and a reader of an export file read this text. It ends
     /// with the offset, and never with the name of the zone.
     #[test]
     fn the_json_of_a_date_ends_with_the_offset_of_that_date() {
-        let new_york = chrono_tz::America::New_York;
         for (utc, json) in [
             // Summer, and then winter.
             ("2024-07-15T14:30:00Z", r#""2024-07-15T10:30:00-04:00""#),
@@ -180,20 +197,19 @@ mod tests {
             // Before the zones, the offset was -4:56:02. The text rounds it.
             ("1800-01-01T12:00:00Z", r#""1800-01-01T07:03:58-04:56""#),
         ] {
-            assert_eq!(json_in(utc, &new_york), json, "{utc}");
+            assert_eq!(json_in(utc, NEW_YORK), json, "{utc}");
         }
     }
 
     /// The clocks of London show UTC in winter.
     #[test]
     fn the_json_of_a_date_with_no_offset_ends_with_z() {
-        let london = chrono_tz::Europe::London;
         assert_eq!(
-            json_in("2024-01-15T14:30:00Z", &london),
+            json_in("2024-01-15T14:30:00Z", "Europe/London"),
             r#""2024-01-15T14:30:00Z""#
         );
         assert_eq!(
-            json_in("2024-07-15T14:30:00Z", &london),
+            json_in("2024-07-15T14:30:00Z", "Europe/London"),
             r#""2024-07-15T15:30:00+01:00""#
         );
     }
@@ -202,14 +218,12 @@ mod tests {
     fn the_default_zone_is_local_with_the_offset_of_each_date() {
         // The zone of the process, read and not set, thus parallel tests see
         // the same zone. A zone with no summer time gives one offset for both.
+        let zone = clocktext::system_zone();
         for utc in ["2024-07-15T14:30:00Z", "2024-01-15T14:30:00Z"] {
-            let instant = DateTime::parse_from_rfc3339(utc).expect("RFC 3339 instant");
-            let expected = chrono::Local
-                .from_utc_datetime(&instant.naive_utc())
-                .fixed_offset();
+            let ns = apple_ns_at(utc);
             assert_eq!(
-                apple_timestamp_to_datetime(apple_ns_at(utc)).map(|d| d.to_rfc3339()),
-                Some(expected.to_rfc3339()),
+                apple_timestamp_to_datetime(ns),
+                apple_timestamp_in_zone(ns, &zone),
                 "{utc}"
             );
         }
