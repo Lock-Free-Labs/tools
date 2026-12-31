@@ -1190,11 +1190,15 @@ gave the 24-hour format, `gitrdun` gave the 12-hour format with two spaces befor
 an hour of one digit, `crap` and `ufa` gave UTC with no label, and `op-cache`
 gave the raw RFC 3339 text in UTC.
 
-### Two Time Crates
+### One Time Crate
 
-`chrono` is unmaintained (RUSTSEC-2026-0543), and `jiff` replaces it. The crates that
-use `chrono` move in five issues, and issue #1113 is the first one. Until the last
-one, `clocktext` and the ban serve the two time crates. **A new crate uses `jiff`.**
+Each crate uses `jiff`. **No crate can depend on `chrono` or on `chrono-tz`**, because
+they are unmaintained (RUSTSEC-2026-0543 and RUSTSEC-2026-0555). A dependency on one of
+them fails the guard.
+
+`Cargo.lock` still holds `chrono`, because `serde_with` names it as an optional
+dependency. No build compiles it. `cargo audit` reads `Cargo.lock`, thus it still prints
+RUSTSEC-2026-0543. Issue #771 moves Tauri, which brings `serde_with`.
 
 ### Usage
 
@@ -1258,14 +1262,21 @@ signature, or the prompt of a model. Such a call says so at its site with
 - A `ZonedDateTime` from `ZonedDateTime::try_from(SystemTime)`. `jiff` calls `TimeZone::system()`
   inside it, and the ban does not see that call.
 
+The guard for `chrono` reads direct dependencies only. A crate from outside this
+workspace can turn `chrono` on, as the default features of `procfs` do. To find such a
+crate, run `cargo tree --workspace --target all -e all -i chrono`. It must print no tree.
+
 ### Guards Enforcing This
 
 - `clippy.toml` `disallowed-methods` — a raw `strftime` of a jiff time fails the
   build, and so does a raw read of the system zone of `jiff`.
   `src/repo-guards/tests/integration/jiff_ban.rs` runs clippy on a fixture of each
   form, and it reads the real `clippy.toml`.
-- `src/repo-guards/tests/integration/jiff_move.rs` — no crate that issue #1116 moved to
-  `jiff` depends on `chrono` again. Issue #1117 replaces it with a guard for each crate.
+- `repo_guards::dependency_wall::CHRONO` (`src/repo-guards/src/dependency_wall.rs`) — no
+  workspace member depends on `chrono` or on `chrono-tz`, of any kind and with any name.
+  This wall has no owner, and a workspace with no member is a refusal.
+  `src/repo-guards/tests/integration/dependency_wall.rs` holds one fixture for each kind
+  of dependency on each package, and one test that audits this workspace.
 
 ### Tools Currently Using clocktext
 
@@ -1403,7 +1414,7 @@ units moves to `durations::elapsed`.
   parameter.
 - A writer that gives a different type, such as a `Cow<str>`, or that writes into a
   buffer or a formatter.
-- A closure, a `Duration` with a different name, such as `chrono::TimeDelta`, and a
+- A closure, a `Duration` with a different name, such as `jiff::SignedDuration`, and a
   `Duration` that is deeper in a type, for example `Result<Option<Duration>, _>`.
 
 ### Guards Enforcing This

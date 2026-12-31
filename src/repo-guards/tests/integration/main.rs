@@ -29,7 +29,6 @@ mod git_env_sweep;
 mod gix_open_ban;
 mod interactive_shell;
 mod jiff_ban;
-mod jiff_move;
 mod kani_harnesses;
 mod library_users;
 mod liveframe_wall;
