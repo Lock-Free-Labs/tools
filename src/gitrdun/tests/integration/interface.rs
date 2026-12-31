@@ -245,13 +245,38 @@ fn a_start_or_an_end_before_the_first_time_is_an_error() {
     assert_error(&["--end", &format!("{hours} hours ago")]);
 }
 
+/// The last time that `jiff` can hold is 5:00 PM on December 30, 9999, in `EST5`. In a
+/// zone east of UTC, the limit is 10:00 PM, because `interim` reads the digits in UTC.
+#[test]
+fn an_end_after_the_last_time_is_an_error() {
+    let workspace = workspace_with_one_commit();
+    let run = |zone: &str, end: &str| {
+        gitrdun_command(&workspace, &["--no-file", "--end", end])
+            .env("TZ", zone)
+            .output()
+            .expect("gitrdun must start")
+    };
+    for (zone, last, next) in [
+        ("EST5", "9999-12-30 17:00", "9999-12-30 17:01"),
+        ("JST-9", "9999-12-30 22:00", "9999-12-30 22:01"),
+    ] {
+        stdout(&run(zone, last));
+        for end in [next, "9999-12-31"] {
+            let output = run(zone, end);
+            let message = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{zone}, {end}: {output:?}");
+            assert!(message.contains("Could not read the end"), "{message}");
+        }
+    }
+}
+
 /// The first second of the year 10000 in UTC.
 const YEAR_10000: i64 = 253_402_300_800;
 
 /// A commit can hold any number as its author time. The report leaves out a commit
 /// whose time `jiff` cannot hold, and it keeps the older commits.
 #[test]
-fn a_commit_after_the_year_9999_does_not_stop_the_report() {
+fn a_commit_after_the_last_time_does_not_stop_the_report() {
     for seconds in [Timestamp::MAX.as_second() + 1, YEAR_10000, i64::MAX] {
         let output = report_with_a_late_commit(seconds);
         assert!(output.contains(REPORT), "{seconds}: {output}");

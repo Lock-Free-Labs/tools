@@ -135,8 +135,10 @@ in the range. A text that names no time is an error.
 When the clocks go back, a clock time comes two times. `--start` takes the first
 one, and `--end` takes the second one, thus the range holds the two.
 
-The range is in the years -9999 to 9999. A commit whose author time is after the year
-9999 is not in the report.
+The range cannot go into the first 26 hours of the year -9999 or the last 26 hours of
+the year 9999, in UTC. A start or an end outside these limits is an error, and so is
+an end whose text names a time after 10:00 PM on December 30, 9999. A commit whose
+author time is outside these limits is not in the report.
 
 ## Which Repositories
 
