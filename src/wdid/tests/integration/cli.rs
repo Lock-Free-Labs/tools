@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::time::Instant;
 
-use chrono::{Duration, Utc};
+use jiff::civil::DateTime;
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan as _};
 use serde_json::Value;
 use wait_timeout::ChildExt;
 
@@ -79,6 +81,11 @@ fn write_script(dir: &Path, name: &str, body: &str) {
     gitscratch::testing::executable::write_executable(&path, format!("#!/bin/sh\n{body}")).unwrap();
 }
 
+/// Gives the time `days` days ago, in UTC.
+fn utc_days_ago(days: i64) -> DateTime {
+    TimeZone::UTC.to_datetime(Timestamp::now()) - days.days()
+}
+
 /// The body of a stub `atuin` that prints `rows` as NUL-separated records.
 fn atuin_rows(rows: &[Row]) -> String {
     rows.iter()
@@ -87,7 +94,7 @@ fn atuin_rows(rows: &[Row]) -> String {
                 clippy::disallowed_methods,
                 reason = "the text is a time as atuin writes it"
             )]
-            let time = (Utc::now() - Duration::days(row.days_ago)).format(TIME_FORMAT);
+            let time = utc_days_ago(row.days_ago).strftime(TIME_FORMAT);
             format!(
                 "printf '%s\\t%s\\thost\\tuser\\t%s\\0' {} {} {}\n",
                 shellquote::shell_quote(&time.to_string()),
@@ -478,6 +485,33 @@ fn a_since_date_that_is_not_a_date_gives_exit_two() {
     assert_eq!(output.status.code(), Some(2), "{output:?}");
 }
 
+/// The JSON of a date with a year below 0 is not the JSON that `wdid` gave with
+/// `chrono`, thus such a date must not reach a report.
+#[test]
+fn a_since_date_before_the_year_zero_is_a_usage_error() {
+    let setup = Setup::new(&Atuin::Rows(&[row(1, "ls")]));
+    for command in [&["--json"][..], &["defs", "--json"][..]] {
+        let output = setup
+            .command()
+            .args(command)
+            .arg("--since=-0001-01-01")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{command:?}: {output:?}");
+        assert!(stdout(&output).is_empty(), "{command:?}: {output:?}");
+        let message = stderr(&output);
+        assert!(message.contains("--since"), "{command:?}: {message}");
+        assert!(message.contains(DATE_FORMAT), "{command:?}: {message}");
+    }
+}
+
+#[test]
+fn a_since_date_in_the_year_zero_is_a_date() {
+    let setup = Setup::new(&Atuin::Rows(&[row(1, "wdid-fixture-one a")]));
+    let document = json(&setup.run(&["--json", "--since=0000-01-01"]));
+    assert_eq!(document["since"], "0000-01-01");
+}
+
 #[test]
 fn unparsed_prints_the_rows_and_the_command_that_did_not_parse() {
     let rows = [
@@ -498,10 +532,7 @@ fn since_drops_a_row_before_the_date() {
         row(2, "wdid-fixture-one new"),
     ];
     let setup = Setup::new(&Atuin::Rows(&rows));
-    let since = (Utc::now() - Duration::days(5))
-        .date_naive()
-        .format(DATE_FORMAT)
-        .to_string();
+    let since = utc_days_ago(5).date().strftime(DATE_FORMAT).to_string();
     let document = json(&setup.run(&["--json", "--since", &since]));
     assert_eq!(document["since"], since.as_str());
     assert_eq!(document["history"]["rows"], 2);
@@ -864,10 +895,7 @@ fn defs_since_drops_the_earlier_rows() {
     let setup = Setup::new(&Atuin::Rows(&[row(10, "myf"), row(1, "wtf x")]));
     write_defs_zshrc(&setup);
     let cwd = gitscratch::testing::not_a_repository();
-    let since = (Utc::now() - Duration::days(5))
-        .date_naive()
-        .format(DATE_FORMAT)
-        .to_string();
+    let since = utc_days_ago(5).date().strftime(DATE_FORMAT).to_string();
 
     let output = defs_command(&setup)
         .args(["--json", "--since", &since])
@@ -1487,15 +1515,11 @@ const FRESH_DAYS: i64 = 10;
 
 /// Gives the commit date of a commit `days` days ago, and the date that the
 /// report gives for it.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "git reads the text as the date of a commit"
-)]
 fn commit_days_ago(days: i64) -> (String, String) {
-    let time = Utc::now() - Duration::days(days);
+    let date = utc_days_ago(days).date();
     (
-        time.format(COMMIT_DATE_FORMAT).to_string(),
-        time.date_naive().format(DATE_FORMAT).to_string(),
+        date.strftime(COMMIT_DATE_FORMAT).to_string(),
+        date.strftime(DATE_FORMAT).to_string(),
     )
 }
 

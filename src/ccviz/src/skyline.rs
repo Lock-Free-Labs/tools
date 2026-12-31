@@ -2,7 +2,8 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{Datelike, NaiveDate};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
 
 use crate::skyline::engine::EngineError;
 use crate::skyline::grid::{EmptyYear, Grid, Scale, Year};
@@ -123,8 +124,8 @@ impl SkylineArgs {
     /// # Errors
     ///
     /// Returns a [`UsageError`] when the options name no job.
-    pub fn job(&self, today: NaiveDate) -> Result<Job, UsageError> {
-        let number = self.year.unwrap_or(today.year());
+    pub fn job(&self, today: Date) -> Result<Job, UsageError> {
+        let number = self.year.unwrap_or(today.year().into());
         let year = Year::new(number).ok_or(UsageError::Year(number))?;
         let files = match (self.script_only, &self.output[..]) {
             (true, []) => Files::Script(DEFAULT_SCRIPT.into()),
@@ -148,7 +149,7 @@ impl SkylineArgs {
     /// cannot be made. A transcript that cannot be read is not an error.
     pub fn run(&self, job: &Job) -> Result<(), SkylineError> {
         let (projects_dir, reading) = self.source.read()?;
-        let totals = daily_totals(&reading.entries, self.measure, &chrono::Local);
+        let totals = daily_totals(&reading.entries, self.measure, &TimeZone::system());
         let grid =
             Grid::new(job.year, &totals, self.scale).map_err(|EmptyYear| SkylineError::Empty {
                 projects_dir,
@@ -180,6 +181,7 @@ fn sculta_changes(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use clap::Parser;
+    use jiff::civil::date;
 
     use super::*;
 
@@ -193,7 +195,7 @@ mod tests {
     fn year(arguments: &[&str]) -> i32 {
         let arguments = ["skyline"].iter().chain(arguments);
         let args = Cli::try_parse_from(arguments).expect("the options").args;
-        let today = NaiveDate::from_ymd_opt(2031, 5, 3).expect("a date");
+        let today = date(2031, 5, 3);
         args.job(today).expect("a job").year.number()
     }
 

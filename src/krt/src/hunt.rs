@@ -120,7 +120,7 @@ use crate::status::{Event, Status};
 use crate::trace::Lane;
 use crate::ui;
 use crate::{REACHED, TARGETS};
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 use std::collections::{BTreeMap, HashSet};
@@ -1098,7 +1098,7 @@ struct Hunt<'a, 's, W: Write> {
     /// The number of destinations whose tracer started.
     targets: u64,
     /// The moment of the run of the destination that it started last.
-    previous: Option<DateTime<Utc>>,
+    previous: Option<Timestamp>,
     /// True when the draw gave no further address.
     drawn_out: bool,
 }
@@ -1229,7 +1229,7 @@ impl<'a, 's, W: Write> Hunt<'a, 's, W> {
     /// start.
     fn start(&mut self, pick: Pick, lane: Lane) -> Result<Flight, HuntError> {
         let target = pick.addr;
-        let moment = next_moment(self.previous, Utc::now());
+        let moment = next_moment(self.previous, Timestamp::now());
         self.previous = Some(moment);
         let id = RunId::at(moment);
         let rounds = self
@@ -1531,16 +1531,14 @@ pub(crate) fn record<W: Write>(
 /// The shift is below the resolution that the identifier states, and the
 /// identifier stays a moment that sorts, so the runs of one hunt still read in
 /// the order the hunt started them.
-fn next_moment(previous: Option<DateTime<Utc>>, now: DateTime<Utc>) -> DateTime<Utc> {
+fn next_moment(previous: Option<Timestamp>, now: Timestamp) -> Timestamp {
     let Some(previous) = previous else {
         return now;
     };
-    let least = previous + chrono::TimeDelta::milliseconds(1);
-    if now > least {
-        now
-    } else {
-        least
-    }
+    let least = previous
+        .checked_add(SignedDuration::from_millis(1))
+        .unwrap_or(Timestamp::MAX);
+    now.max(least)
 }
 
 /// The label of the row that names the shortest path.
@@ -2040,10 +2038,10 @@ fn pad(cell: &str, width: usize, right: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        network_of, random, record, reserved, Block, Bounds, Dig, Draw, Facts, HuntError,
-        HuntStopped, MinePlan, MinePrefix, Mined, PathKind, Pick, Plan, Probes, RunError, Score,
-        Scorer, Sources, Summary, ATTEMPTS, FASTEST, FIRST_HOST, LAST_HOST, LONGEST, MINE_GRAIN,
-        NOTHING_TO_RANK, PARTIAL, SHORTEST, SLOWEST,
+        network_of, next_moment, random, record, reserved, Block, Bounds, Dig, Draw, Facts,
+        HuntError, HuntStopped, MinePlan, MinePrefix, Mined, PathKind, Pick, Plan, Probes,
+        RunError, Score, Scorer, Sources, Summary, ATTEMPTS, FASTEST, FIRST_HOST, LAST_HOST,
+        LONGEST, MINE_GRAIN, NOTHING_TO_RANK, PARTIAL, SHORTEST, SLOWEST,
     };
     use crate::live::{Screen, SystemClock};
     use crate::names::Lookup;
@@ -2055,7 +2053,7 @@ mod tests {
     use crate::testing::{named, round, FakeClock, FakeResolver};
     use crate::trace::Lane;
     use crate::{Multipath, Protocol};
-    use chrono::Utc;
+    use jiff::Timestamp;
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
     use std::cell::Cell;
@@ -2164,6 +2162,25 @@ mod tests {
             Some(address(ROUTABLE)),
             "the draw must read past `{block}`, which no packet routes to"
         );
+    }
+
+    /// The clock gives one moment again, a moment before the last run, and a moment
+    /// after it. The last case is the end of the calendar, which holds no later
+    /// moment.
+    #[test]
+    fn the_moment_of_a_run_is_one_millisecond_or_more_after_the_one_before_it() {
+        let moment =
+            |text: &str| -> Timestamp { text.parse().expect("the test moment must parse") };
+        let previous = moment("2026-08-18T12:00:00.999Z");
+        let least = moment("2026-08-18T12:00:01.000Z");
+        let later = moment("2026-08-18T12:00:01.001Z");
+        let earlier = moment("2026-08-18T11:00:00.000Z");
+
+        assert_eq!(next_moment(None, earlier), earlier);
+        for (now, expected) in [(previous, least), (earlier, least), (later, later)] {
+            assert_eq!(next_moment(Some(previous), now), expected, "{now}");
+        }
+        assert_eq!(next_moment(Some(Timestamp::MAX), previous), Timestamp::MAX);
     }
 
     #[test]
@@ -2409,7 +2426,7 @@ mod tests {
             .iter()
             .map(|(addr, host)| NameRecord {
                 run: RunId::from(run),
-                ts: Utc::now(),
+                ts: Timestamp::now(),
                 addr: IpAddr::V4(address(addr)),
                 host: (*host).to_owned(),
             })

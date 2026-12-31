@@ -8,8 +8,10 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use buildinfo::version_string;
-use chrono::NaiveDate;
 use clap::{Args, Parser, Subcommand};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use wdid::added;
 use wdid::catalog::{self, CatalogError, Programs};
 use wdid::defs;
@@ -77,7 +79,7 @@ struct Cli {
     /// Count only the history rows from this date on. A row on this date
     /// counts.
     #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
-    since: Option<NaiveDate>,
+    since: Option<Date>,
 
     /// Print the report as one JSON document.
     #[arg(long, conflicts_with = "unparsed")]
@@ -121,7 +123,7 @@ struct DefsArgs {
     /// Count only the history rows from this date on. A row on this date
     /// counts.
     #[arg(long, value_name = "YYYY-MM-DD", value_parser = parse_date)]
-    since: Option<NaiveDate>,
+    since: Option<Date>,
 
     /// Print the report as one JSON document.
     #[arg(long)]
@@ -149,10 +151,21 @@ struct DefsArgs {
     all: bool,
 }
 
-/// Reads a date in the form `YYYY-MM-DD`.
-fn parse_date(text: &str) -> Result<NaiveDate, String> {
-    NaiveDate::parse_from_str(text, DATE_FORMAT)
-        .map_err(|error| format!("{error} (use {DATE_FORMAT})"))
+/// Reads a date in the form `YYYY-MM-DD`. A year below 0 is an error, because
+/// the form has no sign.
+fn parse_date(text: &str) -> Result<Date, String> {
+    let date = Date::strptime(DATE_FORMAT, text).map_err(|error| error.to_string());
+    date.and_then(|date| {
+        (date.year() >= 0)
+            .then_some(date)
+            .ok_or_else(|| "the year is below 0".to_owned())
+    })
+    .map_err(|error| format!("{error} (use {DATE_FORMAT})"))
+}
+
+/// Gives the date of today in UTC, as the history gives its times.
+fn today() -> Date {
+    TimeZone::UTC.to_datetime(Timestamp::now()).date()
 }
 
 /// The reasons that `wdid` cannot give the report.
@@ -195,7 +208,7 @@ fn definitions(shell: Option<OsString>) -> Result<Definitions, ShellError> {
 
 /// Runs the whole report and gives the text for standard output.
 fn run(cli: &Cli) -> Result<String, Error> {
-    let today = chrono::Utc::now().date_naive();
+    let today = today();
     let cwd = std::env::current_dir().map_err(Error::CurrentDirectory)?;
     let programs = Programs::default();
     let search_path = std::env::var_os(PATH_VARIABLE);
@@ -250,7 +263,7 @@ fn run(cli: &Cli) -> Result<String, Error> {
 /// `git ls-files` (see [`added::read`]). It starts no cargo process, and it
 /// needs no workspace.
 fn run_defs(args: &DefsArgs) -> Result<String, Error> {
-    let today = chrono::Utc::now().date_naive();
+    let today = today();
     let entries = history::read(OsStr::new(history::ATUIN))?;
     let shell = std::env::var_os(SHELL_VARIABLE);
     let shell_text = shell

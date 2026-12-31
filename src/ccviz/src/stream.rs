@@ -4,6 +4,7 @@ use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use clap::ValueEnum;
+use jiff::tz::TimeZone;
 
 use crate::page::{self, PageError};
 use crate::source::{self, DateRange, EmptyRange, RangeArgs, SourceArgs, SourceError, WriteError};
@@ -153,21 +154,21 @@ impl StreamArgs {
     /// cannot be written. A transcript that cannot be read is not an error.
     pub fn run(&self, query: &Query) -> Result<(), StreamError> {
         let (projects_dir, reading) = self.source.read()?;
-        let table =
-            aggregate(&reading.entries, query, &chrono::Local).map_err(|error| match error {
-                AggregateError::Empty => StreamError::Empty {
-                    projects_dir,
-                    unit: query.layers.unit(),
-                    range: DateRange {
-                        since: query.since,
-                        until: query.until,
-                    },
+        let zone = TimeZone::system();
+        let table = aggregate(&reading.entries, query, &zone).map_err(|error| match error {
+            AggregateError::Empty => StreamError::Empty {
+                projects_dir,
+                unit: query.layers.unit(),
+                range: DateRange {
+                    since: query.since,
+                    until: query.until,
                 },
-                error @ AggregateError::TooManyBuckets { .. } => StreamError::TooLarge {
-                    error,
-                    bucket: query.bucket,
-                },
-            })?;
+            },
+            error @ AggregateError::TooManyBuckets { .. } => StreamError::TooLarge {
+                error,
+                bucket: query.bucket,
+            },
+        })?;
         let page = page::render(&table, query)?;
         source::write_file(&self.output, page)?;
         Ok(())

@@ -522,7 +522,7 @@ fn configuration(what: &str, output: &Path, flags: &str) -> ResolvedConfig {
 /// The record that opens the trace of a child.
 fn opening(config: &ResolvedConfig) -> RunRecord {
     RunRecord {
-        run: RunId::at(chrono::Utc::now()),
+        run: RunId::at(jiff::Timestamp::now()),
         krt: "a test".to_owned(),
         source: SourceLabel {
             addr: address(SOURCE),
@@ -653,7 +653,7 @@ fn record_a_hunt(directory: &Path, flags: &str) -> i32 {
     let config = configuration(HUNT, &path, flags);
     let plan = config.hunt.expect("the command line names a hunt");
     let facts = hunt::Facts {
-        id: HuntId::at(chrono::Utc::now()),
+        id: HuntId::at(jiff::Timestamp::now()),
         krt: "a test".to_owned(),
         source: SourceLabel {
             addr: address(SOURCE),

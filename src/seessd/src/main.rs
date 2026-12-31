@@ -85,10 +85,15 @@ The block of each disk:
                     be above 100 %.
   read              The bytes that the host read in the life of the disk.
   written           The bytes that the host wrote in the life of the disk.
-  write             The write rate: its history, its value of now, and the bytes
-                    of the window. One frame gives the bytes between its two
+  write             The write rate: its history and its value of now. One frame
+                    has no history, and it gives the bytes between its two
                     readings.
   read              The same for the reads.
+  written 1m        The bytes that the host wrote in the last 1m, 5m, 15m, and
+                    1h. ≥ marks a time that is longer than the run: the bytes
+                    are then those since the start of seessd. One frame has no
+                    such row.
+  read 1m           The same for the reads.
   writes in flight  The write requests that the disk did not complete.
   reads in flight   The same for the reads.
 
@@ -96,11 +101,15 @@ The block of each disk:
   largest value of its readings, from 0 to the largest value of the row. The two
   rates of a disk have one scale. An empty column has no value.
 
-  A low terminal first hides the requests in flight, and then whole disks.
+  The history has the length of --window. The screen does not name this length.
+
+  A low terminal first hides the requests in flight, then the bytes of the last
+  1m, 5m, 15m, and 1h, and then whole disks.
 
   The SMART values need root. Without root, the other values continue, and the
-  block gives the command for root. If a reading of a disk fails, its error and
-  a command are above the disks. The last SMART values and rates stay.
+  block gives the command for root. If a reading of the counters or of the SMART
+  values of a disk fails, its error and a command are above the disks. The last
+  SMART values, rates, and bytes of the last 1m, 5m, 15m, and 1h stay.
 
   Press q, Esc, or Ctrl-C to stop.";
 
@@ -109,8 +118,9 @@ The block of each disk:
 ///
 /// The write backlog is the data that waits in RAM for the disks of the host. On a
 /// terminal, seessd shows a live view with a history of the rates, of the requests in
-/// flight, and of the backlog. With `--one-shot`, or when standard output is not a terminal,
-/// seessd takes two readings, prints one frame with no history, and stops.
+/// flight, and of the backlog, and with the bytes of the last 1m, 5m, 15m, and 1h. With
+/// `--one-shot`, or when standard output is not a terminal, seessd takes two readings,
+/// prints one frame with no history, and stops.
 #[derive(Debug, Parser)]
 #[command(name = "seessd", version = version_string!(), after_long_help = BLOCK_HELP)]
 struct Cli {
@@ -137,8 +147,9 @@ struct Cli {
     )]
     interval: Duration,
 
-    /// The length of the history of the live view, for example `15m` or `2h`. The
-    /// default is 15m. The minimum is 10 intervals.
+    /// The length of the history in the charts of the live view, for example `15m` or
+    /// `2h`. The default is 15m. The minimum is 10 intervals. The bytes of the last 1m, 5m,
+    /// 15m, and 1h do not depend on it.
     #[arg(long, value_name = "DURATION", value_parser = durations::parse)]
     window: Option<Duration>,
 
@@ -189,9 +200,7 @@ fn at_least_the_minimum(interval: Duration) -> Result<Duration, String> {
     Ok(interval)
 }
 
-/// The length of the history of a run of `cli` in the mode `mode`. For one frame, it has
-/// no end, thus the bytes are all those between the two readings. A sleep always takes
-/// longer than the interval, thus a window of one interval cuts bytes.
+/// The length of the history of a run of `cli` in the mode `mode`.
 ///
 /// A window that the person gave must hold [`MIN_INTERVALS_PER_WINDOW`] intervals in
 /// each mode. The default window must hold them only for the live view, because one
@@ -213,14 +222,12 @@ fn window_of(cli: &Cli, mode: Mode) -> Result<Duration, String> {
             durations::write(least)
         ));
     }
-    Ok(match mode {
-        Mode::Live => window,
-        Mode::OneShot => Duration::MAX,
-    })
+    Ok(window)
 }
 
-/// The history of the last `window` from two readings of `reader`. `clock` gives the time
-/// of each reading, `wait` waits between the two, and `health` gives the SMART values.
+/// The history from two readings of `reader`. Its charts have the length `window`. `clock`
+/// gives the time of each reading, `wait` waits between the two, and `health` gives the
+/// SMART values.
 fn first_history(
     reader: &Reader,
     window: Duration,
@@ -451,6 +458,55 @@ mod tests {
         }
     }
 
+    /// The rows of the spans have the labels of the two totals, thus an entry for a total
+    /// does not describe them. The help also says that `--window` does not change them.
+    #[test]
+    fn the_help_describes_the_spans_and_the_length_of_the_charts() {
+        let names = history::SPANS.map(durations::write);
+        let [first, ..] = &names;
+        for label in ["written", "read"] {
+            let entry = format!("  {label} {first} ");
+            let has_entry = BLOCK_HELP.lines().any(|line| line.starts_with(&entry));
+            assert!(has_entry, "no entry {entry:?} in {BLOCK_HELP}");
+        }
+        assert!(BLOCK_HELP.contains('≥'), "{BLOCK_HELP}");
+
+        let command = Cli::command();
+        let window = command
+            .get_arguments()
+            .find(|flag| flag.get_id() == "window");
+        let window = window.and_then(clap::Arg::get_help).expect("a help text");
+        let spans = list_of_spans();
+        for text in [BLOCK_HELP, &window.to_string()] {
+            let text = on_one_line(text);
+            assert!(text.contains(&spans), "no {spans:?} in {text}");
+        }
+    }
+
+    /// The names of the spans, as a sentence of the help gives them.
+    fn list_of_spans() -> String {
+        let [first, second, third, last] = history::SPANS.map(durations::write);
+        format!("{first}, {second}, {third}, and {last}")
+    }
+
+    /// The text `text` with one space between two words.
+    fn on_one_line(text: &str) -> String {
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// The requests in flight have no error above the disks, and they keep no old value.
+    #[test]
+    fn the_help_tells_which_readings_give_an_error_and_which_values_stay() {
+        let help = on_one_line(BLOCK_HELP);
+        let spans = list_of_spans();
+        for text in [
+            "If a reading of the counters or of the SMART values of a disk fails, its error",
+            &format!("The last SMART values, rates, and bytes of the last {spans} stay."),
+        ] {
+            assert!(help.contains(text), "no {text:?} in {help}");
+        }
+    }
+
     #[test]
     fn the_defaults_are_each_disk_and_one_second_and_the_iec_units() {
         let cli = cli(&[]).expect("a command line");
@@ -518,15 +574,6 @@ mod tests {
         );
     }
 
-    /// A window with an end cuts bytes from the delta of the two readings.
-    #[test]
-    fn the_window_of_one_frame_has_no_end() {
-        for given in [&[][..], &["--window", "1h"]] {
-            let arguments = [&["--interval", "1500ms"], given].concat();
-            assert_eq!(window(&arguments, Mode::OneShot), Ok(Duration::MAX));
-        }
-    }
-
     #[test]
     fn a_window_shorter_than_10_intervals_is_an_error() {
         for mode in [Mode::Live, Mode::OneShot] {
@@ -545,7 +592,7 @@ mod tests {
     #[test]
     fn the_default_window_is_too_short_only_for_the_live_view() {
         let interval = ["--interval", "2m"];
-        assert_eq!(window(&interval, Mode::OneShot), Ok(Duration::MAX));
+        assert_eq!(window(&interval, Mode::OneShot), Ok(DEFAULT_WINDOW));
         let error = window(&interval, Mode::Live).expect_err("a window that is too short");
         assert!(
             error.starts_with(
@@ -652,6 +699,23 @@ mod tests {
         );
     }
 
+    /// The interval is longer than each span of the live view and than the default window.
+    #[test]
+    fn one_frame_with_an_interval_above_1_hour_loses_no_byte() {
+        let interval = Duration::from_hours(2);
+        let history = history_of_one_frame(interval, 2 * 7200, 2 * 7200 * 1024);
+        let frame = one_frame(&history, interval, Units::Iec, usize::MAX);
+        let mut rates = frame.lines().skip(6);
+        assert_eq!(
+            [rates.next(), rates.next()],
+            [
+                Some("  write     1.0 MiB/s    7.03 GiB in 2h"),
+                Some("  read      1.0 KiB/s    7.03 MiB in 2h"),
+            ],
+            "{frame}"
+        );
+    }
+
     /// An empty slice takes no byte.
     #[test]
     fn a_closed_pipe_is_a_success_and_an_output_with_no_space_is_a_failure() {
@@ -706,7 +770,7 @@ mod tests {
             history
                 .disks()
                 .iter()
-                .map(|disk| disk.bytes())
+                .map(|disk| disk.since_start().bytes)
                 .collect::<Vec<_>>(),
             [fixture::moved(0, 0), fixture::moved(2048 * 512, 4096 * 512)]
         );

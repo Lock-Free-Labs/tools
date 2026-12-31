@@ -6,17 +6,12 @@ use std::ffi::OsStr;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use chrono::NaiveDate;
+use jiff::civil::date;
 use wdid::catalog::{
     added_dates, binaries, cargo_bin, installed_binaries, path_state, read, workspace_root,
     CatalogError, InstallLocation, PathState, Programs,
 };
 use wdid::tool::ToolName;
-
-/// Makes a date for the expected values.
-fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).unwrap()
-}
 
 /// A package of the fixture document: name, manifest path, and targets as
 /// pairs of a name and a kind.

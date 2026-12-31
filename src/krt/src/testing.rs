@@ -27,7 +27,6 @@
 use crate::live::{Clock, Command, Keys};
 use crate::names::{Lookup, Resolver};
 use crate::record::{Hop, Record, RecordFile, RoundRecord, RunId, TtlRange, Writer};
-use chrono::{DateTime, Utc};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -74,9 +73,7 @@ pub(crate) fn round(first: u8, last: u8, hops: &[(u8, &str, f64)]) -> RoundRecor
     RoundRecord {
         run: RunId::from(RUN),
         seq: 1,
-        ts: DateTime::parse_from_rfc3339(MOMENT)
-            .expect("the test moment must parse")
-            .with_timezone(&Utc),
+        ts: MOMENT.parse().expect("the test moment must parse"),
         dur_ms: ROUND_DURATION,
         ttl_range: TtlRange::new(first, last).expect("the test range must hold"),
         reached: false,

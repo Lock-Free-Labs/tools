@@ -2,17 +2,12 @@
 
 use std::path::PathBuf;
 
-use chrono::NaiveDate;
+use jiff::civil::{date, Date};
 use wdid::catalog::{PathState, Tool};
 use wdid::render::{json, table_width, text, unparsed};
 use wdid::tally::{Classification, Summary, Tally, ToolUsage, Unparsed, Window};
 use wdid::tool::ToolName;
 use wdid::workspace::{Commit, FoundBy, Workspace};
-
-/// Makes a date.
-fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).unwrap()
-}
 
 /// Makes the window of every test: the date of the run is 2026-10-14.
 fn window() -> Window {
@@ -39,9 +34,9 @@ struct Row<'a> {
     typed: u64,
     through: &'a [(&'a str, u64)],
     development_runs: u64,
-    first_use: Option<NaiveDate>,
-    last_use: Option<NaiveDate>,
-    added: Option<NaiveDate>,
+    first_use: Option<Date>,
+    last_use: Option<Date>,
+    added: Option<Date>,
     path: Option<PathState>,
     classification: Classification,
 }
@@ -294,7 +289,7 @@ fn the_report_holds_the_table_the_groups_and_the_summary() {
 }
 
 /// Makes a tool that never ran.
-fn never_used(name: &str, added: Option<NaiveDate>, classification: Classification) -> ToolUsage {
+fn never_used(name: &str, added: Option<Date>, classification: Classification) -> ToolUsage {
     usage(Row {
         name,
         typed: 0,
@@ -309,7 +304,7 @@ fn never_used(name: &str, added: Option<NaiveDate>, classification: Classificati
 }
 
 /// Makes a tool that ran `typed` times and then fell idle.
-fn idle(name: &str, typed: u64, last_use: NaiveDate) -> ToolUsage {
+fn idle(name: &str, typed: u64, last_use: Date) -> ToolUsage {
     usage(Row {
         name,
         typed,

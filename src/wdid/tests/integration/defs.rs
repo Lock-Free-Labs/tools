@@ -3,7 +3,8 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use chrono::{Days, NaiveDate, NaiveDateTime};
+use jiff::civil::{date, Date};
+use jiff::ToSpan as _;
 use wdid::added::{AddedDates, Defined};
 use wdid::command_words::{command_words, Aliases, Parsed};
 use wdid::defs::{tally, Classification, Kind, Reason, Tally, Usage, Window};
@@ -19,13 +20,13 @@ const IDLE_DAYS: u32 = 30;
 const NEW_DAYS: u32 = 90;
 
 /// The date of the run in every test.
-fn today() -> NaiveDate {
-    NaiveDate::from_ymd_opt(2026, 10, 14).unwrap()
+fn today() -> Date {
+    date(2026, 10, 14)
 }
 
 /// Makes the date `days` days before today.
-fn days_ago(days: u64) -> NaiveDate {
-    today().checked_sub_days(Days::new(days)).unwrap()
+fn days_ago(days: i64) -> Date {
+    today() - days.days()
 }
 
 /// Makes a window with the default limit and no `since` date.
@@ -40,12 +41,9 @@ fn window() -> Window {
 }
 
 /// Makes a row `days` days before today, with an exit code and a command.
-fn entry(days: u64, exit: i64, command: &str) -> HistoryEntry {
+fn entry(days: i64, exit: i64, command: &str) -> HistoryEntry {
     HistoryEntry {
-        time: NaiveDateTime::new(
-            days_ago(days),
-            chrono::NaiveTime::from_hms_opt(12, 30, 0).unwrap(),
-        ),
+        time: days_ago(days).at(12, 30, 0, 0),
         exit: Exit::new(exit),
         host: "host".to_string(),
         user: "user".to_string(),
@@ -327,7 +325,7 @@ fn the_classification_follows_the_last_use() {
 #[test]
 fn the_idle_limit_is_more_than_idle_days() {
     let defs = definitions(&[("at", "a"), ("past", "b")], &[], &[], &[]);
-    let limit = u64::from(IDLE_DAYS);
+    let limit = i64::from(IDLE_DAYS);
     let result = run(&[entry(limit, 0, "at"), entry(limit + 1, 0, "past")], &defs);
     assert_eq!(
         usage(&result, "at", Kind::Alias).classification,
@@ -890,7 +888,7 @@ const ZSHRC: &str = "/home/me/.zshrc";
 
 /// Gives the added dates of [`with_origins`]: each of my definitions in
 /// [`ZSHRC`] at `days` days ago, and the definitions of [`GIT_PLUGIN`] too.
-fn added_at(days: &[(Defined, u64)]) -> AddedDates {
+fn added_at(days: &[(Defined, i64)]) -> AddedDates {
     let mut dates = AddedDates::default();
     for (defined, ago) in days {
         dates.record(ZSHRC, defined.clone(), days_ago(*ago));
@@ -935,7 +933,7 @@ fn the_origin_files_of_my_definitions_are_each_file_one_time() {
 #[test]
 fn an_added_date_younger_than_new_days_makes_a_definition_that_never_ran_new() {
     let mut result = run(&[], &with_origins());
-    let limit = u64::from(NEW_DAYS);
+    let limit = i64::from(NEW_DAYS);
     let dates = added_at(&[
         (Defined::alias("wt"), 10),
         (Defined::alias("G"), limit - 1),

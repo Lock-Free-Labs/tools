@@ -1,6 +1,6 @@
 //! Tests of the report of `wdid defs`: the text and the JSON.
 
-use chrono::NaiveDate;
+use jiff::civil::{date, Date};
 use std::path::PathBuf;
 use unicode_width::UnicodeWidthStr;
 use wdid::defs::render::{json, text};
@@ -13,11 +13,6 @@ use wdid::origin::{Origin, Places};
 
 /// The characters that start a line of the table.
 const BOX_CHARS: [char; 5] = ['┌', '│', '├', '╞', '└'];
-
-/// Makes a date.
-fn date(year: i32, month: u32, day: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(year, month, day).unwrap()
-}
 
 /// Makes the window of every test: the date of the run is 2026-11-26.
 fn window() -> Window {
@@ -1136,7 +1131,7 @@ fn a_control_character_in_a_word_keeps_the_entry_on_one_line() {
 
 /// Makes a definition that never ran, added on `added`, in the state
 /// "never used, new".
-fn fresh(name: &str, kind: Kind, added: NaiveDate) -> Usage {
+fn fresh(name: &str, kind: Kind, added: Date) -> Usage {
     Usage {
         added: Some(added),
         classification: Classification::NeverUsedNew,

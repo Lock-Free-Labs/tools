@@ -13,8 +13,8 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use chrono::NaiveDate;
 use comfy_table::{presets, CellAlignment, ColumnConstraint, ContentArrangement, Table, Width};
+use jiff::civil::Date;
 use serde::Serialize;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -631,9 +631,9 @@ struct DefinitionDocument<'a> {
     uses: u64,
     typed: u64,
     through: Vec<ThroughDocument<'a>>,
-    first_use: Option<NaiveDate>,
-    last_use: Option<NaiveDate>,
-    added: Option<NaiveDate>,
+    first_use: Option<Date>,
+    last_use: Option<Date>,
+    added: Option<Date>,
     classification: Classification,
     origin: Option<&'a Origin>,
     mine: bool,
@@ -671,8 +671,8 @@ struct FindingDocument<'a> {
 /// The whole JSON document.
 #[derive(Serialize)]
 struct Document<'a> {
-    today: NaiveDate,
-    since: Option<NaiveDate>,
+    today: Date,
+    since: Option<Date>,
     new_days: u32,
     idle_days: u32,
     history: HistoryDocument,

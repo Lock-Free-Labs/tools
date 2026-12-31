@@ -10,9 +10,9 @@ use std::process::ExitCode;
 use ccviz::replay::ReplayArgs;
 use ccviz::skyline::SkylineArgs;
 use ccviz::stream::StreamArgs;
-use chrono::Local;
 use clap::error::ErrorKind;
 use clap::{Args, Command, Parser, Subcommand};
+use jiff::ZonedDateTime;
 
 /// The subcommand of [`View::Stream`], as its usage line names it.
 const STREAM_COMMAND: &str = "ccviz stream";
@@ -65,7 +65,7 @@ fn main() -> ExitCode {
             Ok(range) => args.run(range).map_err(|error| error.to_string()),
             Err(error) => usage_error::<ReplayArgs>(REPLAY_COMMAND, error),
         },
-        View::Skyline(args) => match args.job(Local::now().date_naive()) {
+        View::Skyline(args) => match args.job(ZonedDateTime::now().date()) {
             Ok(job) => args.run(&job).map_err(|error| error.to_string()),
             Err(error) => usage_error::<SkylineArgs>(SKYLINE_COMMAND, error),
         },
