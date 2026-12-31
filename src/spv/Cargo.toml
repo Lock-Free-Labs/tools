@@ -22,7 +22,7 @@ which.workspace = true
 libc.workspace = true
 regex.workspace = true
 unicode-width.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 proctree.workspace = true
 
 [dev-dependencies]

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use crossterm::event::Event as CtEvent;
+use jiff::{tz::TimeZone, Timestamp};
 use liveframe::{is_quit_key, Forward, Painter};
 use termwindow::effective_terminal_width;
 
@@ -503,7 +504,7 @@ pub(crate) fn run(
         // sparklines bucket history up to "now".
         |state| {
             let width = current_watch_width();
-            let clock = clocktext::clock_seconds(&chrono::Local::now(), &chrono::Local);
+            let clock = clocktext::clock_seconds(&Timestamp::now(), &TimeZone::system());
             compose_watch_frame(state, config, width, &clock, Instant::now())
         },
         |painter, frame| {

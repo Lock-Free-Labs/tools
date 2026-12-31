@@ -1,5 +1,6 @@
 use buildinfo::version_string;
 use clap::{Parser, Subcommand};
+use jiff::tz::TimeZone;
 use op_cache::{OpCache, OpPath};
 
 #[derive(Parser)]
@@ -103,9 +104,9 @@ fn run(cli: Cli) -> op_cache::Result<()> {
                 eprintln!("Cache is empty");
             } else {
                 eprintln!("Cached credentials ({}):", entries.len());
+                let zone = TimeZone::system();
                 for (path, fetched_at) in entries {
-                    let fetched =
-                        clocktext::rfc3339_date_clock_seconds(&fetched_at, &chrono::Local);
+                    let fetched = clocktext::rfc3339_date_clock_seconds(&fetched_at, &zone);
                     println!("  {path}  (fetched: {fetched})");
                 }
             }

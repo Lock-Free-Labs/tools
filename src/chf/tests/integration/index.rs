@@ -386,6 +386,81 @@ fn a_cache_file_of_another_version_counts_as_empty() {
     assert!(!has_word(&events, "stale"));
 }
 
+/// The index of [`FOLDER`] as chf with `chrono` wrote it. Its three sessions have an
+/// mtime of 1,700,000,000 seconds.
+const INDEX_THAT_CHRONO_WROTE: &str = include_str!("../fixtures/index-that-chrono-wrote.json");
+
+/// The entries of the cache file `text`: the id and the text of the time of each one.
+fn cached_times(text: &str) -> Vec<(String, String)> {
+    let file: Value = serde_json::from_str(text).unwrap();
+    let mut times: Vec<_> = file["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            let session = &entry["session"];
+            [&session["id"], &session["last_activity"]].map(|field| field.as_str().unwrap().into())
+        })
+        .map(|[id, time]| (id, time))
+        .collect();
+    times.sort();
+    times
+}
+
+#[test]
+fn an_index_that_chrono_wrote_stays_valid_and_keeps_its_times() {
+    let store = Home::new();
+    let cache = tempfile::tempdir().unwrap();
+    // Each transcript has the size and the mtime of its entry, and no message. Thus
+    // a word of the index proves that chf did not read the transcript again.
+    for (uuid, size) in [(UUID_A, 99), (UUID_B, 105), (UUID_C, 60)] {
+        let path = write_session(store.path(), FOLDER, uuid, "");
+        fs::write(&path, "x".repeat(size)).unwrap();
+        set_mtime(&path, epoch_plus(1_700_000_000));
+    }
+    collect(store.home(), cache.path());
+    let files = json_files(cache.path());
+    assert_eq!(files.len(), 1);
+    fs::write(&files[0], INDEX_THAT_CHRONO_WROTE).unwrap();
+
+    let events = collect(store.home(), cache.path());
+
+    let mut found: Vec<(&str, &str, SystemTime)> = sessions(&events)
+        .into_iter()
+        .map(|session| {
+            (
+                session.id.as_str(),
+                session.text.as_str(),
+                SystemTime::try_from(session.last_activity).unwrap(),
+            )
+        })
+        .collect();
+    found.sort_unstable();
+    let new_year = epoch_plus(1_767_225_600);
+    assert_eq!(
+        found,
+        [
+            (UUID_A, "alpha", new_year + Duration::from_millis(500)),
+            (
+                UUID_B,
+                "bravo",
+                new_year + Duration::from_nanos(123_456_789)
+            ),
+            (UUID_C, "delta", epoch_plus(1_700_000_000)),
+        ]
+    );
+
+    // One more session makes chf write the index again. The old times keep their text.
+    write_session(store.path(), FOLDER, UUID_D, "echo");
+    collect(store.home(), cache.path());
+    let mut expected = cached_times(INDEX_THAT_CHRONO_WROTE);
+    expected.push((UUID_D.to_owned(), "2026-01-01T00:00:00Z".to_owned()));
+    assert_eq!(
+        cached_times(&fs::read_to_string(&files[0]).unwrap()),
+        expected
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn two_concurrent_writers_do_not_corrupt_a_cache_file() {

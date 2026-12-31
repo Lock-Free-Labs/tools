@@ -1,5 +1,7 @@
 //! Text formats of the values that the interface shows.
 
+use jiff::{tz::TimeZone, Timestamp};
+
 use crate::types::Seconds;
 
 /// Tenths of a second in one minute.
@@ -167,13 +169,9 @@ pub(crate) fn file_name(path: &str) -> &str {
 /// Formats a Unix timestamp in seconds as a date and a 12-hour clock in `zone`, for example
 /// `2023-11-14 10:13:20 PM`.
 ///
-/// Returns `unknown` for a timestamp that is not finite or that chrono cannot
+/// Returns `unknown` for a timestamp that is not finite or that jiff cannot
 /// represent.
-pub(crate) fn format_recorded_in<Tz>(timestamp: f64, zone: &Tz) -> String
-where
-    Tz: chrono::TimeZone,
-    Tz::Offset: std::fmt::Display,
-{
+pub(crate) fn format_recorded_in(timestamp: f64, zone: &TimeZone) -> String {
     if !timestamp.is_finite() {
         return UNKNOWN.to_owned();
     }
@@ -186,17 +184,15 @@ where
         reason = "the value is a whole number inside the range of i64"
     )]
     let milliseconds = milliseconds as i64;
-    zone.timestamp_millis_opt(milliseconds)
-        .single()
-        .map_or_else(
-            || UNKNOWN.to_owned(),
-            |time| clocktext::date_clock_seconds(&time, zone),
-        )
+    Timestamp::from_millisecond(milliseconds).map_or_else(
+        |_| UNKNOWN.to_owned(),
+        |time| clocktext::date_clock_seconds(&time, zone),
+    )
 }
 
 /// Formats a Unix timestamp in the local time zone of the machine.
 pub(crate) fn format_recorded(timestamp: f64) -> String {
-    format_recorded_in(timestamp, &chrono::Local)
+    format_recorded_in(timestamp, &TimeZone::system())
 }
 
 #[cfg(test)]
@@ -359,10 +355,10 @@ mod tests {
     #[test]
     fn format_recorded_in_writes_the_date_in_the_zone() {
         assert_eq!(
-            format_recorded_in(1_700_000_000.0, &chrono::Utc),
+            format_recorded_in(1_700_000_000.0, &TimeZone::UTC),
             "2023-11-14 10:13:20 PM"
         );
-        let east = chrono::FixedOffset::east_opt(3 * 3600).expect("a valid offset");
+        let east = TimeZone::fixed(jiff::tz::offset(3));
         assert_eq!(
             format_recorded_in(1_700_000_000.0, &east),
             "2023-11-15 1:13:20 AM"
@@ -371,9 +367,17 @@ mod tests {
 
     #[test]
     fn format_recorded_in_writes_unknown_for_a_bad_timestamp() {
-        for timestamp in [f64::NAN, f64::INFINITY, 1e300, -1e300] {
+        for timestamp in [
+            f64::NAN,
+            f64::INFINITY,
+            1e300,
+            -1e300,
+            // The first second after the calendar of jiff, and one before it.
+            253_402_207_201.0,
+            -377_705_023_202.0,
+        ] {
             assert_eq!(
-                format_recorded_in(timestamp, &chrono::Utc),
+                format_recorded_in(timestamp, &TimeZone::UTC),
                 "unknown",
                 "{timestamp}"
             );

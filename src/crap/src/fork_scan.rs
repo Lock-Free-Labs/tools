@@ -21,7 +21,7 @@
 //! and then adds new lines. The source of the fork can have older lines that the
 //! fork does not hold. The rule is [`relation`].
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use rayon::prelude::*;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -105,11 +105,9 @@ pub fn relation(target: &[LineHead], other: &[LineHead], shared: &HashSet<String
     }
 }
 
-/// Parses an RFC 3339 timestamp to UTC. A value that does not parse gives `None`.
-fn parse_time(value: &str) -> Option<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(value)
-        .ok()
-        .map(|time| time.with_timezone(&Utc))
+/// Parses an RFC 3339 timestamp. A value that does not parse gives `None`.
+fn parse_time(value: &str) -> Option<Timestamp> {
+    value.parse().ok()
 }
 
 /// Tells whether `heads` has a line that is not shared and is older than the

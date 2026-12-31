@@ -79,7 +79,7 @@
 
 use std::fmt;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde_json::Value;
 use thiserror::Error;
 
@@ -279,7 +279,7 @@ pub struct Document {
     /// The streams of the plan, in the order the document writes them.
     streams: Vec<Stream>,
     /// The moment the plan was built, when the document says.
-    generated: Option<DateTime<Utc>>,
+    generated: Option<Timestamp>,
     /// The repository the plan was built for, when the document says.
     repo: Option<Repo>,
 }
@@ -345,8 +345,8 @@ impl Document {
     /// clock that ran backwards is a fault of the machine, and a note that
     /// said the plan was built in -2 days would name it wrongly.
     #[must_use]
-    pub fn age_note(&self, now: DateTime<Utc>) -> Option<String> {
-        let days = (now - self.generated?).num_hours() / HOURS_OF_A_DAY;
+    pub fn age_note(&self, now: Timestamp) -> Option<String> {
+        let days = now.duration_since(self.generated?).as_hours() / HOURS_OF_A_DAY;
         if days < 1 {
             return None;
         }
@@ -524,8 +524,9 @@ fn repo_of(document: &Value) -> Result<Option<Repo>, JsonError> {
 /// # Errors
 ///
 /// Gives [`JsonError::Wrong`] for a `generated` that is not a string, and for
-/// a string RFC 3339 does not name a moment with.
-fn generated_of(document: &Value) -> Result<Option<DateTime<Utc>>, JsonError> {
+/// a string that `jiff` does not read as a moment. `jiff` reads the text of RFC 3339,
+/// and some shorter forms.
+fn generated_of(document: &Value) -> Result<Option<Timestamp>, JsonError> {
     let Some(value) = optional(document, GENERATED) else {
         return Ok(None);
     };
@@ -534,8 +535,8 @@ fn generated_of(document: &Value) -> Result<Option<DateTime<Utc>>, JsonError> {
         wanted: Kind::Time,
     };
     let written = value.as_str().ok_or_else(wrong)?;
-    let read = DateTime::parse_from_rfc3339(written).map_err(|_| wrong())?;
-    Ok(Some(read.with_timezone(&Utc)))
+    let read = written.parse().map_err(|_| wrong())?;
+    Ok(Some(read))
 }
 
 /// The label of the stream `value` writes at `place` of the plan.
@@ -820,10 +821,8 @@ mod tests {
     }
 
     /// A moment RFC 3339 writes as `text`.
-    fn moment(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .expect("the test writes a moment")
-            .with_timezone(&Utc)
+    fn moment(text: &str) -> Timestamp {
+        text.parse().expect("the test writes a moment")
     }
 
     /// The refusal `text` earns.

@@ -18,7 +18,7 @@ test = false
 altscreen = { workspace = true, features = ["ratatui"] }
 base64.workspace = true
 buildinfo.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 childenv.workspace = true
 clap.workspace = true
 clocktext.workspace = true

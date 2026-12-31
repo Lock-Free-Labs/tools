@@ -210,15 +210,12 @@ pub struct ForkLine<'a> {
 /// newline. Each time is in `zone`, the time zone of the reader, in the
 /// 12-hour format.
 #[must_use]
-pub fn format_log_report<Tz: chrono::TimeZone>(
+pub fn format_log_report(
     id: &str,
     forks: &[ForkLine<'_>],
     chain: &SourceChain<'_>,
-    zone: &Tz,
-) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+    zone: &jiff::tz::TimeZone,
+) -> String {
     use std::fmt::Write;
 
     if forks.is_empty() && chain.links.is_empty() {

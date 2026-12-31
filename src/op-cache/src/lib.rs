@@ -72,7 +72,7 @@
 //! ```
 
 use crate::op_run::{OpRun, Operation};
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fmt;
@@ -311,6 +311,20 @@ struct CacheEntry {
 }
 
 type CacheFile = HashMap<String, CacheEntry>;
+
+/// Gives the text of the time of a fetch for the cache file: `at` in RFC 3339 and
+/// UTC, with 0, 3, 6, or 9 digits of the second, for example
+/// `2026-07-01T17:30:05.500Z`. A file of an older version can hold `+00:00` in place
+/// of the `Z`.
+fn fetch_time(at: Timestamp) -> String {
+    let digits = match at.subsec_nanosecond() {
+        0 => 0,
+        nanos if nanos % 1_000_000 == 0 => 3,
+        nanos if nanos % 1_000 == 0 => 6,
+        _ => 9,
+    };
+    format!("{at:.digits$}")
+}
 
 /// The cache key prefix that every field list of one item shares.
 ///
@@ -574,7 +588,7 @@ impl OpCache {
             key,
             CacheEntry {
                 value,
-                fetched_at: Utc::now().to_rfc3339(),
+                fetched_at: fetch_time(Timestamp::now()),
             },
         );
         self.write_cache(&cache)
@@ -1009,6 +1023,65 @@ mod tests {
         let entries = cache.entries().unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].0, "op://Private/Test/field");
+    }
+
+    #[test]
+    fn the_time_of_a_fetch_has_0_3_6_or_9_digits_of_the_second_and_a_z() {
+        for (at, text) in [
+            (
+                "2026-07-01T17:30:05.123456789Z",
+                "2026-07-01T17:30:05.123456789Z",
+            ),
+            (
+                "2026-07-01T17:30:05.84426118Z",
+                "2026-07-01T17:30:05.844261180Z",
+            ),
+            ("2026-07-01T17:30:05.123456Z", "2026-07-01T17:30:05.123456Z"),
+            ("2026-07-01T17:30:05.1234Z", "2026-07-01T17:30:05.123400Z"),
+            ("2026-07-01T17:30:05.123Z", "2026-07-01T17:30:05.123Z"),
+            ("2026-07-01T17:30:05.5Z", "2026-07-01T17:30:05.500Z"),
+            ("2026-01-02T03:04:05Z", "2026-01-02T03:04:05Z"),
+        ] {
+            let at = at.parse().unwrap();
+            assert_eq!(fetch_time(at), text);
+        }
+    }
+
+    /// `op-cache` with `chrono` wrote this file. Its time ends with `+00:00`.
+    const CACHE_FILE_OF_CHRONO: &str = r#"{
+  "op://Private/Test/field": {
+    "value": "fake-secret-for-tests",
+    "fetchedAt": "2026-12-30T22:18:42.844261181+00:00"
+  }
+}"#;
+
+    #[test]
+    fn a_cache_file_that_chrono_wrote_gives_its_value_and_its_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_path = dir.path().join(CACHE_FILENAME);
+        fs::write(&cache_path, CACHE_FILE_OF_CHRONO).unwrap();
+        let cache = OpCache::with_path(cache_path.clone());
+
+        let path = OpPath::new("op://Private/Test/field").unwrap();
+        assert_eq!(cache.read(&path, None).unwrap(), "fake-secret-for-tests");
+        assert_eq!(
+            cache.entries().unwrap(),
+            [(
+                "op://Private/Test/field".to_string(),
+                "2026-12-30T22:18:42.844261181+00:00".to_string()
+            )]
+        );
+
+        // A new fetch keeps the text of the old entry.
+        cache
+            .store("op://Private/Test/other".to_string(), "new".to_string())
+            .unwrap();
+        let text = fs::read_to_string(&cache_path).unwrap();
+        assert!(
+            text.contains("\"2026-12-30T22:18:42.844261181+00:00\""),
+            "{text}"
+        );
+        assert_eq!(cache.entries().unwrap().len(), 2);
     }
 
     #[cfg(unix)]

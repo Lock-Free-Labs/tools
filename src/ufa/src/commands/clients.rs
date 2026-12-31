@@ -1,5 +1,6 @@
 use anyhow::Result;
 use clap::Subcommand;
+use jiff::tz::TimeZone;
 use tabled::Tabled;
 use uuid::Uuid;
 
@@ -99,11 +100,7 @@ pub struct ClientRow {
 ///
 /// The time in `zone`, as a date and a 12-hour clock, when it is RFC 3339. An
 /// empty cell when it is absent. The text as the controller sent it otherwise.
-fn connected_at_cell<Tz>(connected: Option<&str>, zone: &Tz) -> String
-where
-    Tz: chrono::TimeZone,
-    Tz::Offset: std::fmt::Display,
-{
+fn connected_at_cell(connected: Option<&str>, zone: &TimeZone) -> String {
     connected
         .map(|text| clocktext::rfc3339_date_clock_seconds(text, zone))
         .unwrap_or_default()
@@ -119,11 +116,7 @@ impl ClientRow {
     ///
     /// * `client` - The client the controller reported.
     /// * `zone` - The time zone of the reader, for the Connected At cell.
-    fn new<Tz>(client: &Client, zone: &Tz) -> Self
-    where
-        Tz: chrono::TimeZone,
-        Tz::Offset: std::fmt::Display,
-    {
+    fn new(client: &Client, zone: &TimeZone) -> Self {
         Self {
             id: client.id().map(|id| id.to_string()).unwrap_or_default(),
             name: client.name().unwrap_or_default().to_string(),
@@ -147,7 +140,7 @@ impl From<&Client> for ClientRow {
     ///
     /// * `client` - The client the controller reported.
     fn from(client: &Client) -> Self {
-        Self::new(client, &chrono::Local)
+        Self::new(client, &TimeZone::system())
     }
 }
 
@@ -380,8 +373,8 @@ mod row_tests {
 
     /// The time zone of the reader, four hours west of UTC. Thus the date and
     /// the hour of the cell differ from the date and the hour of the API.
-    fn reader_zone() -> chrono::FixedOffset {
-        chrono::FixedOffset::west_opt(4 * 3600).expect("a valid offset")
+    fn reader_zone() -> TimeZone {
+        TimeZone::fixed(jiff::tz::offset(-4))
     }
 
     /// The name a sample client reports.

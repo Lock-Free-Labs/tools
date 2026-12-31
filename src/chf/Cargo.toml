@@ -15,7 +15,7 @@ altscreen = { workspace = true, features = ["ratatui"] }
 blake3.workspace = true
 buildinfo.workspace = true
 childenv.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 clocktext.workspace = true
 clap.workspace = true
 claude-transcript.workspace = true

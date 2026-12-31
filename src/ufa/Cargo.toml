@@ -9,7 +9,7 @@ edition = "2021"
 anyhow.workspace = true
 buildinfo.workspace = true
 clocktext.workspace = true
-chrono.workspace = true
+jiff.workspace = true
 clap = { workspace = true, features = ["env"] }
 dialoguer.workspace = true
 dirs.workspace = true

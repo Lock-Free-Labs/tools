@@ -1260,6 +1260,8 @@ signature, or the prompt of a model. Such a call says so at its site with
   `strftime` of a jiff time fail the build. `chrono_format_ban.rs` and
   `jiff_format_ban.rs` in `src/repo-guards/tests/integration/` run clippy on a fixture
   of each form, and they read the real `clippy.toml`.
+- `src/repo-guards/tests/integration/jiff_move.rs` — no crate that issue #1116 moved to
+  `jiff` depends on `chrono` again. Issue #1117 replaces it with a guard for each crate.
 
 ### Tools Currently Using clocktext
 

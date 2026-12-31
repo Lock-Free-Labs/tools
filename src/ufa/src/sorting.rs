@@ -15,7 +15,7 @@ use std::cmp::Ordering;
 use std::net::IpAddr;
 
 use anyhow::{bail, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use tabled::Tabled;
 
 /// What divides two keys in the value of `--sort`.
@@ -347,7 +347,7 @@ enum Value {
     Figure(Figure),
     Flag(bool),
     Address(IpAddr),
-    Time(DateTime<Utc>),
+    Time(Timestamp),
     Version(Vec<VersionPart>),
 }
 
@@ -453,11 +453,7 @@ impl SortKey {
 
     /// An RFC 3339 time.
     pub fn time<'a>(time: impl Into<Option<&'a str>>) -> Self {
-        Self::parsed(time.into(), |text| {
-            DateTime::parse_from_rfc3339(text)
-                .ok()
-                .map(|time| Value::Time(time.with_timezone(&Utc)))
-        })
+        Self::parsed(time.into(), |text| text.parse().ok().map(Value::Time))
     }
 
     /// A version, such as `4.0.6`. Each number in it sorts as a number, and

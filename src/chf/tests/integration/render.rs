@@ -12,7 +12,6 @@ use chf::index::IndexEvent;
 use chf::render::{draw, Context};
 use chf::search::run_job;
 use chf::session::{CompactionPoint, MessageSpan, Role, Session};
-use chrono::{TimeZone, Utc};
 use claude_transcript::{CompactionFacts, SessionId};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 use ratatui::backend::TestBackend;
@@ -60,7 +59,7 @@ fn session(id: &str, texts: &[&str], hour: u32) -> Session {
         cwd: Some("/home/u/code/x".to_string()),
         git_branch: Some("main".to_string()),
         ai_title: Some("Title".to_string()),
-        last_activity: Utc.with_ymd_and_hms(2026, 11, 1, hour, 0, 0).unwrap(),
+        last_activity: format!("2026-11-01T{hour:02}:00:00Z").parse().unwrap(),
         compaction: CompactionFacts {
             compacted: false,
             compactions: 0,
@@ -148,7 +147,7 @@ fn render_to(app: &App, width: u16, height: u16) -> (Buffer, Drawn) {
     let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
     let ctx = Context {
         home: Some(Path::new(HOME)),
-        tz: &Utc,
+        tz: &jiff::tz::TimeZone::UTC,
     };
     let mut drawn = None;
     terminal.draw(|f| drawn = Some(draw(f, app, &ctx))).unwrap();

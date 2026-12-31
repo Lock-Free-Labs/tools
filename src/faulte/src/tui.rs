@@ -13,8 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, SystemTime};
 
-use chrono::TimeZone;
 use crossterm::event::Event;
+use jiff::tz::TimeZone;
 use ratatui::backend::Backend;
 use ratatui::Terminal;
 
@@ -76,20 +76,18 @@ fn ages_moved(last_draw: Option<SystemTime>, now: SystemTime) -> bool {
 ///
 /// # Errors
 /// Returns [`RunError::Terminal`] when the terminal cannot draw or be read.
-pub fn run<B, E, Tz>(
+pub fn run<B, E>(
     terminal: &mut Terminal<B>,
     events: &mut E,
     updates: &Receiver<Update>,
     signalled: &AtomicBool,
     now: &dyn Fn() -> SystemTime,
-    tz: &Tz,
+    tz: &TimeZone,
 ) -> Result<(), RunError>
 where
     B: Backend,
     B::Error: std::error::Error + Send + Sync + 'static,
     E: Events,
-    Tz: TimeZone,
-    Tz::Offset: std::fmt::Display,
 {
     let mut app = App::new(History::new());
     let mut last_draw: Option<SystemTime> = None;
@@ -129,7 +127,6 @@ mod tests {
     use std::sync::mpsc::{channel, Sender};
     use std::sync::Arc;
 
-    use chrono::FixedOffset;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
@@ -282,14 +279,13 @@ mod tests {
             events: &mut ScriptedEvents,
             clock: &dyn Fn() -> SystemTime,
         ) -> Result<(), RunError> {
-            let utc = FixedOffset::east_opt(0).expect("zero is an offset");
             run(
                 &mut self.terminal,
                 events,
                 &self.updates,
                 &self.signalled,
                 clock,
-                &utc,
+                &TimeZone::UTC,
             )
         }
 
