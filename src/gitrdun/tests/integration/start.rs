@@ -900,6 +900,25 @@ fn a_date_with_no_time_is_the_first_moment_of_its_day() {
     );
 }
 
+/// The clocks of Samoa went from the end of December 29, 2011, to 12:00 AM of
+/// December 31. A start on the next day is a wrong day, with no message.
+#[test]
+#[cfg(unix)]
+fn a_day_that_the_clocks_skip_is_refused() {
+    in_zone(
+        "Pacific/Apia",
+        "start::a_day_that_the_clocks_skip_is_refused",
+        || {
+            let now = local(2012, 1, 30, 12, 0);
+            for text in ["2011-12-30", "2011-12-30T12:00:00", "1 month ago"] {
+                assert!(parse_start(text, &now).is_err(), "{text}");
+            }
+            assert!(parse_end("2011-12-30", &now).is_err());
+            assert_start(&["2011-12-31"], &now, local(2011, 12, 31, 0, 0));
+        },
+    );
+}
+
 #[test]
 fn the_refusal_of_an_end_tells_what_to_write() {
     let message = parse_end("invalid", &sunday_afternoon())
