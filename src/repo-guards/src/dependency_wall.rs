@@ -56,8 +56,8 @@ use crate::cargo::{array_field, optional_str, str_field, workspace_members, Meta
 pub struct Wall {
     /// The packages that no member but the owner may depend on.
     packages: &'static [&'static str],
-    /// The one member that may depend on the packages.
-    owner: &'static str,
+    /// The one member that may depend on the packages. With `None`, no member may.
+    owner: Option<&'static str>,
     /// What a member does in place of the dependency.
     remedy: &'static str,
 }
@@ -65,7 +65,7 @@ pub struct Wall {
 /// Only `sysclip` may depend on `arboard`, which opens the clipboard.
 pub static CLIPBOARD: Wall = Wall {
     packages: &["arboard"],
-    owner: "sysclip",
+    owner: Some("sysclip"),
     remedy: "reach the clipboard through `sysclip::Clipboard`",
 };
 
@@ -73,15 +73,22 @@ pub static CLIPBOARD: Wall = Wall {
 /// text and the boxes of a video frame.
 pub static VIDEO_FRAME: Wall = Wall {
     packages: &["ab_glyph", "imageproc"],
-    owner: "termvideo",
+    owner: Some("termvideo"),
     remedy: "draw the frames through `termvideo::export_video`",
 };
 
 /// Only `proven` may depend on `vstd`, which gives the macro `verus!`.
 pub static VERUS: Wall = Wall {
     packages: &["vstd"],
-    owner: "proven",
+    owner: Some("proven"),
     remedy: "put the kernel into it, as \"Verus Proofs\" in CLAUDE.md tells",
+};
+
+/// No member may depend on `chrono` or on `chrono-tz`, which are unmaintained.
+pub static CHRONO: Wall = Wall {
+    packages: &[],
+    owner: None,
+    remedy: "",
 };
 
 /// Everything that can stop the audit from reaching a verdict.
@@ -100,6 +107,9 @@ pub enum DependencyWallError {
         /// The name of the owner.
         owner: &'static str,
     },
+    /// The workspace has no member.
+    #[error("the workspace has no member: the guard read no manifest, so it proves nothing")]
+    NoMembers,
 }
 
 /// One dependency on a guarded package that a member must not have.
@@ -155,6 +165,7 @@ impl fmt::Display for Report {
             remedy,
         } = self.wall;
         let packages = packages.join("` and `");
+        let owner = owner.unwrap_or_default();
         if self.is_compliant() {
             return write!(
                 f,
@@ -222,7 +233,7 @@ impl Wall {
             let manifest_path = str_field(&package, "manifest_path", "packages[]")?;
             let dependencies = array_field(&package, "dependencies", "packages[]")?;
             report.members_examined += 1;
-            if name == self.owner {
+            if self.owner == Some(name) {
                 owner_found = true;
                 continue;
             }
@@ -241,8 +252,8 @@ impl Wall {
                 });
             }
         }
-        if !owner_found {
-            return Err(DependencyWallError::OwnerMissing { owner: self.owner });
+        if let Some(owner) = self.owner.filter(|_| !owner_found) {
+            return Err(DependencyWallError::OwnerMissing { owner });
         }
         Ok(report)
     }
