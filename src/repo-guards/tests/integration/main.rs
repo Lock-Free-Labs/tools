@@ -18,7 +18,6 @@ mod audit_ignore_list;
 mod blockdev_wall;
 mod build_scripts;
 mod bundled_c;
-mod chrono_format_ban;
 mod ci_triggers;
 mod clippy_superset;
 mod dependency_wall;

@@ -1180,8 +1180,8 @@ that finds no owner proves nothing.
 
 Every tool in this repository that shows a time to a person **must** write it
 with the `clocktext` library crate at `src/clocktext/`. A person reads a time in
-their own time zone and in the 12-hour format. A private format of a chrono time or
-of a jiff time fails clippy.
+their own time zone and in the 12-hour format. A private format of a jiff time fails
+clippy.
 
 ### Why
 
@@ -1212,9 +1212,7 @@ read, `TimeZone::system()` and `ZonedDateTime::now()` of `jiff` give UTC, with n
 The present time in the zone of the reader is
 `Timestamp::now().to_zoned_datetime(clocktext::system_zone())`.
 
-The instant is a `jiff::Timestamp` or a `jiff::ZonedDateTime`. A crate that uses
-`chrono` gives a `chrono::DateTime` and `chrono::Local` to the same functions. The
-text of one instant is the same for the two crates.
+The instant is a `jiff::Timestamp` or a `jiff::ZonedDateTime`.
 
 | Function | Text | Width constant |
 | --- | --- | --- |
@@ -1225,16 +1223,14 @@ text of one instant is the same for the two crates.
 
 For a time that arrives as RFC 3339 text, give that text in place of the instant
 to `rfc3339_date_clock_seconds`. It writes the time as `date_clock_seconds` does.
-Text that the crate of the zone does not read as a time stays unchanged, and `jiff`
-reads more forms than `chrono`.
+Text that `jiff` does not read as a time stays unchanged.
 
 The hour has no leading zero and no leading space, thus the width of a text
 changes with the hour. A column of times pads each text on the right to its width
 constant.
 
 A date with no clock goes through `date()` of `jiff`, for example
-`at.date().strftime("%m-%d")`, or through `date_naive()` of `chrono`, for example
-`at.date_naive().format("%m-%d")`.
+`at.date().strftime("%m-%d")`.
 
 ### The Ban
 
@@ -1242,12 +1238,10 @@ A date with no clock goes through `date()` of `jiff`, for example
 
 - `strftime` of `jiff::Timestamp`, `jiff::ZonedDateTime`, `jiff::civil::DateTime` and
   `jiff::civil::Time`
-- `format` of `chrono::DateTime`, `chrono::NaiveDateTime` and `chrono::NaiveTime`
 - `system` and `try_system` of `jiff::tz::TimeZone`, and `jiff::ZonedDateTime::now`. Call
   `clocktext::system_zone` in their place.
 
-`jiff::civil::Date::strftime` and `chrono::NaiveDate::format` stay open, because a
-date has no clock.
+`jiff::civil::Date::strftime` stays open, because a date has no clock.
 
 A format that a program reads stays as it is: a file name, an API parameter, a
 signature, or the prompt of a model. Such a call says so at its site with
@@ -1255,22 +1249,21 @@ signature, or the prompt of a model. Such a call says so at its site with
 
 ### What the Ban Does Not Prove
 
-- A `DateTime`, a `Timestamp` or a `ZonedDateTime` that a tool prints with `{}`.
+- A `Timestamp` or a `ZonedDateTime` that a tool prints with `{}`.
 - A format that a tool writes by hand, for example `format!("{hour:02}:{minute:02}")`.
 - A text that an API or a file gave and a tool prints as it is. The `Field` and
   `Value` table of `ufa clients get` shows the API document in this way.
-- The other functions that write a time, for example `format_with_items` and
-  `to_rfc2822` of `chrono`, and the module `jiff::fmt`.
+- The other functions that write a time, for example the ones of the module
+  `jiff::fmt`.
 - A `ZonedDateTime` from `ZonedDateTime::try_from(SystemTime)`. `jiff` calls `TimeZone::system()`
   inside it, and the ban does not see that call.
 
 ### Guards Enforcing This
 
-- `clippy.toml` `disallowed-methods` — a raw `format` of a chrono time and a raw
-  `strftime` of a jiff time fail the build, and so does a raw read of the system zone
-  of `jiff`. `chrono_format_ban.rs` and
-  `jiff_ban.rs` in `src/repo-guards/tests/integration/` run clippy on a fixture
-  of each form, and they read the real `clippy.toml`.
+- `clippy.toml` `disallowed-methods` — a raw `strftime` of a jiff time fails the
+  build, and so does a raw read of the system zone of `jiff`.
+  `src/repo-guards/tests/integration/jiff_ban.rs` runs clippy on a fixture of each
+  form, and it reads the real `clippy.toml`.
 - `src/repo-guards/tests/integration/jiff_move.rs` — no crate that issue #1116 moved to
   `jiff` depends on `chrono` again. Issue #1117 replaces it with a guard for each crate.
 
@@ -1289,6 +1282,7 @@ signature, or the prompt of a model. Such a call says so at its site with
 - `gr8` - the reset times, and the time of the report
 - `ha` - the started column, the stale time, and the time of the next refresh
 - `lg` - the started column of the list
+- `msgs` - the time zone of each date that the frontend gets. It shows no clock
 - `nle` - the record time of a recording
 - `op-cache` - the fetch time of each entry of `op-cache show`
 - `popstop` - the start time of a copy

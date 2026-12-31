@@ -10,10 +10,10 @@
 //! `jiff::ZonedDateTime::now`. A tool calls `clocktext::system_zone` instead.
 //!
 //! The module [`support`](crate::support) runs the real clippy on one file for
-//! each syntactic form, as `chrono_format_ban` does for chrono. A method call, a
-//! call through the path of the type, a method that is a value, a call in a macro,
-//! and a renamed dependency are separate ways for a ban to go quiet. Two files are
-//! the negative half: an exempt call and a date with no clock.
+//! each syntactic form. A method call, a call through the path of the type, a method
+//! that is a value, a call in a macro, and a renamed dependency are separate ways
+//! for a ban to go quiet. Two files are the negative half: an exempt call and a date
+//! with no clock.
 //!
 //! The stand-in cannot tell that jiff gave a type a new name. The `#[expect]` of
 //! `clocktext` holds the path of `jiff::civil::DateTime` against the real jiff.

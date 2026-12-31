@@ -6,11 +6,7 @@ description = "The one text of a time that a person reads: local time, 12-hour f
 license = "MIT"
 
 [dependencies]
-chrono.workspace = true
 jiff.workspace = true
-
-[dev-dependencies]
-chrono-tz.workspace = true
 
 [lints]
 workspace = true
