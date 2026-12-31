@@ -1293,7 +1293,8 @@ crate, run `cargo tree --workspace --target all -e all -i chrono`. It must print
 - `gr8` - the reset times, and the time of the report
 - `ha` - the started column, the stale time, and the time of the next refresh
 - `lg` - the started column of the list
-- `msgs` - the time zone of each date that the frontend gets. It shows no clock
+- `msgs` - the time zone of each date that the frontend gets. The page writes each
+  clock with `toLocaleTimeString`
 - `nle` - the record time of a recording
 - `op-cache` - the fetch time of each entry of `op-cache show`
 - `popstop` - the start time of a copy
