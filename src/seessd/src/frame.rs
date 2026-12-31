@@ -878,6 +878,44 @@ mod tests {
         }
     }
 
+    /// The view of a disk after a run of the time `run`, at its newest reading, with charts
+    /// of the length `window`. The disk wrote 3 MiB and read 1 MiB in each second.
+    fn view_of_a_run(run: Duration, window: Duration) -> View {
+        const READINGS: u32 = 45;
+        let start = Instant::now();
+        let mut readings = (1..=READINGS).map(|nth| reading_of_a_run(start, run * nth / READINGS));
+        let later = readings.next().expect("a second reading");
+        let disks = disks(&[("nvme0", "A model")]);
+        let earlier = vec![counters(start, 0, 0)];
+        let mut history = History::new(window, &disks, earlier, later).expect("a history");
+        readings.for_each(|reading| history.record(reading));
+        View {
+            history,
+            now: start + run,
+        }
+    }
+
+    /// The reading of the disk of [`view_of_a_run`] at the time `time` after `start`.
+    fn reading_of_a_run(start: Instant, time: Duration) -> Reading {
+        let read = time.as_secs() * MIB;
+        reading(vec![Poll {
+            counters: Ok(counters(start + time, read, 3 * read)),
+            in_flight: None,
+            health: Ok(health(1, 1, 1, 1)),
+        }])
+    }
+
+    /// The rows of the spans of the one disk of `view`, the writes first, in a frame of
+    /// `width` columns that has space for each field on one line.
+    fn rows_of_the_spans(view: &View, width: usize) -> [String; 2] {
+        let glyphs = view.disks(LIVE, width, TALL);
+        ["  written  1m ", "  read     1m "].map(|start| {
+            let row = glyphs.lines().find(|line| line.starts_with(start));
+            row.unwrap_or_else(|| panic!("no {start:?} in {glyphs}"))
+                .to_owned()
+        })
+    }
+
     /// The lines of `text`.
     fn lines(text: &str) -> Vec<&str> {
         text.lines().collect()
@@ -892,7 +930,7 @@ mod tests {
     }
 
     /// The block of [`busy`] at the width 80, 8 minutes and 20 seconds after the start.
-    fn busy_block() -> [&'static str; 9] {
+    fn busy_block() -> [&'static str; 11] {
         [
             "nvme0  Samsung SSD 990 PRO 4TB   43 °C   spare 100 % (threshold 10 %)   used 3 %",
             "  read      96,640,785,920,000 B    87.89 TiB",
@@ -900,14 +938,16 @@ mod tests {
             "  write  ▁▁▁▁▂▂▂▂▃▃▃▃▄▄▄▄▅▅▅▅▆▆▆▆▇▇▇▇▇▇▇▇▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄   312.0 MiB/s",
             "  read   ▁▁▁▁▁▁▁▁▁▂▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁     3.0 MiB/s",
             "  written  1m    18.28 GiB  5m   129.06 GiB  15m  ≥177.89 GiB  1h  ≥177.89 GiB",
+            "  8m 20s    177.89 GiB",
             "  read     1m   180.00 MiB  5m   900.00 MiB  15m    ≥2.90 GiB  1h    ≥2.90 GiB",
+            "  8m 20s      2.90 GiB",
             "  writes in flight  ▁▁▁▁▁▁▁▁▂▂▂▂▃▃▃▃▄▄▄▄▅▅▅▅▆▆▆▆▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇   76",
             "  reads in flight   ▁▁▁▁▁▁▁▁▁▇▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    0",
         ]
     }
 
     /// The block of [`quiet`] at the width 80.
-    fn quiet_block() -> [&'static str; 9] {
+    fn quiet_block() -> [&'static str; 11] {
         [
             "nvme1  T-FORCE TM8FGQ004T   50 °C   spare 100 % (threshold 10 %)   used 0 %",
             "  read     38,532,775,936,000 B    35.04 TiB",
@@ -915,7 +955,9 @@ mod tests {
             "  write  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁         0 B/s",
             "  read   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁         0 B/s",
             "  written  1m          0 B  5m          0 B  15m         ≥0 B  1h         ≥0 B",
+            "  8m 20s           0 B",
             "  read     1m          0 B  5m          0 B  15m         ≥0 B  1h         ≥0 B",
+            "  8m 20s           0 B",
             "  writes in flight  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    0",
             "  reads in flight   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁    0",
         ]
@@ -1062,7 +1104,7 @@ mod tests {
         let bars = "▁".repeat(49);
         let absent = ["writes in flight ", "reads in flight  "]
             .map(|label| format!("  {label} {bars}   n/a"));
-        let block = [&quiet_block()[..7], &[&absent[0], &absent[1]]].concat();
+        let block = [&quiet_block()[..9], &[&absent[0], &absent[1]]].concat();
         assert_eq!(
             lines(&view.disks(LIVE, 80, TALL)),
             [&block[..], &[""], &busy_block()].concat()
@@ -1088,7 +1130,7 @@ mod tests {
         let glyphs = view.disks(LIVE, 80, TALL);
         let (highest, lowest) = ("▇".repeat(50), "▁".repeat(50));
         assert_eq!(
-            lines(&glyphs)[7..].join("\n"),
+            lines(&glyphs)[9..].join("\n"),
             format!(
                 "  writes in flight  {highest}  99999999\n  reads in flight   {lowest}         0"
             )
@@ -1332,9 +1374,10 @@ mod tests {
         }
     }
 
-    /// The two rows break at the same span, thus their columns agree.
+    /// The two rows break at the same field, thus their columns agree. The field of the run
+    /// is the last one, thus it goes to the next line first.
     #[test]
-    fn a_narrow_terminal_moves_the_spans_that_do_not_fit_to_the_next_line() {
+    fn a_narrow_terminal_moves_the_fields_that_do_not_fit_to_the_next_line() {
         let spans = |width| {
             let glyphs = View::of(&[busy()]).disks(LIVE, width, TALL);
             glyphs
@@ -1344,14 +1387,25 @@ mod tests {
                 .map(str::to_owned)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(spans(78), busy_block()[5..7]);
+        assert_eq!(
+            spans(100),
+            [
+                "  written  1m    18.28 GiB  5m   129.06 GiB  15m  ≥177.89 GiB  1h  ≥177.89 GiB  \
+                 8m 20s    177.89 GiB",
+                "  read     1m   180.00 MiB  5m   900.00 MiB  15m    ≥2.90 GiB  1h    ≥2.90 GiB  \
+                 8m 20s      2.90 GiB",
+            ]
+        );
+        for width in [99, 80, 78] {
+            assert_eq!(spans(width), busy_block()[5..9], "{width}");
+        }
         assert_eq!(
             spans(77),
             [
                 "  written  1m    18.28 GiB  5m   129.06 GiB  15m  ≥177.89 GiB",
-                "  1h  ≥177.89 GiB",
+                "  1h  ≥177.89 GiB  8m 20s    177.89 GiB",
                 "  read     1m   180.00 MiB  5m   900.00 MiB  15m    ≥2.90 GiB",
-                "  1h    ≥2.90 GiB",
+                "  1h    ≥2.90 GiB  8m 20s      2.90 GiB",
             ]
         );
         assert_eq!(
@@ -1359,10 +1413,10 @@ mod tests {
             [
                 "  written  1m    18.28 GiB",
                 "  5m   129.06 GiB  15m  ≥177.89 GiB",
-                "  1h  ≥177.89 GiB",
+                "  1h  ≥177.89 GiB  8m 20s    177.89 GiB",
                 "  read     1m   180.00 MiB",
                 "  5m   900.00 MiB  15m    ≥2.90 GiB",
-                "  1h    ≥2.90 GiB",
+                "  1h    ≥2.90 GiB  8m 20s      2.90 GiB",
             ]
         );
     }
@@ -1370,7 +1424,7 @@ mod tests {
     /// The newest reading is the largest one of each chart. A row that is too wide for the
     /// terminal loses this column.
     #[test]
-    fn each_width_shows_each_span_and_the_newest_column_of_each_chart() {
+    fn each_width_shows_each_span_and_the_run_and_the_newest_column_of_each_chart() {
         /// More readings than the widest sparkline has columns.
         const READINGS: usize = 130;
         let load = |name| Load {
@@ -1413,6 +1467,7 @@ mod tests {
                     "5m     5.16 GiB",
                     "15m     5.75 GiB",
                     "1h    ≥6.14 GiB",
+                    "21m 40s     6.14 GiB",
                 ] {
                     let count = glyphs.matches(&format!("  {span}")).count();
                     assert_eq!(count, 2 * loads.len(), "{width}: {span:?} in {glyphs}");
@@ -1441,15 +1496,16 @@ mod tests {
             "327.1 MB/s\n",
             "1m     19.62 GB  ",
             "1h   ≥191.00 GB\n",
+            "8m 20s     191.00 GB\n",
         ] {
             assert!(glyphs.contains(text), "no {text:?} in {glyphs}");
         }
         assert!(!glyphs.contains("iB"), "{glyphs}");
     }
 
-    /// The frame of the form `form` of a disk that wrote `written` bytes between two
-    /// readings that are `measured` apart.
-    fn frame_of_two_readings(measured: Duration, written: u64, form: Form) -> String {
+    /// The frame of the form `form` with `width` columns, of a disk that wrote `written`
+    /// bytes between two readings that are `measured` apart.
+    fn frame_of_two_readings(measured: Duration, written: u64, form: Form, width: usize) -> String {
         let start = Instant::now();
         let at = start + measured;
         let poll = Poll {
@@ -1464,7 +1520,7 @@ mod tests {
             reading(vec![poll]),
         );
         let size = Size {
-            width: 80,
+            width,
             height: TALL,
         };
         let style = Style { form, ..LIVE };
@@ -1473,7 +1529,7 @@ mod tests {
 
     /// The row of the bytes that a disk wrote in each span, in the live view.
     fn written_in_the_spans(measured: Duration, written: u64) -> String {
-        let text = frame_of_two_readings(measured, written, Form::Live);
+        let text = frame_of_two_readings(measured, written, Form::Live, 80);
         let row = text.lines().find(|line| line.starts_with("  written  1m"));
         row.unwrap_or_else(|| panic!("no span in {text}"))
             .to_owned()
@@ -1505,6 +1561,57 @@ mod tests {
         }
     }
 
+    /// `--window` does not change the last field. Its bytes are all of the bytes of its time,
+    /// thus it has no mark, also when the run is shorter than each span.
+    #[test]
+    fn the_last_field_is_the_time_of_the_run_with_all_of_its_bytes() {
+        let cases = [
+            (45, "  45s       135.00 MiB", "  45s        45.00 MiB"),
+            (723, "  12m 03s     2.11 GiB", "  12m 03s   723.00 MiB"),
+            (13_500, "  3h 45m     39.55 GiB", "  3h 45m     13.18 GiB"),
+            (273_600, "  3d 04h    801.56 GiB", "  3d 04h    267.18 GiB"),
+        ];
+        for window in [1, 15, 120].map(Duration::from_mins) {
+            for (seconds, written, read) in cases {
+                let view = view_of_a_run(Duration::from_secs(seconds), window);
+                let rows = rows_of_the_spans(&view, 100);
+                for (row, field) in rows.iter().zip([written, read]) {
+                    assert!(row.ends_with(field), "{window:?}: no {field:?} in {row:?}");
+                }
+            }
+        }
+    }
+
+    /// The time of a run ends at the newest good reading, as its bytes do. The clock of the
+    /// frame continues after a reading that failed.
+    #[test]
+    fn a_failed_reading_keeps_the_time_and_the_bytes_of_the_run() {
+        let assert_fields = |view: &View, fields: [&str; 2]| {
+            let rows = rows_of_the_spans(view, 100);
+            for (row, field) in rows.iter().zip(fields) {
+                assert!(row.ends_with(field), "no {field:?} in {row:?}");
+            }
+        };
+        let run = Duration::from_mins(10);
+        let mut view = view_of_a_run(run, Duration::from_mins(15));
+        let start = view.now - run;
+        let fields = ["  10m 00s     1.75 GiB", "  10m 00s   600.00 MiB"];
+        assert_fields(&view, fields);
+
+        view.now += Duration::from_mins(1);
+        view.history.record(reading(vec![Poll {
+            counters: Err(unreadable()),
+            in_flight: None,
+            health: Ok(health(1, 1, 1, 1)),
+        }]));
+        assert_fields(&view, fields);
+
+        let run = Duration::from_secs(723);
+        view.now = start + run;
+        view.history.record(reading_of_a_run(start, run));
+        assert_fields(&view, ["  12m 03s     2.11 GiB", "  12m 03s   723.00 MiB"]);
+    }
+
     /// The widest value of a span moves no column, and its row fits in 80 columns.
     #[test]
     fn a_row_of_the_spans_has_the_same_width_for_each_value() {
@@ -1515,6 +1622,22 @@ mod tests {
         );
         for written in [0, 1023, 1 << 20, (1 << 40) - 1, 1 << 40, u64::MAX] {
             assert_eq!(row(written).width(), 78, "{written}");
+        }
+    }
+
+    /// A row with each field has 100 columns, for each length of the time of the run and for
+    /// each value.
+    #[test]
+    fn a_row_with_the_field_of_the_run_has_the_same_width_for_each_time_and_each_value() {
+        const DAY: u64 = 24 * 3600;
+        for seconds in [1, 45, 60, 723, 3599, 13_500, 273_600, 100 * DAY, 9999 * DAY] {
+            let run = Duration::from_secs(seconds);
+            for written in [0, 1023, 1 << 20, (1 << 40) - 1, 1 << 40, u64::MAX] {
+                let text = frame_of_two_readings(run, written, LIVE.form, 100);
+                let row = text.lines().find(|line| line.starts_with("  written  1m"));
+                let row = row.unwrap_or_else(|| panic!("no span in {text}"));
+                assert_eq!(row.width(), 100, "{run:?} {written}: {row:?}");
+            }
         }
     }
 
@@ -1534,7 +1657,7 @@ mod tests {
             (millis(1000), millis(2000), "2s"),
         ];
         for (interval, measured, text) in cases {
-            let frame = frame_of_two_readings(measured, 0, Form::Once { interval });
+            let frame = frame_of_two_readings(measured, 0, Form::Once { interval }, 80);
             let (_, time) = frame.rsplit_once(" B in ").expect("a time");
             assert_eq!(time.lines().next(), Some(text), "{interval:?} {measured:?}");
         }
@@ -1569,7 +1692,8 @@ mod tests {
         let banner = glyphs.split("\n\n").next().expect("a banner");
         assert_eq!(banner.replace("\n  ", " "), error);
         assert!(glyphs.contains("   312.0 MiB/s\n"), "{glyphs}");
-        for row in &busy_block()[5..7] {
+        let glyphs = view.disks(LIVE, 80, TALL);
+        for row in &busy_block()[5..9] {
             assert!(lines(&glyphs).contains(row), "no {row:?} in {glyphs}");
         }
         let painted = view.painted(LIVE, 120, TALL);
@@ -1657,43 +1781,55 @@ mod tests {
 
     /// The frame loses one kind of row at a time, and each disk loses it. While each disk
     /// is on the screen, no line gives the count of the rows that go away.
+    ///
+    /// At 80 columns, the field of the run is on a line of its own. At 100 columns, it is on
+    /// the line of the spans, and the disk that needs root has one line less.
     #[test]
     fn a_low_terminal_loses_the_requests_in_flight_and_then_the_spans_and_then_disks() {
         let view = View::of(&[busy(), quiet(), without_root("nvme2")]);
         let is_of_requests = |line: &&str| line.contains(" in flight ");
         let is_of_spans = |line: &&str| line.contains("  15m ");
-        let all = view.glyphs(LIVE, 80, TALL);
-        let mut rows = lines(&all);
-        assert_eq!(rows.len(), 31, "{all}");
-        for height in (0..=31).rev() {
-            let glyphs = view.glyphs(LIVE, 80, height);
-            let count = |is_of_kind: &dyn Fn(&&str) -> bool| {
-                glyphs.lines().filter(|line| is_of_kind(line)).count()
-            };
-            let shown = [
-                count(&is_of_requests),
-                count(&is_of_spans),
-                count(&|line| line.starts_with("nvme")),
-            ];
-            let expected = match height {
-                31.. => [6, 6, 3],
-                25.. => [0, 6, 3],
-                19.. => [0, 0, 3],
-                16.. => [0, 0, 2],
-                4.. => [0, 0, 1],
-                _ => [0, 0, 0],
-            };
-            assert_eq!(shown, expected, "{height}: {glyphs}");
-            assert!(glyphs.lines().count() <= height, "{height}: {glyphs}");
-            // Each other row stays as it is.
-            if height == 30 {
-                rows.retain(|line| !is_of_requests(line));
-            }
-            if height == 24 {
-                rows.retain(|line| !is_of_spans(line));
-            }
-            if height >= 19 {
-                assert_eq!(lines(&glyphs), rows, "{height}");
+        let is_of_the_run = |line: &&str| line.contains("  8m 20s ");
+        // The rows of the frame with all of its rows, with no requests in flight, and also
+        // with no spans.
+        for (width, [all, no_requests, no_spans]) in [(80, [37, 31, 19]), (100, [30, 24, 18])] {
+            let tall = view.glyphs(LIVE, width, TALL);
+            let mut rows = lines(&tall);
+            assert_eq!(rows.len(), all, "{tall}");
+            for height in (0..=all).rev() {
+                let glyphs = view.glyphs(LIVE, width, height);
+                let count = |is_of_kind: &dyn Fn(&&str) -> bool| {
+                    glyphs.lines().filter(|line| is_of_kind(line)).count()
+                };
+                let shown = [
+                    count(&is_of_requests),
+                    count(&is_of_spans),
+                    count(&is_of_the_run),
+                    count(&|line| line.starts_with("nvme")),
+                ];
+                let expected = match height {
+                    _ if height >= all => [6, 6, 6, 3],
+                    _ if height >= no_requests => [0, 6, 6, 3],
+                    _ if height >= no_spans => [0, 0, 0, 3],
+                    16.. => [0, 0, 0, 2],
+                    4.. => [0, 0, 0, 1],
+                    _ => [0, 0, 0, 0],
+                };
+                assert_eq!(shown, expected, "{width}x{height}: {glyphs}");
+                assert!(
+                    glyphs.lines().count() <= height,
+                    "{width}x{height}: {glyphs}"
+                );
+                // Each other row stays as it is.
+                if height + 1 == all {
+                    rows.retain(|line| !is_of_requests(line));
+                }
+                if height + 1 == no_requests {
+                    rows.retain(|line| !is_of_spans(line) && !is_of_the_run(line));
+                }
+                if height >= no_spans {
+                    assert_eq!(lines(&glyphs), rows, "{width}x{height}");
+                }
             }
         }
     }
@@ -1786,7 +1922,7 @@ mod tests {
         let tall = view.disks(LIVE, 80, TALL);
         // The two lines of the banner and the empty line are before the block.
         let block: Vec<&str> = tall.lines().skip(3).take(5).collect();
-        assert_eq!(tall.lines().count(), 3 + 9, "{tall}");
+        assert_eq!(tall.lines().count(), 3 + 11, "{tall}");
         assert_eq!(
             lines(&view.disks(LIVE, 80, 9)),
             [&first[..], &block].concat()
