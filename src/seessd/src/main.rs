@@ -112,8 +112,8 @@ The block of each disk:
   block gives the command for root. If a reading of the counters or of the SMART
   values of a disk fails, its error and a command are above the disks. The last
   SMART values and rates stay, and so do the bytes of the last 1m, 5m, 15m, and
-  1h, and since the start. Until a disk gives its first SMART values, their error
-  is in its block.
+  1h, and since the start. Until a disk gives its first SMART values, their
+  error is in its block.
 
   Press q, Esc, or Ctrl-C to stop.";
 
