@@ -12,6 +12,7 @@
 use std::time::Duration;
 
 use comfy_table::{presets::UTF8_FULL, ContentArrangement, Table};
+use jiff::{tz::TimeZone, Timestamp};
 
 /// Key of the PID row.
 const KEY_PID: &str = "PID";
@@ -368,20 +369,17 @@ pub(crate) fn ancestor_command(snapshot_command: Option<&str>, tree_comm: Option
 ///
 /// For example "2026-10-20 1:24:50 PM (9m 23s ago)". `None` when
 /// `start_epoch_seconds` is 0 (sysinfo gives 0 when it could not read the
-/// start) or out of the range of chrono.
-pub(crate) fn started<Tz: chrono::TimeZone>(
+/// start) or out of the range of jiff.
+pub(crate) fn started(
     start_epoch_seconds: u64,
     run_seconds: u64,
-    zone: &Tz,
-) -> Option<String>
-where
-    Tz::Offset: std::fmt::Display,
-{
+    zone: &TimeZone,
+) -> Option<String> {
     if start_epoch_seconds == 0 {
         return None;
     }
     let seconds = i64::try_from(start_epoch_seconds).ok()?;
-    let time = chrono::DateTime::from_timestamp(seconds, 0)?.with_timezone(zone);
+    let time = Timestamp::from_second(seconds).ok()?;
     Some(format!(
         "{} ({} ago)",
         clocktext::date_clock_seconds(&time, zone),
@@ -730,15 +728,23 @@ mod tests {
     #[test]
     fn started_gives_the_local_time_and_the_elapsed_time() {
         assert_eq!(
-            started(1_000_000_000, 563, &chrono::Utc),
+            started(1_000_000_000, 563, &TimeZone::UTC),
             Some("2001-09-09 1:46:40 AM (9m 23s ago)".to_string())
         );
-        let east = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+        let east = TimeZone::fixed(jiff::tz::offset(2));
         assert_eq!(
             started(1_000_000_000, 563, &east),
             Some("2001-09-09 3:46:40 AM (9m 23s ago)".to_string())
         );
-        assert_eq!(started(0, 5, &chrono::Utc), None);
+        assert_eq!(started(0, 5, &TimeZone::UTC), None);
+    }
+
+    #[test]
+    fn started_gives_nothing_outside_the_calendar() {
+        // The first second after the calendar of jiff.
+        for seconds in [253_402_207_201, u64::MAX] {
+            assert_eq!(started(seconds, 5, &TimeZone::UTC), None, "{seconds}");
+        }
     }
 
     /// The elapsed time has the shared form of [`durations::elapsed`]: two digits in
@@ -753,7 +759,7 @@ mod tests {
             (100 * 86_400, ">99d"),
         ] {
             assert_eq!(
-                started(1_000_000_000, run_seconds, &chrono::Utc),
+                started(1_000_000_000, run_seconds, &TimeZone::UTC),
                 Some(format!("2001-09-09 1:46:40 AM ({elapsed} ago)")),
                 "for {run_seconds}"
             );

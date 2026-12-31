@@ -163,24 +163,75 @@ fn last_activity_rules() {
         line(&json!({"type": "system", "timestamp": "2031-01-01T00:00:00Z"}))
     );
     let s = run(&t);
-    assert_eq!(s.last_activity.to_rfc3339(), "2026-01-01T00:00:00+00:00");
+    assert_eq!(s.last_activity.to_string(), "2026-01-01T00:00:00Z");
     let s = run(&assistant(&json!("b")));
-    assert_eq!(s.last_activity.to_rfc3339(), "2026-01-01T00:00:01+00:00");
+    assert_eq!(s.last_activity.to_string(), "2026-01-01T00:00:01Z");
 
     let s = run(&line(
         &json!({"type": "system", "timestamp": "2031-01-01T00:00:00Z"}),
     ));
-    assert_eq!(
-        s.last_activity,
-        chrono::DateTime::<chrono::Utc>::from(mtime())
-    );
+    assert_eq!(SystemTime::try_from(s.last_activity).unwrap(), mtime());
     let s = run(&line(
         &json!({"type": "user", "timestamp": "garbage", "message": {"content": "a"}}),
     ));
-    assert_eq!(
-        s.last_activity,
-        chrono::DateTime::<chrono::Utc>::from(mtime())
+    assert_eq!(SystemTime::try_from(s.last_activity).unwrap(), mtime());
+}
+
+/// A file system can hold an mtime that the calendar of a time crate does not hold. chf
+/// must show such a transcript, and its index must stay readable.
+#[test]
+fn an_mtime_outside_the_calendar_gives_the_nearest_end_of_it() {
+    let far = Duration::from_secs(1 << 60);
+    let last_activity = |mtime| {
+        let session = extract(
+            SessionId::parse(UUID).unwrap(),
+            PathBuf::from("/x/session.jsonl"),
+            b"",
+            mtime,
+        );
+        let index = serde_json::to_string(&session).unwrap();
+        let again: Session = serde_json::from_str(&index).unwrap();
+        assert_eq!(again, session);
+        session.last_activity
+    };
+    let after = last_activity(SystemTime::UNIX_EPOCH + far);
+    let before = last_activity(SystemTime::UNIX_EPOCH - far);
+    let normal = last_activity(mtime());
+    assert!(
+        before < normal && normal < after,
+        "{before} {normal} {after}"
     );
+}
+
+/// The index of chf keeps this text. chf reads the index again on the next run, and
+/// an older chf can read it too, thus the text must not change.
+#[test]
+fn the_index_text_of_the_last_activity_has_0_3_6_or_9_digits_of_the_second() {
+    for (timestamp, text) in [
+        ("2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"),
+        ("2026-01-01T00:00:00.000Z", "2026-01-01T00:00:00Z"),
+        ("2026-01-01T00:00:00.5Z", "2026-01-01T00:00:00.500Z"),
+        ("2026-01-01T00:00:00.123Z", "2026-01-01T00:00:00.123Z"),
+        ("2026-01-01T00:00:00.12345Z", "2026-01-01T00:00:00.123450Z"),
+        ("2026-01-01T00:00:00.123456Z", "2026-01-01T00:00:00.123456Z"),
+        (
+            "2026-01-01T00:00:00.1234567Z",
+            "2026-01-01T00:00:00.123456700Z",
+        ),
+        (
+            "2026-01-01T00:00:00.123456789Z",
+            "2026-01-01T00:00:00.123456789Z",
+        ),
+        ("2026-01-01T09:30:00+09:00", "2026-01-01T00:30:00Z"),
+    ] {
+        let session = run(&line(
+            &json!({"type": "user", "timestamp": timestamp, "message": {"content": "a"}}),
+        ));
+        let index = serde_json::to_value(&session).unwrap();
+        assert_eq!(index["last_activity"], text, "{timestamp}");
+        let again: Session = serde_json::from_value(index).unwrap();
+        assert_eq!(again, session, "{timestamp}");
+    }
 }
 
 #[test]

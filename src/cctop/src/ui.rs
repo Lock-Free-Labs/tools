@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use chrono::TimeZone;
+use jiff::{tz::TimeZone, Timestamp};
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span, Text};
@@ -78,11 +78,12 @@ const LOG_HEIGHT: u16 = LOG_LINES + 2;
 
 /// Draw the newest changes in `area`, the newest first.
 fn draw_log(frame: &mut Frame, area: Rect, app: &App) {
+    let zone = clocktext::system_zone();
     let lines: Vec<Line> = app
         .board()
         .changes()
         .take(usize::from(LOG_LINES))
-        .map(|change| change_line(change, &chrono::Local))
+        .map(|change| change_line(change, &zone))
         .collect();
     let block = Block::bordered().title(" Changes ");
     frame.render_widget(Paragraph::new(lines).block(block), area);
@@ -90,10 +91,7 @@ fn draw_log(frame: &mut Frame, area: Rect, app: &App) {
 
 /// The line of the log for one change: the clock padded to its width, two
 /// spaces, then `<label>  <old> → <new>`.
-fn change_line<Tz: TimeZone>(change: &Change, zone: &Tz) -> Line<'static>
-where
-    Tz::Offset: std::fmt::Display,
-{
+fn change_line(change: &Change, zone: &TimeZone) -> Line<'static> {
     let mut spans = vec![Span::raw(format!(
         "{:<width$}  {}  ",
         clock_time(change.at, zone),
@@ -274,14 +272,12 @@ fn draw_table(frame: &mut Frame, area: Rect, app: &App, now: EpochMillis) {
 
 /// Format a time of day as `3:45:12 PM` in the time zone `zone`.
 #[must_use]
-pub fn clock_time<Tz: TimeZone>(at: EpochMillis, zone: &Tz) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn clock_time(at: EpochMillis, zone: &TimeZone) -> String {
     let millis = i64::try_from(at.as_u64()).unwrap_or(i64::MAX);
-    zone.timestamp_millis_opt(millis)
-        .single()
-        .map_or_else(String::new, |time| clocktext::clock_seconds(&time, zone))
+    Timestamp::from_millisecond(millis).map_or_else(
+        |_| String::new(),
+        |time| clocktext::clock_seconds(&time, zone),
+    )
 }
 
 #[cfg(test)]
@@ -347,9 +343,21 @@ mod tests {
     #[test]
     fn clock_time_shows_the_time_of_day_in_the_zone() {
         let at = EpochMillis::new(1_794_824_265_058);
-        assert_eq!(clock_time(at, &chrono::Utc), "10:17:45 AM");
-        let east = chrono::FixedOffset::east_opt(5 * 3600).expect("the offset is valid");
+        assert_eq!(clock_time(at, &TimeZone::UTC), "10:17:45 AM");
+        let east = TimeZone::fixed(jiff::tz::offset(5));
         assert_eq!(clock_time(at, &east), "3:17:45 PM");
+    }
+
+    #[test]
+    fn clock_time_is_empty_outside_the_calendar() {
+        // The first second after the calendar of jiff, in milliseconds.
+        for millis in [253_402_207_201_000, u64::MAX] {
+            assert_eq!(
+                clock_time(EpochMillis::new(millis), &TimeZone::UTC),
+                "",
+                "{millis}"
+            );
+        }
     }
 
     /// The change of one session at `at`.
@@ -368,8 +376,8 @@ mod tests {
         // 13:05:09 and 12:45:12 in UTC.
         let one_digit = change_at((13 * 3600 + 5 * 60 + 9) * 1000);
         let two_digits = change_at((12 * 3600 + 45 * 60 + 12) * 1000);
-        let first = line_text(&change_line(&one_digit, &chrono::Utc));
-        let second = line_text(&change_line(&two_digits, &chrono::Utc));
+        let first = line_text(&change_line(&one_digit, &TimeZone::UTC));
+        let second = line_text(&change_line(&two_digits, &TimeZone::UTC));
         assert!(first.starts_with("1:05:09 PM "), "{first}");
         assert!(second.starts_with("12:45:12 PM "), "{second}");
         assert_eq!(first.find("tools"), second.find("tools"));

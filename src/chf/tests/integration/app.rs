@@ -12,7 +12,6 @@ use chf::app::{App, Drawn, Effect, Mode, Progress, Version};
 use chf::index::IndexEvent;
 use chf::search::run_job;
 use chf::session::{MessageSpan, Role, Session};
-use chrono::{TimeZone, Utc};
 use claude_transcript::{CompactionFacts, SessionId};
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyEventState, KeyModifiers};
 
@@ -58,7 +57,7 @@ fn session(id: &str, word: &str, hour: u32, compacted: bool) -> Session {
         cwd: None,
         git_branch: None,
         ai_title: None,
-        last_activity: Utc.with_ymd_and_hms(2026, 11, 9, hour, 0, 0).unwrap(),
+        last_activity: format!("2026-11-09T{hour:02}:00:00Z").parse().unwrap(),
         compaction: CompactionFacts {
             compacted,
             compactions: usize::from(compacted),

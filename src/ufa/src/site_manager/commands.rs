@@ -4,6 +4,7 @@ use crate::site_manager::SiteManagerClient;
 use crate::sorting::{Column, SortArgs, SortKey, SortPlan, Sortable};
 use anyhow::Result;
 use clap::Subcommand;
+use jiff::tz::TimeZone;
 
 /// Shown in place of a detail the console never reported.
 const UNKNOWN: &str = "Unknown";
@@ -45,11 +46,7 @@ impl HostRow {
     ///
     /// * `host` - The host to show.
     /// * `zone` - The time zone of the reader, for the Last Seen cell.
-    fn new<Tz>(host: &Host, zone: &Tz) -> Self
-    where
-        Tz: chrono::TimeZone,
-        Tz::Offset: std::fmt::Display,
-    {
+    fn new(host: &Host, zone: &TimeZone) -> Self {
         let reported = host.reported_state.as_ref();
 
         Self {
@@ -126,11 +123,7 @@ impl Sortable for Host {
 ///
 /// The time in `zone`, as a date and a 12-hour clock, when it is RFC 3339. [`NO_DATA`]
 /// when it is absent or empty. The text as the API sent it otherwise.
-fn last_seen<Tz>(changed: Option<&str>, zone: &Tz) -> String
-where
-    Tz: chrono::TimeZone,
-    Tz::Offset: std::fmt::Display,
-{
+fn last_seen(changed: Option<&str>, zone: &TimeZone) -> String {
     match changed {
         None | Some("") => NO_DATA.to_string(),
         Some(text) => clocktext::rfc3339_date_clock_seconds(text, zone),
@@ -157,11 +150,7 @@ where
 /// # Errors
 ///
 /// Returns an error if the hosts cannot be serialized.
-fn render_hosts<Tz>(hosts: &[Host], format: OutputFormat, zone: &Tz) -> Result<String>
-where
-    Tz: chrono::TimeZone,
-    Tz::Offset: std::fmt::Display,
-{
+fn render_hosts(hosts: &[Host], format: OutputFormat, zone: &TimeZone) -> Result<String> {
     match format {
         OutputFormat::Json => render_output(hosts, format),
         OutputFormat::Table => {
@@ -248,7 +237,7 @@ fn hosts_report(hosts: &[Host], format: OutputFormat) -> Result<Report> {
         return Ok(Report::of_empty_collection(format).with_note(NO_HOSTS));
     }
 
-    let report = Report::of_document(render_hosts(hosts, format, &chrono::Local)?);
+    let report = Report::of_document(render_hosts(hosts, format, &clocktext::system_zone())?);
 
     // The count and the hint are for a person who reads the table. A program
     // that reads `--output json` has the array, and the array holds the count.
@@ -387,8 +376,8 @@ mod tests {
 
     /// A time zone that is not UTC, so a test proves that the zone of the
     /// reader reaches the Last Seen cell. It is two hours east of UTC.
-    fn reader_zone() -> chrono::FixedOffset {
-        chrono::FixedOffset::east_opt(2 * 3600).expect("a valid offset")
+    fn reader_zone() -> TimeZone {
+        TimeZone::fixed(jiff::tz::offset(2))
     }
 
     /// A host carrying a value in every column.

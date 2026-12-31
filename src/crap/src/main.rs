@@ -158,6 +158,7 @@ use clap::Parser;
 use claude_transcript::{is_valid_session_id, projects_dir};
 use colored::Colorize;
 use comfy_table::{presets::UTF8_FULL, ContentArrangement, Table};
+use jiff::{tz::TimeZone, Timestamp};
 use serde::Serialize;
 use shellsetup::ShellIntegration;
 
@@ -1965,14 +1966,7 @@ fn format_dir_statuses_json(reports: &[SessionStatusReport]) -> String {
 /// followed by a table with one row per session. The time columns are in `zone`,
 /// the time zone of the reader. A session with no recorded activity shows an
 /// em-dash in those columns.
-fn format_dir_statuses<Tz: chrono::TimeZone>(
-    pwd: &Path,
-    reports: &[SessionStatusReport],
-    zone: &Tz,
-) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+fn format_dir_statuses(pwd: &Path, reports: &[SessionStatusReport], zone: &TimeZone) -> String {
     if reports.is_empty() {
         return format!("No Claude sessions found for {}\n", pwd.display());
     }
@@ -1994,10 +1988,7 @@ where
 /// uncontrolled resource, so the rendering (and any test asserting on it) would
 /// silently change with the window size. Long rows simply overflow and let the
 /// terminal soft-wrap.
-fn dir_statuses_table<Tz: chrono::TimeZone>(reports: &[SessionStatusReport], zone: &Tz) -> Table
-where
-    Tz::Offset: std::fmt::Display,
-{
+fn dir_statuses_table(reports: &[SessionStatusReport], zone: &TimeZone) -> Table {
     let mut table = Table::new();
     table
         .load_preset(UTF8_FULL)
@@ -2988,7 +2979,7 @@ fn run_forks(
     }
     print!(
         "{}",
-        fork_log::format_log_report(session_id, &forks, &chain, &chrono::Local)
+        fork_log::format_log_report(session_id, &forks, &chain, &clocktext::system_zone())
     );
     if scan {
         println!();
@@ -3016,10 +3007,15 @@ fn run_forks(
     exit(0);
 }
 
-/// Returns the time of now in RFC 3339 and UTC, to the second, for a fork
-/// record. Example: `2026-10-28T01:51:22Z`.
+/// Returns the time of now, as [`fork_time`] writes it.
 fn fork_time_now() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    fork_time(Timestamp::now())
+}
+
+/// Returns `at` in RFC 3339 and UTC, to the second, for a fork record. Example:
+/// `2026-10-28T01:51:22Z`. A fraction of a second does not reach the text.
+fn fork_time(at: Timestamp) -> String {
+    format!("{at:.0}")
 }
 
 /// Handles `crap --status <id> [--user <name>]`: print the session's state to
@@ -3080,7 +3076,10 @@ fn run_dir_status(projects_dir: &Path, json: bool) -> ! {
     if json {
         println!("{}", format_dir_statuses_json(&reports));
     } else {
-        print!("{}", format_dir_statuses(&pwd, &reports, &chrono::Local));
+        print!(
+            "{}",
+            format_dir_statuses(&pwd, &reports, &clocktext::system_zone())
+        );
     }
     exit(0);
 }
@@ -7211,10 +7210,25 @@ mod tests {
         assert_eq!(reports[0].state, "busy (live, pid 17041)");
     }
 
+    /// The fork log is a file that `crap` reads again, thus the text of its time
+    /// must not change.
+    #[test]
+    fn the_time_of_a_fork_record_is_rfc_3339_in_utc_to_the_second() {
+        for (at, text) in [
+            ("2026-10-28T01:51:22Z", "2026-10-28T01:51:22Z"),
+            // The fraction goes away, and it does not move the second.
+            ("2026-10-28T01:51:22.999999999Z", "2026-10-28T01:51:22Z"),
+            ("2026-01-02T03:04:05.5+09:00", "2026-01-01T18:04:05Z"),
+        ] {
+            let at = at.parse().expect("the text is RFC 3339");
+            assert_eq!(fork_time(at), text);
+        }
+    }
+
     /// The zone of the reader in the tests of the status table and of the fork
     /// report. It is not UTC, thus a text in UTC cannot pass.
-    pub(crate) fn reader_zone() -> chrono::FixedOffset {
-        chrono::FixedOffset::west_opt(4 * 3600).expect("the offset is valid")
+    pub(crate) fn reader_zone() -> TimeZone {
+        TimeZone::fixed(jiff::tz::offset(-4))
     }
 
     #[test]

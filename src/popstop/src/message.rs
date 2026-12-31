@@ -7,7 +7,7 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use chrono::{DateTime, Local, TimeZone};
+use jiff::{tz::TimeZone, Timestamp};
 
 use crate::lock::{HolderRecord, Mode, StartTime};
 
@@ -57,26 +57,22 @@ pub fn stop_command(state_dir: Option<&Path>) -> String {
 /// `2026-09-18 10:00:00 AM`.
 #[must_use]
 pub fn start_time_text(start: StartTime) -> String {
-    start_time_text_in(start, &Local)
+    start_time_text_in(start, &clocktext::system_zone())
 }
 
 /// Gives the start time of a copy as a date and time in `zone`.
 ///
-/// A record holds any `u64`, and the calendar of chrono ends long before
+/// A record holds any `u64`, and the calendar of jiff ends long before
 /// `u64::MAX` microseconds. A time outside the calendar shows as its number,
 /// so the text never hides the value that the record holds.
-fn start_time_text_in<Tz>(start: StartTime, zone: &Tz) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: fmt::Display,
-{
+fn start_time_text_in(start: StartTime, zone: &TimeZone) -> String {
     let micros = start.unix_micros();
     i64::try_from(micros)
         .ok()
-        .and_then(DateTime::from_timestamp_micros)
+        .and_then(|micros| Timestamp::from_microsecond(micros).ok())
         .map_or_else(
             || format!("{micros} microseconds after the Unix epoch"),
-            |utc| clocktext::date_clock_seconds(&utc, zone),
+            |start| clocktext::date_clock_seconds(&start, zone),
         )
 }
 
@@ -87,15 +83,11 @@ where
 /// copy. It has no newline at its end.
 #[must_use]
 pub fn refusal(holder: &HolderRecord, stop_command: &str) -> String {
-    refusal_in(holder, stop_command, &Local)
+    refusal_in(holder, stop_command, &clocktext::system_zone())
 }
 
 /// Gives the text of the refusal of a start, with the start time in `zone`.
-fn refusal_in<Tz>(holder: &HolderRecord, stop_command: &str, zone: &Tz) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: fmt::Display,
-{
+fn refusal_in(holder: &HolderRecord, stop_command: &str, zone: &TimeZone) -> String {
     let HolderRecord {
         pid,
         mode,
@@ -254,15 +246,11 @@ fn log_line(log_path: &Path) -> String {
 /// The text has no newline at its end.
 #[must_use]
 pub fn status_lines(holder: &HolderRecord, device_name: &str) -> String {
-    status_lines_in(holder, device_name, &Local)
+    status_lines_in(holder, device_name, &clocktext::system_zone())
 }
 
 /// Gives the lines of `popstop --status`, with the start time in `zone`.
-fn status_lines_in<Tz>(holder: &HolderRecord, device_name: &str, zone: &Tz) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: fmt::Display,
-{
+fn status_lines_in(holder: &HolderRecord, device_name: &str, zone: &TimeZone) -> String {
     format!(
         "{}\n{PREFIX}\"{device_name}\" is the default output device",
         copy_runs_line_in(holder, zone)
@@ -281,20 +269,16 @@ pub fn status_lines_without_device_name(
     holder: &HolderRecord,
     problem: &dyn fmt::Display,
 ) -> String {
-    status_lines_without_device_name_in(holder, problem, &Local)
+    status_lines_without_device_name_in(holder, problem, &clocktext::system_zone())
 }
 
 /// Gives the lines of `popstop --status` without a device name, with the
 /// start time in `zone`.
-fn status_lines_without_device_name_in<Tz>(
+fn status_lines_without_device_name_in(
     holder: &HolderRecord,
     problem: &dyn fmt::Display,
-    zone: &Tz,
-) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: fmt::Display,
-{
+    zone: &TimeZone,
+) -> String {
     format!(
         "{}\n{PREFIX}the name of the default output device cannot be read: {problem}",
         copy_runs_line_in(holder, zone)
@@ -303,11 +287,7 @@ where
 
 /// Gives the line that names the copy that runs: its PID, its mode, and its
 /// start time in `zone`.
-fn copy_runs_line_in<Tz>(holder: &HolderRecord, zone: &Tz) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: fmt::Display,
-{
+fn copy_runs_line_in(holder: &HolderRecord, zone: &TimeZone) -> String {
     let HolderRecord {
         pid,
         mode,
@@ -401,15 +381,12 @@ mod tests {
     };
     use super::{status_lines_in, status_lines_without_device_name_in, warning_line, PREFIX};
     use crate::lock::{HolderRecord, Mode, StartTime};
-    use chrono::{FixedOffset, Utc};
+    use jiff::tz::{offset, TimeZone};
     use std::path::Path;
     use std::time::Duration;
 
     /// 2026-09-18 10:00:00.123456 UTC.
     const TEN_O_CLOCK_UTC: StartTime = StartTime::from_unix_micros(1_789_725_600_123_456);
-
-    /// The number of seconds in one hour.
-    const HOUR: i32 = 60 * 60;
 
     #[test]
     fn a_copy_that_stopped_before_its_device_opened_says_why_and_what_to_do() {
@@ -458,15 +435,15 @@ mod tests {
     #[test]
     fn a_start_time_shows_as_a_date_and_a_time_to_the_second_in_the_zone() {
         assert_eq!(
-            start_time_text_in(TEN_O_CLOCK_UTC, &Utc),
+            start_time_text_in(TEN_O_CLOCK_UTC, &TimeZone::UTC),
             "2026-09-18 10:00:00 AM"
         );
-        let east = FixedOffset::east_opt(2 * HOUR).expect("a valid offset");
+        let east = TimeZone::fixed(offset(2));
         assert_eq!(
             start_time_text_in(TEN_O_CLOCK_UTC, &east),
             "2026-09-18 12:00:00 PM"
         );
-        let west = FixedOffset::west_opt(11 * HOUR).expect("a valid offset");
+        let west = TimeZone::fixed(offset(-11));
         assert_eq!(
             start_time_text_in(TEN_O_CLOCK_UTC, &west),
             "2026-09-17 11:00:00 PM",
@@ -483,7 +460,7 @@ mod tests {
         };
 
         assert_eq!(
-            refusal_in(&holder, "popstop --stop", &Utc),
+            refusal_in(&holder, "popstop --stop", &TimeZone::UTC),
             "popstop: another copy runs (pid 4242, foreground, started 2026-09-18 10:00:00 AM), so \
              this copy did not start\n\
              popstop: to stop the copy that runs, use this command: popstop --stop"
@@ -495,7 +472,7 @@ mod tests {
             started_at: TEN_O_CLOCK_UTC,
         };
         assert_eq!(
-            refusal_in(&background, "popstop --stop --state-dir '/tmp/state'", &Utc),
+            refusal_in(&background, "popstop --stop --state-dir '/tmp/state'", &TimeZone::UTC),
             "popstop: another copy runs (pid 5353, background, started 2026-09-18 10:00:00 AM), so \
              this copy did not start\n\
              popstop: to stop the copy that runs, use this command: popstop --stop --state-dir \
@@ -566,7 +543,7 @@ mod tests {
         };
 
         assert_eq!(
-            status_lines_in(&holder, "Klipsch R-51PM", &Utc),
+            status_lines_in(&holder, "Klipsch R-51PM", &TimeZone::UTC),
             "popstop: a copy runs (pid 4242, foreground, started 2026-09-18 10:00:00 AM)\n\
              popstop: \"Klipsch R-51PM\" is the default output device"
         );
@@ -579,7 +556,7 @@ mod tests {
             started_at: TEN_O_CLOCK_UTC,
         };
         assert_eq!(
-            status_lines_without_device_name_in(&background, &"the device gave no name", &Utc),
+            status_lines_without_device_name_in(&background, &"the device gave no name", &TimeZone::UTC),
             "popstop: a copy runs (pid 5353, background, started 2026-09-18 10:00:00 AM)\n\
              popstop: the name of the default output device cannot be read: the device gave no name"
         );
@@ -646,9 +623,21 @@ mod tests {
 
     #[test]
     fn a_start_time_outside_the_calendar_shows_as_a_number() {
-        assert_eq!(
-            start_time_text_in(StartTime::from_unix_micros(u64::MAX), &Utc),
-            "18446744073709551615 microseconds after the Unix epoch"
-        );
+        for (micros, text) in [
+            // The first second after the calendar of jiff.
+            (
+                253_402_207_201_000_000,
+                "253402207201000000 microseconds after the Unix epoch",
+            ),
+            (
+                u64::MAX,
+                "18446744073709551615 microseconds after the Unix epoch",
+            ),
+        ] {
+            assert_eq!(
+                start_time_text_in(StartTime::from_unix_micros(micros), &TimeZone::UTC),
+                text
+            );
+        }
     }
 }

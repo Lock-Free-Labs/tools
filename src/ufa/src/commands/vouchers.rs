@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use clap::Subcommand;
+use jiff::tz::TimeZone;
 use tabled::Tabled;
 use uuid::Uuid;
 
@@ -123,11 +124,7 @@ impl VoucherRow {
     ///
     /// * `voucher` - The voucher the controller reported.
     /// * `zone` - The time zone of the reader, for the Created At cell.
-    fn new<Tz>(voucher: &Voucher, zone: &Tz) -> Self
-    where
-        Tz: chrono::TimeZone,
-        Tz::Offset: std::fmt::Display,
-    {
+    fn new(voucher: &Voucher, zone: &TimeZone) -> Self {
         Self {
             id: voucher.id.to_string(),
             name: voucher.name.clone(),
@@ -151,7 +148,7 @@ impl From<&Voucher> for VoucherRow {
     ///
     /// * `voucher` - The voucher the controller reported.
     fn from(voucher: &Voucher) -> Self {
-        Self::new(voucher, &chrono::Local)
+        Self::new(voucher, &clocktext::system_zone())
     }
 }
 
@@ -2032,7 +2029,7 @@ mod row_tests {
             rx_rate_limit_kbps: None,
             tx_rate_limit_kbps: None,
         };
-        let four_hours_west = chrono::FixedOffset::west_opt(4 * 3600).expect("a valid offset");
+        let four_hours_west = TimeZone::fixed(jiff::tz::offset(-4));
 
         let row = VoucherRow::new(&voucher, &four_hours_west);
 

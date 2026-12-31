@@ -93,7 +93,7 @@ fn run_picker(home: &Path, events: &Receiver<IndexEvent>, searcher: &Searcher) -
         }
         let context = Context {
             home: Some(home),
-            tz: &chrono::Local,
+            tz: &clocktext::system_zone(),
         };
         match terminal.draw(|frame| {
             let drawn = render::draw(frame, &app, &context);

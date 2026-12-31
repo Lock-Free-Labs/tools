@@ -5,6 +5,7 @@
 //! of the URL. This module builds that URL and signs it with AWS Signature
 //! Version 4.
 
+use jiff::Timestamp;
 use sha2::Digest;
 use std::time::SystemTime;
 
@@ -33,10 +34,10 @@ const SCOPE_TERMINATOR: &str = "aws4_request";
 const EMPTY_STRING_SHA256: &str =
     "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-/// The format of the long date, as `chrono` states it.
+/// The format of the long date, as `strftime` of `jiff` reads it.
 const LONG_DATE_FORMAT: &str = "%Y%m%dT%H%M%SZ";
 
-/// The format of the short date, as `chrono` states it.
+/// The format of the short date, as `strftime` of `jiff` reads it.
 const SHORT_DATE_FORMAT: &str = "%Y%m%d";
 
 /// A failure of the presigner.
@@ -73,12 +74,12 @@ pub fn presign_websocket_url(
         clippy::disallowed_methods,
         reason = "AWS reads the text in the signature"
     )]
-    let date_long = moment.format(LONG_DATE_FORMAT).to_string();
+    let date_long = moment.strftime(LONG_DATE_FORMAT).to_string();
     #[expect(
         clippy::disallowed_methods,
         reason = "AWS reads the text in the signature"
     )]
-    let date_short = moment.format(SHORT_DATE_FORMAT).to_string();
+    let date_short = moment.strftime(SHORT_DATE_FORMAT).to_string();
     let scope = format!("{date_short}/{region}/{SERVICE}/{SCOPE_TERMINATOR}");
     let credential = format!("{}/{scope}", credentials.access_key_id());
 
@@ -135,16 +136,11 @@ pub fn presign_websocket_url(
 /// # Errors
 ///
 /// Gives [`PresignError::ClockOutOfRange`] when the moment is before the Unix
-/// epoch, or after the last date `chrono` states.
-fn utc(now: SystemTime) -> Result<chrono::DateTime<chrono::Utc>, PresignError> {
-    let since_epoch = now
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_err(|_| PresignError::ClockOutOfRange(now))?;
-
-    let seconds =
-        i64::try_from(since_epoch.as_secs()).map_err(|_| PresignError::ClockOutOfRange(now))?;
-
-    chrono::DateTime::from_timestamp(seconds, since_epoch.subsec_nanos())
+/// epoch, or after the last date `jiff` states, which is in the year 9999.
+fn utc(now: SystemTime) -> Result<Timestamp, PresignError> {
+    Timestamp::try_from(now)
+        .ok()
+        .filter(|moment| *moment >= Timestamp::UNIX_EPOCH)
         .ok_or(PresignError::ClockOutOfRange(now))
 }
 
@@ -425,6 +421,34 @@ mod tests {
             Some(EXPECTED_SIGNATURE),
             "the clock reaches the signature"
         );
+    }
+
+    #[test]
+    fn a_date_with_parts_of_one_digit_keeps_two_digits_and_no_fraction() {
+        // 2026-01-02T03:04:05.987Z
+        let now = SystemTime::UNIX_EPOCH + Duration::from_millis(1_767_323_045_987);
+        let url = presign_websocket_url(ENDPOINT, REGION, &permanent_credentials(), now)
+            .expect("the moment is a valid date");
+
+        assert_eq!(query_value(&url, "X-Amz-Date"), Some("20260102T030405Z"));
+        assert_eq!(
+            query_value(&url, "X-Amz-Credential"),
+            Some("AKIDEXAMPLE%2F20260102%2Fus-east-1%2Fiotdevicegateway%2Faws4_request")
+        );
+    }
+
+    #[test]
+    fn a_clock_outside_the_calendar_is_an_error() {
+        for now in [
+            SystemTime::UNIX_EPOCH - Duration::from_secs(1),
+            SystemTime::UNIX_EPOCH + Duration::from_secs(1 << 60),
+        ] {
+            let result = presign_websocket_url(ENDPOINT, REGION, &permanent_credentials(), now);
+            assert!(
+                matches!(result, Err(PresignError::ClockOutOfRange(at)) if at == now),
+                "{result:?}"
+            );
+        }
     }
 
     #[test]

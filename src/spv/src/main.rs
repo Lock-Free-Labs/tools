@@ -1876,7 +1876,7 @@ fn collect_card(
         status: info.status.clone(),
         usage: card::Usage::from_snapshot(info.cpu_usage, info.memory, withheld),
         started: card::Fact::from_value(
-            card::started(info.start_time, run_seconds, &chrono::Local),
+            card::started(info.start_time, run_seconds, &clocktext::system_zone()),
             reason,
         ),
         exe: card::Fact::from_value(

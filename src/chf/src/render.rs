@@ -6,6 +6,7 @@
 
 use std::path::Path;
 
+use jiff::tz::TimeZone;
 use ratatui::layout::{Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -108,11 +109,11 @@ const CHROME_LINES: u16 = 3;
 const TOP_LINES: u16 = 2;
 
 /// What the draw needs besides the state of the app.
-pub struct Context<'a, Tz: chrono::TimeZone> {
+pub struct Context<'a> {
     /// The home directory. A path under it shows as `~`.
     pub home: Option<&'a Path>,
     /// The time zone of the dates in the list.
-    pub tz: &'a Tz,
+    pub tz: &'a TimeZone,
 }
 
 /// The areas of the body.
@@ -129,10 +130,7 @@ struct Body {
 /// size from 0 by 0 up. `Drawn::list_rows` is the height of the list area, at
 /// least 1. `Drawn::preview_scroll` is the clamped scroll of the preview, or 0
 /// when no preview shows.
-pub fn draw<Tz: chrono::TimeZone>(frame: &mut Frame, app: &App, ctx: &Context<'_, Tz>) -> Drawn
-where
-    Tz::Offset: std::fmt::Display,
-{
+pub fn draw(frame: &mut Frame, app: &App, ctx: &Context<'_>) -> Drawn {
     let area = frame.area();
     if area.width == 0 || area.height == 0 {
         return Drawn {
@@ -265,10 +263,7 @@ fn draw_status(frame: &mut Frame, app: &App, row: Rect) {
 }
 
 /// Draw the rows of the list, or the sentence for an empty list.
-fn draw_list<Tz: chrono::TimeZone>(frame: &mut Frame, app: &App, ctx: &Context<'_, Tz>, area: Rect)
-where
-    Tz::Offset: std::fmt::Display,
-{
+fn draw_list(frame: &mut Frame, app: &App, ctx: &Context<'_>, area: Rect) {
     if area.width == 0 || area.height == 0 {
         return;
     }
@@ -310,15 +305,7 @@ where
 }
 
 /// The text of one row, exactly `width` columns wide.
-fn row_text<Tz: chrono::TimeZone>(
-    session: &Session,
-    selected: bool,
-    ctx: &Context<'_, Tz>,
-    width: usize,
-) -> String
-where
-    Tz::Offset: std::fmt::Display,
-{
+fn row_text(session: &Session, selected: bool, ctx: &Context<'_>, width: usize) -> String {
     let marker = if selected {
         SELECTED_MARKER
     } else {
@@ -429,15 +416,7 @@ fn shorten_home(cwd: Option<&str>, home: Option<&Path>) -> String {
 }
 
 /// Draw the preview of the selected hit. Return the clamped scroll.
-fn draw_preview<Tz: chrono::TimeZone>(
-    frame: &mut Frame,
-    app: &App,
-    ctx: &Context<'_, Tz>,
-    area: Rect,
-) -> i64
-where
-    Tz::Offset: std::fmt::Display,
-{
+fn draw_preview(frame: &mut Frame, app: &App, ctx: &Context<'_>, area: Rect) -> i64 {
     let Some(hit) = app.selected_hit() else {
         return 0;
     };
