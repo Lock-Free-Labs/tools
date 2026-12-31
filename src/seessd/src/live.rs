@@ -189,10 +189,11 @@ mod tests {
         History::new(NEVER, &disks(&[("nvme0", "A model")]), earlier, poll(1)).expect("a history")
     }
 
-    /// A short frame: the bytes of the window, and the count of the errors.
+    /// A short frame: the bytes since the start, and the count of the errors.
     fn draw(history: &History, _now: Instant) -> String {
         let disk = history.disks().first().expect("one disk");
-        format!("{} {}", disk.bytes().written, disk.errors().len())
+        let written = disk.since_start().bytes.written;
+        format!("{written} {}", disk.errors().len())
     }
 
     /// The frames that `out` holds, in the order of the paints.
@@ -390,7 +391,7 @@ mod tests {
         let (_, screen) = text.split_once("\x1b[?1049").expect("the alternate screen");
         let (screen, _) = screen.split_once("\x1b[?1049l").expect("the end of it");
         assert!(screen.contains("nvme0  A model   41 °C"), "{screen}");
-        assert!(screen.contains("1 B in "), "{screen}");
+        assert!(screen.contains("  1m         ≥1 B  5m  "), "{screen}");
     }
 
     /// Good readings of the two disks of [`two_disks`].
@@ -418,8 +419,8 @@ mod tests {
 
     /// The view reads the size of its terminal for each frame, and it reads neither
     /// `COLUMNS` nor `LINES`. The child is this test again. Its terminal first has one
-    /// row less than the two disks need with no row of the requests in flight, and then
-    /// exactly the rows that they need with these rows.
+    /// row less than the two disks need with no row of the spans and of the requests in
+    /// flight, and then exactly the rows that they need with these rows.
     #[test]
     fn the_view_has_the_size_of_its_terminal() {
         if std::env::var_os(SIZE_CHILD_MARKER).is_some() {
@@ -430,8 +431,8 @@ mod tests {
                 height: usize::MAX,
             };
             let rows = frame(&history, Instant::now(), STYLE, size).lines().count();
-            let of_requests = 2 * history.disks().len();
-            set_rows(rows - of_requests - 1);
+            let of_spans_and_requests = 4 * history.disks().len();
+            set_rows(rows - of_spans_and_requests - 1);
             let mut readings = 0;
             let poll = || {
                 readings += 1;
@@ -476,6 +477,7 @@ mod tests {
         assert!(tall.contains("nvme1  A model"), "{tall}");
         assert!(!tall.contains("more disk"), "{tall}");
         assert_eq!(tall.matches("reads in flight").count(), 2, "{tall}");
+        assert_eq!(tall.matches("  written  1m ").count(), 2, "{tall}");
         for frame in &painted {
             let widest = frame.lines().map(UnicodeWidthStr::width).max();
             assert_eq!(widest, Some(FRAME_WIDTH), "{frame}");

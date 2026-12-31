@@ -1,5 +1,6 @@
 //! What the screen knows of the host and of each disk: the newest good values, the
-//! traffic and the levels of the window, and the errors of the newest reading.
+//! traffic since the start, of the window, and of the spans, the levels of the window, and
+//! the errors of the newest reading.
 //!
 //! This module reads no file and no clock.
 
@@ -15,6 +16,37 @@ use crate::smart::{Fault, Health};
 /// with the shortest interval of 250ms stays below it.
 const MOST_SAMPLES: u32 = 4096;
 
+/// The times whose bytes the live view shows, shortest first. They do not depend on the
+/// window.
+pub const SPANS: [Duration; 4] = [
+    Duration::from_mins(1),
+    Duration::from_mins(5),
+    Duration::from_mins(15),
+    Duration::from_hours(1),
+];
+
+/// The length of the history of the spans: the longest span and 1 second.
+///
+/// A sample leaves a history as soon as its first reading is too old, but its last
+/// readings can be inside the longest span then. The readings of one sample are less than
+/// 1 second apart, because this length ÷ [`MOST_SAMPLES`] is less than 1 second.
+const SPANS_WINDOW: Duration = {
+    let [.., longest] = SPANS;
+    longest.saturating_add(Duration::from_secs(1))
+};
+
+/// The data that a disk moved in one of [`SPANS`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    /// The length of the span.
+    pub length: Duration,
+    /// The bytes.
+    pub bytes: Transferred,
+    /// The run is as long as the span. For a shorter run, the bytes are those since its
+    /// start, and the disk moved as many bytes or more in the span.
+    pub is_whole: bool,
+}
+
 /// A source of the newest reading that failed.
 #[derive(Debug, Clone, Copy)]
 pub enum Problem<'a> {
@@ -27,8 +59,6 @@ pub enum Problem<'a> {
 /// The history of the host and of each disk of one run.
 #[derive(Debug)]
 pub struct History {
-    /// The length of the history.
-    window: Duration,
     /// The data that waits for a write to a disk, in bytes.
     dirty: Level,
     /// The data that the kernel writes to a disk now, in bytes.
@@ -42,17 +72,19 @@ pub struct History {
 pub struct DiskHistory {
     /// The disk.
     disk: Disk,
-    /// The length of the history.
+    /// The length of the history of the rates.
     window: Duration,
-    /// The time of the first reading.
-    start: Instant,
+    /// The traffic since the first reading.
+    run: Traffic,
     /// The newest counters that did not fail.
     last: Counters,
     /// The rates between the two newest readings that did not fail.
     rate: Transferred,
-    /// The traffic of the readings of the window. A sample holds the sums of its bytes
-    /// and of its times, and the largest of its rates.
+    /// The traffic of the readings of the window, for the rates. A sample holds the sums of
+    /// its bytes and of its times, and the largest of its rates.
     samples: timeseries::History<Traffic>,
+    /// The traffic of the readings of [`SPANS_WINDOW`], in samples of the same kind.
+    recent: timeseries::History<Traffic>,
     /// The error of the newest reading of the counters, if it failed.
     error: Option<blockdev::Error>,
     /// The reads in flight.
@@ -86,7 +118,8 @@ struct Smart {
 }
 
 impl History {
-    /// Makes the history of the last `window` from the first two readings of `disks`.
+    /// Makes the history from the first two readings of `disks`. The rates and the levels
+    /// have the length `window`, and [`SPANS`] have their own lengths.
     ///
     /// # Errors
     ///
@@ -97,7 +130,9 @@ impl History {
         earlier: Vec<Counters>,
         later: Reading,
     ) -> Result<Self, blockdev::Error> {
-        let level = |value| Level::new(window, later.at, value);
+        // All histories have this epoch, thus the columns of each row have the same edges.
+        let epoch = later.at;
+        let level = |value| Level::new(window, epoch, value);
         let disks = disks
             .iter()
             .zip(earlier)
@@ -105,14 +140,18 @@ impl History {
             .map(|((disk, earlier), later)| {
                 let last = later.counters?;
                 let traffic = Traffic::between(&earlier, &last);
-                let mut samples = timeseries::History::new(window, last.at);
-                samples.push(last.at, traffic);
+                let first_sample = |window| {
+                    let mut samples = timeseries::History::new(window, epoch);
+                    samples.push(last.at, traffic);
+                    samples
+                };
                 Ok(DiskHistory {
                     disk: disk.clone(),
                     window,
-                    start: earlier.at,
+                    run: traffic,
                     rate: traffic.rate,
-                    samples,
+                    samples: first_sample(window),
+                    recent: first_sample(SPANS_WINDOW),
                     last,
                     error: None,
                     reads_in_flight: level(later.in_flight.map(|requests| requests.reads)),
@@ -125,7 +164,6 @@ impl History {
             })
             .collect::<Result<_, _>>()?;
         Ok(Self {
-            window,
             dirty: level(later.backlog.dirty),
             writeback: level(later.backlog.writeback),
             disks,
@@ -143,11 +181,6 @@ impl History {
         for (disk, poll) in self.disks.iter_mut().zip(disks) {
             disk.record(at, poll);
         }
-    }
-
-    /// The length of the history.
-    pub fn window(&self) -> Duration {
-        self.window
     }
 
     /// The data that waits for a write to a disk, in bytes.
@@ -177,12 +210,14 @@ impl DiskHistory {
             Ok(counters) => {
                 let traffic = Traffic::between(&self.last, &counters);
                 self.rate = traffic.rate;
-                self.samples.push_merged(
-                    counters.at,
-                    traffic,
-                    self.window / MOST_SAMPLES,
-                    Traffic::merge,
-                );
+                self.run.merge(traffic);
+                for (samples, window) in [
+                    (&mut self.samples, self.window),
+                    (&mut self.recent, SPANS_WINDOW),
+                ] {
+                    let step = window / MOST_SAMPLES;
+                    samples.push_merged(counters.at, traffic, step, Traffic::merge);
+                }
                 self.last = counters;
                 None
             }
@@ -206,19 +241,25 @@ impl DiskHistory {
         self.rate
     }
 
-    /// The bytes that the disk moved in the window.
+    /// The data that the disk moved from the first reading to the newest good one, and the
+    /// time between the two. Its rates are the largest ones.
+    pub fn since_start(&self) -> Traffic {
+        self.run
+    }
+
+    /// The bytes of the last `span` of `samples`, which end at the newest good reading.
     ///
-    /// The oldest samples can start before the window. Such a sample gives only the part
-    /// of its bytes that agrees with its time inside the window. That part is an estimate,
-    /// because the counters do not tell when in that time the bytes moved.
-    pub fn bytes(&self) -> Transferred {
+    /// Some samples can start before the span. Such a sample gives only the part of its
+    /// bytes that agrees with its time inside the span. That part is an estimate, because
+    /// the counters do not tell when in that time the bytes moved.
+    fn bytes_of_last(span: Duration, samples: &timeseries::History<Traffic>) -> Transferred {
         // Each sample starts at the end of the one before it. Thus the time that is more
-        // than the window is at the start of the oldest samples.
-        let total = self.samples.iter().fold(Duration::ZERO, |total, sample| {
+        // than the span is at the start of the oldest samples.
+        let total = samples.iter().fold(Duration::ZERO, |total, sample| {
             total.saturating_add(sample.time)
         });
-        let mut outside = total.saturating_sub(self.window);
-        self.samples
+        let mut outside = total.saturating_sub(span);
+        samples
             .iter()
             .map(|sample| {
                 let inside = sample.time.saturating_sub(outside);
@@ -226,6 +267,15 @@ impl DiskHistory {
                 sample.bytes_of_last(inside)
             })
             .sum()
+    }
+
+    /// The bytes of each of [`SPANS`], which end at the newest good reading.
+    pub fn spans(&self) -> [Span; SPANS.len()] {
+        SPANS.map(|length| Span {
+            length,
+            bytes: Self::bytes_of_last(length, &self.recent),
+            is_whole: self.run.time >= length,
+        })
     }
 
     /// The reads in flight.
@@ -236,18 +286,6 @@ impl DiskHistory {
     /// The writes in flight.
     pub fn writes_in_flight(&self) -> &Level {
         &self.writes_in_flight
-    }
-
-    /// The length of the history.
-    pub fn window(&self) -> Duration {
-        self.window
-    }
-
-    /// The time that [`bytes`](Self::bytes) covers: the window, or the time since the
-    /// start of a run that is shorter.
-    pub fn covered(&self) -> Duration {
-        let run = self.last.at.saturating_duration_since(self.start);
-        run.min(self.window)
     }
 
     /// The largest rates of each of `count` columns of the window at `now`, or `None`
@@ -266,8 +304,8 @@ impl DiskHistory {
             .collect()
     }
 
-    /// The errors of the newest reading. The SMART values or the rates on the screen are
-    /// then older, but a [`Level`] keeps no old value.
+    /// The errors of the newest reading. The SMART values, or the rates and the bytes of the
+    /// spans, are then older on the screen, but a [`Level`] keeps no old value.
     pub fn errors(&self) -> Vec<Problem<'_>> {
         let counters = self.error.as_ref().map(Problem::Counters);
         let smart = self.smart.fault.as_ref().map(Problem::Smart);
@@ -399,8 +437,8 @@ mod tests {
         let disk = only(&history);
         assert_eq!(disk.disk().controller.to_string(), "nvme0");
         assert_eq!(disk.rate(), moved(10, 100));
-        assert_eq!(disk.bytes(), moved(10, 100));
-        assert_eq!(disk.covered(), Duration::from_secs(1));
+        assert_eq!(disk.since_start().bytes, moved(10, 100));
+        assert_eq!(disk.since_start().time, Duration::from_secs(1));
         assert_eq!(disk.smart().expect("values"), &health(41));
         assert!(disk.errors().is_empty());
     }
@@ -423,32 +461,37 @@ mod tests {
         assert!(result.is_err());
     }
 
-    /// The rate is that of the two newest readings, and the bytes are those of the
-    /// window. At 11 s, the time of the first sample is outside the window. At 12 s,
-    /// half of the time of the second sample is outside it.
+    /// The bytes of the last minute of the one disk of `history`.
+    fn last_minute(history: &History) -> Transferred {
+        let [minute, ..] = bytes_of_spans(history);
+        minute
+    }
+
+    /// The rate is that of the two newest readings, and a span ends at the newest one. At
+    /// 61 s, the time of the first sample is before the last minute. At 62 s, half of the
+    /// time of the second sample is before it.
     #[test]
-    fn the_bytes_are_those_of_the_window() {
+    fn a_span_ends_at_the_newest_reading() {
         let start = Instant::now();
         let mut history = history(start, WINDOW);
         record(&mut history, vec![good(after(start, 3000), 1010, 1500)]);
         assert_eq!(only(&history).rate(), moved(0, 200));
-        assert_eq!(only(&history).bytes(), moved(10, 500));
-        assert_eq!(only(&history).covered(), Duration::from_secs(3));
+        assert_eq!(last_minute(&history), moved(10, 500));
 
-        record(&mut history, vec![good(after(start, 11_000), 1010, 1500)]);
+        record(&mut history, vec![good(after(start, 61_000), 1010, 1500)]);
         assert_eq!(only(&history).rate(), moved(0, 0));
-        assert_eq!(only(&history).bytes(), moved(0, 400));
-        assert_eq!(only(&history).covered(), WINDOW);
+        assert_eq!(last_minute(&history), moved(0, 400));
 
-        record(&mut history, vec![good(after(start, 12_000), 1012, 1500)]);
-        assert_eq!(only(&history).bytes(), moved(2, 200));
-        assert_eq!(only(&history).covered(), WINDOW);
+        record(&mut history, vec![good(after(start, 62_000), 1012, 1500)]);
+        assert_eq!(last_minute(&history), moved(2, 200));
+        assert_eq!(only(&history).since_start().bytes, moved(12, 500));
+        assert_eq!(only(&history).since_start().time, Duration::from_secs(62));
     }
 
-    /// The counters fail, and the next good reading comes 40 s after the last good one.
-    /// The window holds a quarter of that time, thus a quarter of its bytes.
+    /// The counters fail, and the next good reading comes 4 minutes after the last good
+    /// one. The last minute is a quarter of that time, thus it has a quarter of its bytes.
     #[test]
-    fn a_gap_longer_than_the_window_gives_only_the_bytes_of_the_window() {
+    fn a_gap_longer_than_a_span_gives_only_the_bytes_of_the_span() {
         let start = Instant::now();
         let mut history = history(start, WINDOW);
         record(
@@ -459,47 +502,139 @@ mod tests {
                 health: Ok(health(41)),
             }],
         );
-        record(&mut history, vec![good(after(start, 41_000), 1410, 5100)]);
-        assert_eq!(only(&history).bytes(), moved(100, 1000));
-        assert_eq!(only(&history).covered(), WINDOW);
+        record(&mut history, vec![good(after(start, 241_000), 1410, 5100)]);
+        assert_eq!(last_minute(&history), moved(100, 1000));
     }
 
-    /// A window of 10.5 intervals of 1 minute holds 10.5 minutes of traffic, and not
-    /// the 11 readings that are not older than the window.
+    /// A span of 1.5 intervals of 40 s holds the traffic of 1.5 intervals, and not that of
+    /// the 2 readings that are not older than the span.
     #[test]
-    fn a_window_that_is_no_multiple_of_the_interval_holds_only_its_time() {
+    fn a_span_that_is_no_multiple_of_the_interval_holds_only_its_time() {
         let start = Instant::now();
-        let minute = |count: u64| after(start, count * 60_000);
-        let window = Duration::from_secs(630);
+        let nth = |count: u64| reading(vec![good(after(start, count * 40_000), 0, count * 600)]);
         let disks = two_disks();
-        let mut history = History::new(
-            window,
-            disks.get(..1).expect("one disk"),
-            vec![counters(start, 0, 0)],
-            reading(vec![good(minute(1), 0, 600)]),
-        )
-        .expect("a history");
-        for count in 2..=12 {
-            record(&mut history, vec![good(minute(count), 0, count * 600)]);
+        let earlier = vec![counters(start, 0, 0)];
+        let disk = disks.get(..1).expect("one disk");
+        let mut history = History::new(WINDOW, disk, earlier, nth(1)).expect("a history");
+        for count in 2..=100 {
+            history.record(nth(count));
         }
-        assert_eq!(only(&history).bytes(), moved(0, 6300));
-        assert_eq!(only(&history).covered(), window);
+        assert_eq!(
+            bytes_of_spans(&history),
+            [900, 4500, 13_500, 54_000].map(|written| moved(0, written))
+        );
     }
 
-    /// The first sample holds three readings of 1.5 s together. At 4097 s, 0.5 s of it
-    /// is inside the window of 4096 s, thus a third of its bytes.
+    /// The bytes of each span of the one disk of `history`.
+    fn bytes_of_spans(history: &History) -> [Transferred; 4] {
+        only(history).spans().map(|span| span.bytes)
+    }
+
+    /// A run of 70 minutes with a reading each 5 s. Each minute has a different count of
+    /// bytes, thus a span with a wrong start or a wrong end gives a wrong sum.
     #[test]
-    fn a_merged_sample_at_the_start_of_the_window_gives_the_part_of_its_time() {
+    fn each_span_has_the_bytes_of_its_own_time_for_each_window() {
+        const MINUTES: u64 = 70;
+        const READINGS_PER_MINUTE: u64 = 12;
+        let written_in = |minute: u64| (minute + 1) * (minute + 1) * READINGS_PER_MINUTE;
+        let written_in_last = |minutes: u64| (MINUTES - minutes..MINUTES).map(written_in).sum();
+        for window in [1, 15, 120].map(Duration::from_mins) {
+            let start = Instant::now();
+            let (mut read, mut written) = (0, 0);
+            let mut readings = (0..MINUTES * READINGS_PER_MINUTE).map(|count| {
+                let minute = count / READINGS_PER_MINUTE;
+                read += 3;
+                written += written_in(minute) / READINGS_PER_MINUTE;
+                reading(vec![good(after(start, (count + 1) * 5000), read, written)])
+            });
+            let disks = two_disks();
+            let mut history = History::new(
+                window,
+                disks.get(..1).expect("one disk"),
+                vec![counters(start, 0, 0)],
+                readings.next().expect("a second reading"),
+            )
+            .expect("a history");
+            readings.for_each(|reading| history.record(reading));
+
+            let expected = [1, 5, 15, 60].map(|minutes| Span {
+                length: Duration::from_mins(minutes),
+                bytes: moved(minutes * READINGS_PER_MINUTE * 3, written_in_last(minutes)),
+                is_whole: true,
+            });
+            assert_eq!(only(&history).spans(), expected, "{window:?}");
+        }
+    }
+
+    /// The run is one reading shorter than the span, and then exactly as long.
+    #[test]
+    fn a_span_longer_than_the_run_has_the_bytes_since_the_start_and_says_so() {
         let start = Instant::now();
-        let mut history = history(start, Duration::from_secs(4096));
-        record(&mut history, vec![good(after(start, 1250), 1010, 1200)]);
-        record(&mut history, vec![good(after(start, 1500), 1010, 1300)]);
-        record(
-            &mut history,
-            vec![good(after(start, 4_097_000), 1010, 1300)],
-        );
-        assert_eq!(only(&history).samples.iter().count(), 2);
-        assert_eq!(only(&history).bytes(), moved(3, 100));
+        let mut history = history(start, WINDOW);
+        let whole = |history: &History| only(history).spans().map(|span| span.is_whole);
+        assert_eq!(whole(&history), [false; 4]);
+        assert_eq!(bytes_of_spans(&history), [moved(10, 100); 4]);
+        let mut written = 1100;
+        for (count, span) in SPANS.iter().enumerate() {
+            let end = start + *span;
+            for (at, complete) in [(end - Duration::from_millis(1), count), (end, count + 1)] {
+                written += 7;
+                record(&mut history, vec![good(at, 1010, written)]);
+                let expected: Vec<bool> = (0..4).map(|index| index < complete).collect();
+                assert_eq!(whole(&history).as_slice(), expected, "{span:?}");
+                // The run is not longer than this span, thus the span has all of the bytes.
+                let bytes = bytes_of_spans(&history);
+                assert_eq!(
+                    bytes.get(count),
+                    Some(&moved(10, written - 1000)),
+                    "{span:?}"
+                );
+            }
+        }
+    }
+
+    /// Some readings share a sample. The end of the oldest sample is in the span for some
+    /// time after its start is not, thus the test looks after each reading of 2 seconds.
+    #[test]
+    fn a_short_interval_gives_a_limited_count_of_samples_and_loses_no_byte() {
+        const PER_SECOND: u64 = 4;
+        let start = Instant::now();
+        // The disk writes 100 bytes in each interval of 250 ms.
+        let nth = |count: u64| reading(vec![good(after(start, count * 250), 0, count * 100)]);
+        let disks = two_disks();
+        let earlier = vec![counters(start, 0, 0)];
+        let disk = disks.get(..1).expect("one disk");
+        let mut history = History::new(WINDOW, disk, earlier, nth(1)).expect("a history");
+        let of_the_longest_span = 3600 * PER_SECOND;
+        for count in 2..=of_the_longest_span + 2 * PER_SECOND {
+            history.record(nth(count));
+            if count >= of_the_longest_span {
+                assert_eq!(
+                    bytes_of_spans(&history),
+                    [60, 300, 900, 3600].map(|seconds| moved(0, seconds * PER_SECOND * 100)),
+                    "{count}"
+                );
+            }
+            let samples = only(&history).recent.iter().count();
+            assert!(samples <= 4100, "{samples}");
+        }
+    }
+
+    /// The first sample holds three readings of 1.5 s together. At 3601 s, 0.5 s of it is
+    /// inside the last hour, thus a third of its bytes.
+    #[test]
+    fn a_merged_sample_at_the_start_of_a_span_gives_the_part_of_its_time() {
+        let start = Instant::now();
+        let mut history = history(start, WINDOW);
+        for (millis, written) in [(1250, 1200), (1500, 1300), (3_601_000, 1300)] {
+            record(
+                &mut history,
+                vec![good(after(start, millis), 1010, written)],
+            );
+        }
+        assert_eq!(only(&history).recent.iter().count(), 2);
+        let [.., hour] = bytes_of_spans(&history);
+        assert_eq!(hour, moved(3, 100));
     }
 
     /// The next good reading covers the time of the failed one, thus no byte is lost.
@@ -517,14 +652,14 @@ mod tests {
         );
         let disk = only(&history);
         assert_eq!(disk.rate(), moved(10, 100));
-        assert_eq!(disk.bytes(), moved(10, 100));
+        assert_eq!(bytes_of_spans(&history), [moved(10, 100); 4]);
         assert!(matches!(disk.errors()[..], [Problem::Counters(_)]));
         assert_eq!(disk.smart().expect("values"), &health(43));
 
         record(&mut history, vec![good(after(start, 5000), 1010, 1500)]);
         let disk = only(&history);
         assert_eq!(disk.rate(), moved(0, 100));
-        assert_eq!(disk.bytes(), moved(10, 500));
+        assert_eq!(bytes_of_spans(&history), [moved(10, 500); 4]);
         assert!(disk.errors().is_empty());
     }
 
@@ -545,7 +680,7 @@ mod tests {
             disk.errors()[..],
             [Problem::Smart(Fault::NeedsRoot)]
         ));
-        assert_eq!(disk.bytes(), moved(10, 200));
+        assert_eq!(disk.since_start().bytes, moved(10, 200));
 
         record(&mut history, vec![good(after(start, 3000), 1010, 1200)]);
         assert!(only(&history).errors().is_empty());
@@ -707,7 +842,8 @@ mod tests {
 
     /// A reading of the two disks at `millis` after `start`. The host has `dirty` bytes
     /// and twice as many bytes in the writeback. The first disk has `requests` reads and
-    /// writes in flight, and the second disk has one more of each.
+    /// writes in flight, and the second disk has one more of each. The time of the counters
+    /// of the disks is 300 ms and 600 ms later.
     fn levels(
         start: Instant,
         millis: u64,
@@ -720,7 +856,7 @@ mod tests {
                 reads: reads + more,
                 writes: writes + more,
             }),
-            ..good(at, 0, 0)
+            ..good(after(at, 300 * (more + 1)), 0, 0)
         };
         Reading {
             at,
@@ -775,7 +911,6 @@ mod tests {
             each_level(&history, Level::now),
             [20, 40, 0, 9, 1, 10].map(Some)
         );
-        assert_eq!(history.window(), WINDOW);
     }
 
     /// An old value looks like a value of now, thus a level keeps none. Its column is
@@ -794,6 +929,20 @@ mod tests {
             // The first reading is on the edge at 1 s, and the picture starts at -6 s.
             let expected = [[None; 7].as_slice(), &[Some(first), None, Some(last)]].concat();
             assert_eq!(*columns, expected);
+        }
+    }
+
+    /// The rates have the edges of the levels, also when their counters come later.
+    #[test]
+    fn the_rates_and_the_levels_of_a_reading_are_in_the_same_column() {
+        let start = Instant::now();
+        let mut history = history_of_levels(start, WINDOW, Some(0), None);
+        history.record(levels(start, 3000, Some(0), None));
+        let now = after(start, 5200);
+        for disk in history.disks() {
+            let rates = disk.peaks(now, 10).into_iter();
+            let written: Vec<_> = rates.map(|rate| Some(rate?.written)).collect();
+            assert_eq!(written, history.dirty().peaks(now, 10));
         }
     }
 
@@ -872,10 +1021,9 @@ mod tests {
         );
     }
 
-    /// The window of 4096 s merges the readings of 1 s. The sample keeps the sum of the
-    /// bytes and the largest rates.
+    /// The window of 4096 s merges the readings of 1 s. The sample keeps the largest rates.
     #[test]
-    fn a_long_window_loses_no_byte_and_no_peak() {
+    fn a_long_window_loses_no_peak() {
         let start = Instant::now();
         let mut history = history(start, Duration::from_secs(4096));
         for (millis, read, written) in [
@@ -891,7 +1039,6 @@ mod tests {
         }
         let disk = only(&history);
         assert_eq!(disk.samples.iter().count(), 2);
-        assert_eq!(disk.bytes(), moved(60, 201));
         assert_eq!(disk.peaks(after(start, 2000), 1), [Some(moved(200, 400))]);
     }
 }
