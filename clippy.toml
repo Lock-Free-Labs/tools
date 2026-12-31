@@ -122,19 +122,15 @@ disallowed-methods = [
     # `ufa` gave UTC. `clocktext` holds the four formats, and the caller gives it
     # the time zone.
     #
-    # `chrono` and `jiff` are here side by side until each crate uses `jiff`, thus
-    # the ban names the types of both.
+    # The ban names the types of `jiff` only. No crate can depend on `chrono`, because
+    # `repo_guards::dependency_wall` refuses it.
     #
-    # `chrono::NaiveDate::format` and `jiff::civil::Date::strftime` stay open,
-    # because a date has no clock. Thus a date with no clock goes through
-    # `date_naive()` of `chrono` or `date()` of `jiff`.
+    # `jiff::civil::Date::strftime` stays open, because a date has no clock. Thus a
+    # date with no clock goes through `date()`.
     #
     # A format that a program reads stays as it is: a file name, an API parameter,
     # a signature, or the prompt of a model. Such a call says so at its site with an
     # `#[expect]` and a reason.
-    { path = "chrono::DateTime::format", reason = "write a time that a person reads with clocktext; write a date with no clock with date_naive().format(); a format that a program reads says so with an #[expect]" },
-    { path = "chrono::NaiveDateTime::format", reason = "write a time that a person reads with clocktext; write a date with no clock with date().format(); a format that a program reads says so with an #[expect]" },
-    { path = "chrono::NaiveTime::format", reason = "write a time that a person reads with clocktext; a format that a program reads says so with an #[expect]" },
     { path = "jiff::Timestamp::strftime", reason = "write a time that a person reads with clocktext; a format that a program reads says so with an #[expect]" },
     { path = "jiff::ZonedDateTime::strftime", reason = "write a time that a person reads with clocktext; write a date with no clock with date().strftime(); a format that a program reads says so with an #[expect]" },
     { path = "jiff::civil::DateTime::strftime", reason = "write a time that a person reads with clocktext; write a date with no clock with date().strftime(); a format that a program reads says so with an #[expect]" },

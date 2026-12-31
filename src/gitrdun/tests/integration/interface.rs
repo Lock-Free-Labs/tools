@@ -4,7 +4,7 @@
 //! fixtures and not the identity of the person who runs the tests.
 
 use crate::support::{january, Fixture, Workspace, MAIN, USER};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use std::process::{Command, Output};
 
 /// The table of the one commit that `workspace_with_one_commit` makes.
@@ -72,14 +72,10 @@ fn gitrdun(workspace: &Workspace, arguments: &[&str]) -> Output {
         .expect("gitrdun must start")
 }
 
-/// Makes sure that `gitrdun <arguments> code` in the time zone `zone` ends with
-/// an error and not with a panic.
-fn assert_error_in_zone(zone: &str, arguments: &[&str]) {
-    let workspace = workspace_with_one_commit();
-    let output = gitrdun_command(&workspace, arguments)
-        .env("TZ", zone)
-        .output()
-        .expect("gitrdun must start");
+/// Makes sure that `gitrdun <arguments> code` ends with an error and not with a
+/// panic.
+fn assert_error(arguments: &[&str]) {
+    let output = gitrdun(&workspace_with_one_commit(), arguments);
     let message = String::from_utf8_lossy(&output.stderr);
     assert!(!message.contains("panicked"), "{message}");
     assert_eq!(output.status.code(), Some(1), "{output:?}");
@@ -218,46 +214,99 @@ fn lines_refuses_the_summaries_of_ollama() {
     }
 }
 
-/// A count of hours that goes back to less than one hour after the first time that
-/// `chrono` can hold. `chrono` can hold the UTC form of this time, but not its form
-/// 5 hours to the west, and the report writes that form.
-fn hours_to_the_first_time() -> i64 {
-    (Utc::now() - DateTime::<Utc>::MIN_UTC).num_hours()
+/// The count of the hours from the first time that `jiff` can hold to the current
+/// time, with no part of an hour.
+fn hours_since_the_first_time() -> i64 {
+    Timestamp::now().duration_since(Timestamp::MIN).as_hours()
 }
 
+/// The report writes a start in the local form, which `jiff` holds for each time.
 #[test]
-fn an_end_with_no_local_form_is_an_error() {
-    let end = format!("{} hours ago", hours_to_the_first_time());
-    assert_error_in_zone("EST5", &["--end", &end]);
+fn a_start_at_the_first_time_gives_a_report() {
+    let workspace = workspace_with_one_commit();
+    let start = format!("{}h", hours_since_the_first_time());
+    let output = gitrdun_command(&workspace, &["--start", &start])
+        .env("TZ", "EST5")
+        .output()
+        .expect("gitrdun must start");
+    let report = stdout(&output);
+    assert!(
+        report.contains("1 commits across 1 repositories"),
+        "{report}"
+    );
 }
 
+/// One more hour is before the first time. The second one is there because the
+/// time does not stop between the count and the run.
 #[test]
-fn a_start_with_no_local_form_is_an_error() {
-    let start = format!("{}h", hours_to_the_first_time());
-    assert_error_in_zone("EST5", &["--start", &start]);
+fn a_start_or_an_end_before_the_first_time_is_an_error() {
+    let hours = hours_since_the_first_time() + 2;
+    assert_error(&["--start", &format!("{hours}h")]);
+    assert_error(&["--end", &format!("{hours} hours ago")]);
 }
+
+/// The last time that `jiff` can hold is 5:00 PM on December 30, 9999, in `EST5`. In a
+/// zone east of UTC, the limit is 10:00 PM, because `interim` reads the digits in UTC.
+#[test]
+fn an_end_after_the_last_time_is_an_error() {
+    let workspace = workspace_with_one_commit();
+    let run = |zone: &str, end: &str| {
+        gitrdun_command(&workspace, &["--no-file", "--end", end])
+            .env("TZ", zone)
+            .output()
+            .expect("gitrdun must start")
+    };
+    for (zone, last, next) in [
+        ("EST5", "9999-12-30 17:00", "9999-12-30 17:01"),
+        ("JST-9", "9999-12-30 22:00", "9999-12-30 22:01"),
+    ] {
+        stdout(&run(zone, last));
+        for end in [next, "9999-12-31"] {
+            let output = run(zone, end);
+            let message = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(output.status.code(), Some(1), "{zone}, {end}: {output:?}");
+            assert!(message.contains("Could not read the end"), "{message}");
+        }
+    }
+}
+
+/// The first second of the year 10000 in UTC.
+const YEAR_10000: i64 = 253_402_300_800;
 
 /// A commit can hold any number as its author time. The report leaves out a commit
-/// whose time has no local form, and it keeps the older commits.
+/// whose time `jiff` cannot hold, and it keeps the older commits.
 #[test]
-fn a_commit_with_no_local_form_does_not_stop_the_report() {
+fn a_commit_after_the_last_time_does_not_stop_the_report() {
+    for seconds in [Timestamp::MAX.as_second() + 1, YEAR_10000, i64::MAX] {
+        let output = report_with_a_late_commit(seconds);
+        assert!(output.contains(REPORT), "{seconds}: {output}");
+    }
+}
+
+/// The last time that `jiff` can hold is on December 31 in Tokyo.
+#[test]
+fn a_commit_at_the_last_time_is_in_the_report() {
+    let output = report_with_a_late_commit(Timestamp::MAX.as_second());
+    assert!(output.contains("\nFri Dec 31 9999 "), "{output}");
+    assert!(output.contains("\nMon Jan 5 2026 "), "{output}");
+}
+
+/// The report of `--lines` in the zone of Tokyo, for `workspace_with_one_commit` and
+/// a newer commit whose author time is `seconds`.
+fn report_with_a_late_commit(seconds: i64) -> String {
     let workspace = workspace_with_one_commit();
     let a = open_a(&workspace);
     let late = a
         .commit(january(5, 10))
         .write("src/late.rs", "pub fn three() {}\n")
         .create();
-    let late = a.with_author_time(late, DateTime::<Utc>::MAX_UTC.timestamp());
-    a.point(MAIN, late);
+    a.point(MAIN, a.with_author_time(late, seconds));
 
-    let output = gitrdun_command(&workspace, &["--lines", "--start", "2026-01-04"])
+    let output = gitrdun_command(&workspace, &["--lines", "--start", "2025-12-31"])
         .env("TZ", "JST-9")
         .output()
         .expect("gitrdun must start");
-    let message = String::from_utf8_lossy(&output.stderr);
-    assert!(!message.contains("panicked"), "{message}");
-    let report = stdout(&output);
-    assert!(report.contains(REPORT), "{report}");
+    stdout(&output)
 }
 
 /// The functions that read `--start` and `--end` do not agree on `tomorrow`. Only

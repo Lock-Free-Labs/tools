@@ -1,10 +1,10 @@
 //! Holds which rows of a commit count, and which of them are tests.
 
 use crate::support::{january, options, Fixture, NewCommit, Workspace};
-use chrono::Duration;
 use git2::FileMode;
 use gitrdun::git::ScanOptions;
 use gitrdun::lines::{LineCounter, Rows};
+use jiff::SignedDuration;
 
 /// Four rows of production code and seven rows of a test module.
 const LIBRARY: &str = "\
@@ -287,7 +287,7 @@ fn each_commit_of_a_search_keeps_its_own_rows() {
     let workspace = Workspace::new();
     let a = workspace.repository("a");
     for count in 1..=COMMITS {
-        a.commit(january(6, 9) + Duration::minutes(count.into()))
+        a.commit(january(6, 9) + SignedDuration::from_mins(count.into()))
             .message(&count.to_string())
             .write(&format!("{count}.rs"), numbered_rows(count.into()))
             .create();

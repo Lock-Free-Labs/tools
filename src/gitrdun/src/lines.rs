@@ -5,11 +5,11 @@
 
 use crate::git::{self, CommitInfo};
 use cdva::{Counter, Language, PathRules, Span, TreeMode, TreeRules};
-use chrono::{Datelike, NaiveDate};
 use git2::{
     Delta, Diff, DiffFile, DiffFindOptions, DiffLineType, DiffOptions, FileMode, Oid, Patch,
     Repository,
 };
+use jiff::civil::Date;
 use num_format::{Locale, ToFormattedString};
 use rayon::prelude::*;
 use std::cmp::Reverse;
@@ -97,11 +97,7 @@ pub const LARGE_COMMIT_ROWS: u64 = 10_000;
 /// shows only if the range holds more than one day. The footer names the large
 /// commits and gives the squash commits that do not count.
 #[must_use]
-pub fn render(
-    repositories: &[RepositoryLines],
-    first_day: NaiveDate,
-    last_day: NaiveDate,
-) -> String {
+pub fn render(repositories: &[RepositoryLines], first_day: Date, last_day: Date) -> String {
     let named = with_labels(repositories);
     let mut parts = Vec::new();
     if !named.is_empty() {
@@ -206,11 +202,11 @@ fn day_table(named: &[(String, &RepositoryLines)], with_year: bool) -> String {
     } else {
         "%a %b %-d"
     };
-    let mut days: BTreeMap<NaiveDate, TableRow> = BTreeMap::new();
+    let mut days: BTreeMap<Date, TableRow> = BTreeMap::new();
     for commit in named.iter().flat_map(|(_, repository)| &repository.commits) {
-        let day = commit.commit.date.date_naive();
+        let day = commit.commit.date.date();
         let row = days.entry(day).or_insert_with(|| TableRow {
-            label: day.format(format).to_string(),
+            label: day.strftime(format).to_string(),
             ..TableRow::default()
         });
         row.add(1, commit.rows);

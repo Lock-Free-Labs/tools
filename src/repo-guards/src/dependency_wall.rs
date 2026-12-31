@@ -1,9 +1,9 @@
-//! Guard: only one workspace member may depend on some packages.
+//! Guard: one workspace member, or no member, may depend on some packages.
 //!
 //! A shared crate does one job for the workspace with a package from outside
 //! it. A member that depends on that package itself can do the job a second
-//! time, and it then bypasses the rules of the shared crate. Each [`Wall`] names
-//! the packages and the member that owns them:
+//! time, and it then bypasses the rules of the shared crate. Each [`Wall`] with an
+//! owner names the packages and the member that owns them:
 //!
 //! - [`CLIPBOARD`]: only `sysclip` may depend on `arboard`. `sysclip` applies the
 //!   order rule of the clipboard and uses the mosh-rs shims.
@@ -11,6 +11,11 @@
 //!   `imageproc`. `termvideo` holds the fonts and the draw of a video frame.
 //! - [`VERUS`]: only `proven` may depend on `vstd`. The check list proves only the
 //!   kernels of `proven`.
+//!
+//! A [`Wall`] with no owner names the packages that each member must not have:
+//!
+//! - [`CHRONO`]: no member may depend on `chrono` or on `chrono-tz`. They are
+//!   unmaintained (RUSTSEC-2026-0543 and RUSTSEC-2026-0555), and `jiff` replaces them.
 //!
 //! [`Wall::audit`] reads the workspace members from `cargo metadata`. It does
 //! not read the manifests as text. The metadata answers three questions
@@ -31,7 +36,9 @@
 //! # Fail closed
 //!
 //! A guard that finds no owner proves nothing. If no workspace member has the
-//! name of the owner, the audit returns [`DependencyWallError::OwnerMissing`].
+//! name of the owner, the audit returns [`DependencyWallError::OwnerMissing`]. A wall
+//! with no owner has no such member, thus the audit returns
+//! [`DependencyWallError::NoMembers`] for a workspace with no member.
 //! The audit also refuses when cargo cannot start, exits with an error, writes
 //! output that is not JSON, or writes JSON without the fields that the guard
 //! reads. None of these cases gives a clean report.
@@ -39,7 +46,8 @@
 //! # What this guard does not prove
 //!
 //! - A dependency of a dependency. The guard reads direct dependencies only
-//!   (`--no-deps`).
+//!   (`--no-deps`). For example, a crate from outside this workspace can turn
+//!   `chrono` on through its default features, as `procfs` does.
 //! - A crate that does the job of the owner another way, for example when it runs
 //!   `pbcopy` itself.
 
@@ -51,21 +59,22 @@ use thiserror::Error;
 
 use crate::cargo::{array_field, optional_str, str_field, workspace_members, MetadataError};
 
-/// The rule that only one workspace member may depend on some packages.
+/// The rule that one workspace member, or no member, may depend on some packages.
 #[derive(Debug)]
 pub struct Wall {
-    /// The packages that no member but the owner may depend on.
+    /// The packages that no member may depend on, except the owner.
     packages: &'static [&'static str],
-    /// The one member that may depend on the packages.
-    owner: &'static str,
-    /// What a member does in place of the dependency.
+    /// The one member that may depend on the packages. With `None`, no member may.
+    owner: Option<&'static str>,
+    /// What a member does in place of the dependency. The report puts this text after
+    /// the word `and`.
     remedy: &'static str,
 }
 
 /// Only `sysclip` may depend on `arboard`, which opens the clipboard.
 pub static CLIPBOARD: Wall = Wall {
     packages: &["arboard"],
-    owner: "sysclip",
+    owner: Some("sysclip"),
     remedy: "reach the clipboard through `sysclip::Clipboard`",
 };
 
@@ -73,15 +82,22 @@ pub static CLIPBOARD: Wall = Wall {
 /// text and the boxes of a video frame.
 pub static VIDEO_FRAME: Wall = Wall {
     packages: &["ab_glyph", "imageproc"],
-    owner: "termvideo",
+    owner: Some("termvideo"),
     remedy: "draw the frames through `termvideo::export_video`",
 };
 
 /// Only `proven` may depend on `vstd`, which gives the macro `verus!`.
 pub static VERUS: Wall = Wall {
     packages: &["vstd"],
-    owner: "proven",
+    owner: Some("proven"),
     remedy: "put the kernel into it, as \"Verus Proofs\" in CLAUDE.md tells",
+};
+
+/// No member may depend on `chrono` or on `chrono-tz`, which are unmaintained.
+pub static CHRONO: Wall = Wall {
+    packages: &["chrono", "chrono-tz"],
+    owner: None,
+    remedy: "use `jiff`, as \"Times for a Person\" in CLAUDE.md tells",
 };
 
 /// Everything that can stop the audit from reaching a verdict.
@@ -100,6 +116,9 @@ pub enum DependencyWallError {
         /// The name of the owner.
         owner: &'static str,
     },
+    /// The wall has no owner, and the workspace has no member.
+    #[error("the workspace has no member: the guard read no manifest, so it proves nothing")]
+    NoMembers,
 }
 
 /// One dependency on a guarded package that a member must not have.
@@ -140,7 +159,7 @@ impl Report {
         self.members_examined
     }
 
-    /// True when no member but the owner depends on a guarded package.
+    /// True when no member depends on a guarded package, except the owner.
     #[must_use]
     pub fn is_compliant(&self) -> bool {
         self.offenders.is_empty()
@@ -155,16 +174,24 @@ impl fmt::Display for Report {
             remedy,
         } = self.wall;
         let packages = packages.join("` and `");
+        let (exception, place, fix) = match owner {
+            Some(owner) => (
+                format!(" but `{owner}`"),
+                format!(" outside `{owner}`"),
+                format!(". Depend on `{owner}` and {remedy}."),
+            ),
+            None => (String::new(), String::new(), format!(", and {remedy}.")),
+        };
         if self.is_compliant() {
             return write!(
                 f,
-                "no member but `{owner}` depends on `{packages}` ({} members read)",
+                "no member{exception} depends on `{packages}` ({} members read)",
                 self.members_examined
             );
         }
         writeln!(
             f,
-            "dependencies on `{packages}` outside `{owner}` ({}):",
+            "dependencies on `{packages}`{place} ({}):",
             self.offenders.len()
         )?;
         for offender in &self.offenders {
@@ -186,7 +213,7 @@ impl fmt::Display for Report {
         }
         write!(
             f,
-            "Fix: remove each dependency above from its manifest. Depend on `{owner}` and {remedy}."
+            "Fix: remove each dependency above from its manifest{fix}"
         )
     }
 }
@@ -208,8 +235,9 @@ impl Wall {
     /// # Errors
     ///
     /// Returns an error when cargo cannot start or fails, when its output is not
-    /// the expected JSON, or when no workspace member has the name of the owner.
-    /// An error is never a clean report.
+    /// the expected JSON, when no workspace member has the name of the owner, or when
+    /// the wall has no owner and the workspace has no member. An error is never a
+    /// clean report.
     pub fn audit(&'static self, repo_root: &Path) -> Result<Report, DependencyWallError> {
         let mut report = Report {
             wall: self,
@@ -222,7 +250,7 @@ impl Wall {
             let manifest_path = str_field(&package, "manifest_path", "packages[]")?;
             let dependencies = array_field(&package, "dependencies", "packages[]")?;
             report.members_examined += 1;
-            if name == self.owner {
+            if self.owner == Some(name) {
                 owner_found = true;
                 continue;
             }
@@ -241,9 +269,10 @@ impl Wall {
                 });
             }
         }
-        if !owner_found {
-            return Err(DependencyWallError::OwnerMissing { owner: self.owner });
+        match self.owner {
+            Some(owner) if !owner_found => Err(DependencyWallError::OwnerMissing { owner }),
+            None if report.members_examined == 0 => Err(DependencyWallError::NoMembers),
+            _ => Ok(report),
         }
-        Ok(report)
     }
 }

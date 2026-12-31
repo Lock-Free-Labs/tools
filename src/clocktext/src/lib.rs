@@ -13,15 +13,8 @@
 //! does not reach the result. Thus a time that arrives in UTC cannot print as UTC
 //! by accident.
 //!
-//! # The two time crates
-//!
-//! Each function takes a time of `jiff` or a time of `chrono`, together with a zone
-//! of the same crate. The text of one instant is the same for the two:
-//!
-//! | The crate | The instant | The zone of the system |
-//! | --- | --- | --- |
-//! | `jiff` | [`jiff::Timestamp`] or [`jiff::ZonedDateTime`] | [`system_zone`] |
-//! | `chrono` | [`chrono::DateTime`] | [`chrono::Local`] |
+//! The instant is a [`jiff::Timestamp`] or a [`jiff::ZonedDateTime`], and
+//! [`system_zone`] gives the zone of the system.
 //!
 //! # Columns
 //!
@@ -43,12 +36,10 @@
 //!
 //! A time that a program reads keeps the format of that program: a file name, an
 //! API parameter, a signature, or a log field. The `clippy.toml` of the workspace
-//! bans the `format` methods of `chrono` and the `strftime` methods of `jiff`, and
-//! such a call states its reason with an `#[expect]`.
+//! bans the `strftime` methods of `jiff`, and such a call states its reason with an
+//! `#[expect]`.
 
-use std::fmt::Display;
-
-use chrono::{DateTime, FixedOffset, TimeZone};
+use jiff::{tz::TimeZone, Timestamp, ZonedDateTime};
 
 /// One of the four texts of this crate, as a format string. `%-I` is the hour of
 /// the 12-hour clock with no padding.
@@ -84,66 +75,28 @@ pub const DATE_CLOCK_WIDTH: usize = 19;
 /// of four digits, `2026-12-03 12:45:12 PM`.
 pub const DATE_CLOCK_SECONDS_WIDTH: usize = 22;
 
-/// An instant that has a text in the time zone `Zone`.
+/// An instant that has a text in a time zone.
 ///
 /// A caller does not call [`At::text`]. It calls one of the functions of this
-/// crate, for example [`clock`], and the bound of that function finds the
-/// implementation.
-pub trait At<Zone> {
+/// crate, for example [`clock`].
+pub trait At {
     /// Gives this instant in `zone`, as `form` writes it.
-    fn text(&self, zone: &Zone, form: Form) -> String;
+    fn text(&self, zone: &TimeZone, form: Form) -> String;
 }
 
-impl<T, Zone> At<Zone> for DateTime<T>
-where
-    T: TimeZone,
-    Zone: TimeZone,
-    Zone::Offset: Display,
-{
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "this function is the one entrance that the ban of chrono points to"
-    )]
-    fn text(&self, zone: &Zone, form: Form) -> String {
-        self.with_timezone(zone).format(form.0).to_string()
-    }
-}
-
-impl At<jiff::tz::TimeZone> for jiff::Timestamp {
+impl At for Timestamp {
     #[expect(
         clippy::disallowed_methods,
         reason = "this function is the one entrance that the ban of jiff points to"
     )]
-    fn text(&self, zone: &jiff::tz::TimeZone, form: Form) -> String {
+    fn text(&self, zone: &TimeZone, form: Form) -> String {
         zone.to_datetime(*self).strftime(form.0).to_string()
     }
 }
 
-impl At<jiff::tz::TimeZone> for jiff::ZonedDateTime {
-    fn text(&self, zone: &jiff::tz::TimeZone, form: Form) -> String {
+impl At for ZonedDateTime {
+    fn text(&self, zone: &TimeZone, form: Form) -> String {
         self.timestamp().text(zone, form)
-    }
-}
-
-/// A time zone whose crate reads RFC 3339 text as an `Instant`.
-///
-/// `Instant` tells the implementations apart. Without it, the implementation for
-/// each zone of chrono conflicts with one for the zone of a different crate. The
-/// compiler finds `Instant` from the zone, thus a caller never names it.
-pub trait ReadsRfc3339<Instant> {
-    /// Reads `text`, or gives `None` when this crate does not read it as a time.
-    fn read(text: &str) -> Option<Instant>;
-}
-
-impl<Zone: TimeZone> ReadsRfc3339<DateTime<FixedOffset>> for Zone {
-    fn read(text: &str) -> Option<DateTime<FixedOffset>> {
-        DateTime::parse_from_rfc3339(text).ok()
-    }
-}
-
-impl ReadsRfc3339<jiff::Timestamp> for jiff::tz::TimeZone {
-    fn read(text: &str) -> Option<jiff::Timestamp> {
-        text.parse().ok()
     }
 }
 
@@ -158,40 +111,40 @@ impl ReadsRfc3339<jiff::Timestamp> for jiff::tz::TimeZone {
     clippy::disallowed_methods,
     reason = "this function is the one entrance that the ban of the system zone points to"
 )]
-pub fn system_zone() -> jiff::tz::TimeZone {
-    zone_or_machine(jiff::tz::TimeZone::try_system())
+pub fn system_zone() -> TimeZone {
+    zone_or_machine(TimeZone::try_system())
 }
 
-/// Gives `zone`, the answer of [`jiff::tz::TimeZone::try_system`], or the zone of
+/// Gives `zone`, the answer of [`TimeZone::try_system`], or the zone of
 /// the machine when that answer is an error. The last choice is UTC.
-fn zone_or_machine(zone: Result<jiff::tz::TimeZone, jiff::Error>) -> jiff::tz::TimeZone {
-    zone.or_else(|_| jiff::tz::TimeZone::try_system_with_tz_env(None))
-        .unwrap_or(jiff::tz::TimeZone::UTC)
+fn zone_or_machine(zone: Result<TimeZone, jiff::Error>) -> TimeZone {
+    zone.or_else(|_| TimeZone::try_system_with_tz_env(None))
+        .unwrap_or(TimeZone::UTC)
 }
 
 /// Gives the clock of `at` in `zone`, for example `3:45 PM`.
 #[must_use]
-pub fn clock<Zone>(at: &impl At<Zone>, zone: &Zone) -> String {
+pub fn clock(at: &impl At, zone: &TimeZone) -> String {
     at.text(zone, CLOCK)
 }
 
 /// Gives the clock of `at` in `zone` with the seconds, for example `3:45:12 PM`.
 #[must_use]
-pub fn clock_seconds<Zone>(at: &impl At<Zone>, zone: &Zone) -> String {
+pub fn clock_seconds(at: &impl At, zone: &TimeZone) -> String {
     at.text(zone, CLOCK_SECONDS)
 }
 
 /// Gives the date and the clock of `at` in `zone`, for example
 /// `2026-12-03 3:45 PM`.
 #[must_use]
-pub fn date_clock<Zone>(at: &impl At<Zone>, zone: &Zone) -> String {
+pub fn date_clock(at: &impl At, zone: &TimeZone) -> String {
     at.text(zone, DATE_CLOCK)
 }
 
 /// Gives the date and the clock of `at` in `zone` with the seconds, for example
 /// `2026-12-03 3:45:12 PM`.
 #[must_use]
-pub fn date_clock_seconds<Zone>(at: &impl At<Zone>, zone: &Zone) -> String {
+pub fn date_clock_seconds(at: &impl At, zone: &TimeZone) -> String {
     at.text(zone, DATE_CLOCK_SECONDS)
 }
 
@@ -199,36 +152,40 @@ pub fn date_clock_seconds<Zone>(at: &impl At<Zone>, zone: &Zone) -> String {
 /// for example `2026-12-03 3:45:12 PM`. The offset that `text` carries does not
 /// reach the result.
 ///
-/// The crate of `zone` reads the text, and text that it does not read as a time comes
-/// back unchanged. The two crates part company on some text:
+/// `jiff` reads the text, and text that it does not read as a time comes back
+/// unchanged. Some text of the two kinds is not usual:
 ///
 /// - `jiff` also reads the shorter forms of [`jiff::fmt::temporal`], for example
 ///   `2026-12-03T13Z`, `20261203T130509Z` and `2026-12-03T13:05:09-05`.
-/// - `jiff` reads a second of 60 as 59, and `chrono` keeps the 60.
-/// - `jiff` does not read a fraction of more than 9 digits, which `chrono` cuts.
+/// - `jiff` reads a second of 60 as 59.
+/// - `jiff` does not read a fraction of more than 9 digits.
 #[must_use]
-pub fn rfc3339_date_clock_seconds<Zone, Instant>(text: &str, zone: &Zone) -> String
-where
-    Zone: ReadsRfc3339<Instant>,
-    Instant: At<Zone>,
-{
-    Zone::read(text).map_or_else(|| text.to_string(), |at| date_clock_seconds(&at, zone))
+pub fn rfc3339_date_clock_seconds(text: &str, zone: &TimeZone) -> String {
+    text.parse::<Timestamp>()
+        .map_or_else(|_| text.to_string(), |at| date_clock_seconds(&at, zone))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::Utc;
+    use jiff::tz::{offset, Offset};
 
     /// An instant of 2026-12-03 in UTC.
-    fn at(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 12, 3, hour, minute, second)
-            .single()
+    fn at(hour: i8, minute: i8, second: i8) -> Timestamp {
+        jiff::civil::date(2026, 12, 3)
+            .at(hour, minute, second, 0)
+            .to_zoned_datetime(TimeZone::UTC)
             .expect("the instant is valid")
+            .timestamp()
+    }
+
+    /// The zone `hours` east of UTC.
+    fn east(hours: i8) -> TimeZone {
+        TimeZone::fixed(offset(hours))
     }
 
     /// The four texts of one instant, in the order of the functions above.
-    fn texts<Zone>(at: &impl At<Zone>, zone: &Zone) -> [String; 4] {
+    fn texts(at: &impl At, zone: &TimeZone) -> [String; 4] {
         [
             clock(at, zone),
             clock_seconds(at, zone),
@@ -240,7 +197,7 @@ mod tests {
     #[test]
     fn an_hour_of_one_digit_has_no_leading_zero_and_no_leading_space() {
         assert_eq!(
-            texts(&at(15, 45, 12), &Utc),
+            texts(&at(15, 45, 12), &TimeZone::UTC),
             [
                 "3:45 PM",
                 "3:45:12 PM",
@@ -253,7 +210,7 @@ mod tests {
     #[test]
     fn midnight_is_12_am() {
         assert_eq!(
-            texts(&at(0, 0, 0), &Utc),
+            texts(&at(0, 0, 0), &TimeZone::UTC),
             [
                 "12:00 AM",
                 "12:00:00 AM",
@@ -266,7 +223,7 @@ mod tests {
     #[test]
     fn noon_is_12_pm() {
         assert_eq!(
-            texts(&at(12, 0, 0), &Utc),
+            texts(&at(12, 0, 0), &TimeZone::UTC),
             [
                 "12:00 PM",
                 "12:00:00 PM",
@@ -279,7 +236,7 @@ mod tests {
     /// The date moves with the zone too: 20:30 UTC is the next day in Tokyo.
     #[test]
     fn the_text_is_in_the_zone_of_the_reader() {
-        let tokyo = FixedOffset::east_opt(9 * 3600).expect("the offset is valid");
+        let tokyo = east(9);
         let expected = [
             "5:30 AM",
             "5:30:07 AM",
@@ -288,32 +245,70 @@ mod tests {
         ];
         let instant = at(20, 30, 7);
         assert_eq!(texts(&instant, &tokyo), expected);
-        let new_york = FixedOffset::west_opt(5 * 3600).expect("the offset is valid");
         assert_eq!(
-            texts(&instant.with_timezone(&new_york), &tokyo),
+            texts(&instant.to_zoned_datetime(east(-5)), &tokyo),
             expected,
             "the zone of the instant does not reach the text"
         );
     }
 
+    /// The offset of India is not a count of full hours.
+    #[test]
+    fn a_zone_can_have_an_offset_with_minutes() {
+        let india = TimeZone::fixed(
+            Offset::from_seconds(5 * 3600 + 30 * 60).expect("the offset of India is valid"),
+        );
+        assert_eq!(
+            date_clock_seconds(&at(20, 5, 9), &india),
+            "2026-12-04 1:35:09 AM"
+        );
+    }
+
     #[test]
     fn an_rfc_3339_time_gives_its_text_in_the_zone_of_the_reader() {
-        let west = FixedOffset::west_opt(4 * 3600).expect("the offset is valid");
         for (text, expected) in [
             ("2026-05-25T18:43:05.109Z", "2026-05-25 2:43:05 PM"),
+            ("2026-05-25T18:43:05.123456789Z", "2026-05-25 2:43:05 PM"),
             ("2026-05-25T18:43:05Z", "2026-05-25 2:43:05 PM"),
+            ("2026-05-25 18:43:05Z", "2026-05-25 2:43:05 PM"),
             // The date moves with the zone.
             ("2026-05-25T01:30:00Z", "2026-05-24 9:30:00 PM"),
+            ("2026-05-25T01:30:00+00:00", "2026-05-24 9:30:00 PM"),
             ("2026-05-25T18:43:05+09:00", "2026-05-25 5:43:05 AM"),
         ] {
-            assert_eq!(rfc3339_date_clock_seconds(text, &west), expected, "{text}");
+            assert_eq!(
+                rfc3339_date_clock_seconds(text, &east(-4)),
+                expected,
+                "{text}"
+            );
         }
     }
 
     #[test]
     fn text_that_is_not_an_rfc_3339_time_comes_back_unchanged() {
-        for text in ["not-a-timestamp", ""] {
-            assert_eq!(rfc3339_date_clock_seconds(text, &Utc), text);
+        for text in ["not-a-timestamp", "", "2026-05-25", "2026-05-25T18:43:05"] {
+            assert_eq!(rfc3339_date_clock_seconds(text, &TimeZone::UTC), text);
+        }
+    }
+
+    /// Each text that the documentation of [`rfc3339_date_clock_seconds`] names.
+    #[test]
+    fn the_text_that_is_not_usual_gives_what_the_documentation_tells() {
+        for (text, expected) in [
+            ("2026-12-03T13Z", "2026-12-03 9:00:00 AM"),
+            ("20261203T130509Z", "2026-12-03 9:05:09 AM"),
+            ("2026-12-03T13:05:09-05", "2026-12-03 2:05:09 PM"),
+            ("2026-12-03T13:05:60Z", "2026-12-03 9:05:59 AM"),
+            (
+                "2026-12-03T13:05:09.1234567890Z",
+                "2026-12-03T13:05:09.1234567890Z",
+            ),
+        ] {
+            assert_eq!(
+                rfc3339_date_clock_seconds(text, &east(-4)),
+                expected,
+                "{text}"
+            );
         }
     }
 
@@ -321,7 +316,10 @@ mod tests {
     fn each_width_is_the_width_of_the_longest_text_of_a_day() {
         let mut longest = [0; 4];
         for hour in 0..24 {
-            for (width, text) in longest.iter_mut().zip(texts(&at(hour, 45, 12), &Utc)) {
+            for (width, text) in longest
+                .iter_mut()
+                .zip(texts(&at(hour, 45, 12), &TimeZone::UTC))
+            {
                 *width = text.len().max(*width);
             }
         }
@@ -336,94 +334,24 @@ mod tests {
         );
     }
 
-    /// The last instant of chrono is past the end of its calendar in a zone that
-    /// is east of UTC. The text must not panic there.
+    /// The last instant of jiff is on the last day of its calendar in a zone that is
+    /// east of UTC. The text must not panic there.
     #[test]
     fn the_ends_of_the_calendar_give_a_text_in_each_zone() {
-        let east = FixedOffset::east_opt(14 * 3600).expect("the offset is valid");
-        let west = FixedOffset::west_opt(12 * 3600).expect("the offset is valid");
-        for instant in [DateTime::<Utc>::MIN_UTC, DateTime::<Utc>::MAX_UTC] {
-            for zone in [east, west] {
-                for text in texts(&instant, &zone) {
-                    assert!(text.ends_with(" AM") || text.ends_with(" PM"), "{text:?}");
-                }
-            }
-        }
-    }
-
-    /// The zone of the clock changes in the tests, in the database of each crate.
-    const NEW_YORK: &str = "America/New_York";
-
-    /// [`NEW_YORK`] as a zone of chrono and as a zone of jiff.
-    fn new_york() -> (chrono_tz::Tz, jiff::tz::TimeZone) {
-        (
-            NEW_YORK.parse().expect("chrono-tz holds the zone"),
-            jiff::tz::TimeZone::get(NEW_YORK)
-                .expect("the time zone database of the system holds the zone: install tzdata"),
-        )
-    }
-
-    /// The zone `seconds` east of UTC, as a zone of chrono and as a zone of jiff.
-    fn fixed(seconds: i32) -> (FixedOffset, jiff::tz::TimeZone) {
-        let offset = jiff::tz::Offset::from_seconds(seconds).expect("the offset is valid");
-        (
-            FixedOffset::east_opt(seconds).expect("the offset is valid"),
-            jiff::tz::TimeZone::fixed(offset),
-        )
-    }
-
-    /// The four texts of the instant `second` seconds after the epoch, in `zones`.
-    /// Fails when a time of jiff gives a text that differs from the time of chrono.
-    fn same_texts<Tz>(second: i64, zones: &(Tz, jiff::tz::TimeZone)) -> [String; 4]
-    where
-        Tz: TimeZone,
-        Tz::Offset: Display,
-    {
-        let (chrono_zone, jiff_zone) = zones;
-        let expected = texts(
-            &DateTime::from_timestamp(second, 0).expect("chrono holds the instant"),
-            chrono_zone,
-        );
-        let instant = jiff::Timestamp::from_second(second).expect("jiff holds the instant");
-        assert_eq!(texts(&instant, jiff_zone), expected, "{instant}");
-        // The zone of the time itself does not reach the text.
-        let (_, tokyo) = fixed(9 * 3600);
-        let zoned = instant.to_zoned_datetime(tokyo);
-        assert_eq!(texts(&zoned, jiff_zone), expected, "{zoned}");
-        expected
-    }
-
-    #[test]
-    fn a_time_of_jiff_gives_the_text_of_chrono_in_a_fixed_zone() {
-        let start = at(0, 0, 0).timestamp();
-        for offset in [
-            0,
-            9 * 3600,
-            5 * 3600 + 1800,
-            -5 * 3600,
-            14 * 3600,
-            -12 * 3600,
+        for (instant, zone, expected) in [
+            (Timestamp::MIN, east(-12), "-9999-01-01 1:59:59 PM"),
+            (Timestamp::MIN, east(14), "-9999-01-02 3:59:59 PM"),
+            (Timestamp::MAX, east(-12), "9999-12-30 10:00:00 AM"),
+            (Timestamp::MAX, east(14), "9999-12-31 12:00:00 PM"),
         ] {
-            let zones = fixed(offset);
-            // Each hour of a day, and a minute and a second of one digit.
-            for hour in 0..24 {
-                same_texts(start + hour * 3600 + 5 * 60 + 9, &zones);
-            }
+            assert_eq!(date_clock_seconds(&instant, &zone), expected);
         }
-        assert_eq!(
-            same_texts(start, &fixed(-5 * 3600)),
-            [
-                "7:00 PM",
-                "7:00:00 PM",
-                "2026-12-02 7:00 PM",
-                "2026-12-02 7:00:00 PM"
-            ]
-        );
     }
 
     #[test]
-    fn a_time_of_jiff_gives_the_text_of_chrono_on_each_side_of_a_clock_change() {
-        let zones = new_york();
+    fn the_text_is_right_on_each_side_of_a_clock_change() {
+        let new_york = TimeZone::get("America/New_York")
+            .expect("the time zone database of the system holds the zone: install tzdata");
         for (utc, expected) in [
             // The clocks go forward: 2:00 AM becomes 3:00 AM.
             ("2026-03-08T06:59:59Z", "2026-03-08 1:59:59 AM"),
@@ -432,99 +360,22 @@ mod tests {
             ("2026-11-01T05:59:59Z", "2026-11-01 1:59:59 AM"),
             ("2026-11-01T06:00:00Z", "2026-11-01 1:00:00 AM"),
         ] {
-            let instant = DateTime::parse_from_rfc3339(utc).expect("the text is RFC 3339");
-            let [.., date_clock_seconds] = same_texts(instant.timestamp(), &zones);
-            assert_eq!(date_clock_seconds, expected, "{utc}");
-            for text in [
-                rfc3339_date_clock_seconds(utc, &zones.0),
-                rfc3339_date_clock_seconds(utc, &zones.1),
-            ] {
-                assert_eq!(text, expected, "{utc}");
-            }
-        }
-    }
-
-    #[test]
-    fn a_zone_of_jiff_gives_the_rfc_3339_text_of_a_zone_of_chrono() {
-        let (chrono_zone, jiff_zone) = fixed(-4 * 3600);
-        for text in [
-            "2026-05-25T18:43:05Z",
-            "2026-05-25T18:43:05.109Z",
-            "2026-05-25T18:43:05.123456789Z",
-            "2026-05-25 18:43:05Z",
-            "2026-05-25T01:30:00+00:00",
-            "2026-05-25T18:43:05+09:00",
-            // Neither crate reads one of these as a time, thus each one stays unchanged.
-            "2026-05-25T18:43:05",
-            "2026-05-25",
-            "not-a-timestamp",
-            "",
-        ] {
             assert_eq!(
-                rfc3339_date_clock_seconds(text, &jiff_zone),
-                rfc3339_date_clock_seconds(text, &chrono_zone),
-                "{text}"
-            );
-        }
-    }
-
-    /// Each text that the documentation of [`rfc3339_date_clock_seconds`] names, with
-    /// the result for a zone of chrono and the result for a zone of jiff.
-    #[test]
-    fn the_two_crates_part_company_on_the_text_that_the_documentation_names() {
-        let (chrono_zone, jiff_zone) = fixed(-4 * 3600);
-        for (text, chrono_text, jiff_text) in [
-            ("2026-12-03T13Z", "2026-12-03T13Z", "2026-12-03 9:00:00 AM"),
-            (
-                "20261203T130509Z",
-                "20261203T130509Z",
-                "2026-12-03 9:05:09 AM",
-            ),
-            (
-                "2026-12-03T13:05:09-05",
-                "2026-12-03T13:05:09-05",
-                "2026-12-03 2:05:09 PM",
-            ),
-            (
-                "2026-12-03T13:05:60Z",
-                "2026-12-03 9:05:60 AM",
-                "2026-12-03 9:05:59 AM",
-            ),
-            (
-                "2026-12-03T13:05:09.1234567890Z",
-                "2026-12-03 9:05:09 AM",
-                "2026-12-03T13:05:09.1234567890Z",
-            ),
-        ] {
-            assert_eq!(
-                [
-                    rfc3339_date_clock_seconds(text, &chrono_zone),
-                    rfc3339_date_clock_seconds(text, &jiff_zone),
-                ],
-                [chrono_text, jiff_text],
-                "{text}"
+                rfc3339_date_clock_seconds(utc, &new_york),
+                expected,
+                "{utc}"
             );
         }
     }
 
     #[test]
     fn a_tz_value_that_names_no_zone_gives_the_zone_of_the_machine() {
-        let zone =
-            |tz: Option<&[u8]>| zone_or_machine(jiff::tz::TimeZone::try_system_with_tz_env(tz));
+        let zone = |tz: Option<&[u8]>| zone_or_machine(TimeZone::try_system_with_tz_env(tz));
         assert_eq!(
-            zone(Some(b"JST-9")).to_offset(jiff::Timestamp::UNIX_EPOCH),
-            jiff::tz::offset(9)
+            zone(Some(b"JST-9")).to_offset(Timestamp::UNIX_EPOCH),
+            offset(9)
         );
-        assert_eq!(zone(Some(b"")), jiff::tz::TimeZone::UTC);
+        assert_eq!(zone(Some(b"")), TimeZone::UTC);
         assert_eq!(zone(Some(b"America/New_Yrok")), zone(None));
-    }
-
-    #[test]
-    fn the_ends_of_the_calendar_of_jiff_give_the_text_of_chrono() {
-        for instant in [jiff::Timestamp::MIN, jiff::Timestamp::MAX] {
-            for offset in [14 * 3600, -12 * 3600] {
-                same_texts(instant.as_second(), &fixed(offset));
-            }
-        }
     }
 }

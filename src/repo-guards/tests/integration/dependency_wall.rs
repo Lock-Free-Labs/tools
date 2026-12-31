@@ -13,39 +13,53 @@ use std::path::Path;
 
 use crate::support::repository_root;
 use repo_guards::dependency_wall::{
-    DependencyWallError, Offender, Wall, CLIPBOARD, VERUS, VIDEO_FRAME,
+    DependencyWallError, Offender, Wall, CHRONO, CLIPBOARD, VERUS, VIDEO_FRAME,
 };
 use tempfile::TempDir;
 
-/// A guarded package, with its wall and its owner.
+/// A guarded package, with its wall and its owner. A wall with no owner refuses the
+/// package in each member.
 struct Guarded {
     wall: &'static Wall,
-    owner: &'static str,
+    owner: Option<&'static str>,
     package: &'static str,
 }
 
-static GUARDED: [Guarded; 4] = [
+static GUARDED: [Guarded; 6] = [
     Guarded {
         wall: &CLIPBOARD,
-        owner: "sysclip",
+        owner: Some("sysclip"),
         package: "arboard",
     },
     Guarded {
         wall: &VIDEO_FRAME,
-        owner: "termvideo",
+        owner: Some("termvideo"),
         package: "ab_glyph",
     },
     Guarded {
         wall: &VIDEO_FRAME,
-        owner: "termvideo",
+        owner: Some("termvideo"),
         package: "imageproc",
     },
     Guarded {
         wall: &VERUS,
-        owner: "proven",
+        owner: Some("proven"),
         package: "vstd",
     },
+    Guarded {
+        wall: &CHRONO,
+        owner: None,
+        package: "chrono",
+    },
+    Guarded {
+        wall: &CHRONO,
+        owner: None,
+        package: "chrono-tz",
+    },
 ];
+
+/// The member of a fixture that depends on no guarded package.
+const CLEAN_MEMBER: &str = "clean";
 
 fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().expect("path has a parent")).expect("create dirs");
@@ -65,18 +79,22 @@ impl Guarded {
         dir
     }
 
-    /// A workspace that holds the owner and nothing else.
+    /// A workspace with one correct member: the owner, or [`CLEAN_MEMBER`] when the
+    /// wall has no owner.
     fn base(&self) -> TempDir {
         let dir = self.empty_workspace();
-        add_member(
-            &dir,
-            self.owner,
-            &format!("[dependencies]\n{} = \"3\"", self.package),
-        );
+        match self.owner {
+            Some(owner) => add_member(
+                &dir,
+                owner,
+                &format!("[dependencies]\n{} = \"3\"", self.package),
+            ),
+            None => add_member(&dir, CLEAN_MEMBER, ""),
+        }
         dir
     }
 
-    /// The offenders in a workspace that holds the owner and the member `other`.
+    /// The offenders in the workspace of [`Guarded::base`] with the member `other`.
     /// The manifest of `other` holds `body`, with the guarded package in place of
     /// each `PACKAGE`.
     fn offenders_with(&self, body: &str) -> Vec<Offender> {
@@ -180,7 +198,7 @@ fn another_package_under_the_name_of_a_guarded_one_is_not_an_offender() {
 }
 
 #[test]
-fn a_workspace_with_only_the_owner_is_compliant() {
+fn a_workspace_with_only_a_correct_member_is_compliant() {
     for guarded in &GUARDED {
         let dir = guarded.base();
         let report = guarded
@@ -195,6 +213,9 @@ fn a_workspace_with_only_the_owner_is_compliant() {
 #[test]
 fn a_workspace_without_the_owner_is_an_error() {
     for guarded in &GUARDED {
+        let Some(expected) = guarded.owner else {
+            continue;
+        };
         let dir = guarded.empty_workspace();
         add_member(&dir, "other", "");
         let error = guarded
@@ -202,9 +223,28 @@ fn a_workspace_without_the_owner_is_an_error() {
             .audit(dir.path())
             .expect_err("no owner is a refusal");
         assert!(
-            matches!(&error, DependencyWallError::OwnerMissing { owner } if *owner == guarded.owner),
+            matches!(&error, DependencyWallError::OwnerMissing { owner } if *owner == expected),
             "{error}"
         );
+    }
+}
+
+/// A wall with no owner has no member that must be there. Thus an audit that reads no
+/// manifest must not give a clean report.
+#[test]
+fn a_workspace_with_no_member_is_an_error_for_a_wall_with_no_owner() {
+    for guarded in GUARDED.iter().filter(|guarded| guarded.owner.is_none()) {
+        // Cargo refuses a glob in `members` that finds nothing, but not an empty list.
+        let dir = TempDir::new().expect("temp dir");
+        write(
+            &dir.path().join("Cargo.toml"),
+            "[workspace]\nresolver = \"2\"\nmembers = []\n",
+        );
+        let error = guarded
+            .wall
+            .audit(dir.path())
+            .expect_err("no member is a refusal");
+        assert!(matches!(error, DependencyWallError::NoMembers), "{error}");
     }
 }
 
@@ -218,29 +258,61 @@ fn a_broken_member_manifest_is_an_error() {
     assert!(result.is_err(), "a manifest cargo cannot read is a refusal");
 }
 
+/// The text of the report for a workspace where the member `other` has a normal
+/// dependency on the guarded package.
+fn report_text(guarded: &Guarded) -> String {
+    let dir = guarded.base();
+    let body = format!("[dependencies]\n{} = \"3\"", guarded.package);
+    add_member(&dir, "other", &body);
+    let report = guarded
+        .wall
+        .audit(dir.path())
+        .expect("the audit reaches a verdict");
+    report.to_string()
+}
+
 #[test]
-fn the_report_names_the_member_the_package_and_the_owner() {
+fn the_report_names_the_member_the_package_and_the_fix() {
     for guarded in &GUARDED {
-        let dir = guarded.base();
-        let body = format!("[dependencies]\n{} = \"3\"", guarded.package);
-        add_member(&dir, "other", &body);
-        let report = guarded
-            .wall
-            .audit(dir.path())
-            .expect("the audit reaches a verdict");
-        let text = report.to_string();
+        let text = report_text(guarded);
+        let fix = guarded.owner.map_or_else(
+            || "Fix: remove each dependency above from its manifest, and use `jiff`".to_owned(),
+            |owner| format!("Depend on `{owner}` and "),
+        );
         for part in [
             "other (",
             &format!("normal dependency on `{}`", guarded.package),
-            &format!("Depend on `{}` and ", guarded.owner),
+            &fix,
         ] {
             assert!(text.contains(part), "{part:?} is not in:\n{text}");
         }
     }
 }
 
+/// The two verdicts of a wall with no owner name no owner.
 #[test]
-fn each_package_of_a_wall_has_only_its_owner_in_this_workspace() {
+fn a_report_of_a_wall_with_no_owner_names_no_owner() {
+    let guarded = GUARDED
+        .iter()
+        .find(|guarded| guarded.owner.is_none())
+        .expect("a wall has no owner");
+    let text = report_text(guarded);
+    assert!(
+        text.starts_with("dependencies on `chrono` and `chrono-tz` (1):\n"),
+        "{text}"
+    );
+    let clean = guarded
+        .wall
+        .audit(guarded.base().path())
+        .expect("the audit reaches a verdict");
+    assert_eq!(
+        clean.to_string(),
+        "no member depends on `chrono` and `chrono-tz` (1 members read)"
+    );
+}
+
+#[test]
+fn no_member_of_this_workspace_breaks_a_wall() {
     for guarded in &GUARDED {
         let report = guarded
             .wall

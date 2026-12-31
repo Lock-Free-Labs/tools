@@ -115,14 +115,10 @@ trippy-privilege = "0.13.0"
 
 # Date/time
 #
-# `chrono` is unmaintained (RUSTSEC-2026-0543), and `jiff` replaces it. The two
-# are here side by side until each crate moves. Use `jiff` in a new crate.
-chrono = { version = "0.4", features = ["serde"] }
+# No crate depends on `chrono` or on `chrono-tz`, which are unmaintained.
+# `repo_guards::dependency_wall` holds this rule. Use `jiff`.
 jiff = { version = "1.1", features = ["serde"] }
-interim = { version = "0.2.3", features = ["chrono_0_4"] }
-# The IANA time zone database, for tests that need a zone with summer time
-# without a change to TZ for the whole process.
-chrono-tz = "0.10.4"
+interim = { version = "0.2.3", features = ["jiff_1"] }
 
 # Concurrency
 rayon = "1.11"
@@ -265,7 +261,8 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 tokio-rustls = "0.26"
 
 # Platform-specific
-procfs = "0.17"
+# The default features turn on `chrono`, and no tool uses a time of `procfs`.
+procfs = { version = "0.17", default-features = false, features = ["flate2"] }
 core-foundation = "0.10"
 core-foundation-sys = "0.8"
 io-kit-sys = "0.5"
@@ -334,7 +331,7 @@ rusqlite = { version = "0.43", features = ["bundled"] }
 
 # Type generation. The `specta::Type` derives on the msgs IPC types feed the
 # TypeScript exporter below.
-specta = { version = "=2.0.0-rc.22", features = ["derive", "chrono"] }
+specta = { version = "=2.0.0-rc.22", features = ["derive"] }
 # TypeScript exporter for the specta types. It needs the pinned specta version.
 specta-typescript = "=0.0.9"
 

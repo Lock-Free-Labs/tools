@@ -52,8 +52,8 @@
 //! - A closure, and code that reads or writes with no function of its own.
 //! - A `Duration` with a different name, through `use … as` or a type alias, and a
 //!   `Duration` that is deeper in a type, for example `Option<Duration>` as a
-//!   parameter, or `Result<Option<Duration>, _>` as a result. `chrono::TimeDelta`
-//!   is such a different name.
+//!   parameter, or `Result<Option<Duration>, _>` as a result.
+//!   `jiff::SignedDuration` is such a different name.
 //! - A function in a macro whose signature does not parse, for example with a
 //!   `$name` of `macro_rules!`.
 //!

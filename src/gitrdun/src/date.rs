@@ -1,19 +1,25 @@
 use anyhow::{anyhow, Result};
-use chrono::format::{parse, Parsed, StrftimeItems};
-use chrono::{
-    DateTime, Datelike, Days, Duration, FixedOffset, Local, Months, NaiveDate, NaiveDateTime,
-    Offset, TimeZone, Weekday,
-};
 use interim::{parse_date_string, parse_duration, Dialect, Interval};
+use jiff::{
+    civil::{Date, DateTime, Weekday},
+    tz::{AmbiguousOffset, Offset, TimeZone},
+    SignedDuration, Span, Timestamp, ZonedDateTime,
+};
 
-/// Format a local time for a person, for example
+/// The current time in the time zone of the reader.
+#[must_use]
+pub fn now() -> ZonedDateTime {
+    Timestamp::now().to_zoned_datetime(clocktext::system_zone())
+}
+
+/// Format a time for a person in its own time zone, for example
 /// `Thursday, December 03, 2026 at 3:45 PM`.
 #[must_use]
-pub fn long_date_clock(at: &DateTime<Local>) -> String {
+pub fn long_date_clock(at: &ZonedDateTime) -> String {
     format!(
         "{} at {}",
-        at.date_naive().format("%A, %B %d, %Y"),
-        clocktext::clock(at, &Local)
+        at.date().strftime("%A, %B %d, %Y"),
+        clocktext::clock(at, at.time_zone())
     )
 }
 
@@ -52,16 +58,16 @@ impl Unit {
     /// Go back `count` of this unit from `now`.
     ///
     /// Months go back to the start of the day. Gives `None` when the result is
-    /// not a time that `chrono` can hold.
-    fn go_back(&self, count: u32, now: DateTime<Local>) -> Option<DateTime<Local>> {
+    /// not a time that `jiff` can hold.
+    fn go_back(&self, count: u32, now: &ZonedDateTime) -> Option<ZonedDateTime> {
         match self {
             Self::Seconds(seconds) => {
                 let seconds = seconds.checked_mul(i64::from(count))?;
-                with_local_form(now.checked_sub_signed(Duration::try_seconds(seconds)?)?)
+                now.checked_sub(SignedDuration::from_secs(seconds)).ok()
             }
             Self::Months(months) => {
-                let months = Months::new(months.checked_mul(count)?);
-                start_of_day(now.date_naive().checked_sub_months(months)?)
+                let months = Span::new().try_months(months.checked_mul(count)?).ok()?;
+                start_of_day(now.date().checked_sub(months).ok()?, now.time_zone())
             }
         }
     }
@@ -78,32 +84,25 @@ fn count_and_unit(text: &str) -> Option<(u32, Unit)> {
     Some((digits.parse().ok()?, Unit::from_name(name.trim())?))
 }
 
-/// The first and the last instant at which the local clocks show `clock`.
+/// The first and the last instant at which the clocks of `zone` show `clock`.
 ///
 /// The two are not the same when the clocks go back over `clock`. Gives `None` when
 /// the clocks skip `clock`.
-///
-/// `Local.from_local_datetime` of `chrono` 0.4.46 gives the second instant as the
-/// `earliest`, and it also gives an instant that shows a different clock time. Thus
-/// this function takes the offset of the day before and of the day after, and keeps
-/// each instant that shows `clock`.
-fn instants_of(clock: NaiveDateTime) -> Option<(DateTime<Local>, DateTime<Local>)> {
-    let instants = [Duration::days(-1), Duration::days(1)]
-        .into_iter()
-        .filter_map(|distance| {
-            let near = Local.from_utc_datetime(&clock.checked_add_signed(distance)?);
-            let at = Local.from_utc_datetime(&clock.checked_sub_offset(near.offset().fix())?);
-            (at.naive_local() == clock).then_some(at)
-        });
-    Some((instants.clone().min()?, instants.max()?))
+fn instants_of(clock: DateTime, zone: &TimeZone) -> Option<(ZonedDateTime, ZonedDateTime)> {
+    let instants = zone.to_ambiguous_zoned_datetime(clock);
+    if matches!(instants.offset(), AmbiguousOffset::Gap { .. }) {
+        return None;
+    }
+    Some((instants.clone().earlier().ok()?, instants.later().ok()?))
 }
 
-/// The first moment of `day` in the local time zone.
+/// The first moment of `day` in `zone`.
 ///
 /// This moment is 12:00 AM, but for a day that starts later because the clocks
-/// go forward at midnight.
-fn start_of_day(day: NaiveDate) -> Option<DateTime<Local>> {
-    (0..24).find_map(|hour| Some(instants_of(day.and_hms_opt(hour, 0, 0)?)?.0))
+/// go forward at midnight. Gives `None` when the clocks skip all of the day.
+fn start_of_day(day: Date, zone: &TimeZone) -> Option<ZonedDateTime> {
+    let start = day.to_zoned_datetime(zone.clone()).ok()?;
+    (start.date() == day).then_some(start)
 }
 
 /// The largest count of digits of a number of a date, which is a year.
@@ -124,7 +123,7 @@ const WORDS: [&str; 11] = [
     "z",
 ];
 
-/// The full names of the weekdays.
+/// The full names of the weekdays, from the first day of a week of `jiff`.
 const WEEKDAYS: [&str; 7] = [
     "monday",
     "tuesday",
@@ -157,6 +156,12 @@ const MIN_NAME_LETTERS: usize = 3;
 /// True if `word` is three letters or more from the start of one of `names`.
 fn is_name(word: &str, names: &[&str]) -> bool {
     word.len() >= MIN_NAME_LETTERS && names.iter().any(|name| name.starts_with(word))
+}
+
+/// The weekday that `word` names, as `is_name` tells. `word` is in lower case.
+fn weekday(word: &str) -> Option<Weekday> {
+    let place = WEEKDAYS.iter().position(|name| is_name(word, &[name]))?;
+    Weekday::from_monday_zero_offset(i8::try_from(place).ok()?).ok()
 }
 
 /// `word` as `interim` must get it, or `None` if it is not a word of a date.
@@ -195,10 +200,25 @@ fn can_follow(word: &str, before: &str) -> bool {
 ///
 /// Gives `None` for each other text, also for text after the offset, and for an
 /// offset of 24 hours or more.
-fn offset_from_utc(text: &str) -> Option<FixedOffset> {
-    let mut parsed = Parsed::new();
-    parse(&mut parsed, text, StrftimeItems::new("%#z")).ok()?;
-    parsed.to_fixed_offset().ok()
+fn offset_from_utc(text: &str) -> Option<Offset> {
+    let (sign, digits) = match text.split_at_checked(1)? {
+        ("z", "") => return Some(Offset::UTC),
+        ("+", digits) => (1, digits),
+        ("-", digits) => (-1, digits),
+        _ => return None,
+    };
+    let below = |limit: i32, digits: &str| {
+        let is_number = digits.len() == 2 && digits.chars().all(|c| c.is_ascii_digit());
+        let number = digits.parse().ok().filter(|number| *number < limit);
+        number.filter(|_| is_number)
+    };
+    let (hours, minutes) = digits.split_at_checked(2)?;
+    let hours = below(24, hours)?;
+    let minutes = match minutes.trim_start_matches([':', ' ']) {
+        "" => 0,
+        minutes => below(60, minutes)?,
+    };
+    Offset::from_seconds(sign * (hours * 60 + minutes) * 60).ok()
 }
 
 /// `text` in a form that `interim` reads correctly, and the offset from UTC that
@@ -227,7 +247,7 @@ fn offset_from_utc(text: &str) -> Option<FixedOffset> {
 ///
 /// `interim` never gets an offset: this function cuts it off the clock time, and
 /// refuses it after a date.
-fn readable(text: &str) -> Option<(String, Option<FixedOffset>)> {
+fn readable(text: &str) -> Option<(String, Option<Offset>)> {
     let is_digit = |c: char| c.is_ascii_digit();
     let text: Vec<char> = text.trim().to_ascii_lowercase().chars().collect();
     let mut readable = String::new();
@@ -306,13 +326,6 @@ fn readable(text: &str) -> Option<(String, Option<FixedOffset>)> {
     (hour_fits && parts_fit && !count_goes_forward).then_some((readable, offset))
 }
 
-/// `at`, if `chrono` can also hold its local form. Without that form, the text and
-/// the local day of the time panic.
-pub(crate) fn with_local_form(at: DateTime<Local>) -> Option<DateTime<Local>> {
-    let local = at.naive_utc().checked_add_offset(at.offset().fix());
-    local.map(|_| at)
-}
-
 /// The first and the last instant that `text` names. The two are not the same only
 /// for a clock time that comes two times.
 ///
@@ -322,34 +335,37 @@ pub(crate) fn with_local_form(at: DateTime<Local>) -> Option<DateTime<Local>> {
     clippy::disallowed_methods,
     reason = "`readable` gives only a text that `interim` reads correctly"
 )]
-fn read_date(text: &str, now: DateTime<Local>) -> Option<(DateTime<Local>, DateTime<Local>)> {
+fn read_date(text: &str, now: &ZonedDateTime) -> Option<(ZonedDateTime, ZonedDateTime)> {
     let (text, offset) = readable(text)?;
-    let one = |at| (at, at);
+    let one = |at: ZonedDateTime| (at.clone(), at);
     match parse_duration(&text) {
         // A day is 24 hours, as for `--start 7d`. `interim` goes back to the same
         // clock time, which is not 24 hours when the clocks change.
         Ok(Interval::Days(days)) => {
-            return now.checked_add_signed(Duration::days(days.into())).map(one);
+            let hours = SignedDuration::from_hours(i64::from(days) * 24);
+            return now.checked_add(hours).ok().map(one);
         }
         Ok(Interval::Seconds(seconds)) => {
-            return now
-                .checked_add_signed(Duration::seconds(seconds.into()))
-                .map(one);
+            let seconds = SignedDuration::from_secs(seconds.into());
+            return now.checked_add(seconds).ok().map(one);
         }
         _ => {}
     }
 
     // The clocks of UTC skip no time, thus `interim` reads the digits as they are.
-    let digits = parse_date_string(&text, now.naive_local().and_utc(), Dialect::Uk).ok()?;
-    let clock = digits.naive_utc();
+    let now_in_utc = TimeZone::UTC.to_zoned_datetime(now.datetime()).ok()?;
+    let clock = parse_date_string(&text, now_in_utc, Dialect::Uk)
+        .ok()?
+        .datetime();
+    let zone = now.time_zone();
     match offset {
         // An offset names one instant.
         Some(offset) => {
-            let at = offset.from_local_datetime(&clock).single()?;
-            Some(one(at.with_timezone(&Local)))
+            let at = offset.to_timestamp(clock).ok()?;
+            Some(one(at.to_zoned_datetime(zone.clone())))
         }
-        None if text.contains([':', '.']) => instants_of(clock),
-        None => start_of_day(clock.date()).map(one),
+        None if text.contains([':', '.']) => instants_of(clock, zone),
+        None => start_of_day(clock.date(), zone).map(one),
     }
 }
 
@@ -369,24 +385,25 @@ fn read_date(text: &str, now: DateTime<Local>) -> Option<(DateTime<Local>, DateT
 ///
 /// Returns an error if the text has none of these forms, or if it names a time
 /// after `now`. The message gives the forms that work.
-pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> {
+pub fn parse_start(text: &str, now: &ZonedDateTime) -> Result<ZonedDateTime> {
     let unknown =
         || anyhow!("Could not read the start `{text}`. Write, for example, {START_FORMS}.");
 
     let text = text.trim();
     let lower = text.to_ascii_lowercase();
-    let today = now.date_naive();
+    let today = now.date();
 
-    let day = match (lower.as_str(), lower.parse::<Weekday>()) {
-        ("today", _) => Some(today),
-        ("yesterday", _) => today.pred_opt(),
-        (_, Ok(weekday)) => {
-            today.checked_sub_days(Days::new(today.weekday().days_since(weekday).into()))
-        }
-        _ => None,
+    let days_ago = match lower.as_str() {
+        "today" => Some(0),
+        "yesterday" => Some(1),
+        word => weekday(word).map(|weekday| today.weekday().since(weekday)),
     };
-    if let Some(day) = day {
-        return start_of_day(day).ok_or_else(unknown);
+    if let Some(days_ago) = days_ago {
+        return today
+            .checked_sub(Span::new().days(days_ago))
+            .ok()
+            .and_then(|day| start_of_day(day, now.time_zone()))
+            .ok_or_else(unknown);
     }
 
     if let Some((count, unit)) = count_and_unit(&lower) {
@@ -401,13 +418,13 @@ pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> 
     }
 
     let (start, _) = read_date(text, now).ok_or_else(unknown)?;
-    if start <= now {
+    if start <= *now {
         return Ok(start);
     }
     // In January, `february` is the February of this year, which did not come yet.
     read_date(&format!("last {text}"), now)
         .map(|(start, _)| start)
-        .filter(|start| *start <= now)
+        .filter(|start| start <= now)
         .ok_or_else(|| {
             anyhow!(
                 "The start `{text}` is {}, and that time is in the future. Write a start in the \
@@ -428,7 +445,7 @@ pub fn parse_start(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> 
 ///
 /// Returns an error if the text is not a time. The message gives the forms that
 /// work.
-pub fn parse_end(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> {
+pub fn parse_end(text: &str, now: &ZonedDateTime) -> Result<ZonedDateTime> {
     match count_and_unit(&text.trim().to_ascii_lowercase()) {
         Some((count, unit)) => unit.go_back(count, now),
         None => read_date(text, now).map(|(_, end)| end),
@@ -439,24 +456,19 @@ pub fn parse_end(text: &str, now: DateTime<Local>) -> Result<DateTime<Local>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use jiff::{civil::date, tz::offset};
 
     #[test]
     fn long_date_clock_writes_the_day_and_a_12_hour_clock_with_one_space() {
-        let at = Local
-            .with_ymd_and_hms(2026, 12, 3, 15, 45, 0)
-            .single()
-            .expect("a local time that exists in each zone");
+        let on_thursday = |hour, minute| {
+            let clock = date(2026, 12, 3).at(hour, minute, 0, 0);
+            let at = TimeZone::fixed(offset(-5)).to_zoned_datetime(clock);
+            long_date_clock(&at.expect("a fixed offset has each clock time"))
+        };
         assert_eq!(
-            long_date_clock(&at),
+            on_thursday(15, 45),
             "Thursday, December 03, 2026 at 3:45 PM"
         );
-        let morning = Local
-            .with_ymd_and_hms(2026, 12, 3, 0, 5, 0)
-            .single()
-            .expect("a local time that exists in each zone");
-        assert_eq!(
-            long_date_clock(&morning),
-            "Thursday, December 03, 2026 at 12:05 AM"
-        );
+        assert_eq!(on_thursday(0, 5), "Thursday, December 03, 2026 at 12:05 AM");
     }
 }

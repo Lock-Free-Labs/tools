@@ -717,7 +717,7 @@ mod tests {
         assert_eq!(list[1].chat_id, new);
         assert_eq!(list[1].message_count, 1);
         assert_eq!(
-            list[0].last_message_date.map(|d| d.timestamp()),
+            list[0].last_message_date.map(|d| d.timestamp().as_second()),
             Some(BASE + 50)
         );
     }
@@ -813,7 +813,9 @@ mod tests {
         assert_eq!(conversation.message_count, 2);
         assert_eq!(conversation.last_message_preview, "two");
         assert_eq!(
-            conversation.last_message_date.map(|d| d.timestamp()),
+            conversation
+                .last_message_date
+                .map(|d| d.timestamp().as_second()),
             Some(BASE + 20)
         );
     }
@@ -868,9 +870,9 @@ mod tests {
         assert!(!messages[2].is_from_me);
         assert_eq!(messages[3].sender, "Me");
         assert!(messages[3].is_from_me);
-        let utc = messages[3].date.expect("date").with_timezone(&chrono::Utc);
-        assert_eq!(utc.timestamp(), BASE + 10);
-        assert_eq!(utc.to_rfc3339(), "2023-11-14T22:13:30+00:00");
+        let at = messages[3].date.expect("date").timestamp();
+        assert_eq!(at.as_second(), BASE + 10);
+        assert_eq!(at.to_string(), "2023-11-14T22:13:30Z");
     }
 
     #[test]
@@ -1163,7 +1165,7 @@ mod tests {
 
     #[test]
     fn the_extreme_dates_do_not_panic_and_keep_their_own_value() {
-        // No i64 nanosecond count is out of chrono's range, so only 0 gives null.
+        // No i64 nanosecond count is out of jiff's range, so only 0 gives null.
         let fx = ChatDbFixture::new();
         let chat = fx.add_chat("extremes", None, 45);
         for date in [i64::MAX, i64::MIN] {

@@ -1,18 +1,18 @@
 //! Holds the text of the report of `--lines`: the two tables and the footer.
 
 use crate::support::{january, options, Workspace};
-use chrono::NaiveDate;
 use git2::Oid;
 use gitrdun::git::{CommitInfo, ScanOptions};
 use gitrdun::lines::{render, CountedCommit, NotCounted, RepositoryLines, Rows, LARGE_COMMIT_ROWS};
+use jiff::civil::{date, Date};
 use std::path::PathBuf;
 
-fn day(day: u32) -> NaiveDate {
-    january(day, 12).date_naive()
+fn day(day: i8) -> Date {
+    january(day, 12).date()
 }
 
 /// A commit of January `day` with these rows.
-fn commit(day: u32, code: u64, tests: u64, deleted: u64) -> CountedCommit {
+fn commit(day: i8, code: u64, tests: u64, deleted: u64) -> CountedCommit {
     CountedCommit {
         commit: CommitInfo {
             oid: Oid::ZERO_SHA1,
@@ -127,7 +127,7 @@ Tue Jan 6        1     1      2      3        3
 fn a_range_of_two_years_shows_the_year_of_each_day() {
     let report = render(
         &[repository("/code/a", vec![commit(5, 1, 2, 3)])],
-        NaiveDate::from_ymd_opt(2025, 12, 31).expect("a date"),
+        date(2025, 12, 31),
         day(6),
     );
     assert!(report.contains("\nMon Jan 5 2026 "), "{report}");

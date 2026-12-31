@@ -22,7 +22,8 @@ specta.workspace = true
 buildinfo.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-chrono.workspace = true
+clocktext.workspace = true
+jiff.workspace = true
 thiserror.workspace = true
 log.workspace = true
 env_logger.workspace = true
@@ -36,8 +37,6 @@ tauri-build.workspace = true
 rusqlite = { workspace = true, features = ["trace"] }
 tempfile.workspace = true
 childenv.workspace = true
-# A zone with summer time, for the tests of the offset of each date.
-chrono-tz.workspace = true
 specta-typescript.workspace = true
 testwait.workspace = true
 # The lockfile test reads Cargo.lock and pnpm-lock.yaml.
