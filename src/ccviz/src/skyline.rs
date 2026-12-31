@@ -3,7 +3,6 @@
 use std::path::{Path, PathBuf};
 
 use jiff::civil::Date;
-use jiff::tz::TimeZone;
 
 use crate::skyline::engine::EngineError;
 use crate::skyline::grid::{EmptyYear, Grid, Scale, Year};
@@ -149,7 +148,7 @@ impl SkylineArgs {
     /// cannot be made. A transcript that cannot be read is not an error.
     pub fn run(&self, job: &Job) -> Result<(), SkylineError> {
         let (projects_dir, reading) = self.source.read()?;
-        let totals = daily_totals(&reading.entries, self.measure, &TimeZone::system());
+        let totals = daily_totals(&reading.entries, self.measure, &clocktext::system_zone());
         let grid =
             Grid::new(job.year, &totals, self.scale).map_err(|EmptyYear| SkylineError::Empty {
                 projects_dir,

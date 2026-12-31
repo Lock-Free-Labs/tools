@@ -1625,6 +1625,7 @@ dependencies = [
  "childenv",
  "clap",
  "claude-transcript",
+ "clocktext",
  "dirs",
  "gitscratch",
  "indicatif",

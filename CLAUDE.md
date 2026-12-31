@@ -1276,6 +1276,8 @@ signature, or the prompt of a model. Such a call says so at its site with
 
 - `beta` - the default title of a recording
 - `cctop` - the clock of the change log
+- `ccviz` - the time zone of each day, and of the current year of `ccviz skyline`. It
+  shows no clock
 - `chf` - the date and the clock of each row
 - `crap` - the `STARTED` and `LAST` columns of `crap --status`, and the times of
   `crap --forks`
