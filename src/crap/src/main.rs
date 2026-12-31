@@ -2979,7 +2979,7 @@ fn run_forks(
     }
     print!(
         "{}",
-        fork_log::format_log_report(session_id, &forks, &chain, &TimeZone::system())
+        fork_log::format_log_report(session_id, &forks, &chain, &clocktext::system_zone())
     );
     if scan {
         println!();
@@ -3078,7 +3078,7 @@ fn run_dir_status(projects_dir: &Path, json: bool) -> ! {
     } else {
         print!(
             "{}",
-            format_dir_statuses(&pwd, &reports, &TimeZone::system())
+            format_dir_statuses(&pwd, &reports, &clocktext::system_zone())
         );
     }
     exit(0);

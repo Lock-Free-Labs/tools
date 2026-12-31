@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::job::Job;
 use crate::money::Usd;
@@ -278,7 +278,7 @@ pub fn job_cost(
     job: &Job,
     visibility: Visibility,
     prices: Option<&Prices>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> JobCost {
     let zero = JobCost::Known(Usd::ZERO);
     if job
@@ -326,7 +326,7 @@ pub fn run_cost(
     jobs: &[Job],
     visibility: Visibility,
     prices: Option<&Prices>,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Option<RunCost> {
     if jobs.is_empty() {
         return None;
@@ -399,6 +399,8 @@ impl fmt::Display for RunCost {
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
 
     #[test]
@@ -542,13 +544,12 @@ mod tests {
         }
     }
 
-    use chrono::TimeZone;
-
     use crate::job::{JobId, RunnerName};
     use crate::run::RunState;
 
-    fn at(hour: u32, minute: u32, second: u32) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 5, hour, minute, second)
+    fn at(hour: u32, minute: u32, second: u32) -> Timestamp {
+        format!("2026-11-05T{hour:02}:{minute:02}:{second:02}Z")
+            .parse()
             .unwrap()
     }
 
@@ -562,7 +563,7 @@ mod tests {
             labels: labels.iter().map(|l| (*l).to_owned()).collect(),
             created_at: Some(start),
             started_at: seconds.map(|_| start),
-            completed_at: seconds.map(|s| start + chrono::Duration::seconds(s)),
+            completed_at: seconds.map(|s| start + SignedDuration::from_secs(s)),
             url: String::new(),
         }
     }
@@ -570,8 +571,8 @@ mod tests {
     /// The sample job of issue 639: 26 minutes 17 seconds, 27 billed minutes.
     fn sample_job() -> Job {
         let mut sample = job(&["ubuntu-latest"], RunState::Passed, None);
-        sample.started_at = Some(Utc.with_ymd_and_hms(2026, 11, 5, 12, 30, 14).unwrap());
-        sample.completed_at = Some(Utc.with_ymd_and_hms(2026, 11, 5, 12, 56, 31).unwrap());
+        sample.started_at = Some(at(12, 30, 14));
+        sample.completed_at = Some(at(12, 56, 31));
         sample
     }
 
@@ -718,7 +719,7 @@ mod tests {
         let mut running = running;
         running.started_at = Some(at(12, 30, 14));
         let cost = |seconds: i64| {
-            let now = at(12, 30, 14) + chrono::Duration::seconds(seconds);
+            let now = at(12, 30, 14) + SignedDuration::from_secs(seconds);
             job_cost(&running, Visibility::Private, None, now)
         };
         assert_eq!(cost(0), known(6, 0));

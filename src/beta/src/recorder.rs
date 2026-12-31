@@ -118,7 +118,7 @@ impl RecordingSession {
             timestamp: get_timestamp(),
             duration: 0.0,
             command,
-            title: default_title(&Timestamp::now(), &TimeZone::system()),
+            title: default_title(&Timestamp::now(), &clocktext::system_zone()),
             env: std::collections::HashMap::new(),
             chapters: Vec::new(),
             annotations: Vec::new(),
@@ -792,7 +792,9 @@ pub async fn record(
         anyhow::bail!("beta record must be run in a terminal");
     }
 
-    let output_path = output.unwrap_or_else(|| default_output_path(&ZonedDateTime::now()));
+    let output_path = output.unwrap_or_else(|| {
+        default_output_path(&Timestamp::now().to_zoned_datetime(clocktext::system_zone()))
+    });
 
     if output_path.exists() {
         anyhow::bail!("Output file already exists: {}", output_path.display());

@@ -38,8 +38,9 @@ use std::process::{Command, Output};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
 use ghrest::{parse_response, EtagEntry, Response};
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use runlimit::{run_with_limit, RunFailure};
 use serde::Deserialize;
 
@@ -111,9 +112,9 @@ struct RunJson {
     head_sha: Option<String>,
     status: Option<String>,
     conclusion: Option<String>,
-    run_started_at: Option<DateTime<Utc>>,
-    created_at: DateTime<Utc>,
-    updated_at: DateTime<Utc>,
+    run_started_at: Option<Timestamp>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
     html_url: String,
     repository: Option<RepositoryJson>,
 }
@@ -204,9 +205,9 @@ struct JobJson {
     name: Option<String>,
     status: Option<String>,
     conclusion: Option<String>,
-    started_at: Option<DateTime<Utc>>,
-    created_at: Option<DateTime<Utc>>,
-    completed_at: Option<DateTime<Utc>>,
+    started_at: Option<Timestamp>,
+    created_at: Option<Timestamp>,
+    completed_at: Option<Timestamp>,
     html_url: Option<String>,
     runner_name: Option<String>,
     labels: Option<Vec<String>>,
@@ -251,7 +252,7 @@ fn parse_jobs(body: &str) -> Result<JobsPage, SourceError> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RunQuery {
     /// Every run created at or after the start of the UTC hour of this time.
-    CreatedSince(DateTime<Utc>),
+    CreatedSince(Timestamp),
     /// Every run that is in progress, in the queue, requested, or waiting (for
     /// an approval or for another run of its concurrency group).
     Active,
@@ -312,7 +313,7 @@ pub struct EventList {
     /// `since`. The list then holds each merge queue event from that time on
     /// and lacks the older ones. `None` when the fetch reached `since` or the
     /// end of the events.
-    pub cut_at: Option<DateTime<Utc>>,
+    pub cut_at: Option<Timestamp>,
 }
 
 /// Where `ha` gets its data. `GhSource` is the real one.
@@ -451,11 +452,7 @@ pub trait Source: Send + Sync {
     /// # Errors
     ///
     /// Returns a [`SourceError`] when a page of events cannot be fetched.
-    fn queue_events_of(
-        &self,
-        repo: &RepoName,
-        since: DateTime<Utc>,
-    ) -> Result<EventList, SourceError>;
+    fn queue_events_of(&self, repo: &RepoName, since: Timestamp) -> Result<EventList, SourceError>;
 
     /// Gives the head branch of each pull request of `pulls` that GitHub
     /// finds. A pull request that GitHub cannot find (`NOT_FOUND`), or that
@@ -1122,11 +1119,7 @@ impl Source for GhSource {
     /// time of the oldest event of that page. Each page goes through the
     /// `ETag` cache. An event that moves from one page to the next between two
     /// requests is kept once.
-    fn queue_events_of(
-        &self,
-        repo: &RepoName,
-        since: DateTime<Utc>,
-    ) -> Result<EventList, SourceError> {
+    fn queue_events_of(&self, repo: &RepoName, since: Timestamp) -> Result<EventList, SourceError> {
         let mut events = Vec::new();
         let mut cut_at = None;
         for number in 1..=MAX_PAGES {
@@ -1188,13 +1181,19 @@ const MAX_PAGES: u32 = 10;
 ///
 /// The text stays the same for one hour. The path of a request thus stays the
 /// same between refreshes, and the `ETag` of GitHub can match.
+///
+/// A year before the year 0 has a sign and then four digits, for example
+/// `-0999`. `jiff` counts the sign as a part of the width, thus such a year has
+/// the width 5.
 #[expect(clippy::disallowed_methods, reason = "the GitHub API reads the text")]
-fn hour_start(time: DateTime<Utc>) -> String {
-    let seconds = time.timestamp().div_euclid(3600) * 3600;
-    DateTime::<Utc>::from_timestamp(seconds, 0)
-        .unwrap_or(time)
-        .format("%Y-%m-%dT%H:%M:%SZ")
-        .to_string()
+fn hour_start(time: Timestamp) -> String {
+    let utc = TimeZone::UTC.to_datetime(time);
+    let form = if utc.year() < 0 {
+        "%05Y-%m-%dT%H:00:00Z"
+    } else {
+        "%Y-%m-%dT%H:00:00Z"
+    };
+    utc.strftime(form).to_string()
 }
 
 /// Reads the three `X-Ratelimit` headers of `response`.
@@ -1206,7 +1205,7 @@ fn rate_of(response: &Response) -> Option<RateLimit> {
     Some(RateLimit {
         limit: number("x-ratelimit-limit")?,
         remaining: number("x-ratelimit-remaining")?,
-        reset: DateTime::from_timestamp(reset, 0)?,
+        reset: Timestamp::from_second(reset).ok()?,
     })
 }
 
@@ -1436,7 +1435,7 @@ struct EntryNodes {
 struct EntryJson {
     position: u32,
     state: String,
-    enqueued_at: DateTime<Utc>,
+    enqueued_at: Timestamp,
     /// The commit of the merge group. GitHub gives `null` while it did not
     /// make the merge group.
     head_commit: Option<EntryCommitJson>,
@@ -1506,7 +1505,7 @@ fn parse_entries(body: &str, repo: &RepoName) -> Result<Vec<QueueEntry>, SourceE
 struct EventJson {
     id: u64,
     event: String,
-    created_at: DateTime<Utc>,
+    created_at: Timestamp,
     actor: Option<ActorJson>,
     issue: Option<EventIssueJson>,
 }
@@ -1531,7 +1530,7 @@ struct EventsPage {
     /// The number of events on the page, of every kind.
     count: usize,
     /// The time of the oldest event on the page. `None` for an empty page.
-    oldest: Option<DateTime<Utc>>,
+    oldest: Option<Timestamp>,
     /// The merge queue events of the page, each one with its event ID.
     events: Vec<(u64, QueueEvent)>,
 }
@@ -1668,7 +1667,7 @@ struct UsageBody {
 /// One element of `usageItems`. Only the fields that `ha` reads are here.
 #[derive(Deserialize)]
 struct UsageJson {
-    date: DateTime<Utc>,
+    date: Timestamp,
     product: String,
     #[serde(rename = "grossAmount")]
     gross_amount: Usd,
@@ -1773,7 +1772,7 @@ pub(crate) mod test_answers {
 
 #[cfg(test)]
 mod tests {
-
+    use jiff::SignedDuration;
     use tempfile::TempDir;
 
     use super::test_answers::{ACCEPTED, CREATED};
@@ -1808,7 +1807,7 @@ mod tests {
         RepoName::parse(text).expect("a valid repository")
     }
 
-    fn time(text: &str) -> DateTime<Utc> {
+    fn time(text: &str) -> Timestamp {
         text.parse().expect("a valid time")
     }
 
@@ -2354,6 +2353,43 @@ mod tests {
                 "api",
                 "-i",
                 "repos/timmattison/tools/actions/runs?per_page=100&page=1&created=%3E%3D2026-09-24T21:00:00Z"
+            ]]
+        );
+    }
+
+    /// The text of the hour for each length of a year. A year before the year 0 has
+    /// a sign and then four digits.
+    #[test]
+    fn the_hour_of_a_created_since_query_has_the_same_text_for_each_window() {
+        for (since, hour) in [
+            ("2026-12-30T12:00:00Z", "2026-12-30T12:00:00Z"),
+            ("2026-12-30T12:59:59.999999999Z", "2026-12-30T12:00:00Z"),
+            // A time before 1970 with a part of a second stays in its own hour.
+            ("1969-12-31T23:59:59.5Z", "1969-12-31T23:00:00Z"),
+            ("0987-06-05T04:03:02Z", "0987-06-05T04:00:00Z"),
+            ("0000-01-01T00:30:00Z", "0000-01-01T00:00:00Z"),
+            ("-000001-12-31T23:59:59Z", "-0001-12-31T23:00:00Z"),
+            ("-000999-01-01T00:00:01Z", "-0999-01-01T00:00:00Z"),
+            ("-001000-12-31T23:59:59Z", "-1000-12-31T23:00:00Z"),
+            (&Timestamp::MIN.to_string(), "-9999-01-02T01:00:00Z"),
+            (&Timestamp::MAX.to_string(), "9999-12-30T22:00:00Z"),
+        ] {
+            assert_eq!(hour_start(time(since)), hour, "{since}");
+        }
+    }
+
+    #[test]
+    fn the_smallest_time_of_the_calendar_keeps_its_created_filter() {
+        let stub = Stub::new("cat \"$dir/page1.out\"");
+        stub.file("page1.out", &ok_output(RUNS_JSON));
+        let query = RunQuery::CreatedSince(Timestamp::MIN);
+        stub.source().runs_of(&repo("o/r"), query).expect("runs");
+        assert_eq!(
+            stub.requests(),
+            [[
+                "api",
+                "-i",
+                "repos/o/r/actions/runs?per_page=100&page=1&created=%3E%3D-9999-01-02T01:00:00Z"
             ]]
         );
     }
@@ -3034,6 +3070,30 @@ mod tests {
         assert_eq!(source.lock_etags().len(), 1);
     }
 
+    /// `jiff` holds no time after 9999-12-30T22:00:00.999999999Z.
+    #[test]
+    fn a_time_after_the_calendar_is_a_bad_response() {
+        let stub = Stub::new("cat \"$dir/page1.out\"");
+        let body = RUNS_JSON.replace("2026-09-24T21:57:56Z", "9999-12-31T23:59:59Z");
+        assert_ne!(body, RUNS_JSON);
+        stub.file("page1.out", &ok_output(&body));
+        let result = stub.source().runs_of(&repo("o/r"), since_query());
+        assert!(
+            matches!(result, Err(SourceError::BadResponse(_))),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn a_reset_after_the_calendar_gives_no_rate_limit() {
+        let stub = Stub::new("cat \"$dir/page1.out\"");
+        let after = Timestamp::MAX.as_second() + 1;
+        stub.file("page1.out", &rated_output(RUNS_JSON, 10, after));
+        let source = stub.source();
+        source.runs_of(&repo("o/r"), since_query()).expect("runs");
+        assert_eq!(source.rate_limit(), None);
+    }
+
     #[test]
     fn a_304_with_no_cached_page_is_a_bad_response() {
         let stub = Stub::new("cat \"$dir/not-modified.out\"; exit 1");
@@ -3061,7 +3121,7 @@ mod tests {
         RateLimit {
             limit: 5000,
             remaining,
-            reset: DateTime::from_timestamp(reset, 0).expect("a valid time"),
+            reset: Timestamp::from_second(reset).expect("a valid time"),
         }
     }
 
@@ -4555,16 +4615,12 @@ mod tests {
     /// A page of `count` labeled events with the IDs `last_id` down to
     /// `last_id - count + 1`. Each event is one minute older than the one
     /// before it, from `newest`.
-    fn label_page(last_id: u64, count: u64, newest: DateTime<Utc>) -> String {
-        #[expect(
-            clippy::disallowed_methods,
-            reason = "the text is the time of an event as the GitHub API writes it"
-        )]
+    fn label_page(last_id: u64, count: u64, newest: Timestamp) -> String {
         let rows: Vec<(u64, String)> = (0..count)
             .map(|index| {
                 let minutes = i64::try_from(index).expect("a small index");
-                let at = newest - chrono::TimeDelta::minutes(minutes);
-                (last_id - index, at.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+                let at = newest - SignedDuration::from_mins(minutes);
+                (last_id - index, at.to_string())
             })
             .collect();
         let events: Vec<EventRow<'_>> = rows
@@ -4681,7 +4737,7 @@ mod tests {
         );
         // The oldest event of the first page is 99 minutes older than the
         // newest one, thus still newer than `since`.
-        let since = newest - chrono::TimeDelta::minutes(100);
+        let since = newest - SignedDuration::from_mins(100);
         let list = stub
             .source()
             .queue_events_of(&repo("o/r"), since)
@@ -4698,7 +4754,7 @@ mod tests {
         let newest = time("2026-10-22T17:00:00Z");
         stub.file("page1.out", &ok_output(&label_page(300, 100, newest)));
         stub.file("page2.out", &ok_output(&label_page(200, 100, newest)));
-        let since = newest - chrono::TimeDelta::minutes(50);
+        let since = newest - SignedDuration::from_mins(50);
         let list = stub
             .source()
             .queue_events_of(&repo("o/r"), since)
@@ -4712,8 +4768,8 @@ mod tests {
         let stub = job_pages_stub(10);
         let newest = time("2026-10-22T17:00:00Z");
         for page in 1..=10_u64 {
-            let first = newest
-                - chrono::TimeDelta::minutes(i64::try_from((page - 1) * 100).expect("small"));
+            let first =
+                newest - SignedDuration::from_mins(i64::try_from((page - 1) * 100).expect("small"));
             stub.file(
                 &format!("page{page}.out"),
                 &ok_output(&label_page(1000 - (page - 1) * 100, 100, first)),
@@ -4721,7 +4777,7 @@ mod tests {
         }
         // The oldest event of page 10 is 999 minutes older than the newest
         // one, and `since` is far older than that.
-        let since = newest - chrono::TimeDelta::days(14);
+        let since = newest - SignedDuration::from_hours(14 * 24);
         let list = stub
             .source()
             .queue_events_of(&repo("o/r"), since)
@@ -4734,7 +4790,7 @@ mod tests {
                 .is_some_and(|path| path.ends_with("page=10")),
             "{requests:?}"
         );
-        assert_eq!(list.cut_at, Some(newest - chrono::TimeDelta::minutes(999)));
+        assert_eq!(list.cut_at, Some(newest - SignedDuration::from_mins(999)));
     }
 
     #[test]

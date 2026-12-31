@@ -12,7 +12,8 @@ use ccviz::skyline::SkylineArgs;
 use ccviz::stream::StreamArgs;
 use clap::error::ErrorKind;
 use clap::{Args, Command, Parser, Subcommand};
-use jiff::ZonedDateTime;
+use jiff::civil::Date;
+use jiff::Timestamp;
 
 /// The subcommand of [`View::Stream`], as its usage line names it.
 const STREAM_COMMAND: &str = "ccviz stream";
@@ -65,7 +66,7 @@ fn main() -> ExitCode {
             Ok(range) => args.run(range).map_err(|error| error.to_string()),
             Err(error) => usage_error::<ReplayArgs>(REPLAY_COMMAND, error),
         },
-        View::Skyline(args) => match args.job(ZonedDateTime::now().date()) {
+        View::Skyline(args) => match args.job(today()) {
             Ok(job) => args.run(&job).map_err(|error| error.to_string()),
             Err(error) => usage_error::<SkylineArgs>(SKYLINE_COMMAND, error),
         },
@@ -77,6 +78,13 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Gives the current date in the time zone of the reader.
+fn today() -> Date {
+    Timestamp::now()
+        .to_zoned_datetime(clocktext::system_zone())
+        .date()
 }
 
 /// Stops the process with a usage error of the subcommand `command`, whose

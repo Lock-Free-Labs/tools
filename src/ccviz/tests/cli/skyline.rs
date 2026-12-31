@@ -7,7 +7,7 @@ use std::process::Command;
 use ccviz::skyline::engine::install_command;
 use gitscratch::testing::executable::write_executable;
 
-use super::{assert_no_file, message, run, stderr, stdout, Fixture, SECRET};
+use super::{assert_no_file, message, run, stderr, stdout, Fixture, NO_ZONE, SECRET};
 
 /// The directory of a project whose name a model must never hold.
 const SECRET_PROJECT: &str = "SECRET-PROJECT";
@@ -283,6 +283,23 @@ fn a_day_is_a_day_of_the_local_time_zone() {
 
     // The first entry is at 03:28 UTC on Tuesday, 22 December 2026.
     assert_eq!(places, [Some("5.600".into()), Some("8.400".into())]);
+}
+
+#[test]
+fn a_tz_value_that_names_no_zone_gives_the_days_of_the_machine() {
+    let fixture = Fixture::new();
+    let script = |command: &mut Command| {
+        let output = run(command);
+        assert!(output.status.success(), "{}", stderr(&output));
+        fs::read_to_string(fixture.work().join("ccviz-skyline.sculta")).expect("the script")
+    };
+
+    let machine = script(fixture.skyline(&["--script-only"]).env_remove("TZ"));
+
+    assert_eq!(
+        script(fixture.skyline(&["--script-only"]).env("TZ", NO_ZONE)),
+        machine
+    );
 }
 
 #[test]

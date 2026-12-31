@@ -20,7 +20,7 @@
 //!
 //! | The crate | The instant | The zone of the system |
 //! | --- | --- | --- |
-//! | `jiff` | [`jiff::Timestamp`] or [`jiff::ZonedDateTime`] | [`jiff::tz::TimeZone::system`] |
+//! | `jiff` | [`jiff::Timestamp`] or [`jiff::ZonedDateTime`] | [`system_zone`] |
 //! | `chrono` | [`chrono::DateTime`] | [`chrono::Local`] |
 //!
 //! # Columns
@@ -145,6 +145,28 @@ impl ReadsRfc3339<jiff::Timestamp> for jiff::tz::TimeZone {
     fn read(text: &str) -> Option<jiff::Timestamp> {
         text.parse().ok()
     }
+}
+
+/// Gives the zone of the reader: the zone that `TZ` names, or the zone of the
+/// machine when `TZ` is not set or `jiff` cannot read its value. A machine with no
+/// zone that `jiff` can read gives UTC.
+///
+/// `jiff` keeps its answer for 5 minutes. Thus a program that runs for a long time
+/// asks again at each frame.
+#[must_use]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "this function is the one entrance that the ban of the system zone points to"
+)]
+pub fn system_zone() -> jiff::tz::TimeZone {
+    zone_or_machine(jiff::tz::TimeZone::try_system())
+}
+
+/// Gives `zone`, the answer of [`jiff::tz::TimeZone::try_system`], or the zone of
+/// the machine when that answer is an error. The last choice is UTC.
+fn zone_or_machine(zone: Result<jiff::tz::TimeZone, jiff::Error>) -> jiff::tz::TimeZone {
+    zone.or_else(|_| jiff::tz::TimeZone::try_system_with_tz_env(None))
+        .unwrap_or(jiff::tz::TimeZone::UTC)
 }
 
 /// Gives the clock of `at` in `zone`, for example `3:45 PM`.
@@ -483,6 +505,18 @@ mod tests {
                 "{text}"
             );
         }
+    }
+
+    #[test]
+    fn a_tz_value_that_names_no_zone_gives_the_zone_of_the_machine() {
+        let zone =
+            |tz: Option<&[u8]>| zone_or_machine(jiff::tz::TimeZone::try_system_with_tz_env(tz));
+        assert_eq!(
+            zone(Some(b"JST-9")).to_offset(jiff::Timestamp::UNIX_EPOCH),
+            jiff::tz::offset(9)
+        );
+        assert_eq!(zone(Some(b"")), jiff::tz::TimeZone::UTC);
+        assert_eq!(zone(Some(b"America/New_Yrok")), zone(None));
     }
 
     #[test]

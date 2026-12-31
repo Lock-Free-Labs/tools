@@ -237,7 +237,7 @@ fn hosts_report(hosts: &[Host], format: OutputFormat) -> Result<Report> {
         return Ok(Report::of_empty_collection(format).with_note(NO_HOSTS));
     }
 
-    let report = Report::of_document(render_hosts(hosts, format, &TimeZone::system())?);
+    let report = Report::of_document(render_hosts(hosts, format, &clocktext::system_zone())?);
 
     // The count and the hint are for a person who reads the table. A program
     // that reads `--output json` has the array, and the array holds the count.

@@ -19,14 +19,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use unicode_width::UnicodeWidthStr;
 
 use crate::cost::{job_cost, run_cost, JobCost, PriceBook, RunCost};
 use crate::estimate::{Estimates, Remaining};
 use crate::job::{Job, JobId, RunnerName};
 use crate::queue::{Departure, History, Outcome, PullNumber, QueueEntry};
-use crate::run::{keep_first_of_each_id, Run, RunId, RunState};
+use crate::run::{keep_first_of_each_id, time_before, Run, RunId, RunState};
 use crate::target::RepoName;
 
 /// One of the lists on the board, in the order that the board shows them:
@@ -174,7 +174,7 @@ pub enum Row<'a> {
         remaining: Option<Remaining>,
         /// The end of a finished run (see `run_end`). `None` for an active
         /// run.
-        ended: Option<DateTime<Utc>>,
+        ended: Option<Timestamp>,
         /// The estimated list-price cost of the jobs that the board holds for
         /// the run, at the time of the view. It is `None` when the board holds
         /// no good job for the run: before the first answer, after a failed
@@ -197,7 +197,7 @@ pub enum Row<'a> {
         run: &'a Run,
         /// The end of its run (the `ended` of the run row). `None` for a job
         /// of an active run.
-        run_ended: Option<DateTime<Utc>>,
+        run_ended: Option<Timestamp>,
         /// The estimated list-price cost of the job at the time of the view.
         cost: JobCost,
         /// The time that the job has left, from the passed jobs of the same
@@ -288,7 +288,7 @@ fn last_good_jobs(answer: Option<&Jobs>) -> &[Job] {
 ///    ended before the new attempt started.
 /// 5. Else it gives the earlier one of that time and `run.updated_at`. The end
 ///    is never later than the last update of the run.
-fn run_end(run: &Run, answer: Option<&Jobs>) -> DateTime<Utc> {
+fn run_end(run: &Run, answer: Option<&Jobs>) -> Timestamp {
     let jobs = last_good_jobs(answer);
     if jobs.iter().any(|job| job.state.is_active()) {
         return run.updated_at;
@@ -354,7 +354,7 @@ enum ItemKey {
     Entry(RepoName, PullNumber),
     /// A pull request that left the merge queue of a repository at a time. A
     /// pull request can leave a queue more than one time.
-    Departure(RepoName, PullNumber, DateTime<Utc>),
+    Departure(RepoName, PullNumber, Timestamp),
     /// A run.
     Run(RunId),
 }
@@ -400,7 +400,7 @@ pub struct Board {
     runs: BTreeMap<RepoName, Vec<Run>>,
     errors: BTreeMap<RepoName, String>,
     /// The time of the last good read of each repository.
-    read_at: BTreeMap<RepoName, DateTime<Utc>>,
+    read_at: BTreeMap<RepoName, Timestamp>,
     selected: Option<Selection>,
     offset: usize,
     /// The height in rows of the last view, or 0 before the first view.
@@ -425,7 +425,7 @@ struct QueueBook {
     /// The last good departures.
     departures: Vec<Departure>,
     /// The `cut_at` of the last good history.
-    cut_at: Option<DateTime<Utc>>,
+    cut_at: Option<Timestamp>,
     /// The text of the error of the last answer, when a read of it failed.
     error: Option<String>,
 }
@@ -485,7 +485,7 @@ impl Board {
     /// Stores the runs of one repository and clears the error of that repository.
     /// `read_at` is the time of this good read. A repeated run ID keeps its
     /// first run only.
-    pub fn replace(&mut self, repo: RepoName, runs: Vec<Run>, read_at: DateTime<Utc>) {
+    pub fn replace(&mut self, repo: RepoName, runs: Vec<Run>, read_at: Timestamp) {
         self.errors.remove(&repo);
         self.read_at.insert(repo.clone(), read_at);
         self.store_runs(repo, runs);
@@ -527,7 +527,7 @@ impl Board {
     /// sorted by repository. The time is the last good read, or `None` when
     /// the repository never had one.
     #[must_use]
-    pub fn stale(&self) -> Vec<(&RepoName, Option<DateTime<Utc>>)> {
+    pub fn stale(&self) -> Vec<(&RepoName, Option<Timestamp>)> {
         self.errors
             .keys()
             .map(|repo| (repo, self.read_at.get(repo).copied()))
@@ -597,7 +597,7 @@ impl Board {
     }
 
     /// All rows of the board at time `now`.
-    pub fn rows(&mut self, now: DateTime<Utc>) -> Vec<Row<'_>> {
+    pub fn rows(&mut self, now: Timestamp) -> Vec<Row<'_>> {
         self.settle(now);
         self.build_rows(now)
     }
@@ -607,7 +607,7 @@ impl Board {
     /// The selected row is an item row (a pull request or a run) or a job
     /// row. An item row also keeps its header and the start of its block in
     /// view. A job row keeps only itself.
-    pub fn view(&mut self, now: DateTime<Utc>, height: usize) -> View<'_> {
+    pub fn view(&mut self, now: Timestamp, height: usize) -> View<'_> {
         self.settle(now);
         self.height = height;
         if let Some(height) = NonZeroUsize::new(height) {
@@ -629,11 +629,8 @@ impl Board {
     }
 
     /// The start of the window at `now`: the oldest time that the window holds.
-    fn window_start(&self, now: DateTime<Utc>) -> DateTime<Utc> {
-        chrono::Duration::from_std(self.window)
-            .ok()
-            .and_then(|window| now.checked_sub_signed(window))
-            .unwrap_or(DateTime::<Utc>::MIN_UTC)
+    fn window_start(&self, now: Timestamp) -> Timestamp {
+        time_before(now, self.window)
     }
 
     /// Whether the row of `run` shows the waiting marker and the run waited
@@ -658,11 +655,8 @@ impl Board {
     /// `Board::settle` drops the jobs of a hidden run, and the wait then
     /// starts at `run.started_at`, which is never later than the old wait
     /// start. Thus a hidden run stays hidden until a job runs.
-    fn is_stuck(&self, run: &Run, now: DateTime<Utc>) -> bool {
-        let cutoff = chrono::Duration::from_std(STUCK_WAIT)
-            .ok()
-            .and_then(|wait| now.checked_sub_signed(wait))
-            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+    fn is_stuck(&self, run: &Run, now: Timestamp) -> bool {
+        let cutoff = time_before(now, STUCK_WAIT);
         let jobs = last_good_jobs(self.jobs.get(&run.id));
         let marker = run.state.shown_with_jobs(jobs.iter().map(|job| job.state));
         let wait_start = jobs
@@ -688,7 +682,7 @@ impl Board {
     /// comes back with its update as the end, and the worker does not fetch
     /// the jobs again. Thus such a run keeps its row, and its finish time can
     /// be older than the start of the window.
-    fn sections(&self, now: DateTime<Utc>) -> (Vec<&Run>, Vec<&Run>) {
+    fn sections(&self, now: Timestamp) -> (Vec<&Run>, Vec<&Run>) {
         let mut active: Vec<&Run> = self
             .runs
             .values()
@@ -714,11 +708,11 @@ impl Board {
     /// The history of a repository is whole from its own `cut_at` on, thus
     /// all of them are whole only from the latest `cut_at` on. A history that
     /// no cut shortened is whole from the start of the window.
-    fn history_start(&self, now: DateTime<Utc>) -> DateTime<Utc> {
+    fn history_start(&self, now: Timestamp) -> Timestamp {
         self.queues
             .values()
             .filter_map(|book| book.cut_at)
-            .fold(self.window_start(now), DateTime::max)
+            .fold(self.window_start(now), Timestamp::max)
     }
 
     /// How far back the merge history reaches at `now`, or `None` when it
@@ -726,10 +720,10 @@ impl Board {
     /// history short of the window. A cut that is older than the start of the
     /// window falls in the margin of the read and gives `None`.
     #[must_use]
-    pub fn history_reach(&self, now: DateTime<Utc>) -> Option<Duration> {
+    pub fn history_reach(&self, now: Timestamp) -> Option<Duration> {
         let start = self.history_start(now);
         if start > self.window_start(now) {
-            (now - start).to_std().ok()
+            Duration::try_from(now.duration_since(start)).ok()
         } else {
             None
         }
@@ -741,7 +735,7 @@ impl Board {
     /// shows while it left the queue inside the window, and the departures
     /// are sorted newest first. A departure that is older than the reach of
     /// the history (see [`Board::history_reach`]) does not show.
-    fn queue_sections(&self, now: DateTime<Utc>) -> (Vec<&QueueEntry>, Vec<&Departure>) {
+    fn queue_sections(&self, now: Timestamp) -> (Vec<&QueueEntry>, Vec<&Departure>) {
         let mut entries: Vec<&QueueEntry> = self
             .queues
             .values()
@@ -765,7 +759,7 @@ impl Board {
 
     /// All items that show at `now`, in the order of the board: the entries,
     /// the active runs, the departures, and the recent runs.
-    fn shown_items(&self, now: DateTime<Utc>) -> Vec<Item<'_>> {
+    fn shown_items(&self, now: Timestamp) -> Vec<Item<'_>> {
         let (entries, departures) = self.queue_sections(now);
         let (active, recent) = self.sections(now);
         entries
@@ -778,7 +772,7 @@ impl Board {
     }
 
     /// All runs that show at `now`, in the order of the board: active, then recent.
-    fn shown_runs(&self, now: DateTime<Utc>) -> Vec<&Run> {
+    fn shown_runs(&self, now: Timestamp) -> Vec<&Run> {
         let (active, recent) = self.sections(now);
         active.into_iter().chain(recent).collect()
     }
@@ -801,7 +795,7 @@ impl Board {
     ///
     /// Each shown item gives its own slot. Each run then gives one slot for
     /// each of its job rows.
-    fn selectable_rows(&self, now: DateTime<Utc>) -> Vec<Selection> {
+    fn selectable_rows(&self, now: Timestamp) -> Vec<Selection> {
         let mut slots = Vec::new();
         for (position, item) in self.shown_items(now).into_iter().enumerate() {
             let key = item.key();
@@ -846,7 +840,7 @@ impl Board {
     /// selected, or the last job when the old position is past the end. A
     /// re-run gives new job IDs, thus the highlight then stays on the job of
     /// the same name. When the run shows no job row, the run row is selected.
-    fn settle(&mut self, now: DateTime<Utc>) {
+    fn settle(&mut self, now: Timestamp) {
         let items = self.shown_items(now);
         let position = match &self.selected {
             None => 0,
@@ -938,7 +932,7 @@ impl Board {
     /// builds one [`Estimates`] index for the frame from the shown runs and
     /// their last good jobs. Each job row carries its time left from it, and
     /// each run row carries the estimate of the time until the run finishes.
-    fn build_rows(&self, now: DateTime<Utc>) -> Vec<Row<'_>> {
+    fn build_rows(&self, now: Timestamp) -> Vec<Row<'_>> {
         let selected = self.selected.as_ref();
         let mut rows = Vec::new();
         let mut first = 0;
@@ -1046,7 +1040,7 @@ impl Board {
         &'a self,
         active: &[&'a Run],
         recent: &[&'a Run],
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Estimates<'a> {
         Estimates::new(
             active
@@ -1099,7 +1093,7 @@ impl Board {
     /// `set_jobs` gives its jobs. A run that is already expanded changes
     /// nothing. On a job row, the run is already expanded. A pull request
     /// row, or no selection, changes nothing.
-    pub fn expand(&mut self, now: DateTime<Utc>) {
+    pub fn expand(&mut self, now: Timestamp) {
         self.settle(now);
         if let Some(id) = self.selected.as_ref().and_then(Selection::run) {
             self.expanded.insert(id);
@@ -1110,7 +1104,7 @@ impl Board {
     /// section of the finished runs. Each run shows its jobs at once when the
     /// board holds an answer for it. Else it shows a loading row. The selection
     /// stays on its row. A run that comes to the board later arrives collapsed.
-    pub fn expand_all(&mut self, now: DateTime<Utc>) {
+    pub fn expand_all(&mut self, now: Timestamp) {
         self.settle(now);
         let shown: Vec<RunId> = self.shown_runs(now).iter().map(|run| run.id).collect();
         self.expanded.extend(shown);
@@ -1120,7 +1114,7 @@ impl Board {
     /// the run, thus the run row keeps its marker. On a job row, the selection
     /// goes to the row of that run. A run that is not expanded, a pull request
     /// row, or no selection changes nothing.
-    pub fn collapse(&mut self, now: DateTime<Utc>) {
+    pub fn collapse(&mut self, now: Timestamp) {
         self.settle(now);
         if let Some(id) = self.selected.as_ref().and_then(Selection::run) {
             self.expanded.remove(&id);
@@ -1130,7 +1124,7 @@ impl Board {
     /// Collapses every run. The board keeps the job answer of each run, thus
     /// each run row keeps its marker. On a job row, the selection goes to the
     /// row of that run.
-    pub fn collapse_all(&mut self, now: DateTime<Utc>) {
+    pub fn collapse_all(&mut self, now: Timestamp) {
         self.settle(now);
         self.expanded.clear();
     }
@@ -1171,7 +1165,7 @@ impl Board {
 
     /// The repository and the ID of each expanded run that shows at `now`.
     /// The app sends this set to the worker each time it changes.
-    pub fn expanded(&mut self, now: DateTime<Utc>) -> BTreeSet<(RepoName, RunId)> {
+    pub fn expanded(&mut self, now: Timestamp) -> BTreeSet<(RepoName, RunId)> {
         self.settle(now);
         self.shown_runs(now)
             .into_iter()
@@ -1185,7 +1179,7 @@ impl Board {
     /// `Board::sections` decides the list. The app sends it to the worker each
     /// time it changes (`Command::RecentRuns`).
     #[must_use]
-    pub fn recent_runs(&self, now: DateTime<Utc>) -> Vec<(RepoName, RunId)> {
+    pub fn recent_runs(&self, now: Timestamp) -> Vec<(RepoName, RunId)> {
         self.sections(now)
             .1
             .into_iter()
@@ -1194,7 +1188,7 @@ impl Board {
     }
 
     /// Moves the selection to the next row: an item row or a job row.
-    pub fn select_next(&mut self, now: DateTime<Utc>) {
+    pub fn select_next(&mut self, now: Timestamp) {
         self.settle(now);
         self.move_selection(now, |index, rows| Some((index + 1).min(rows.len() - 1)));
     }
@@ -1207,7 +1201,7 @@ impl Board {
     /// that it can mark at or above the target. A target past the end gives
     /// the last row. When no such row lies below the selection, the selection
     /// moves one row. The selection stops on the last row and does not wrap.
-    pub fn select_next_page(&mut self, now: DateTime<Utc>) {
+    pub fn select_next_page(&mut self, now: Timestamp) {
         self.settle(now);
         let page = self.page();
         self.move_selection(now, |index, rows| {
@@ -1222,7 +1216,7 @@ impl Board {
     }
 
     /// Moves the selection to the previous row: an item row or a job row.
-    pub fn select_previous(&mut self, now: DateTime<Utc>) {
+    pub fn select_previous(&mut self, now: Timestamp) {
         self.settle(now);
         self.move_selection(now, |index, _| Some(index.saturating_sub(1)));
     }
@@ -1236,7 +1230,7 @@ impl Board {
     /// gives the first row. When no such row lies above the selection, the
     /// selection moves one row. The selection stops on the first row and does
     /// not wrap.
-    pub fn select_previous_page(&mut self, now: DateTime<Utc>) {
+    pub fn select_previous_page(&mut self, now: Timestamp) {
         self.settle(now);
         let page = self.page();
         self.move_selection(now, |index, rows| {
@@ -1265,7 +1259,7 @@ impl Board {
     /// too when `target` gives `None`.
     fn move_selection(
         &mut self,
-        now: DateTime<Utc>,
+        now: Timestamp,
         target: impl Fn(usize, &[usize]) -> Option<usize>,
     ) {
         let slots = self.selectable_rows(now);
@@ -1293,7 +1287,7 @@ impl Board {
 
     /// Gives the item of the selection at `now`, and the job when a job row is
     /// selected. The value is `None` when the board has no item.
-    fn selected_item(&mut self, now: DateTime<Utc>) -> Option<(Item<'_>, Option<&Job>)> {
+    fn selected_item(&mut self, now: Timestamp) -> Option<(Item<'_>, Option<&Job>)> {
         self.settle(now);
         self.settled_item(now)
     }
@@ -1301,7 +1295,7 @@ impl Board {
     /// Does the work of `selected_item` with no `settle`. The caller calls
     /// `settle` first. A shared borrow lets the caller read the board while
     /// it holds the item.
-    fn settled_item(&self, now: DateTime<Utc>) -> Option<(Item<'_>, Option<&Job>)> {
+    fn settled_item(&self, now: Timestamp) -> Option<(Item<'_>, Option<&Job>)> {
         let Selection {
             item: (key, _),
             job,
@@ -1322,7 +1316,7 @@ impl Board {
     /// pull request row is selected.
     ///
     /// It calls `settle` first, as `selected_link` does.
-    pub fn selected_target(&mut self, now: DateTime<Utc>) -> Option<(&Run, Option<&Job>)> {
+    pub fn selected_target(&mut self, now: Timestamp) -> Option<(&Run, Option<&Job>)> {
         match self.selected_item(now)? {
             (Item::Run(run), job) => Some((run, job)),
             (Item::Entry(_) | Item::Departure(_), _) => None,
@@ -1331,7 +1325,7 @@ impl Board {
 
     /// The number of the pull request of the selected row, or `None` when the
     /// selected row is not a merge queue row.
-    pub fn selected_pull(&mut self, now: DateTime<Utc>) -> Option<PullNumber> {
+    pub fn selected_pull(&mut self, now: Timestamp) -> Option<PullNumber> {
         match self.selected_item(now)?.0 {
             Item::Entry(entry) => Some(entry.pull),
             Item::Departure(departure) => Some(departure.pull),
@@ -1349,7 +1343,7 @@ impl Board {
     /// the pull request. On a run row, this is the address of the run. On a
     /// job row, this is the address of the job, and the address of the run
     /// when the job has none.
-    pub fn selected_link(&mut self, now: DateTime<Utc>) -> Option<Link> {
+    pub fn selected_link(&mut self, now: Timestamp) -> Option<Link> {
         self.settle(now);
         let (item, job) = self.settled_item(now)?;
         if let Item::Entry(entry) = item {
@@ -1541,14 +1535,14 @@ struct JobView<'a> {
     /// The billing prices of each account that `ha` could read.
     prices: &'a PriceBook,
     /// The time of the view. The job sum and the cost of a run read it.
-    now: DateTime<Utc>,
+    now: Timestamp,
 }
 
 /// The sum of the runner times of `jobs` at `now`, or `None` for no job.
 ///
 /// A job that adds nothing (`Job::runner_time` gives `None`) counts as zero.
 /// An empty slice gives `None`, because a run with no good job has no sum.
-fn job_sum(jobs: &[Job], now: DateTime<Utc>) -> Option<Duration> {
+fn job_sum(jobs: &[Job], now: Timestamp) -> Option<Duration> {
     if jobs.is_empty() {
         return None;
     }
@@ -1631,7 +1625,7 @@ fn push_runs<'a>(
 fn push_jobs<'a>(
     rows: &mut Vec<Row<'a>>,
     run: &'a Run,
-    run_ended: Option<DateTime<Utc>>,
+    run_ended: Option<Timestamp>,
     answer: Option<&'a Jobs>,
     selected: Option<(JobId, usize)>,
     view: JobView<'a>,
@@ -1716,14 +1710,12 @@ mod tests {
     use crate::queue::{EntryState, Outcome};
     use crate::run::CommitSha;
     use crate::target::OwnerName;
-    use chrono::{Duration as Span, TimeZone};
+    use jiff::SignedDuration;
 
     const HOUR: u64 = 3600;
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 10, 14, 12, 0, 0)
-            .single()
-            .expect("a valid time")
+    fn now() -> Timestamp {
+        at("2026-10-14T12:00:00Z")
     }
 
     fn repo(text: &str) -> RepoName {
@@ -1741,9 +1733,9 @@ mod tests {
             branch: "main".to_owned(),
             title: format!("run {id}"),
             state,
-            started_at: now() - Span::minutes(started),
-            created_at: now() - Span::minutes(started),
-            updated_at: now() - Span::minutes(updated),
+            started_at: now() - SignedDuration::from_mins(started),
+            created_at: now() - SignedDuration::from_mins(started),
+            updated_at: now() - SignedDuration::from_mins(updated),
             url: format!("https://example.test/{repo_text}/runs/{id}"),
         }
     }
@@ -2159,8 +2151,8 @@ mod tests {
     /// Makes a run that finished `seconds` before `now()`.
     fn finished_run(id: u64, state: RunState, started_secs: i64, finished_secs: i64) -> Run {
         let mut made = run(id, "a/x", state, 0, 0);
-        made.started_at = now() - Span::seconds(started_secs);
-        made.updated_at = now() - Span::seconds(finished_secs);
+        made.started_at = now() - SignedDuration::from_secs(started_secs);
+        made.updated_at = now() - SignedDuration::from_secs(finished_secs);
         made
     }
 
@@ -2267,6 +2259,54 @@ mod tests {
     /// A run that waits for more than 8 hours shows again, with the running
     /// marker, when one of its jobs starts.
     #[test]
+    fn a_wait_at_each_end_of_the_calendar_hides_a_run_only_after_8_hours() {
+        let (first, last) = (Timestamp::MIN, Timestamp::MAX);
+        let mut board = board();
+        let mut waiting = run(1, "a/x", RunState::Queued, 0, 0);
+        waiting.started_at = first;
+        board.replace(repo("a/x"), vec![waiting], last);
+        for (now, shown) in [
+            (first, "Run(1)"),
+            (first + SignedDuration::from_hours(8), "Run(1)"),
+            (
+                first + SignedDuration::from_hours(8) + SignedDuration::from_secs(1),
+                "Empty(Active)",
+            ),
+            (last, "Empty(Active)"),
+        ] {
+            assert_eq!(shape(&board.rows(now))[1], shown, "at {now}");
+        }
+    }
+
+    #[test]
+    fn a_window_that_is_longer_than_the_calendar_shows_each_finished_row() {
+        let (first, last) = (Timestamp::MIN, Timestamp::MAX);
+        let mut left = departure("a/x", 2, Outcome::Removed, 0);
+        left.enqueued_at = None;
+        left.left_at = first;
+        let mut ended = run(1, "a/x", RunState::Passed, 0, 0);
+        ended.started_at = first;
+        ended.updated_at = first;
+        let mut board = Board::new(Duration::MAX);
+        board.set_queues(&BTreeSet::from([repo("a/x")]));
+        board.set_queue(&repo("a/x"), Ok(Vec::new()), Ok(whole(vec![left])));
+        board.replace(repo("a/x"), vec![ended], last);
+        for now in [first, now(), last] {
+            assert_eq!(
+                shape(&board.rows(now))[4..],
+                [
+                    "Header(History,1,0,0,1)",
+                    "Departure(a/x#2)",
+                    "Header(Recent,1,1,0,0)",
+                    "Run(1)",
+                ],
+                "at {now}"
+            );
+            assert_eq!(board.history_reach(now), None, "at {now}");
+        }
+    }
+
+    #[test]
     fn a_hidden_run_shows_again_with_the_running_marker_when_a_job_starts() {
         let mut board = board();
         board.replace(
@@ -2317,8 +2357,8 @@ mod tests {
             RunId(1),
             vec![
                 Job {
-                    started_at: Some(now() - Span::minutes(20)),
-                    completed_at: Some(now() - Span::minutes(10)),
+                    started_at: Some(now() - SignedDuration::from_mins(20)),
+                    completed_at: Some(now() - SignedDuration::from_mins(10)),
                     ..job(2, RunState::Passed)
                 },
                 runner_job(1, RunState::Queued, "pi5"),
@@ -2350,8 +2390,8 @@ mod tests {
             RunId(1),
             vec![
                 Job {
-                    started_at: Some(now() - Span::minutes(9 * 60 + 10)),
-                    completed_at: Some(now() - Span::minutes(9 * 60)),
+                    started_at: Some(now() - SignedDuration::from_mins(9 * 60 + 10)),
+                    completed_at: Some(now() - SignedDuration::from_mins(9 * 60)),
                     ..job(2, RunState::Passed)
                 },
                 runner_job(1, RunState::Queued, "pi5"),
@@ -2424,13 +2464,13 @@ mod tests {
 
     #[test]
     fn a_repository_is_stale_from_its_failure_until_its_next_good_read() {
-        let t1 = now() - Span::minutes(30);
+        let t1 = now() - SignedDuration::from_mins(30);
         let mut board = board();
         board.replace(repo("b/y"), Vec::new(), t1);
         board.fail(repo("b/y"), "HTTP 500".to_owned());
         board.fail(repo("a/x"), "HTTP 404".to_owned());
 
-        let stale: Vec<(String, Option<DateTime<Utc>>)> = board
+        let stale: Vec<(String, Option<Timestamp>)> = board
             .stale()
             .into_iter()
             .map(|(repo, at)| (repo.to_string(), at))
@@ -2450,7 +2490,7 @@ mod tests {
 
     #[test]
     fn replace_stale_stores_the_runs_and_the_error_and_keeps_the_read_time() {
-        let t1 = now() - Span::minutes(30);
+        let t1 = now() - SignedDuration::from_mins(30);
         let mut board = board();
         board.replace(
             repo("a/x"),
@@ -2795,7 +2835,7 @@ mod tests {
             now(),
         );
         select_third(&mut board);
-        let later = now() + Span::hours(8) + Span::minutes(15);
+        let later = now() + SignedDuration::from_hours(8) + SignedDuration::from_mins(15);
         let rows = board.rows(later);
         assert_eq!(
             marked(&rows),
@@ -2882,7 +2922,7 @@ mod tests {
         board: &mut Board,
         height: usize,
         moves: usize,
-        step: fn(&mut Board, DateTime<Utc>),
+        step: fn(&mut Board, Timestamp),
     ) -> Vec<usize> {
         let mut offsets = Vec::new();
         for _ in 0..moves {
@@ -3419,9 +3459,9 @@ mod tests {
 
     /// Builds a job that ran for `seconds` seconds and ended before `now()`.
     fn finished_job(id: u64, seconds: i64) -> Job {
-        let ended = now() - Span::minutes(5);
+        let ended = now() - SignedDuration::from_mins(5);
         Job {
-            started_at: Some(ended - Span::seconds(seconds)),
+            started_at: Some(ended - SignedDuration::from_secs(seconds)),
             completed_at: Some(ended),
             ..job(id, RunState::Passed)
         }
@@ -3447,25 +3487,26 @@ mod tests {
 
     #[test]
     fn the_job_sum_of_an_active_run_increases_from_one_frame_to_the_next() {
+        let first_frame = now();
         let mut board = board();
         board.replace(
             repo("a/x"),
             vec![run(1, "a/x", RunState::Running, 30, 1)],
-            now(),
+            first_frame,
         );
         board.set_jobs(
             RunId(1),
             vec![Job {
-                started_at: Some(now() - Span::minutes(10)),
+                started_at: Some(first_frame - SignedDuration::from_mins(10)),
                 ..job(11, RunState::Running)
             }],
         );
         assert_eq!(
-            run_job_sum(&board.rows(now()), 1),
+            run_job_sum(&board.rows(first_frame), 1),
             Some(Duration::from_secs(600))
         );
         assert_eq!(
-            run_job_sum(&board.rows(now() + Span::seconds(1)), 1),
+            run_job_sum(&board.rows(first_frame + SignedDuration::from_secs(1)), 1),
             Some(Duration::from_secs(601))
         );
     }
@@ -3708,7 +3749,8 @@ mod tests {
             }],
         );
         let mut amount_at = |seconds: i64| {
-            run_cost_of(&board.rows(now() + Span::seconds(seconds)), 1).map(|cost| cost.amount)
+            run_cost_of(&board.rows(now() + SignedDuration::from_secs(seconds)), 1)
+                .map(|cost| cost.amount)
         };
         assert_eq!(amount_at(60), Some(mills(6)));
         assert_eq!(amount_at(61), Some(mills(12)));
@@ -3930,7 +3972,7 @@ mod tests {
 
     /// Reads the text of the selected row, then moves with `step` `moves`
     /// times and reads the text again after each move.
-    fn walk(board: &mut Board, moves: usize, step: fn(&mut Board, DateTime<Utc>)) -> Vec<String> {
+    fn walk(board: &mut Board, moves: usize, step: fn(&mut Board, Timestamp)) -> Vec<String> {
         let mut seen = vec![selected_text(board).expect("a selection")];
         for _ in 0..moves {
             step(board, now());
@@ -4339,7 +4381,7 @@ mod tests {
         let mut board = two_run_board();
         board.select_next(now());
         board.expand(now());
-        let later = now() + Span::hours(8) + Span::minutes(15);
+        let later = now() + SignedDuration::from_hours(8) + SignedDuration::from_mins(15);
         assert!(board.expanded(later).is_empty());
         assert_eq!(
             shape(&board.rows(now())),
@@ -4596,7 +4638,7 @@ mod tests {
             branch: format!("issue-{pull}"),
             position,
             state: EntryState::Queued,
-            enqueued_at: now() - Span::minutes(minutes),
+            enqueued_at: now() - SignedDuration::from_mins(minutes),
             url: format!("https://github.com/{repo_text}/pull/{pull}"),
         }
     }
@@ -4610,8 +4652,8 @@ mod tests {
             title: format!("pull {pull}"),
             branch: format!("issue-{pull}"),
             outcome,
-            enqueued_at: Some(now() - Span::minutes(minutes + 10)),
-            left_at: now() - Span::minutes(minutes),
+            enqueued_at: Some(now() - SignedDuration::from_mins(minutes + 10)),
+            left_at: now() - SignedDuration::from_mins(minutes),
             url: format!("https://github.com/{repo_text}/pull/{pull}"),
         }
     }
@@ -4836,11 +4878,11 @@ mod tests {
             Vec::new(),
             vec![departure("a/x", 2, Outcome::Merged, 8 * 60 - 1)],
         );
-        let shown = |board: &mut Board, at: DateTime<Utc>| {
+        let shown = |board: &mut Board, at: Timestamp| {
             shape(&board.rows(at)).contains(&"Departure(a/x#2)".to_owned())
         };
         assert!(shown(&mut board, now()));
-        assert!(!shown(&mut board, now() + Span::minutes(2)));
+        assert!(!shown(&mut board, now() + SignedDuration::from_mins(2)));
     }
 
     #[test]
@@ -4900,7 +4942,7 @@ mod tests {
     fn cut(departures: Vec<Departure>, minutes: i64) -> History {
         History {
             departures,
-            cut_at: Some(now() - Span::minutes(minutes)),
+            cut_at: Some(now() - SignedDuration::from_mins(minutes)),
         }
     }
 
@@ -5606,15 +5648,13 @@ mod tests {
     }
 
     /// Parses the RFC 3339 time `text`.
-    fn at(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .expect("a valid time")
-            .with_timezone(&Utc)
+    fn at(text: &str) -> Timestamp {
+        text.parse().expect("a valid time")
     }
 
     /// The time now in the tests of the late run, 2026-11-04 at 18:00:00 UTC.
     /// It is after the run ended.
-    fn late_now() -> DateTime<Utc> {
+    fn late_now() -> Timestamp {
         at("2026-11-04T18:00:00Z")
     }
 
@@ -5676,7 +5716,7 @@ mod tests {
 
     /// The `ended` value of the row of run `id` at `now`. The function panics
     /// when the board shows no row of that run.
-    fn ended(board: &mut Board, now: DateTime<Utc>, id: RunId) -> Option<DateTime<Utc>> {
+    fn ended(board: &mut Board, now: Timestamp, id: RunId) -> Option<Timestamp> {
         board
             .rows(now)
             .into_iter()
@@ -5937,8 +5977,8 @@ mod tests {
         Job {
             name: name.to_owned(),
             runner: Some(RunnerName::new(runner.to_owned()).expect("a runner name")),
-            started_at: Some(now() - Span::seconds(started)),
-            completed_at: ended.map(|seconds| now() - Span::seconds(seconds)),
+            started_at: Some(now() - SignedDuration::from_secs(started)),
+            completed_at: ended.map(|seconds| now() - SignedDuration::from_secs(seconds)),
             ..job(id, state)
         }
     }

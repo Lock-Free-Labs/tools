@@ -148,7 +148,7 @@ impl From<&Voucher> for VoucherRow {
     ///
     /// * `voucher` - The voucher the controller reported.
     fn from(voucher: &Voucher) -> Self {
-        Self::new(voucher, &TimeZone::system())
+        Self::new(voucher, &clocktext::system_zone())
     }
 }
 

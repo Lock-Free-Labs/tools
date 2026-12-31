@@ -71,16 +71,16 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::billing::{
-    accounts_of, months_to_fetch, plan_reads, AccountKind, BillingError, DailyUsage, Endpoint,
-    Read, UsageItem, YearMonth,
+    accounts_of, months_to_fetch, plan_reads, utc_day, AccountKind, BillingError, DailyUsage,
+    Endpoint, Read, UsageItem, YearMonth,
 };
 use crate::github::{RepoList, RunList, RunQuery, Source, SourceError, QUEUE_CHECK_BATCH};
 use crate::job::Job;
 use crate::queue::{read_events, Departure, History, PullNumber, QueueEntry};
-use crate::run::{Run, RunId};
+use crate::run::{time_before, Run, RunId};
 use crate::settings::Settings;
 use crate::status::{OwnerProblem, RateLimit};
 use crate::suspect::{first_left_out, newest_left_out, Presence, Suspicion};
@@ -123,7 +123,7 @@ pub enum Update {
         /// The owners whose list failed, was cut, or was suspect, with the problem of each.
         owner_errors: Vec<(OwnerName, OwnerProblem)>,
         /// When the last good list of each owner that has one was made.
-        listed_at: BTreeMap<OwnerName, DateTime<Utc>>,
+        listed_at: BTreeMap<OwnerName, Timestamp>,
     },
     /// The runs of one repository.
     Runs {
@@ -204,11 +204,11 @@ pub enum Update {
     /// A cycle ended.
     CycleDone {
         /// When the cycle ended.
-        finished_at: DateTime<Utc>,
+        finished_at: Timestamp,
         /// The rate limit that GitHub last stated.
         rate: Option<RateLimit>,
         /// Set while the worker waits for the rate limit to reset.
-        backoff_until: Option<DateTime<Utc>>,
+        backoff_until: Option<Timestamp>,
     },
 }
 
@@ -273,13 +273,13 @@ impl Cadence {
 pub fn next_delay(
     interval: Duration,
     rate: Option<RateLimit>,
-    now: DateTime<Utc>,
-) -> (Duration, Option<DateTime<Utc>>) {
+    now: Timestamp,
+) -> (Duration, Option<Timestamp>) {
     let Some(rate) = rate.filter(|rate| rate.is_low() && rate.reset > now) else {
         return (interval, None);
     };
     // A reset in the future always has a positive distance.
-    let until_reset = (rate.reset - now).to_std().unwrap_or(interval);
+    let until_reset = Duration::try_from(rate.reset.duration_since(now)).unwrap_or(interval);
     (until_reset.max(interval), Some(rate.reset))
 }
 
@@ -312,7 +312,7 @@ struct RunFacts {
     /// True when the run is queued or running.
     active: bool,
     /// When GitHub last changed the run. A re-run changes this time.
-    updated_at: DateTime<Utc>,
+    updated_at: Timestamp,
 }
 
 impl RunFacts {
@@ -328,7 +328,7 @@ impl RunFacts {
 struct OwnerList {
     repos: Vec<RepoName>,
     /// When the worker made the list.
-    listed_at: DateTime<Utc>,
+    listed_at: Timestamp,
 }
 
 /// What the worker keeps from one cycle to the next.
@@ -690,7 +690,7 @@ fn cycle<S: Source>(
     due.extend(recent);
     fetch_jobs(source, state, &due, updates)?;
     refresh_billing(source, settings, state, updates)?;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let rate = source.rate_limit();
     let (delay, backoff_until) = next_delay(settings.interval, rate, now);
     updates
@@ -761,7 +761,7 @@ fn refresh_billing<S: Source>(
         &settings.billing_enterprises,
         &state.billing_kinds,
     );
-    let months = months_to_fetch(Utc::now().date_naive());
+    let months = months_to_fetch(utc_day(Timestamp::now()));
     run_pool(&reads, updates, |read| read_billing(source, read, &months))?;
     if !unknown.is_empty() {
         updates
@@ -812,7 +812,7 @@ fn usage_of(
 /// What every fetch of one cycle shares.
 struct Fetch<'a> {
     /// The oldest creation time to ask for.
-    since: DateTime<Utc>,
+    since: Timestamp,
     /// True when this cycle also asks for the active runs.
     sweep_due: bool,
     /// The stored sweep results. No thread holds this lock during a call.
@@ -1018,7 +1018,7 @@ fn suspicion_of_created<S: Source>(
 
 /// The creation time of the oldest run of a cut answer. An answer that GitHub
 /// did not cut has no such limit, because it holds every run that matches.
-fn oldest_of_cut(list: &RunList) -> Option<DateTime<Utc>> {
+fn oldest_of_cut(list: &RunList) -> Option<Timestamp> {
     if list.cut {
         list.runs.iter().map(|run| run.created_at).min()
     } else {
@@ -1362,7 +1362,7 @@ fn list_owner<S: Source>(source: &S, owner: &OwnerName, state: &mut State) {
         owner.clone(),
         OwnerList {
             repos: list.repos,
-            listed_at: Utc::now(),
+            listed_at: Timestamp::now(),
         },
     );
 }
@@ -1523,7 +1523,7 @@ fn check_queues<S: Source>(
 /// What every read of a merge queue of one cycle shares.
 struct QueueFetch<'a> {
     /// The oldest event time to read.
-    since: DateTime<Utc>,
+    since: Timestamp,
     /// See [`State::entries_due`]. No thread holds this lock during a call.
     entries_due: &'a Mutex<HashMap<RepoName, bool>>,
     /// See [`State::branches`]. No thread holds this lock during a call.
@@ -1669,26 +1669,26 @@ fn with_branches<S: Source>(
 
 /// The oldest merge queue event the worker asks for: the window plus
 /// [`QUEUE_EVENTS_MARGIN`].
-fn queue_events_start(window: Duration) -> DateTime<Utc> {
-    chrono::TimeDelta::from_std(window + QUEUE_EVENTS_MARGIN)
-        .ok()
-        .and_then(|lookback| Utc::now().checked_sub_signed(lookback))
-        .unwrap_or(DateTime::<Utc>::MIN_UTC)
+fn queue_events_start(window: Duration) -> Timestamp {
+    time_before(Timestamp::now(), window.saturating_add(QUEUE_EVENTS_MARGIN))
 }
 
-/// The oldest creation time the worker asks for: the window plus one day, so
-/// a run that started before the window and ended inside it still shows.
-fn window_start(window: Duration) -> DateTime<Utc> {
-    chrono::TimeDelta::from_std(window)
-        .ok()
-        .and_then(|window| Utc::now().checked_sub_signed(window + chrono::TimeDelta::hours(24)))
-        .unwrap_or(DateTime::<Utc>::MIN_UTC)
+/// The extra time of each run request. A run that started before the window and
+/// ended inside it still shows.
+const CREATED_MARGIN: Duration = Duration::from_hours(24);
+
+/// The oldest creation time the worker asks for: the window plus
+/// [`CREATED_MARGIN`].
+fn window_start(window: Duration) -> Timestamp {
+    time_before(Timestamp::now(), window.saturating_add(CREATED_MARGIN))
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, PoisonError};
+
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::billing::{AccountKind, BillingError, Endpoint, UsageItem, YearMonth};
@@ -1729,7 +1729,7 @@ mod tests {
         /// with no entry is not listable.
         listable: HashMap<RepoName, Result<bool, SourceError>>,
         calls: Vec<(&'static str, String)>,
-        since: Vec<DateTime<Utc>>,
+        since: Vec<Timestamp>,
         rate: Option<RateLimit>,
         in_flight: usize,
         max_in_flight: usize,
@@ -1752,9 +1752,9 @@ mod tests {
         events: HashMap<RepoName, Result<Vec<QueueEvent>, SourceError>>,
         /// Where the page limit cuts the events of a repository. A repository
         /// with no entry here has events that are not cut.
-        events_cut: HashMap<RepoName, DateTime<Utc>>,
+        events_cut: HashMap<RepoName, Timestamp>,
         /// The `since` of each read of the events, in order.
-        events_since: Vec<DateTime<Utc>>,
+        events_since: Vec<Timestamp>,
         /// The head branches that each repository gives. A repository with
         /// no entry here finds no pull request.
         branches: HashMap<RepoName, Result<BTreeMap<PullNumber, String>, SourceError>>,
@@ -1941,7 +1941,7 @@ mod tests {
         fn queue_events_of(
             &self,
             repo: &RepoName,
-            since: DateTime<Utc>,
+            since: Timestamp,
         ) -> Result<EventList, SourceError> {
             let mut script = self.script();
             script.calls.push(("events", repo.to_string()));
@@ -1984,7 +1984,7 @@ mod tests {
     }
 
     fn run(repo_text: &str, id: u64) -> Run {
-        let at = Utc::now();
+        let at = Timestamp::now();
         Run {
             head_sha: None,
             visibility: crate::run::Visibility::Private,
@@ -2074,7 +2074,7 @@ mod tests {
         assert!(cadence.due(now));
     }
 
-    fn rate(remaining: u64, reset: DateTime<Utc>) -> RateLimit {
+    fn rate(remaining: u64, reset: Timestamp) -> RateLimit {
         RateLimit {
             limit: 5000,
             remaining,
@@ -2086,8 +2086,8 @@ mod tests {
 
     #[test]
     fn the_delay_is_the_interval_when_the_rate_is_not_low() {
-        let now = Utc::now();
-        let reset = now + chrono::TimeDelta::hours(1);
+        let now = Timestamp::now();
+        let reset = now + SignedDuration::from_hours(1);
         assert_eq!(
             next_delay(INTERVAL, Some(rate(4000, reset)), now),
             (INTERVAL, None)
@@ -2096,13 +2096,16 @@ mod tests {
 
     #[test]
     fn the_delay_is_the_interval_without_a_rate() {
-        assert_eq!(next_delay(INTERVAL, None, Utc::now()), (INTERVAL, None));
+        assert_eq!(
+            next_delay(INTERVAL, None, Timestamp::now()),
+            (INTERVAL, None)
+        );
     }
 
     #[test]
     fn a_low_rate_waits_for_a_reset_that_is_longer_than_the_interval() {
-        let now = Utc::now();
-        let reset = now + chrono::TimeDelta::minutes(30);
+        let now = Timestamp::now();
+        let reset = now + SignedDuration::from_mins(30);
         assert_eq!(
             next_delay(INTERVAL, Some(rate(10, reset)), now),
             (Duration::from_mins(30), Some(reset))
@@ -2111,8 +2114,8 @@ mod tests {
 
     #[test]
     fn a_low_rate_keeps_the_interval_when_the_reset_is_sooner() {
-        let now = Utc::now();
-        let reset = now + chrono::TimeDelta::seconds(20);
+        let now = Timestamp::now();
+        let reset = now + SignedDuration::from_secs(20);
         assert_eq!(
             next_delay(INTERVAL, Some(rate(10, reset)), now),
             (INTERVAL, Some(reset))
@@ -2120,9 +2123,22 @@ mod tests {
     }
 
     #[test]
+    fn a_low_rate_waits_from_one_end_of_the_calendar_to_the_other() {
+        let (first, last) = (Timestamp::MIN, Timestamp::MAX);
+        assert_eq!(
+            next_delay(INTERVAL, Some(rate(10, last)), first),
+            (Duration::new(631_107_230_401, 999_999_999), Some(last))
+        );
+        assert_eq!(
+            next_delay(INTERVAL, Some(rate(10, first)), last),
+            (INTERVAL, None)
+        );
+    }
+
+    #[test]
     fn a_low_rate_with_a_reset_in_the_past_changes_nothing() {
-        let now = Utc::now();
-        let reset = now - chrono::TimeDelta::seconds(5);
+        let now = Timestamp::now();
+        let reset = now - SignedDuration::from_secs(5);
         assert_eq!(
             next_delay(INTERVAL, Some(rate(10, reset)), now),
             (INTERVAL, None)
@@ -2227,17 +2243,17 @@ mod tests {
 
         let _ = one_cycle(&worker);
 
-        let expected = Utc::now() - chrono::TimeDelta::hours(8 + 24);
+        let expected = Timestamp::now() - SignedDuration::from_hours(8 + 24);
         let since = fake.script().since.clone();
         assert_eq!(since.len(), 1, "{since:?}");
-        let off = (since[0] - expected).abs();
-        assert!(off < chrono::TimeDelta::seconds(60), "off by {off}");
+        let off = since[0].duration_since(expected).abs();
+        assert!(off < SignedDuration::from_secs(60), "off by {off}");
     }
 
     #[test]
     fn cycle_done_carries_the_rate_limit_and_the_backoff() {
         let fake = Arc::new(FakeSource::default());
-        let reset = Utc::now() + chrono::TimeDelta::hours(1);
+        let reset = Timestamp::now() + SignedDuration::from_hours(1);
         let low = RateLimit {
             limit: 5000,
             remaining: 10,
@@ -2542,7 +2558,7 @@ mod tests {
             .insert(owner("acme-a"), Err(failure.clone()));
         let mut cadence = Cadence::new(SLOW_CADENCE);
         cadence.mark(Instant::now());
-        let listed_at = Utc::now();
+        let listed_at = Timestamp::now();
         let mut state = State {
             owner_cadence: cadence,
             owner_lists: BTreeMap::from([(
@@ -2627,7 +2643,7 @@ mod tests {
                 owner("acme"),
                 OwnerList {
                     repos: vec![repo("acme/a"), repo("acme/b")],
-                    listed_at: Utc::now(),
+                    listed_at: Timestamp::now(),
                 },
             )]),
             ..State::new(SLOW_CADENCE)
@@ -2692,7 +2708,7 @@ mod tests {
     }
 
     /// The time of the last good list of `acme` in the first `Repos` update.
-    fn listed_at_of_acme(updates: &[Update]) -> DateTime<Utc> {
+    fn listed_at_of_acme(updates: &[Update]) -> Timestamp {
         let Some(Update::Repos { listed_at, .. }) = updates
             .iter()
             .find(|update| matches!(update, Update::Repos { .. }))
@@ -3323,7 +3339,7 @@ mod tests {
         watch(&worker, &[5]);
         assert!(matches!(next_update(&worker), Update::Jobs { .. }));
         let mut rerun = run("acme/a", 5);
-        rerun.updated_at += chrono::TimeDelta::minutes(1);
+        rerun.updated_at += SignedDuration::from_mins(1);
         fake.script()
             .created
             .insert(repo("acme/a"), Ok(vec![rerun]));
@@ -3387,7 +3403,7 @@ mod tests {
         let first = one_cycle(&worker);
         assert!(has_jobs(&first), "{first:?}");
         let mut finished = run("acme/a", 5);
-        finished.updated_at += chrono::TimeDelta::minutes(1);
+        finished.updated_at += SignedDuration::from_mins(1);
         fake.script()
             .created
             .insert(repo("acme/a"), Ok(vec![finished]));
@@ -3426,7 +3442,7 @@ mod tests {
         watch(&worker, &[5]);
         assert!(matches!(next_update(&worker), Update::Jobs { .. }));
         let mut finished = run("acme/a", 5);
-        finished.updated_at += chrono::TimeDelta::minutes(1);
+        finished.updated_at += SignedDuration::from_mins(1);
         fake.script()
             .created
             .insert(repo("acme/a"), Ok(vec![finished]));
@@ -3584,7 +3600,7 @@ mod tests {
         let first = one_cycle(&worker);
         assert!(has_jobs(&first), "{first:?}");
         let mut finished = run("acme/a", 5);
-        finished.updated_at += chrono::TimeDelta::minutes(1);
+        finished.updated_at += SignedDuration::from_mins(1);
         fake.script()
             .created
             .insert(repo("acme/a"), Ok(vec![finished]));
@@ -3848,7 +3864,7 @@ mod tests {
     #[test]
     fn during_a_backoff_a_new_watched_run_waits_for_the_next_cycle() {
         let fake = fake_with_runs(vec![run("acme/a", 5)]);
-        let reset = Utc::now() + chrono::TimeDelta::hours(1);
+        let reset = Timestamp::now() + SignedDuration::from_hours(1);
         fake.script().rate = Some(rate(10, reset));
         let worker = spawn_with(Arc::clone(&fake), &settings(&["acme/a"]), SLOW_CADENCE);
         let first = one_cycle(&worker);
@@ -3878,7 +3894,7 @@ mod tests {
 
     /// A run of `acme/a` that GitHub created `minutes` ago.
     fn created_ago(id: u64, minutes: i64) -> Run {
-        let at = Utc::now() - chrono::TimeDelta::minutes(minutes);
+        let at = Timestamp::now() - SignedDuration::from_mins(minutes);
         Run {
             created_at: at,
             started_at: at,
@@ -4549,7 +4565,7 @@ mod tests {
             pull: PullNumber(pull),
             title: format!("pull {pull}"),
             url: format!("https://example.test/pull/{pull}"),
-            at: Utc::now() - chrono::TimeDelta::minutes(minutes),
+            at: Timestamp::now() - SignedDuration::from_mins(minutes),
             kind,
         }
     }
@@ -4574,7 +4590,7 @@ mod tests {
             branch: branch.to_owned(),
             position: 1,
             state: EntryState::AwaitingChecks,
-            enqueued_at: DateTime::from_timestamp(1_792_000_000, 0).expect("a valid time"),
+            enqueued_at: Timestamp::from_second(1_792_000_000).expect("a valid time"),
             url: format!("https://example.test/pull/{pull}"),
         }
     }
@@ -4854,7 +4870,7 @@ mod tests {
 
     #[test]
     fn the_history_carries_the_time_where_the_page_limit_cut_the_events() {
-        let cut = DateTime::from_timestamp(1_792_000_000, 0).expect("a valid time");
+        let cut = Timestamp::from_second(1_792_000_000).expect("a valid time");
         let fake = fake_with_queue();
         fake.script()
             .events
@@ -5018,18 +5034,56 @@ mod tests {
 
         let _ = one_cycle(&worker);
 
-        let expected = Utc::now() - chrono::TimeDelta::hours(8 + 1);
+        let expected = Timestamp::now() - SignedDuration::from_hours(8 + 1);
         let since = fake.script().events_since.clone();
         assert_eq!(since.len(), 1, "{since:?}");
-        let off = (since[0] - expected).abs();
-        assert!(off < chrono::TimeDelta::seconds(60), "off by {off}");
+        let off = since[0].duration_since(expected).abs();
+        assert!(off < SignedDuration::from_secs(60), "off by {off}");
+    }
+
+    /// The start of the run request and the start of the event request of one
+    /// cycle with the window `window`.
+    fn starts_with(window: Duration) -> [Vec<Timestamp>; 2] {
+        let fake = fake_with_queue();
+        let settings = Settings {
+            window,
+            ..settings(&["acme/a"])
+        };
+        let worker = spawn_with(Arc::clone(&fake), &settings, SLOW_CADENCE);
+        let _ = one_cycle(&worker);
+        let script = fake.script();
+        [script.since.clone(), script.events_since.clone()]
+    }
+
+    #[test]
+    fn a_window_that_is_longer_than_the_calendar_starts_at_its_smallest_time() {
+        let thirteen_thousand_years = Duration::from_hours(13_000 * 366 * 24);
+        assert_eq!(
+            starts_with(thirteen_thousand_years),
+            [[Timestamp::MIN], [Timestamp::MIN]]
+        );
+    }
+
+    /// `--window` has no maximum, thus a person can give each [`Duration`]. The
+    /// margins of the two starts must not overflow.
+    #[test]
+    fn the_longest_windows_do_not_stop_the_worker() {
+        for window in [
+            Duration::from_millis(i64::MAX.unsigned_abs()),
+            Duration::MAX,
+        ] {
+            assert_eq!(
+                starts_with(window),
+                [[Timestamp::MIN], [Timestamp::MIN]],
+                "{window:?}"
+            );
+        }
     }
 
     // ---- Actions billing ----
 
     use crate::billing::{months_to_fetch, DailyUsage, EnterpriseSlug};
     use crate::money::Usd;
-    use chrono::TimeZone;
 
     /// A short cycle interval, so a test sees several cycles in a short time.
     /// The slow cadence stays long, so the billing cadence is not due again.
@@ -5047,16 +5101,17 @@ mod tests {
     }
 
     fn months_now() -> Vec<YearMonth> {
-        months_to_fetch(Utc::now().date_naive())
+        months_to_fetch(utc_day(Timestamp::now()))
     }
 
     /// One billed item in the middle of `month`.
     fn billed_item(month: YearMonth, organization: Option<&str>, net: f64) -> UsageItem {
         UsageItem {
-            date: Utc
-                .with_ymd_and_hms(month.year, month.month, 15, 12, 0, 0)
-                .single()
-                .expect("a moment"),
+            date: jiff::civil::date(month.year, month.month, 15)
+                .at(12, 0, 0, 0)
+                .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+                .expect("a moment")
+                .timestamp(),
             product: "actions".to_owned(),
             gross: Usd::from_f64(net * 2.0).expect("an amount"),
             net: Usd::from_f64(net).expect("an amount"),

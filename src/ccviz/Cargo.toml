@@ -15,6 +15,7 @@ buildinfo.workspace = true
 childenv.workspace = true
 clap.workspace = true
 claude-transcript.workspace = true
+clocktext.workspace = true
 dirs.workspace = true
 indicatif.workspace = true
 jiff.workspace = true

@@ -21,7 +21,7 @@
 use std::collections::HashMap;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::job::{Job, JobId, RunnerName};
 use crate::run::{span, Run, RunId, RunState};
@@ -88,7 +88,7 @@ pub struct Estimates<'a> {
 /// Each match is a time, an ID, and a number of seconds. The newest match has
 /// the latest time. A tie goes to the higher ID. The mean drops the remainder.
 /// The result is `None` for no matches.
-fn mean_of_newest<I: Ord>(mut matches: Vec<(DateTime<Utc>, I, u64)>) -> Option<Duration> {
+fn mean_of_newest<I: Ord>(mut matches: Vec<(Timestamp, I, u64)>) -> Option<Duration> {
     matches.sort_unstable_by(|left, right| (&right.0, &right.1).cmp(&(&left.0, &left.1)));
     matches.truncate(MATCHES_PER_ESTIMATE);
     let count = u64::try_from(matches.len()).ok()?;
@@ -104,8 +104,8 @@ fn signed(seconds: u64) -> i64 {
 }
 
 /// The signed whole seconds from `now` to `time`.
-fn seconds_from(now: DateTime<Utc>, time: DateTime<Utc>) -> i64 {
-    (time - now).num_seconds()
+fn seconds_from(now: Timestamp, time: Timestamp) -> i64 {
+    time.duration_since(now).as_secs()
 }
 
 impl<'a> Estimates<'a> {
@@ -129,12 +129,11 @@ impl<'a> Estimates<'a> {
     /// run ID. A run that did not pass gives no tail.
     pub fn new(
         runs: impl IntoIterator<Item = (&'a Run, &'a [Job])>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Estimates<'a> {
-        let mut groups: HashMap<Key<'a>, Vec<(DateTime<Utc>, JobId, u64)>> = HashMap::new();
-        let mut any_groups: HashMap<NameKey<'a>, Vec<(DateTime<Utc>, JobId, u64)>> = HashMap::new();
-        let mut tail_groups: HashMap<NameKey<'a>, Vec<(DateTime<Utc>, RunId, u64)>> =
-            HashMap::new();
+        let mut groups: HashMap<Key<'a>, Vec<(Timestamp, JobId, u64)>> = HashMap::new();
+        let mut any_groups: HashMap<NameKey<'a>, Vec<(Timestamp, JobId, u64)>> = HashMap::new();
+        let mut tail_groups: HashMap<NameKey<'a>, Vec<(Timestamp, RunId, u64)>> = HashMap::new();
         for (run, jobs) in runs {
             for job in jobs {
                 if job.state != RunState::Passed {
@@ -159,7 +158,7 @@ impl<'a> Estimates<'a> {
             let Some(end) = jobs.iter().filter_map(|job| job.completed_at).max() else {
                 continue;
             };
-            let mut latest: HashMap<&str, DateTime<Utc>> = HashMap::new();
+            let mut latest: HashMap<&str, Timestamp> = HashMap::new();
             for job in jobs.iter().filter(|job| job.state == RunState::Passed) {
                 if let Some(completed) = job.completed_at {
                     let slot = latest.entry(job.name.as_str()).or_insert(completed);
@@ -182,7 +181,7 @@ impl<'a> Estimates<'a> {
 
     /// The mean of the newest matches of each key.
     fn means_of<K: std::hash::Hash + Eq, I: Ord>(
-        groups: HashMap<K, Vec<(DateTime<Utc>, I, u64)>>,
+        groups: HashMap<K, Vec<(Timestamp, I, u64)>>,
     ) -> HashMap<K, Duration> {
         groups
             .into_iter()
@@ -197,7 +196,7 @@ impl<'a> Estimates<'a> {
     /// the job. Else the result is [`Remaining::Left`] up to the mean, and
     /// [`Remaining::Over`] past it.
     #[must_use]
-    pub fn remaining(&self, run: &Run, job: &Job, now: DateTime<Utc>) -> Option<Remaining> {
+    pub fn remaining(&self, run: &Run, job: &Job, now: Timestamp) -> Option<Remaining> {
         if job.state != RunState::Running {
             return None;
         }
@@ -236,7 +235,7 @@ impl<'a> Estimates<'a> {
     /// exactly at its estimate gives a left time of zero, never an over time of
     /// zero.
     #[must_use]
-    pub fn run_remaining(&self, run: &Run, jobs: &[Job], now: DateTime<Utc>) -> Option<Remaining> {
+    pub fn run_remaining(&self, run: &Run, jobs: &[Job], now: Timestamp) -> Option<Remaining> {
         if !run.state.is_active() || jobs.is_empty() {
             return None;
         }
@@ -275,7 +274,7 @@ impl<'a> Estimates<'a> {
 
     /// The term of one job of an active run, or `None` when the job needs an
     /// estimate and has none. Then the run has no estimate.
-    fn term(&self, run: &Run, job: &Job, now: DateTime<Utc>) -> Option<Counted> {
+    fn term(&self, run: &Run, job: &Job, now: Timestamp) -> Option<Counted> {
         let name = (&run.repo, run.workflow.as_str(), job.name.as_str());
         let tail = self.tails.get(&name).map(|time| signed(time.as_secs()));
         let term = match job.state {
@@ -325,7 +324,7 @@ impl<'a> Estimates<'a> {
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
+    use jiff::SignedDuration;
 
     use super::*;
     use crate::job::JobId;
@@ -334,13 +333,13 @@ mod tests {
     const REPO: &str = "timmattison/megarepo";
     const RUNNER: &str = "m1-ts";
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 23, 12, 0, 0).unwrap()
+    fn now() -> Timestamp {
+        "2026-11-23T12:00:00Z".parse().unwrap()
     }
 
     /// A time `seconds` after 10:00:00 on the day of `now()`.
-    fn at(seconds: i64) -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 23, 10, 0, 0).unwrap() + chrono::Duration::seconds(seconds)
+    fn at(seconds: i64) -> Timestamp {
+        now() - SignedDuration::from_hours(2) + SignedDuration::from_secs(seconds)
     }
 
     fn runner(name: &str) -> RunnerName {
@@ -400,7 +399,7 @@ mod tests {
     /// A running job that started `elapsed` seconds before `now()`.
     fn running(id: u64, name: &str, runner_name: Option<&str>, elapsed: i64) -> Job {
         let mut running = job(id, name, RunState::Running, runner_name, None, None);
-        running.started_at = Some(now() - chrono::Duration::seconds(elapsed));
+        running.started_at = Some(now() - SignedDuration::from_secs(elapsed));
         running
     }
 

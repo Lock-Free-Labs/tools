@@ -13,13 +13,13 @@ test = false
 altscreen = { workspace = true, features = ["ratatui"] }
 buildinfo.workspace = true
 childenv.workspace = true
-chrono.workspace = true
 clap.workspace = true
 clocktext.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
 durations.workspace = true
 ghrest.workspace = true
+jiff.workspace = true
 open.workspace = true
 ratatui.workspace = true
 rust_decimal.workspace = true

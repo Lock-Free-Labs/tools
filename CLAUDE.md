@@ -1203,8 +1203,14 @@ the instant and the time zone of the reader. A tool gives the zone of the system
 and a test gives a fixed zone:
 
 ```rust
-let text = clocktext::clock_seconds(&at, &jiff::tz::TimeZone::system());
+let text = clocktext::clock_seconds(&at, &clocktext::system_zone());
 ```
+
+`system_zone` gives the zone that `TZ` names. It gives the zone of the machine when
+`TZ` is not set, and also when `jiff` cannot read its value. For a value that it cannot
+read, `TimeZone::system()` and `ZonedDateTime::now()` of `jiff` give UTC, with no message.
+The present time in the zone of the reader is
+`Timestamp::now().to_zoned_datetime(clocktext::system_zone())`.
 
 The instant is a `jiff::Timestamp` or a `jiff::ZonedDateTime`. A crate that uses
 `chrono` gives a `chrono::DateTime` and `chrono::Local` to the same functions. The
@@ -1237,6 +1243,8 @@ A date with no clock goes through `date()` of `jiff`, for example
 - `strftime` of `jiff::Timestamp`, `jiff::ZonedDateTime`, `jiff::civil::DateTime` and
   `jiff::civil::Time`
 - `format` of `chrono::DateTime`, `chrono::NaiveDateTime` and `chrono::NaiveTime`
+- `system` and `try_system` of `jiff::tz::TimeZone`, and `jiff::ZonedDateTime::now`. Call
+  `clocktext::system_zone` in their place.
 
 `jiff::civil::Date::strftime` and `chrono::NaiveDate::format` stay open, because a
 date has no clock.
@@ -1253,12 +1261,15 @@ signature, or the prompt of a model. Such a call says so at its site with
   `Value` table of `ufa clients get` shows the API document in this way.
 - The other functions that write a time, for example `format_with_items` and
   `to_rfc2822` of `chrono`, and the module `jiff::fmt`.
+- A `ZonedDateTime` from `ZonedDateTime::try_from(SystemTime)`. `jiff` calls `TimeZone::system()`
+  inside it, and the ban does not see that call.
 
 ### Guards Enforcing This
 
 - `clippy.toml` `disallowed-methods` — a raw `format` of a chrono time and a raw
-  `strftime` of a jiff time fail the build. `chrono_format_ban.rs` and
-  `jiff_format_ban.rs` in `src/repo-guards/tests/integration/` run clippy on a fixture
+  `strftime` of a jiff time fail the build, and so does a raw read of the system zone
+  of `jiff`. `chrono_format_ban.rs` and
+  `jiff_ban.rs` in `src/repo-guards/tests/integration/` run clippy on a fixture
   of each form, and they read the real `clippy.toml`.
 - `src/repo-guards/tests/integration/jiff_move.rs` — no crate that issue #1116 moved to
   `jiff` depends on `chrono` again. Issue #1117 replaces it with a guard for each crate.
@@ -1267,6 +1278,8 @@ signature, or the prompt of a model. Such a call says so at its site with
 
 - `beta` - the default title of a recording
 - `cctop` - the clock of the change log
+- `ccviz` - the time zone of each day, and of the current year of `ccviz skyline`. It
+  shows no clock
 - `chf` - the date and the clock of each row
 - `crap` - the `STARTED` and `LAST` columns of `crap --status`, and the times of
   `crap --forks`

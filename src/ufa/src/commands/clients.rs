@@ -140,7 +140,7 @@ impl From<&Client> for ClientRow {
     ///
     /// * `client` - The client the controller reported.
     fn from(client: &Client) -> Self {
-        Self::new(client, &TimeZone::system())
+        Self::new(client, &clocktext::system_zone())
     }
 }
 

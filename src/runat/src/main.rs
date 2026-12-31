@@ -28,6 +28,14 @@ struct Cli {
     command: Vec<String>,
 }
 
+/// Gives the present time in the zone of the reader.
+///
+/// `ZonedDateTime::now` of `jiff` is not correct here, because it gives UTC for a
+/// `TZ` value that `jiff` cannot read.
+fn now() -> ZonedDateTime {
+    Timestamp::now().to_zoned_datetime(clocktext::system_zone())
+}
+
 struct App {
     target_time: ZonedDateTime,
     command: Vec<String>,
@@ -44,7 +52,7 @@ impl App {
     }
 
     fn should_execute(&self) -> bool {
-        ZonedDateTime::now() >= self.target_time
+        now() >= self.target_time
     }
 }
 
@@ -63,7 +71,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         exit(1);
     }
 
-    let target_time = match parse_time_string(&cli.time, &ZonedDateTime::now()) {
+    let target_time = match parse_time_string(&cli.time, &now()) {
         Ok(time) => time,
         Err(e) => {
             eprintln!("Invalid timestamp format: {}", e);
@@ -71,7 +79,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     };
 
-    if target_time <= ZonedDateTime::now() {
+    if target_time <= now() {
         eprintln!("Target time must be in the future");
         exit(1);
     }
@@ -167,7 +175,7 @@ fn ui(f: &mut Frame, app: &App) {
         ])
         .areas(f.area());
 
-    let now = ZonedDateTime::now();
+    let now = now();
     let zone = now.time_zone();
     let remaining = app.target_time.duration_since(&now);
 
@@ -339,7 +347,7 @@ mod tests {
     fn the_target_time_shows_in_the_12_hour_format() {
         let target = civil::date(2026, 12, 3)
             .at(15, 45, 12, 0)
-            .to_zoned_datetime(TimeZone::system())
+            .to_zoned_datetime(clocktext::system_zone())
             .expect("a local time that exists in each zone");
         let rows = screen_rows(&App::new(target, vec!["true".to_string()]));
         assert!(

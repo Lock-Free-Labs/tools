@@ -4,13 +4,14 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use ratatui::backend::Backend;
 use ratatui::Terminal;
 
 use crate::action::{ActionSender, Confirm, Prompt, Request};
-use crate::billing::BillingBoard;
+use crate::billing::{utc_day, BillingBoard};
 use crate::board::Board;
 use crate::first_cycle::{FirstCycle, NoTargetRead, Verdict};
 use crate::render;
@@ -76,7 +77,7 @@ impl Events for TerminalEvents {
 }
 
 /// The state of one run of the event loop.
-pub struct App<'a, O: Opener, A: ActionSender, Tz: TimeZone> {
+pub struct App<'a, O: Opener, A: ActionSender> {
     /// The runs to show.
     pub board: Board,
     /// The text for the status line.
@@ -86,8 +87,8 @@ pub struct App<'a, O: Opener, A: ActionSender, Tz: TimeZone> {
     opener: &'a O,
     actions: &'a A,
     worker: &'a Worker,
-    now: &'a dyn Fn() -> DateTime<Utc>,
-    tz: &'a Tz,
+    now: &'a dyn Fn() -> Timestamp,
+    tz: &'a dyn Fn() -> TimeZone,
     /// The set of the last `Command::WatchJobs` that the app sent. It is
     /// empty at the start.
     watched: BTreeSet<(RepoName, RunId)>,
@@ -104,7 +105,7 @@ pub struct App<'a, O: Opener, A: ActionSender, Tz: TimeZone> {
     /// The arrow key of the last key press and the time of that press, when
     /// that press can be the first press of a double press. It is `None`
     /// after a key that is not an arrow key, and after a double press.
-    last_arrow: Option<(Arrow, DateTime<Utc>)>,
+    last_arrow: Option<(Arrow, Timestamp)>,
 }
 
 /// The longest time between the two presses of a double press of an arrow
@@ -132,13 +133,12 @@ pub enum RunError {
     NoTargetRead(#[from] NoTargetRead),
 }
 
-impl<'a, O: Opener, A: ActionSender, Tz: TimeZone> App<'a, O, A, Tz>
-where
-    Tz::Offset: std::fmt::Display,
-{
-    /// Builds the state of a run. `now` gives the current time and `tz` is
-    /// the time zone for the clock times on screen. `billing` is the board of
-    /// the Actions billing box, or `None` when billing is off.
+impl<'a, O: Opener, A: ActionSender> App<'a, O, A> {
+    /// Builds the state of a run. `now` gives the current time and `tz` gives
+    /// the time zone for the clock times on screen. The app asks for both at
+    /// each frame, thus a change of the zone of the machine reaches a view that
+    /// runs. `billing` is the board of the Actions billing box, or `None` when
+    /// billing is off.
     #[must_use]
     #[expect(
         clippy::too_many_arguments,
@@ -150,8 +150,8 @@ where
         opener: &'a O,
         actions: &'a A,
         worker: &'a Worker,
-        now: &'a dyn Fn() -> DateTime<Utc>,
-        tz: &'a Tz,
+        now: &'a dyn Fn() -> Timestamp,
+        tz: &'a dyn Fn() -> TimeZone,
         billing: Option<BillingBoard>,
     ) -> Self {
         App {
@@ -192,10 +192,8 @@ where
             self.sync_watch();
             self.sync_recent();
             let now = (self.now)();
-            let billing = self
-                .billing
-                .as_ref()
-                .map(|board| board.view(now.date_naive()));
+            let tz = (self.tz)();
+            let billing = self.billing.as_ref().map(|board| board.view(utc_day(now)));
             terminal
                 .draw(|frame| {
                     render::draw(
@@ -203,7 +201,7 @@ where
                         &mut self.board,
                         &self.status,
                         now,
-                        self.tz,
+                        &tz,
                         self.confirm.as_ref(),
                         billing.as_ref(),
                     );
@@ -447,12 +445,11 @@ where
     /// collapses every run that shows. A double press is two presses of the
     /// same arrow key, [`DOUBLE_PRESS_WINDOW`] or less apart. A double press
     /// ends the count, thus the next press is a single press again.
-    fn press_arrow(&mut self, arrow: Arrow, previous: Option<(Arrow, DateTime<Utc>)>) {
+    fn press_arrow(&mut self, arrow: Arrow, previous: Option<(Arrow, Timestamp)>) {
         let now = (self.now)();
         let double = previous.is_some_and(|(first, at)| {
             first == arrow
-                && (now - at)
-                    .to_std()
+                && Duration::try_from(now.duration_since(at))
                     .is_ok_and(|gap| gap <= DOUBLE_PRESS_WINDOW)
         });
         match (arrow, double) {
@@ -501,7 +498,7 @@ where
 /// The address comes first, because the status line cuts a long line at its
 /// end. Thus a narrow terminal still shows the address, and the user can open
 /// it by hand.
-fn failed_open(url: &str, reason: &str, posted_at: DateTime<Utc>) -> Message {
+fn failed_open(url: &str, reason: &str, posted_at: Timestamp) -> Message {
     Message {
         text: format!("could not open a browser: {url} ({reason})"),
         posted_at,
@@ -521,8 +518,8 @@ mod tests {
     use std::collections::VecDeque;
     use std::sync::mpsc::{channel, Receiver, Sender};
 
-    use chrono::FixedOffset;
     use crossterm::event::KeyEventState;
+    use jiff::SignedDuration;
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
 
@@ -649,8 +646,13 @@ mod tests {
         }
     }
 
-    fn now() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 10, 14, 12, 0, 0).unwrap()
+    fn now() -> Timestamp {
+        "2026-10-14T12:00:00Z".parse().unwrap()
+    }
+
+    /// The time zone of each test whose zone does not change.
+    fn utc() -> TimeZone {
+        TimeZone::UTC
     }
 
     fn repo() -> RepoName {
@@ -668,8 +670,8 @@ mod tests {
             branch: "main".to_owned(),
             title: format!("run {id}"),
             state: RunState::Running,
-            started_at: now() - chrono::Duration::minutes(started),
-            created_at: now() - chrono::Duration::minutes(started),
+            started_at: now() - SignedDuration::from_mins(started),
+            created_at: now() - SignedDuration::from_mins(started),
             updated_at: now(),
             url: format!("https://example.test/runs/{id}"),
         }
@@ -732,7 +734,6 @@ mod tests {
         events: Vec<Event>,
     ) -> (Result<(), RunError>, Vec<String>) {
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let tz = FixedOffset::east_opt(0).unwrap();
         let clock = now;
         let mut app = App::new(
             Board::new(Duration::from_hours(8)),
@@ -741,7 +742,7 @@ mod tests {
             sender,
             &channels.worker,
             &clock,
-            &tz,
+            &utc,
             None,
         );
         let result = app.run(
@@ -758,7 +759,6 @@ mod tests {
         let opener = opener(false);
         let sender = sender();
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let tz = FixedOffset::east_opt(0).unwrap();
         let clock = now;
         let acme = OwnerName::parse("acme").unwrap();
         let mut app = App::new(
@@ -768,7 +768,7 @@ mod tests {
             &sender,
             &channels.worker,
             &clock,
-            &tz,
+            &utc,
             Some(BillingBoard::new(vec![acme.clone()])),
         );
         channels
@@ -783,7 +783,7 @@ mod tests {
             &mut script(vec![Some(press(KeyCode::Char('q')))]),
         );
         assert!(result.is_ok(), "{result:?}");
-        let view = app.billing.as_ref().unwrap().view(now().date_naive());
+        let view = app.billing.as_ref().unwrap().view(utc_day(now()));
         assert!(matches!(
             view.accounts[0].cell,
             AccountCell::Ready { error: None, .. }
@@ -799,7 +799,6 @@ mod tests {
         let opener = opener(false);
         let sender = sender();
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let tz = FixedOffset::east_opt(0).unwrap();
         let clock = now;
         let acme = OwnerName::parse("acme").unwrap();
         let mut app = App::new(
@@ -809,7 +808,7 @@ mod tests {
             &sender,
             &channels.worker,
             &clock,
-            &tz,
+            &utc,
             Some(BillingBoard::new(vec![acme.clone()])),
         );
         app.board.replace(repo(), vec![active_run(1, 10)], now());
@@ -822,8 +821,8 @@ mod tests {
                 state: RunState::Passed,
                 runner: RunnerName::new("GitHub Actions 1".to_owned()),
                 created_at: None,
-                started_at: Some(now() - chrono::Duration::seconds(300)),
-                completed_at: Some(now() - chrono::Duration::seconds(89)),
+                started_at: Some(now() - SignedDuration::from_secs(300)),
+                completed_at: Some(now() - SignedDuration::from_secs(89)),
                 url: String::new(),
             }],
         );
@@ -1318,7 +1317,7 @@ mod tests {
                 repos: std::collections::BTreeSet::new(),
                 listed_at: std::collections::BTreeMap::from([(
                     acme.clone(),
-                    now() - chrono::Duration::minutes(18),
+                    now() - SignedDuration::from_mins(18),
                 )]),
                 owner_errors: vec![(
                     acme,
@@ -1440,7 +1439,7 @@ mod tests {
 
     /// The end of a cycle that spent the whole API budget.
     fn cycle_done_with_spent_budget() -> Update {
-        let reset = now() + chrono::Duration::minutes(20);
+        let reset = now() + SignedDuration::from_mins(20);
         Update::CycleDone {
             finished_at: now(),
             rate: Some(RateLimit {
@@ -1884,7 +1883,6 @@ mod tests {
     fn an_idle_tick_and_a_resize_only_redraw() {
         let channels = channels();
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let tz = FixedOffset::east_opt(0).unwrap();
         let clock = now;
         let opener = opener(false);
         let sender = sender();
@@ -1895,7 +1893,7 @@ mod tests {
             &sender,
             &channels.worker,
             &clock,
-            &tz,
+            &utc,
             None,
         );
         let events = vec![
@@ -1905,6 +1903,51 @@ mod tests {
         ];
         let result = app.run(&mut terminal, &mut script(events));
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    /// Moves the machine nine hours to the east after the first frame, and quits
+    /// after the second one.
+    struct Journey<'a> {
+        hours: &'a std::cell::Cell<i8>,
+    }
+
+    impl Events for Journey<'_> {
+        fn next(&mut self, _timeout: Duration) -> std::io::Result<Option<Event>> {
+            if self.hours.replace(9) == 9 {
+                Ok(Some(press(KeyCode::Char('q'))))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_time_zone_reaches_the_next_frame() {
+        let channels = channels();
+        send_runs(&channels, vec![active_run(1, 5)]);
+        let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
+        let hours = std::cell::Cell::new(0);
+        let zone = || TimeZone::fixed(jiff::tz::offset(hours.get()));
+        let opener = opener(false);
+        let sender = sender();
+        let mut app = App::new(
+            Board::new(Duration::from_hours(8)),
+            Status::default(),
+            &opener,
+            &sender,
+            &channels.worker,
+            &now,
+            &zone,
+            None,
+        );
+        let result = app.run(&mut terminal, &mut Journey { hours: &hours });
+        assert!(result.is_ok(), "{result:?}");
+        // The run started at 11:55 AM in UTC.
+        let frame = lines(terminal.backend().buffer());
+        assert!(
+            frame.iter().any(|line| line.contains("8:55:00 PM")),
+            "{frame:?}"
+        );
     }
 
     #[test]
@@ -1951,7 +1994,7 @@ mod tests {
     struct StepEvents<'a> {
         steps: VecDeque<Step>,
         updates: Sender<Update>,
-        clock: &'a std::cell::Cell<DateTime<Utc>>,
+        clock: &'a std::cell::Cell<Timestamp>,
     }
 
     impl Events for StepEvents<'_> {
@@ -1960,8 +2003,7 @@ mod tests {
                 match self.steps.pop_front() {
                     Some(Step::Send(update)) => self.updates.send(update).unwrap(),
                     Some(Step::Advance(by)) => {
-                        self.clock
-                            .set(self.clock.get() + chrono::Duration::from_std(by).unwrap());
+                        self.clock.set(self.clock.get() + by);
                     }
                     _ => {}
                 }
@@ -2033,7 +2075,6 @@ mod tests {
         steps: Vec<Step>,
     ) -> (Result<(), RunError>, Vec<String>, Vec<Command>) {
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let tz = FixedOffset::east_opt(0).unwrap();
         let time = std::cell::Cell::new(now());
         let clock = || time.get();
         let mut app = App::new(
@@ -2043,7 +2084,7 @@ mod tests {
             sender,
             &channels.worker,
             &clock,
-            &tz,
+            &utc,
             None,
         );
         let mut events = StepEvents {
@@ -2073,7 +2114,7 @@ mod tests {
     fn finished_run(id: u64, started: i64, finished: i64) -> Run {
         Run {
             state: RunState::Passed,
-            updated_at: now() - chrono::Duration::minutes(finished),
+            updated_at: now() - SignedDuration::from_mins(finished),
             ..active_run(id, started)
         }
     }
@@ -2762,7 +2803,6 @@ mod tests {
             Step::Idle,
         ];
         let mut terminal = Terminal::new(TestBackend::new(120, 12)).unwrap();
-        let tz = FixedOffset::east_opt(0).unwrap();
         let time = std::cell::Cell::new(now());
         let clock = || time.get();
         let sender = sender();
@@ -2774,7 +2814,7 @@ mod tests {
             &sender,
             &channels.worker,
             &clock,
-            &tz,
+            &utc,
             None,
         );
         let mut events = StepEvents {
@@ -3062,7 +3102,7 @@ mod tests {
             branch: format!("issue-{pull}"),
             position: 1,
             state: EntryState::AwaitingChecks,
-            enqueued_at: now() - chrono::Duration::minutes(3),
+            enqueued_at: now() - SignedDuration::from_mins(3),
             url: format!("https://github.com/acme/widgets/pull/{pull}"),
         }
     }
@@ -3648,7 +3688,7 @@ mod tests {
         let sender = sender();
         let rerun = Run {
             state: RunState::Queued,
-            started_at: now() - chrono::Duration::minutes(1),
+            started_at: now() - SignedDuration::from_mins(1),
             updated_at: now(),
             ..finished_run(2, 60, 50)
         };

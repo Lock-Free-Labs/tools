@@ -192,7 +192,7 @@ pub(crate) fn format_recorded_in(timestamp: f64, zone: &TimeZone) -> String {
 
 /// Formats a Unix timestamp in the local time zone of the machine.
 pub(crate) fn format_recorded(timestamp: f64) -> String {
-    format_recorded_in(timestamp, &TimeZone::system())
+    format_recorded_in(timestamp, &clocktext::system_zone())
 }
 
 #[cfg(test)]

@@ -139,6 +139,12 @@ disallowed-methods = [
     { path = "jiff::ZonedDateTime::strftime", reason = "write a time that a person reads with clocktext; write a date with no clock with date().strftime(); a format that a program reads says so with an #[expect]" },
     { path = "jiff::civil::DateTime::strftime", reason = "write a time that a person reads with clocktext; write a date with no clock with date().strftime(); a format that a program reads says so with an #[expect]" },
     { path = "jiff::civil::Time::strftime", reason = "write a time that a person reads with clocktext; a format that a program reads says so with an #[expect]" },
+    # `TZ=America/New_Yrok` names no zone. For such a value, jiff does not give the
+    # zone of the machine, and it prints no message. `clocktext::system_zone` gives
+    # that zone.
+    { path = "jiff::tz::TimeZone::system", reason = "call clocktext::system_zone instead; for a TZ value that jiff cannot read, this call does not give the zone of the machine" },
+    { path = "jiff::tz::TimeZone::try_system", reason = "call clocktext::system_zone instead; for a TZ value that jiff cannot read, this call does not give the zone of the machine" },
+    { path = "jiff::ZonedDateTime::now", reason = "write Timestamp::now().to_zoned_datetime(clocktext::system_zone()) instead; for a TZ value that jiff cannot read, this call gives UTC with no message" },
     # `interim` panics for some texts that a person can write, and it reads some
     # other texts as a wrong time. `chrono-english` had the same kind of defect,
     # and a guard of one caller left it in the other. Thus one function holds the

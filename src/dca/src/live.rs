@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossterm::event::Event as TerminalEvent;
-use jiff::{tz::TimeZone, Timestamp};
+use jiff::Timestamp;
 use liveframe::{Forward, Painter};
 
 use crate::frame::{frame, Size};
@@ -61,7 +61,7 @@ pub fn show(reader: &Reader, interval: Duration, window: Duration) -> Result<(),
         Instant::now,
         || reader.read(),
         |history, now| {
-            let clock = clocktext::clock_seconds(&Timestamp::now(), &TimeZone::system());
+            let clock = clocktext::clock_seconds(&Timestamp::now(), &clocktext::system_zone());
             frame(history, now, &clock, terminal_size())
         },
     )

@@ -130,6 +130,8 @@ pub fn newest_left_out(
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
 
     fn repo(text: &str) -> RepoName {
@@ -137,7 +139,7 @@ mod tests {
     }
 
     fn run(id: u64) -> Run {
-        let time = chrono::DateTime::UNIX_EPOCH;
+        let time = jiff::Timestamp::UNIX_EPOCH;
         Run {
             head_sha: None,
             visibility: crate::run::Visibility::Private,
@@ -283,7 +285,7 @@ mod tests {
     }
 
     fn run_created_at(id: u64, seconds: i64) -> Run {
-        let at = chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::seconds(seconds);
+        let at = jiff::Timestamp::UNIX_EPOCH + SignedDuration::from_secs(seconds);
         Run {
             created_at: at,
             ..run(id)
@@ -291,7 +293,7 @@ mod tests {
     }
 
     fn created_since_100(run: &Run) -> bool {
-        run.created_at >= chrono::DateTime::UNIX_EPOCH + chrono::TimeDelta::seconds(100)
+        run.created_at >= jiff::Timestamp::UNIX_EPOCH + SignedDuration::from_secs(100)
     }
 
     #[test]

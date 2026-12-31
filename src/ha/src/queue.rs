@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::run::CommitSha;
 use crate::target::RepoName;
@@ -81,7 +81,7 @@ pub struct QueueEntry {
     /// waits for its turn.
     pub merge_group_commit: Option<CommitSha>,
     /// When the pull request joined the queue.
-    pub enqueued_at: DateTime<Utc>,
+    pub enqueued_at: Timestamp,
     /// The address of the page of the pull request.
     pub url: String,
 }
@@ -116,9 +116,9 @@ pub struct Departure {
     pub outcome: Outcome,
     /// When the pull request joined the queue. The value is `None` when the
     /// event that added it is older than the events that `ha` read.
-    pub enqueued_at: Option<DateTime<Utc>>,
+    pub enqueued_at: Option<Timestamp>,
     /// When the pull request left the queue.
-    pub left_at: DateTime<Utc>,
+    pub left_at: Timestamp,
     /// The address of the page of the pull request.
     pub url: String,
 }
@@ -162,7 +162,7 @@ pub struct QueueEvent {
     /// The address of the page of the pull request.
     pub url: String,
     /// When the event occurred.
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// What the event says.
     pub kind: EventKind,
 }
@@ -199,7 +199,7 @@ pub struct History {
     /// Each time that a pull request left the queue, the oldest first.
     pub departures: Vec<Departure>,
     /// See `EventList::cut_at`. A departure before this time can be missing.
-    pub cut_at: Option<DateTime<Utc>>,
+    pub cut_at: Option<Timestamp>,
 }
 
 /// Turns the merge queue events of `repo` into the queue log.
@@ -298,9 +298,9 @@ pub fn read_events(repo: &RepoName, mut events: Vec<QueueEvent>) -> QueueLog {
 #[derive(Debug, Clone, Copy)]
 struct Stay {
     /// When the addition occurred. `None` when the events hold no addition.
-    start: Option<DateTime<Utc>>,
+    start: Option<Timestamp>,
     /// When and how the stay ended. `None` while the stay is open.
-    end: Option<(DateTime<Utc>, Outcome)>,
+    end: Option<(Timestamp, Outcome)>,
 }
 
 impl Stay {
@@ -310,15 +310,17 @@ impl Stay {
     }
 
     /// True when the stay ended with `outcome`, at most [`MERGE_GAP`] away from `at`.
-    fn ended_near(&self, outcome: Outcome, at: DateTime<Utc>) -> bool {
+    fn ended_near(&self, outcome: Outcome, at: Timestamp) -> bool {
         self.end.is_some_and(|(end, ended_with)| {
-            ended_with == outcome && (at - end).abs().to_std().is_ok_and(|gap| gap <= MERGE_GAP)
+            ended_with == outcome && at.duration_since(end).unsigned_abs() <= MERGE_GAP
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
 
     fn repo() -> RepoName {
@@ -326,11 +328,9 @@ mod tests {
     }
 
     /// A time `seconds` after 2026-10-22T12:00:00Z.
-    fn at(seconds: i64) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339("2026-10-22T12:00:00Z")
-            .expect("a valid time")
-            .with_timezone(&Utc)
-            + chrono::TimeDelta::seconds(seconds)
+    fn at(seconds: i64) -> Timestamp {
+        let noon: Timestamp = "2026-10-22T12:00:00Z".parse().expect("a valid time");
+        noon + SignedDuration::from_secs(seconds)
     }
 
     fn event(pull: u64, seconds: i64, kind: EventKind) -> QueueEvent {
@@ -369,8 +369,8 @@ mod tests {
                     departure.outcome,
                     departure
                         .enqueued_at
-                        .map(|time| (time - at(0)).num_seconds()),
-                    (departure.left_at - at(0)).num_seconds(),
+                        .map(|time| time.duration_since(at(0)).as_secs()),
+                    departure.left_at.duration_since(at(0)).as_secs(),
                 )
             })
             .collect()

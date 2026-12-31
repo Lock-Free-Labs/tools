@@ -29,6 +29,10 @@ SECRET-PROMPT-TEXT
 {"type":"user","timestamp":"SECRET-PROMPT-TEXT","cwd":"/code/tools"}
 "#;
 
+/// A value of `TZ` that names no zone. On a machine whose zone is UTC, a run that
+/// uses UTC for it gives the correct result too.
+const NO_ZONE: &str = "America/New_Yrok";
+
 /// The directories of one run.
 struct Fixture {
     dir: tempfile::TempDir,
@@ -271,6 +275,23 @@ fn a_bucket_is_a_day_of_the_local_time_zone() {
     assert!(output.status.success(), "{}", stderr(&output));
     let page = fs::read_to_string(fixture.output()).expect("the page");
     assert!(page.contains("2026-12-21 to 2026-12-24"), "{page}");
+}
+
+#[test]
+fn a_tz_value_that_names_no_zone_gives_the_days_of_the_machine() {
+    let fixture = Fixture::new();
+    // The line that names the first day and the last day.
+    let range = |command: &mut Command| {
+        let output = run(command);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let page = fs::read_to_string(fixture.output()).expect("the page");
+        let line = page.lines().find(|line| line.contains("one bucket for"));
+        line.expect("the range of the page").to_owned()
+    };
+
+    let machine = range(fixture.stream(&[]).env_remove("TZ"));
+
+    assert_eq!(range(fixture.stream(&[]).env("TZ", NO_ZONE)), machine);
 }
 
 #[test]

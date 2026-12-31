@@ -1,9 +1,10 @@
 //! Draws the board of `ha` and the text formats of its columns.
 
-use std::fmt::Display;
 use std::time::Duration;
 
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::civil::Date;
+use jiff::tz::TimeZone;
+use jiff::Timestamp;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::style::{Color, Modifier, Style};
@@ -544,16 +545,18 @@ fn pull_text(pull: PullNumber) -> String {
     format!("#{}", pull.0)
 }
 
+/// The day of `at` in the time zone `tz`.
+fn day_in(at: Timestamp, tz: &TimeZone) -> Date {
+    tz.to_datetime(at).date()
+}
+
 /// The text of an instant of an earlier day: the date and the clock, for
 /// example `10-21 11:42 AM`. The date has no year.
-fn earlier_day_text<Tz: TimeZone>(local: &DateTime<Tz>, tz: &Tz) -> String
-where
-    Tz::Offset: Display,
-{
+fn earlier_day_text(at: Timestamp, tz: &TimeZone) -> String {
     format!(
         "{} {}",
-        local.date_naive().format("%m-%d"),
-        clocktext::clock(local, tz)
+        day_in(at, tz).strftime("%m-%d"),
+        clocktext::clock(&at, tz)
     )
 }
 
@@ -561,15 +564,11 @@ where
 /// (`11:45:30 AM`) for an instant of today, and the date and the clock
 /// (`10-13 11:59 PM`) for an earlier day. A day starts and ends at midnight in
 /// the time zone `tz`.
-fn format_clock<Tz: TimeZone>(started: DateTime<Utc>, now: DateTime<Utc>, tz: &Tz) -> String
-where
-    Tz::Offset: Display,
-{
-    let local = started.with_timezone(tz);
-    if local.date_naive() == now.with_timezone(tz).date_naive() {
-        clocktext::clock_seconds(&local, tz)
+fn format_clock(started: Timestamp, now: Timestamp, tz: &TimeZone) -> String {
+    if day_in(started, tz) == day_in(now, tz) {
+        clocktext::clock_seconds(&started, tz)
     } else {
-        earlier_day_text(&local, tz)
+        earlier_day_text(started, tz)
     }
 }
 
@@ -592,21 +591,18 @@ where
     clippy::too_many_arguments,
     reason = "each argument is a distinct fact of the run row or of the view; a parameter struct would only rename them"
 )]
-fn run_line<Tz: TimeZone>(
+fn run_line(
     run: &Run,
     state: RunState,
-    ended: Option<DateTime<Utc>>,
+    ended: Option<Timestamp>,
     is_stale: bool,
     job_sum: Option<Duration>,
     remaining: Option<Remaining>,
     cost: Option<RunCost>,
-    now: DateTime<Utc>,
-    tz: &Tz,
+    now: Timestamp,
+    tz: &TimeZone,
     widths: Widths,
-) -> Line<'static>
-where
-    Tz::Offset: Display,
-{
+) -> Line<'static> {
     let time = durations::elapsed(span(run.started_at, ended.unwrap_or(now)));
     let clock_instant = ended.unwrap_or(run.started_at);
     cells(
@@ -639,15 +635,7 @@ where
 /// request. The started cell is the time that the pull request joined the
 /// queue, and the time cell is how long it has waited until `now`. The job-sum
 /// cell and the cost cell are blank. The line holds the spans of `cells`.
-fn entry_line<Tz: TimeZone>(
-    entry: &QueueEntry,
-    now: DateTime<Utc>,
-    tz: &Tz,
-    widths: Widths,
-) -> Line<'static>
-where
-    Tz::Offset: Display,
-{
+fn entry_line(entry: &QueueEntry, now: Timestamp, tz: &TimeZone, widths: Widths) -> Line<'static> {
     let (marker, word) = entry_look(entry.state);
     cells(
         widths,
@@ -672,15 +660,12 @@ where
 /// [`format_clock`]), and it is never empty. The time cell is how long it
 /// stayed in the queue. It is empty when the time that it joined is not
 /// known. The job-sum cell and the cost cell are blank. The line holds the spans of `cells`.
-fn departure_line<Tz: TimeZone>(
+fn departure_line(
     departure: &Departure,
-    now: DateTime<Utc>,
-    tz: &Tz,
+    now: Timestamp,
+    tz: &TimeZone,
     widths: Widths,
-) -> Line<'static>
-where
-    Tz::Offset: Display,
-{
+) -> Line<'static> {
     let (marker, word) = departure_look(departure.outcome);
     let started = format_clock(departure.left_at, now, tz);
     let time = departure
@@ -728,19 +713,16 @@ where
     clippy::too_many_arguments,
     reason = "each argument is a distinct fact of the job row or of the view; a parameter struct would only rename them"
 )]
-fn job_line<Tz: TimeZone>(
+fn job_line(
     job: &Job,
     run: &Run,
     last: bool,
     cost: JobCost,
     remaining: Option<Remaining>,
-    now: DateTime<Utc>,
-    tz: &Tz,
+    now: Timestamp,
+    tz: &TimeZone,
     widths: Widths,
-) -> Line<'static>
-where
-    Tz::Offset: Display,
-{
+) -> Line<'static> {
     // `Board::sections` decides the section of a run from `run.state`, thus the
     // jobs of the run follow the same state.
     let clock_of = if run.state.is_finished() {
@@ -1059,7 +1041,7 @@ const QUEUE_CHECK_NAME: &str = "merge queues";
 /// errors come from the board (one for the runs and one for the merge queue
 /// of each repository) and from the status (one for each owner, and one for
 /// the check for merge queues). The text names the first and counts the rest.
-fn lead(board: &Board, status: &Status, now: DateTime<Utc>) -> Option<String> {
+fn lead(board: &Board, status: &Status, now: Timestamp) -> Option<String> {
     if let Some(message) = status.message_at(now) {
         return Some(message.text.clone());
     }
@@ -1179,7 +1161,7 @@ const REFRESH_AGE_WIDTH: usize = REFRESH_AGE_PREFIX.len() + TIME_WIDTH + REFRESH
 /// refresh in the future of `now` is `0s` ago. The part is padded to
 /// [`REFRESH_AGE_WIDTH`], thus the parts after it keep their columns when the
 /// age grows from `9s` to `10s` or from `59s` to `1m 00s`.
-fn refresh_age(last_refresh: DateTime<Utc>, now: DateTime<Utc>) -> String {
+fn refresh_age(last_refresh: Timestamp, now: Timestamp) -> String {
     let age = durations::elapsed(span(last_refresh, now));
     pad_right(
         &format!("{REFRESH_AGE_PREFIX}{age}{REFRESH_AGE_SUFFIX}"),
@@ -1206,15 +1188,11 @@ fn counted(count: usize, (one, many): (&str, &str)) -> String {
 /// The time of the stale part: the clock (`11:42 AM`) for today, the date and
 /// the clock (`10-21 11:42 AM`) before. A day starts and ends at midnight in
 /// the time zone `tz`.
-fn format_stale_since<Tz: TimeZone>(since: DateTime<Utc>, now: DateTime<Utc>, tz: &Tz) -> String
-where
-    Tz::Offset: Display,
-{
-    let local = since.with_timezone(tz);
-    if local.date_naive() == now.with_timezone(tz).date_naive() {
-        clocktext::clock(&local, tz)
+fn format_stale_since(since: Timestamp, now: Timestamp, tz: &TimeZone) -> String {
+    if day_in(since, tz) == day_in(now, tz) {
+        clocktext::clock(&since, tz)
     } else {
-        earlier_day_text(&local, tz)
+        earlier_day_text(since, tz)
     }
 }
 
@@ -1227,17 +1205,9 @@ where
 /// last good read or list among the stale targets, in the time zone `tz`. When
 /// no stale target has such a time, the text has no time. The part does not
 /// depend on a live message.
-fn stale_part<Tz: TimeZone>(
-    board: &Board,
-    status: &Status,
-    now: DateTime<Utc>,
-    tz: &Tz,
-) -> Option<String>
-where
-    Tz::Offset: Display,
-{
+fn stale_part(board: &Board, status: &Status, now: Timestamp, tz: &TimeZone) -> Option<String> {
     let repos = board.stale();
-    let owners: Vec<Option<DateTime<Utc>>> = status
+    let owners: Vec<Option<Timestamp>> = status
         .owner_errors
         .iter()
         .filter(|(_, problem)| !matches!(problem, OwnerProblem::Cut(_)))
@@ -1279,16 +1249,13 @@ where
 /// The parts stand in this order, with [`STATUS_SEPARATOR`] between them.
 /// The refresh mark is not part of it. [`layout_status`] puts the mark at the
 /// right end of the line.
-fn status_line<Tz: TimeZone>(
+fn status_line(
     board: &Board,
     status: &Status,
-    now: DateTime<Utc>,
-    tz: &Tz,
+    now: Timestamp,
+    tz: &TimeZone,
     hints: bool,
-) -> String
-where
-    Tz::Offset: Display,
-{
+) -> String {
     let mut parts: Vec<String> = lead(board, status, now).into_iter().collect();
     parts.push(
         stale_part(board, status, now, tz).unwrap_or_else(|| match status.last_refresh {
@@ -1363,9 +1330,9 @@ fn layout_status(left: &str, mark: Option<&str>, width: usize) -> StatusLayout {
 /// reversed dark gray gives a dark bar that is hard to see. A job row of a
 /// finished run fades with its run, by the same end. A job row of an active
 /// run keeps the default color. Every other row keeps the default color too.
-fn age_style(row: &Row<'_>, now: DateTime<Utc>) -> Style {
+fn age_style(row: &Row<'_>, now: Timestamp) -> Style {
     let faded =
-        |ended: DateTime<Utc>| Style::default().fg(ROW_RAMP.color(span(ended, now), ROW_FADE_END));
+        |ended: Timestamp| Style::default().fg(ROW_RAMP.color(span(ended, now), ROW_FADE_END));
     match row {
         Row::Run {
             ended: Some(end),
@@ -1415,7 +1382,7 @@ fn reverse_if(selected: bool, buffer: &mut Buffer, area: Rect, y: u16) {
 
 /// What [`draw_row`] needs to draw a row besides the row itself: the facts of
 /// the whole frame.
-struct RowContext<'a, Tz: TimeZone> {
+struct RowContext<'a> {
     /// The spans that the section headers and the empty lines name.
     spans: Spans,
     /// Whether the first refresh cycle ended.
@@ -1425,24 +1392,16 @@ struct RowContext<'a, Tz: TimeZone> {
     /// Whether the merge history shows. It decides which header names `FINISHED`.
     history_shows: bool,
     /// The time of the frame.
-    now: DateTime<Utc>,
+    now: Timestamp,
     /// The time zone of the clock cells.
-    tz: &'a Tz,
+    tz: &'a TimeZone,
 }
 
 /// Draws one board row at buffer row `y`. A selectable row is the run row, the
 /// job row, the queue row, and the departure row. Its text takes the fade of
 /// [`age_style`], and the highlight reverses it when `selected` is true (see
 /// [`reverse_if`]). The other rows have no fade and no highlight.
-fn draw_row<Tz: TimeZone>(
-    buffer: &mut Buffer,
-    area: Rect,
-    y: usize,
-    row: &Row<'_>,
-    context: &RowContext<'_, Tz>,
-) where
-    Tz::Offset: Display,
-{
+fn draw_row(buffer: &mut Buffer, area: Rect, y: usize, row: &Row<'_>, context: &RowContext<'_>) {
     let RowContext {
         spans,
         loaded,
@@ -1525,17 +1484,15 @@ fn draw_row<Tz: TimeZone>(
 /// column, at the right edge. A run row and a job row show their `cost` there
 /// (see [`run_line`] and [`job_line`]), and the other rows leave it blank.
 /// This function never panics, whatever the size of the frame.
-pub fn draw<Tz: TimeZone>(
+pub fn draw(
     frame: &mut Frame,
     board: &mut Board,
     status: &Status,
-    now: DateTime<Utc>,
-    tz: &Tz,
+    now: Timestamp,
+    tz: &TimeZone,
     prompt: Option<&Confirm>,
     billing: Option<&BillingView>,
-) where
-    Tz::Offset: Display,
-{
+) {
     let area = frame.area();
     if area.is_empty() {
         return;
@@ -1583,17 +1540,15 @@ pub fn draw<Tz: TimeZone>(
 /// With `hints`, the line shows the key hints. A message of `status` takes the
 /// color of its age. The function draws nothing when the frame is shorter than
 /// [`FIXED_LINES`].
-fn draw_status_line<Tz: TimeZone>(
+fn draw_status_line(
     buffer: &mut Buffer,
     area: Rect,
     board: &Board,
     status: &Status,
-    now: DateTime<Utc>,
-    tz: &Tz,
+    now: Timestamp,
+    tz: &TimeZone,
     hints: bool,
-) where
-    Tz::Offset: Display,
-{
+) {
     if usize::from(area.height) < FIXED_LINES {
         return;
     }
@@ -2141,6 +2096,8 @@ pub fn format_remaining(remaining: Remaining) -> String {
 
 #[cfg(test)]
 mod tests {
+    use jiff::SignedDuration;
+
     use super::*;
 
     use std::collections::BTreeSet;
@@ -2150,7 +2107,6 @@ mod tests {
     use ratatui::backend::TestBackend;
     use ratatui::buffer::Buffer;
     use ratatui::style::{Color, Modifier};
-    use std::fmt::Display;
 
     use ratatui::Terminal;
 
@@ -2159,18 +2115,21 @@ mod tests {
     use crate::status::{Message, OwnerProblem, RateLimit};
     use crate::target::{OwnerName, RepoName};
 
-    fn at(text: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(text)
-            .expect("the test time is valid")
-            .with_timezone(&Utc)
+    fn at(text: &str) -> Timestamp {
+        text.parse().expect("the test time is valid")
     }
 
-    fn now() -> DateTime<Utc> {
+    fn now() -> Timestamp {
         at("2026-10-14T12:00:00Z")
     }
 
-    fn utc() -> chrono::FixedOffset {
-        chrono::FixedOffset::east_opt(0).expect("zero is a valid offset")
+    fn utc() -> TimeZone {
+        TimeZone::UTC
+    }
+
+    /// The time zone `hours` hours to the east of UTC.
+    fn east(hours: i8) -> TimeZone {
+        TimeZone::fixed(jiff::tz::offset(hours))
     }
 
     fn repo(text: &str) -> RepoName {
@@ -2266,17 +2225,14 @@ mod tests {
     }
 
     /// Draws one frame in the time zone `tz` at the time `now` and returns the buffer.
-    fn render_at_in<Tz: TimeZone>(
+    fn render_at_in(
         width: u16,
         height: u16,
         board: &mut Board,
         status: &Status,
-        now: DateTime<Utc>,
-        tz: &Tz,
-    ) -> Buffer
-    where
-        Tz::Offset: Display,
-    {
+        now: Timestamp,
+        tz: &TimeZone,
+    ) -> Buffer {
         let mut terminal =
             Terminal::new(TestBackend::new(width, height)).expect("a test terminal opens");
         terminal
@@ -2286,16 +2242,13 @@ mod tests {
     }
 
     /// Draws one frame in the time zone `tz` and returns the buffer.
-    fn render_in<Tz: TimeZone>(
+    fn render_in(
         width: u16,
         height: u16,
         board: &mut Board,
         status: &Status,
-        tz: &Tz,
-    ) -> Buffer
-    where
-        Tz::Offset: Display,
-    {
+        tz: &TimeZone,
+    ) -> Buffer {
         render_at_in(width, height, board, status, now(), tz)
     }
 
@@ -2310,7 +2263,7 @@ mod tests {
         height: u16,
         board: &mut Board,
         status: &Status,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> Buffer {
         render_at_in(width, height, board, status, now, &utc())
     }
@@ -3158,7 +3111,7 @@ mod tests {
             ],
             now(),
         );
-        let tokyo = chrono::FixedOffset::east_opt(9 * 3_600).expect("nine hours is valid");
+        let tokyo = east(9);
         let in_tokyo = lines(&render_in(120, 8, &mut board, &Status::default(), &tokyo));
         let in_utc = lines(&render_with(120, 8, &mut board, &Status::default()));
         // Tokyo reads 21:00 on 10-14 now. 14:59 UTC is 23:59 on 10-13 there,
@@ -3315,7 +3268,7 @@ mod tests {
             ],
             now(),
         );
-        let tokyo = chrono::FixedOffset::east_opt(9 * 3_600).expect("nine hours is valid");
+        let tokyo = east(9);
         let in_tokyo = lines(&render_in(120, 10, &mut board, &Status::default(), &tokyo));
         let in_utc = lines(&render_with(120, 10, &mut board, &Status::default()));
         let early = row_holding(&in_tokyo, "finished early");
@@ -3347,7 +3300,7 @@ mod tests {
             now(),
         );
         // 16:00 UTC on 10-13 is 01:00 on 10-14 at +09:00, and now is 21:00 on 10-14 there.
-        let tokyo = chrono::FixedOffset::east_opt(9 * 3_600).expect("nine hours is valid");
+        let tokyo = east(9);
         let text = lines(&render_in(120, 8, &mut board, &Status::default(), &tokyo));
         assert_eq!(started_cells(&text, 2), "1:00:00 AM");
     }
@@ -3383,7 +3336,7 @@ mod tests {
                 .collect(),
             now(),
         );
-        let tokyo = chrono::FixedOffset::east_opt(9 * 3_600).expect("nine hours is valid");
+        let tokyo = east(9);
         let text = lines(&render_in(140, 8, &mut board, &Status::default(), &tokyo));
         let time_column = header_column(&text, "TIME");
         for (started, expected) in starts {
@@ -3391,8 +3344,7 @@ mod tests {
                 .iter()
                 .position(|line| line.contains(expected))
                 .unwrap_or_else(|| panic!("no row shows {expected:?}: {text:?}"));
-            let elapsed = (now() - at(started))
-                .to_std()
+            let elapsed = Duration::try_from(now().duration_since(at(started)))
                 .expect("the run started before now");
             let time = durations::elapsed(elapsed);
             let (before, _) = text[row].split_once(time.as_str()).unwrap_or_else(|| {
@@ -5518,7 +5470,7 @@ mod tests {
     /// `age_seconds` before `now()`.
     fn status_line_aged(age_seconds: i64) -> String {
         let status = Status {
-            last_refresh: Some(now() - chrono::Duration::seconds(age_seconds)),
+            last_refresh: Some(now() - SignedDuration::from_secs(age_seconds)),
             ..Status::default()
         };
         status_line(80, &status)
@@ -6193,7 +6145,7 @@ mod tests {
         Status {
             message: Some(Message {
                 text: text.to_owned(),
-                posted_at: now() - chrono::Duration::seconds(age_seconds),
+                posted_at: now() - SignedDuration::from_secs(age_seconds),
             }),
             ..Status::default()
         }
@@ -6249,7 +6201,7 @@ mod tests {
     #[test]
     fn the_time_shows_in_the_time_zone_of_the_screen() {
         let board = board_stale_since(&[("acme/a", "2026-10-14T11:42:00Z")]);
-        let tokyo = chrono::FixedOffset::east_opt(9 * 3_600).expect("nine hours is valid");
+        let tokyo = east(9);
         assert_eq!(
             stale_part(&board, &Status::default(), now(), &tokyo).as_deref(),
             Some("\u{1F4A4} stale since 8:42 PM (1 repo)")
@@ -6758,7 +6710,7 @@ mod tests {
 
     /// The time now in the tests of the late run, 2026-11-04 at 18:00:00 UTC.
     /// It is after the run ended.
-    fn late_now() -> DateTime<Utc> {
+    fn late_now() -> Timestamp {
         at("2026-11-04T18:00:00Z")
     }
 
@@ -8470,6 +8422,96 @@ mod tests {
         assert_eq!(time_cells(&text, row), "");
     }
 
+    /// A board with a row for each end of the calendar, and with a job and a
+    /// departure that have no time.
+    fn board_at_the_ends_of_the_calendar() -> Board {
+        let [first, last] = &[Timestamp::MIN, Timestamp::MAX].map(|end| end.to_string());
+        let cargo = repo("rust-lang/cargo");
+        let mut board = Board::new(Duration::MAX);
+        board.set_queues(&BTreeSet::from([cargo.clone()]));
+        board.set_queue(
+            &cargo,
+            Ok(vec![
+                queue_entry(3, 1, EntryState::Queued, "c", "Joined first", first),
+                queue_entry(4, 2, EntryState::Queued, "d", "Joined last", last),
+            ]),
+            Ok(History {
+                departures: vec![
+                    departure(1, Outcome::Merged, "a", "Left first", None, first),
+                    departure(2, Outcome::Merged, "b", "Left last", Some(first), last),
+                ],
+                cut_at: None,
+            }),
+        );
+        let row = |id, title: &str, state, started, updated| {
+            run(id, "a/x", "CI", "main", title, state, started, updated)
+        };
+        board.replace(
+            repo("a/x"),
+            vec![
+                row(1, "Runs from first", RunState::Running, first, last),
+                row(2, "Runs from last", RunState::Running, last, last),
+                row(3, "Ended first", RunState::Passed, first, first),
+                row(4, "Ended last", RunState::Passed, first, last),
+            ],
+            at(last),
+        );
+        board.expand_all(at(last));
+        board.set_jobs(
+            RunId(1),
+            vec![
+                job(11, "job no time", RunState::Running, None, None),
+                job(12, "job waits", RunState::Queued, None, None),
+                job(13, "job whole", RunState::Passed, Some(first), Some(last)),
+                job(14, "job back", RunState::Passed, Some(last), Some(first)),
+            ],
+        );
+        board
+    }
+
+    #[test]
+    fn a_time_at_each_end_of_the_calendar_and_a_row_with_no_time_draw_in_each_zone() {
+        for now in [Timestamp::MIN, now(), Timestamp::MAX] {
+            for (hours, started) in [
+                (14, "01-02 3:59 PM"),
+                (0, "01-02 1:59 AM"),
+                (-12, "01-01 1:59 PM"),
+            ] {
+                let zone = east(hours);
+                let mut board = board_at_the_ends_of_the_calendar();
+                let status = Status {
+                    last_refresh: Some(Timestamp::MIN),
+                    ..Status::default()
+                };
+                let text = lines(&render_at_in(160, 40, &mut board, &status, now, &zone));
+                for title in [
+                    "Joined first",
+                    "Joined last",
+                    "Runs from first",
+                    "Runs from last",
+                    "Left first",
+                    "Left last",
+                    "Ended first",
+                    "Ended last",
+                    "job whole",
+                    "job back",
+                ] {
+                    row_holding(&text, title);
+                }
+                for title in ["job no time", "job waits"] {
+                    let row = row_holding(&text, title);
+                    assert_eq!(started_cells(&text, row), "", "{title} at {now}");
+                    assert_eq!(time_cells(&text, row), "", "{title} at {now}");
+                }
+                if now != Timestamp::MIN {
+                    let row = row_holding(&text, "Runs from first");
+                    assert_eq!(started_cells(&text, row), started, "{hours} at {now}");
+                    assert_eq!(time_cells(&text, row), ">99d", "{hours} at {now}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_started_times_of_the_history_rows_decrease_from_the_top_down() {
         let mut board = history_board(
@@ -8507,11 +8549,9 @@ mod tests {
             .map(|title| started_cells(&text, row_holding(&text, title)))
             .collect();
         assert_eq!(cells, ["10:30:00 AM", "10:15:00 AM", "9:45:00 AM"]);
-        let times: Vec<chrono::NaiveTime> = cells
+        let times: Vec<jiff::civil::Time> = cells
             .iter()
-            .map(|cell| {
-                chrono::NaiveTime::parse_from_str(cell, "%I:%M:%S %p").expect("a 12-hour clock")
-            })
+            .map(|cell| jiff::civil::Time::strptime("%I:%M:%S %p", cell).expect("a 12-hour clock"))
             .collect();
         assert!(times.windows(2).all(|pair| pair[0] > pair[1]), "{cells:?}");
         let rows: Vec<usize> = ["Work A", "Work B", "Work C"]

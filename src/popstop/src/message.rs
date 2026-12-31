@@ -57,7 +57,7 @@ pub fn stop_command(state_dir: Option<&Path>) -> String {
 /// `2026-09-18 10:00:00 AM`.
 #[must_use]
 pub fn start_time_text(start: StartTime) -> String {
-    start_time_text_in(start, &TimeZone::system())
+    start_time_text_in(start, &clocktext::system_zone())
 }
 
 /// Gives the start time of a copy as a date and time in `zone`.
@@ -83,7 +83,7 @@ fn start_time_text_in(start: StartTime, zone: &TimeZone) -> String {
 /// copy. It has no newline at its end.
 #[must_use]
 pub fn refusal(holder: &HolderRecord, stop_command: &str) -> String {
-    refusal_in(holder, stop_command, &TimeZone::system())
+    refusal_in(holder, stop_command, &clocktext::system_zone())
 }
 
 /// Gives the text of the refusal of a start, with the start time in `zone`.
@@ -246,7 +246,7 @@ fn log_line(log_path: &Path) -> String {
 /// The text has no newline at its end.
 #[must_use]
 pub fn status_lines(holder: &HolderRecord, device_name: &str) -> String {
-    status_lines_in(holder, device_name, &TimeZone::system())
+    status_lines_in(holder, device_name, &clocktext::system_zone())
 }
 
 /// Gives the lines of `popstop --status`, with the start time in `zone`.
@@ -269,7 +269,7 @@ pub fn status_lines_without_device_name(
     holder: &HolderRecord,
     problem: &dyn fmt::Display,
 ) -> String {
-    status_lines_without_device_name_in(holder, problem, &TimeZone::system())
+    status_lines_without_device_name_in(holder, problem, &clocktext::system_zone())
 }
 
 /// Gives the lines of `popstop --status` without a device name, with the

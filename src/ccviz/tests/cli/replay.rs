@@ -11,7 +11,7 @@ use std::process::{Command, Output};
 use gitscratch::testing::{not_a_repository, TestRepo};
 use serde_json::{json, Value};
 
-use super::{assert_no_file, message, run, stderr, stdout, Fixture, SECRET};
+use super::{assert_no_file, message, run, stderr, stdout, Fixture, NO_ZONE, SECRET};
 
 const SESSION: &str = "0a1b2c3d-1111-2222-3333-444455556666";
 
@@ -264,10 +264,10 @@ fn a_run_above_the_most_events_keeps_the_changes_and_says_what_it_left_out() {
     assert!(message.contains("--max-events"), "{message}");
 }
 
-#[test]
-fn the_range_is_in_days_of_the_local_time_zone() {
+/// One event at 03:00 UTC on 2026-12-24, and one at 12:00 UTC.
+fn two_event_fixture() -> Fixture {
     let project = Path::new(PROJECT);
-    let fixture = fixture(&[
+    fixture(&[
         call("03:00:00", project, "Read", "/ccviz-fixture/tools/first.rs"),
         call(
             "12:00:00",
@@ -275,7 +275,12 @@ fn the_range_is_in_days_of_the_local_time_zone() {
             "Read",
             "/ccviz-fixture/tools/second.rs",
         ),
-    ]);
+    ])
+}
+
+#[test]
+fn the_range_is_in_days_of_the_local_time_zone() {
+    let fixture = two_event_fixture();
     let in_range = |zone: &str, arguments: &[&str]| {
         let data = data(
             &fixture,
@@ -291,6 +296,17 @@ fn the_range_is_in_days_of_the_local_time_zone() {
     // The first event is at 22:00 on 2026-12-23 in this zone.
     assert_eq!(in_range("EST5", &["--since", "2026-12-24"]), "second.rs");
     assert_eq!(in_range("EST5", &["--until", "2026-12-23"]), "first.rs");
+}
+
+#[test]
+fn a_tz_value_that_names_no_zone_gives_the_days_of_the_machine() {
+    let fixture = two_event_fixture();
+    let since_the_24th = || replay_project(&fixture, &["--since", "2026-12-24"]);
+
+    let machine = data(&fixture, since_the_24th().env_remove("TZ"));
+    let no_zone = data(&fixture, since_the_24th().env("TZ", NO_ZONE));
+
+    assert_eq!(files(&no_zone), files(&machine));
 }
 
 /// A repository of a test, and its root as git gives it.

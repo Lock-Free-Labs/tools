@@ -5,8 +5,6 @@ use std::iter;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 
-use jiff::tz::TimeZone;
-
 use crate::replay::project::Project;
 use crate::replay::timeline::{Pace, Timeline};
 use crate::replay::tree::Tree;
@@ -129,7 +127,7 @@ impl ReplayArgs {
         let (projects_dir, reading) = self.source.read()?;
 
         let mut activities = project.activities(&reading.file_events, project::resolve_links);
-        let zone = TimeZone::system();
+        let zone = clocktext::system_zone();
         activities.retain(|one| range.contains(zone.to_datetime(one.time).date()));
         if activities.is_empty() {
             return Err(ReplayError::Empty {

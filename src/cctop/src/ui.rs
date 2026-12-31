@@ -78,7 +78,7 @@ const LOG_HEIGHT: u16 = LOG_LINES + 2;
 
 /// Draw the newest changes in `area`, the newest first.
 fn draw_log(frame: &mut Frame, area: Rect, app: &App) {
-    let zone = TimeZone::system();
+    let zone = clocktext::system_zone();
     let lines: Vec<Line> = app
         .board()
         .changes()
