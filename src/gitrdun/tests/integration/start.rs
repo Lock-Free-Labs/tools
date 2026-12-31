@@ -14,7 +14,7 @@ fn sunday_afternoon() -> ZonedDateTime {
     local(2026, 12, 20, 17, 39)
 }
 
-/// Makes sure that each text gives the same start from `now`.
+/// Makes sure that each text gives the same start from `now`, in the zone of `now`.
 fn assert_start(
     texts: &[&str],
     now: impl Borrow<ZonedDateTime>,
@@ -25,10 +25,11 @@ fn assert_start(
         let start = parse_start(text, now)
             .unwrap_or_else(|error| panic!("`{text}` must be a start: {error}"));
         assert_eq!(start, *expected, "the start of `{text}` from {now}");
+        assert_eq!(start.time_zone(), now.time_zone(), "the zone of `{text}`");
     }
 }
 
-/// Makes sure that each text gives the same end from `now`.
+/// Makes sure that each text gives the same end from `now`, in the zone of `now`.
 fn assert_end(
     texts: &[&str],
     now: impl Borrow<ZonedDateTime>,
@@ -39,6 +40,7 @@ fn assert_end(
         let end =
             parse_end(text, now).unwrap_or_else(|error| panic!("`{text}` must be an end: {error}"));
         assert_eq!(end, *expected, "the end of `{text}` from {now}");
+        assert_eq!(end.time_zone(), now.time_zone(), "the zone of `{text}`");
     }
 }
 
