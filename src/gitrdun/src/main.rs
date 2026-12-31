@@ -1,5 +1,4 @@
 use anyhow::Result;
-use chrono::Local;
 use clap::Parser;
 use globset::Glob;
 use std::io::{self, IsTerminal, Write};
@@ -27,12 +26,12 @@ async fn main() -> Result<()> {
     let args = Args::parse();
 
     // Parse the start string
-    let now = Local::now();
-    let threshold_time = date::parse_start(&args.start, now)?;
+    let now = date::now();
+    let threshold_time = date::parse_start(&args.start, &now)?;
 
     // Parse the end string if provided
     let end_time = if let Some(end_str) = &args.end {
-        Some(date::parse_end(end_str, now)?)
+        Some(date::parse_end(end_str, &now)?)
     } else {
         None
     };
@@ -59,7 +58,11 @@ async fn main() -> Result<()> {
     let user_email = get_git_user_email(&stats::GitStats::new())?;
 
     // Create progress display
-    let progress = Arc::new(ProgressDisplay::new(threshold_time, end_time, use_ollama));
+    let progress = Arc::new(ProgressDisplay::new(
+        threshold_time.clone(),
+        end_time.clone(),
+        use_ollama,
+    ));
 
     // Create scan options
     let scan_options = ScanOptions {

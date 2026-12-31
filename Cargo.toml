@@ -119,7 +119,7 @@ trippy-privilege = "0.13.0"
 # are here side by side until each crate moves. Use `jiff` in a new crate.
 chrono = { version = "0.4", features = ["serde"] }
 jiff = { version = "1.1", features = ["serde"] }
-interim = { version = "0.2.3", features = ["chrono_0_4"] }
+interim = { version = "0.2.3", features = ["jiff_1"] }
 # The IANA time zone database, for tests that need a zone with summer time
 # without a change to TZ for the whole process.
 chrono-tz = "0.10.4"

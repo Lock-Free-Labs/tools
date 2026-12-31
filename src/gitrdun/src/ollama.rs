@@ -1,4 +1,5 @@
 use anyhow::{anyhow, Result};
+use jiff::SignedDuration;
 use reqwest::{Client, Response};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -147,7 +148,7 @@ Use the commit information to understand the changes in depth."#,
         &self,
         summaries: &[String],
         model: &str,
-        duration: chrono::Duration,
+        duration: SignedDuration,
         keep_thinking: bool,
         status_callback: Option<StatusCallback>,
     ) -> Result<String> {
@@ -223,7 +224,7 @@ Focus on the big picture rather than repeating details from individual repositor
                 clippy::disallowed_methods,
                 reason = "a model reads the text in its prompt"
             )]
-            let date = commit.date.format("%Y-%m-%d %H:%M:%S");
+            let date = commit.date.strftime("%Y-%m-%d %H:%M:%S");
             detailed_commits.push_str(&format!(
                 "COMMIT: {}\nAUTHOR: {} <{}>\nDATE: {}\nMESSAGE:\n{}\n\n",
                 commit.hash, commit.author_name, commit.author_email, date, commit.full_message
@@ -408,11 +409,11 @@ fn remove_thinking_text(text: &str) -> String {
     result
 }
 
-/// Format a chrono::Duration for display
-fn format_duration(duration: chrono::Duration) -> String {
-    let days = duration.num_days();
-    let hours = duration.num_hours() % 24;
-    let minutes = duration.num_minutes() % 60;
+/// Format a duration for the prompt of a model, in its largest unit
+fn format_duration(duration: SignedDuration) -> String {
+    let days = duration.as_hours() / 24;
+    let hours = duration.as_hours() % 24;
+    let minutes = duration.as_mins() % 60;
 
     if days > 0 {
         format!("{} day{}", days, if days == 1 { "" } else { "s" })
@@ -420,5 +421,33 @@ fn format_duration(duration: chrono::Duration) -> String {
         format!("{} hour{}", hours, if hours == 1 { "" } else { "s" })
     } else {
         format!("{} minute{}", minutes, if minutes == 1 { "" } else { "s" })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The prompt names the largest unit only.
+    #[test]
+    fn a_duration_is_its_largest_unit() {
+        const HOUR: i64 = 60;
+        const DAY: i64 = 24 * HOUR;
+        for (minutes, text) in [
+            (0, "0 minutes"),
+            (1, "1 minute"),
+            (HOUR - 1, "59 minutes"),
+            (HOUR, "1 hour"),
+            (2 * HOUR + 30, "2 hours"),
+            (DAY - 1, "23 hours"),
+            (DAY, "1 day"),
+            (7 * DAY + 5 * HOUR, "7 days"),
+        ] {
+            assert_eq!(
+                format_duration(SignedDuration::from_mins(minutes)),
+                text,
+                "{minutes}"
+            );
+        }
     }
 }

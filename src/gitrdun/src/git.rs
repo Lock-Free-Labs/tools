@@ -1,7 +1,7 @@
 use anyhow::Result;
-use chrono::{DateTime, Local, TimeZone};
 use git2::{BranchType, Commit, ErrorCode, Oid, ReferenceType, Repository, Sort, Time};
 use globset::GlobMatcher;
+use jiff::{tz::TimeZone, Timestamp, ZonedDateTime};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio_util::sync::CancellationToken;
 use walkdir::WalkDir;
 
-use crate::date::with_local_form;
 use crate::lines::{LineCounter, RepositoryLines};
 use crate::stats::{GitStats, Timer};
 
@@ -83,13 +82,14 @@ pub fn get_repository_root(path: &Path) -> Option<PathBuf> {
     }
 }
 
-/// Convert git2::Time to DateTime<Local>
+/// Convert git2::Time to a time in `zone`.
 ///
 /// A commit can hold any number as its time. Gives `None` for a number that is
-/// not a time, and for a time with no local form.
-fn git_time_to_datetime(time: &Time) -> Option<DateTime<Local>> {
-    let at = Local.timestamp_opt(time.seconds(), 0).single()?;
-    with_local_form(at)
+/// not a time, and for a time that `jiff` cannot hold, for example one after the
+/// year 9999.
+fn git_time_to_datetime(time: &Time, zone: &TimeZone) -> Option<ZonedDateTime> {
+    let at = Timestamp::from_second(time.seconds()).ok()?;
+    Some(at.to_zoned_datetime(zone.clone()))
 }
 
 /// Get the current branch name of a repository
@@ -118,14 +118,14 @@ pub struct CommitInfo {
     pub author_name: String,
     pub author_email: String,
     pub committer_email: String,
-    pub date: DateTime<Local>,
+    pub date: ZonedDateTime,
     pub parent_count: usize,
     pub full_message: String,
 }
 
 impl CommitInfo {
     /// Read `commit`, whose author wrote it at `date`.
-    fn from_commit(commit: &Commit, date: DateTime<Local>) -> Self {
+    fn from_commit(commit: &Commit, date: ZonedDateTime) -> Self {
         let author = commit.author();
         let message = String::from_utf8_lossy(commit.message_bytes());
         Self {
@@ -192,8 +192,8 @@ pub struct SearchResult {
     pub inaccessible_dirs: Vec<String>,
     pub found_commits: bool,
     pub abs_paths: Vec<PathBuf>,
-    pub threshold: DateTime<Local>,
-    pub end_time: Option<DateTime<Local>>,
+    pub threshold: ZonedDateTime,
+    pub end_time: Option<ZonedDateTime>,
     /// The counted rows of each repository, in path order. This list replaces
     /// `repositories` when the search counts rows.
     pub lines: Option<Vec<RepositoryLines>>,
@@ -201,7 +201,7 @@ pub struct SearchResult {
 }
 
 impl SearchResult {
-    pub fn new(threshold: DateTime<Local>, end_time: Option<DateTime<Local>>) -> Self {
+    pub fn new(threshold: ZonedDateTime, end_time: Option<ZonedDateTime>) -> Self {
         Self {
             repositories: HashMap::new(),
             inaccessible_dirs: Vec::new(),
@@ -241,8 +241,8 @@ struct FoundRepository {
 /// Panics if a scan thread panics.
 pub fn search(
     paths: &[PathBuf],
-    threshold: DateTime<Local>,
-    end_time: Option<DateTime<Local>>,
+    threshold: ZonedDateTime,
+    end_time: Option<ZonedDateTime>,
     user_email: &str,
     options: &ScanOptions,
     on_progress: &ProgressCallback<'_>,
@@ -443,15 +443,16 @@ impl Scan<'_> {
             let commit = repo.find_commit(oid?)?;
             // The walk goes from the newest commit time to the oldest. The author
             // time has no such order, because a rebase keeps it.
-            if commit.time().seconds() < result.threshold.timestamp() {
+            if commit.time().seconds() < result.threshold.timestamp().as_second() {
                 break;
             }
             let author = commit.author();
-            let Some(date) = git_time_to_datetime(&author.when()) else {
+            let Some(date) = git_time_to_datetime(&author.when(), result.threshold.time_zone())
+            else {
                 continue;
             };
             let in_range =
-                date >= result.threshold && result.end_time.is_none_or(|end| date <= end);
+                date >= result.threshold && result.end_time.as_ref().is_none_or(|end| date <= *end);
             let by_user =
                 !self.options.filter_by_user || author.email_bytes() == user_email.as_bytes();
             if in_range && by_user {

@@ -5,9 +5,9 @@
 //! tests, and each commit has the fixed identity. `git2` still loads the global
 //! configuration of that person when it opens a repository.
 
-use chrono::{DateTime, Local, TimeZone};
 use git2::{build::TreeUpdateBuilder, FileMode, ObjectType, Oid, Repository, Signature, Time};
 use gitrdun::git::{self, ScanOptions, SearchResult};
+use jiff::{civil::date, ZonedDateTime};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
@@ -18,12 +18,17 @@ pub const USER: &str = "fixture@example.com";
 /// The branch that `HEAD` of each fixture names.
 pub const MAIN: &str = "refs/heads/main";
 
-/// A local time in January 2026. January 5 is a Monday.
-pub fn january(day: u32, hour: u32) -> DateTime<Local> {
-    Local
-        .with_ymd_and_hms(2026, 1, day, hour, 0, 0)
-        .single()
+/// A local time that exists in each time zone that these tests can run in.
+pub fn local(year: i16, month: i8, day: i8, hour: i8, minute: i8) -> ZonedDateTime {
+    clocktext::system_zone()
+        .to_ambiguous_zoned_datetime(date(year, month, day).at(hour, minute, 0, 0))
+        .unambiguous()
         .expect("a local time that exists one time")
+}
+
+/// A local time in January 2026. January 5 is a Monday.
+pub fn january(day: i8, hour: i8) -> ZonedDateTime {
+    local(2026, 1, day, hour, 0)
 }
 
 /// A temporary directory that holds the repositories of one test.
@@ -86,7 +91,7 @@ pub fn search(paths: &[PathBuf], options: &ScanOptions) -> SearchResult {
 /// the range. `None` gives no end.
 pub fn search_until(
     paths: &[PathBuf],
-    end: Option<DateTime<Local>>,
+    end: Option<ZonedDateTime>,
     options: &ScanOptions,
 ) -> SearchResult {
     git::search(
@@ -115,13 +120,13 @@ pub struct Fixture {
 
 impl Fixture {
     /// Starts a commit on `main` with this author time and commit time.
-    pub fn commit(&self, at: DateTime<Local>) -> NewCommit<'_> {
+    pub fn commit(&self, at: ZonedDateTime) -> NewCommit<'_> {
         NewCommit {
             repo: &self.repo,
             reference: MAIN.to_string(),
             author: USER.to_string(),
             committer: USER.to_string(),
-            authored: at,
+            authored: at.clone(),
             committed: at,
             message: "fixture".to_string(),
             merged: None,
@@ -185,8 +190,8 @@ pub struct NewCommit<'repo> {
     reference: String,
     author: String,
     committer: String,
-    authored: DateTime<Local>,
-    committed: DateTime<Local>,
+    authored: ZonedDateTime,
+    committed: ZonedDateTime,
     message: String,
     merged: Option<Oid>,
     changes: TreeUpdateBuilder,
@@ -198,7 +203,7 @@ impl NewCommit<'_> {
         self
     }
 
-    pub fn authored(mut self, at: DateTime<Local>) -> Self {
+    pub fn authored(mut self, at: ZonedDateTime) -> Self {
         self.authored = at;
         self
     }
@@ -270,16 +275,16 @@ impl NewCommit<'_> {
         let merged = self
             .merged
             .map(|other| self.repo.find_commit(other).expect("a parent must exist"));
-        let signature = |email: &str, at: DateTime<Local>| {
-            Signature::new("Fixture", email, &Time::new(at.timestamp(), 0))
+        let signature = |email: &str, at: &ZonedDateTime| {
+            Signature::new("Fixture", email, &Time::new(at.timestamp().as_second(), 0))
                 .expect("the signature must be valid")
         };
         let commit = self
             .repo
             .commit(
                 None,
-                &signature(&self.author, self.authored),
-                &signature(&self.committer, self.committed),
+                &signature(&self.author, &self.authored),
+                &signature(&self.committer, &self.committed),
                 &self.message,
                 &tree,
                 &parent.iter().chain(&merged).collect::<Vec<_>>(),

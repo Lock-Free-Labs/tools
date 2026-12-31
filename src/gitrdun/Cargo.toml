@@ -10,13 +10,13 @@ altscreen = { workspace = true, features = ["ratatui"] }
 anyhow.workspace = true
 buildinfo.workspace = true
 cdva.workspace = true
-chrono.workspace = true
 clocktext.workspace = true
 clap.workspace = true
 crossterm.workspace = true
 git2.workspace = true
 globset.workspace = true
 interim.workspace = true
+jiff.workspace = true
 num-format.workspace = true
 parking_lot.workspace = true
 ratatui.workspace = true

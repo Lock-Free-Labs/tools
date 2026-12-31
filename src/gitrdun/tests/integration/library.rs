@@ -1,7 +1,7 @@
 use anyhow::Result;
-use chrono::Local;
 use gitrdun::{
     cli::Args,
+    date::now,
     git::SearchResult,
     results::{self, format_results},
     stats::GitStats,
@@ -54,7 +54,7 @@ async fn test_format_results_is_pure_and_returns_formatted_output() -> Result<()
         no_file: false,
         ..Args::default()
     };
-    let result = SearchResult::new(Local::now(), None);
+    let result = SearchResult::new(now(), None);
 
     let output = format_results(&result, &args, false, None, CancellationToken::new()).await;
 
@@ -82,12 +82,12 @@ async fn test_format_results_is_pure_and_returns_formatted_output() -> Result<()
 /// "owned" the completion signal.
 #[tokio::test]
 async fn test_format_results_does_not_mutate_ollama_complete_flag() -> Result<()> {
-    let progress = Arc::new(ProgressDisplay::new(Local::now(), None, true));
+    let progress = Arc::new(ProgressDisplay::new(now(), None, true));
     assert!(!progress.is_ollama_complete());
 
     // found_commits=true with no repositories enters the "found" branch
     // but skips the Ollama loop, isolating the end-of-branch side effect.
-    let mut result = SearchResult::new(Local::now(), None);
+    let mut result = SearchResult::new(now(), None);
     result.found_commits = true;
 
     let args = Args {
@@ -118,7 +118,7 @@ async fn test_format_results_does_not_mutate_ollama_complete_flag() -> Result<()
 #[tokio::test]
 async fn test_no_commits_output_uses_exported_constant() -> Result<()> {
     let args = Args::default();
-    let result = SearchResult::new(Local::now(), None);
+    let result = SearchResult::new(now(), None);
     let output = format_results(&result, &args, false, None, CancellationToken::new()).await;
     assert!(
         output.contains(results::NO_COMMITS_MESSAGE),

@@ -1,4 +1,3 @@
-use chrono::Local;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -62,11 +61,11 @@ pub async fn format_results(
         if repositories.iter().all(|one| one.commits.is_empty()) {
             write_output(&no_commits(result));
         }
-        let last = result.end_time.unwrap_or_else(Local::now);
+        let last = result.end_time.clone().unwrap_or_else(date::now);
         write_output(&lines::render(
             repositories,
-            result.threshold.date_naive(),
-            last.date_naive(),
+            result.threshold.date(),
+            last.date(),
         ));
     } else if result.found_commits {
         write_output("🔍 Found commits\n");
@@ -74,8 +73,8 @@ pub async fn format_results(
             "📅 Start date: {}\n",
             date::long_date_clock(&result.threshold)
         ));
-        if let Some(end) = result.end_time {
-            write_output(&format!("📅 End date: {}\n", date::long_date_clock(&end)));
+        if let Some(end) = &result.end_time {
+            write_output(&format!("📅 End date: {}\n", date::long_date_clock(end)));
         }
         write_output(&format!(
             "📂 Search paths: {}\n",
@@ -222,7 +221,7 @@ pub async fn format_results(
                         })
                     };
 
-                let start_duration = Local::now() - result.threshold;
+                let start_duration = date::now().duration_since(&result.threshold);
 
                 tokio::select! {
                     result = client.generate_meta_summary(
@@ -291,8 +290,8 @@ fn no_commits(result: &SearchResult) -> String {
         "{NO_COMMITS_MESSAGE}\n   • Start date: {}\n",
         date::long_date_clock(&result.threshold)
     );
-    if let Some(end) = result.end_time {
-        text += &format!("   • End date: {}\n", date::long_date_clock(&end));
+    if let Some(end) = &result.end_time {
+        text += &format!("   • End date: {}\n", date::long_date_clock(end));
     }
     let paths: Vec<_> = result
         .abs_paths
@@ -308,12 +307,12 @@ fn no_commits(result: &SearchResult) -> String {
 /// The filename embeds the current local time (to the second) and the
 /// `--start` duration so multiple runs produce distinct files.
 pub fn generate_auto_filename(args: &Args) -> PathBuf {
-    let now = Local::now();
+    let now = date::now();
     #[expect(
         clippy::disallowed_methods,
         reason = "the text is a part of a file name"
     )]
-    let timestamp = now.format("%Y-%m-%d-%H%M%S");
+    let timestamp = now.strftime("%Y-%m-%d-%H%M%S");
     let duration_str = args.start.replace([' ', ':'], "");
 
     let filename = if args.end.is_some() {

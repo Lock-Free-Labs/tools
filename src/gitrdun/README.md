@@ -135,6 +135,9 @@ in the range. A text that names no time is an error.
 When the clocks go back, a clock time comes two times. `--start` takes the first
 one, and `--end` takes the second one, thus the range holds the two.
 
+The range is in the years -9999 to 9999. A commit whose author time is after the year
+9999 is not in the report.
+
 ## Which Repositories
 
 The search looks for repositories below each path. When it finds one, it does not
@@ -259,7 +262,7 @@ tells how many squash commits do not count.
 - **Git**: Repository operations using `git2`
 - **Lines**: The report of `--lines`, with the rules of `cdva` for the test code
 - **UI**: Terminal interface using `ratatui` and `crossterm`
-- **Date**: Flexible date parsing with `chrono` and `interim`
+- **Date**: Flexible date parsing with `jiff` and `interim`
 - **Ollama**: AI integration using `reqwest` and `tokio`
 - **Stats**: Performance monitoring and statistics
 

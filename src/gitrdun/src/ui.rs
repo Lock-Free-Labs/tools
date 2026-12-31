@@ -1,6 +1,6 @@
 use anyhow::Result;
-use chrono::{DateTime, Local};
 use crossterm::event::{self, Event, KeyCode, KeyEventKind};
+use jiff::ZonedDateTime;
 use parking_lot::Mutex;
 use ratatui::{
     backend::CrosstermBackend,
@@ -52,8 +52,8 @@ pub struct ProgressDisplay {
     repos_found: Arc<AtomicUsize>,
     current_path: Arc<Mutex<String>>,
     start_time: Instant,
-    threshold_time: DateTime<Local>,
-    end_time: Option<DateTime<Local>>,
+    threshold_time: ZonedDateTime,
+    end_time: Option<ZonedDateTime>,
     cancelled: Arc<AtomicBool>,
     scan_complete: Arc<AtomicBool>,
     // Ollama-related fields
@@ -70,8 +70,8 @@ pub struct ProgressDisplay {
 
 impl ProgressDisplay {
     pub fn new(
-        threshold_time: DateTime<Local>,
-        end_time: Option<DateTime<Local>>,
+        threshold_time: ZonedDateTime,
+        end_time: Option<ZonedDateTime>,
         ollama_enabled: bool,
     ) -> Self {
         Self {
@@ -217,11 +217,11 @@ impl ProgressDisplay {
                 // Title
                 let title_text = if completion_shown {
                     "✅ Scan complete! Processing results...".to_string()
-                } else if let Some(end) = self.end_time {
+                } else if let Some(end) = &self.end_time {
                     format!(
                         "🔍 Searching for commits between {} and {}",
                         crate::date::long_date_clock(&self.threshold_time),
-                        crate::date::long_date_clock(&end)
+                        crate::date::long_date_clock(end)
                     )
                 } else {
                     format!(

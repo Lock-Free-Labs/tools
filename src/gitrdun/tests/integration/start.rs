@@ -1,45 +1,49 @@
 //! Holds how `gitrdun` reads the text of `--start` and of `--end`.
 
+use std::borrow::Borrow;
 use std::collections::HashSet;
 
-use chrono::{DateTime, Duration, Local, TimeZone};
+use crate::support::local;
 use gitrdun::date::{parse_end, parse_start};
 #[cfg(unix)]
 use gitscratch::testing::{child_ran, run_child_half};
-
-/// A local time that exists in each time zone that these tests can run in.
-fn local(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> DateTime<Local> {
-    Local
-        .with_ymd_and_hms(year, month, day, hour, minute, 0)
-        .single()
-        .expect("a local time that exists one time")
-}
+use jiff::{SignedDuration, ZonedDateTime};
 
 /// Sunday, December 20, 2026, at 5:39 PM.
-fn sunday_afternoon() -> DateTime<Local> {
+fn sunday_afternoon() -> ZonedDateTime {
     local(2026, 12, 20, 17, 39)
 }
 
 /// Makes sure that each text gives the same start from `now`.
-fn assert_start(texts: &[&str], now: DateTime<Local>, expected: DateTime<Local>) {
+fn assert_start(
+    texts: &[&str],
+    now: impl Borrow<ZonedDateTime>,
+    expected: impl Borrow<ZonedDateTime>,
+) {
+    let (now, expected) = (now.borrow(), expected.borrow());
     for text in texts {
         let start = parse_start(text, now)
             .unwrap_or_else(|error| panic!("`{text}` must be a start: {error}"));
-        assert_eq!(start, expected, "the start of `{text}` from {now}");
+        assert_eq!(start, *expected, "the start of `{text}` from {now}");
     }
 }
 
 /// Makes sure that each text gives the same end from `now`.
-fn assert_end(texts: &[&str], now: DateTime<Local>, expected: DateTime<Local>) {
+fn assert_end(
+    texts: &[&str],
+    now: impl Borrow<ZonedDateTime>,
+    expected: impl Borrow<ZonedDateTime>,
+) {
+    let (now, expected) = (now.borrow(), expected.borrow());
     for text in texts {
         let end =
             parse_end(text, now).unwrap_or_else(|error| panic!("`{text}` must be an end: {error}"));
-        assert_eq!(end, expected, "the end of `{text}` from {now}");
+        assert_eq!(end, *expected, "the end of `{text}` from {now}");
     }
 }
 
 /// The message of the refusal of `text`.
-fn refusal(text: &str, now: DateTime<Local>) -> String {
+fn refusal(text: &str, now: &ZonedDateTime) -> String {
     match parse_start(text, now) {
         Ok(start) => panic!("`{text}` must be refused, and it gave {start}"),
         Err(error) => error.to_string(),
@@ -107,20 +111,20 @@ fn a_date_starts_at_its_midnight() {
 #[test]
 fn a_duration_goes_back_from_now() {
     let now = local(2026, 1, 30, 17, 39);
-    assert_start(&["30m", "30 minutes"], now, local(2026, 1, 30, 17, 9));
+    assert_start(&["30m", "30 minutes"], &now, local(2026, 1, 30, 17, 9));
     assert_start(
         &["24h", "1d", "24 hours ago"],
-        now,
+        &now,
         local(2026, 1, 29, 17, 39),
     );
     assert_start(
         &["7d", "1w", "7 days", "last week"],
-        now,
+        &now,
         local(2026, 1, 23, 17, 39),
     );
     assert_start(
         &["2w", "2 weeks", "2 weeks ago"],
-        now,
+        &now,
         local(2026, 1, 16, 17, 39),
     );
 }
@@ -199,13 +203,13 @@ fn a_word_that_only_starts_as_a_name_is_refused() {
     ]);
     let now = sunday_afternoon();
     for name in NAMES {
-        let day = parse_end(name, now).expect("a full name is an end");
+        let day = parse_end(name, &now).expect("a full name is an end");
         for length in 1..=name.len() {
             let short: String = name.chars().take(length).collect();
             if length < 3 {
                 assert_both_are_refused(&[&short]);
             } else {
-                assert_end(&[&short], now, day);
+                assert_end(&[&short], &now, &day);
             }
             assert_both_are_refused(&[&format!("{short}x"), &format!("last {short}x")]);
         }
@@ -216,8 +220,8 @@ fn a_word_that_only_starts_as_a_name_is_refused() {
 #[test]
 fn a_short_name_is_the_weekday_or_the_month() {
     let wednesday = local(2026, 12, 16, 0, 0);
-    assert_start(&["weds", "Weds"], sunday_afternoon(), wednesday);
-    assert_end(&["last weds"], sunday_afternoon(), wednesday);
+    assert_start(&["weds", "Weds"], sunday_afternoon(), &wednesday);
+    assert_end(&["last weds"], sunday_afternoon(), &wednesday);
     assert_start(&["sept"], sunday_afternoon(), local(2026, 9, 1, 0, 0));
 }
 
@@ -240,12 +244,12 @@ fn an_end_goes_back_from_now() {
     let now = sunday_afternoon();
     assert_end(
         &["yesterday", "1 day ago", "24 hours ago"],
-        now,
+        &now,
         local(2026, 12, 19, 17, 39),
     );
-    assert_end(&["2 weeks ago"], now, local(2026, 12, 6, 17, 39));
-    assert_end(&["3 months ago"], now, local(2026, 9, 20, 0, 0));
-    assert_end(&["yesterday 5pm"], now, local(2026, 12, 19, 17, 0));
+    assert_end(&["2 weeks ago"], &now, local(2026, 12, 6, 17, 39));
+    assert_end(&["3 months ago"], &now, local(2026, 9, 20, 0, 0));
+    assert_end(&["yesterday 5pm"], &now, local(2026, 12, 19, 17, 0));
 }
 
 /// Some names of each unit that a count can have.
@@ -257,14 +261,14 @@ const UNITS: [&str; 10] = [
 #[test]
 fn a_count_with_no_ago_goes_back_as_for_the_start() {
     let now = sunday_afternoon();
-    assert_end(&["7d", "1w", "7 days"], now, local(2026, 12, 13, 17, 39));
+    assert_end(&["7d", "1w", "7 days"], &now, local(2026, 12, 13, 17, 39));
     for unit in UNITS {
         let text = format!("2 {unit}");
-        let start = parse_start(&text, now).expect("a count and a unit are a start");
+        let start = parse_start(&text, &now).expect("a count and a unit are a start");
         assert_end(
             &[&text, &format!("2{unit}"), &format!("{text} ago")],
-            now,
-            start,
+            &now,
+            &start,
         );
     }
 }
@@ -290,7 +294,7 @@ fn a_count_that_does_not_go_back_is_refused() {
         local(2026, 12, 18, 17, 0),
     );
     let half_an_hour_ago = local(2026, 12, 20, 17, 9);
-    assert_end(&["-30m"], sunday_afternoon(), half_an_hour_ago);
+    assert_end(&["-30m"], sunday_afternoon(), &half_an_hour_ago);
     for name in NAMES.iter().take(7) {
         let short: String = name.chars().take(3).collect();
         assert_both_are_refused(&[&format!("2 {name}"), &format!("2 {short}")]);
@@ -338,12 +342,12 @@ fn the_last_month_ends_one_calendar_month_before() {
 fn noon_and_midnight_are_on_the_day_that_the_text_names() {
     let now = sunday_afternoon();
     for text in ["2026-12-01 12pm", "2026-12-01 12 PM", "2026-12-01 12:00 pm"] {
-        assert_start(&[text], now, local(2026, 12, 1, 12, 0));
-        assert_end(&[text], now, local(2026, 12, 1, 12, 0));
+        assert_start(&[text], &now, local(2026, 12, 1, 12, 0));
+        assert_end(&[text], &now, local(2026, 12, 1, 12, 0));
     }
     for text in ["2026-12-01 12am", "2026-12-01 12 AM", "2026-12-01 12:00 am"] {
-        assert_start(&[text], now, local(2026, 12, 1, 0, 0));
-        assert_end(&[text], now, local(2026, 12, 1, 0, 0));
+        assert_start(&[text], &now, local(2026, 12, 1, 0, 0));
+        assert_end(&[text], &now, local(2026, 12, 1, 0, 0));
     }
 }
 
@@ -353,9 +357,9 @@ fn the_case_of_a_word_does_not_matter() {
     assert_end(
         &["Yesterday 5PM", "YESTERDAY 5 pm"],
         sunday_afternoon(),
-        five,
+        &five,
     );
-    assert_start(&["yesterday 5PM"], sunday_afternoon(), five);
+    assert_start(&["yesterday 5PM"], sunday_afternoon(), &five);
 }
 
 /// `gitrdun --start monday --end friday` is an example of the README.
@@ -370,7 +374,7 @@ fn a_weekday_ends_at_the_next_one() {
 #[test]
 fn a_start_in_the_future_is_refused() {
     for text in ["2027-01-15", "tomorrow", "next friday", "Next Friday"] {
-        let message = refusal(text, sunday_afternoon());
+        let message = refusal(text, &sunday_afternoon());
         assert!(
             message.contains(text) && message.contains("in the future"),
             "the refusal of `{text}` must name the text and the cause: {message}"
@@ -399,7 +403,7 @@ fn a_text_that_is_not_a_start_is_refused() {
         "abé",
         "7日",
     ] {
-        let message = refusal(text, sunday_afternoon());
+        let message = refusal(text, &sunday_afternoon());
         assert!(
             message.contains("--start"),
             "the refusal of `{text}` must tell what to write: {message}"
@@ -410,7 +414,7 @@ fn a_text_that_is_not_a_start_is_refused() {
 /// Makes sure that `--start` and `--end` refuse each text.
 fn assert_both_are_refused(texts: &[&str]) {
     for text in texts {
-        refusal(text, sunday_afternoon());
+        refusal(text, &sunday_afternoon());
     }
     assert_end_is_refused(texts);
 }
@@ -431,7 +435,7 @@ fn a_text_with_a_part_that_has_no_effect_is_refused() {
 }
 
 /// The hour of the day that a clock text names, if a clock shows it.
-fn hour_of_the_day(hour: u32, half: &str) -> Option<u32> {
+fn hour_of_the_day(hour: i8, half: &str) -> Option<i8> {
     match half {
         "am" => (hour <= 12).then_some(hour % 12),
         "pm" => (hour <= 12).then_some(hour % 12 + 12),
@@ -459,8 +463,8 @@ fn an_hour_that_no_clock_shows_is_refused_in_each_form() {
                 match hour_of_the_day(hour, half) {
                     Some(hour) => {
                         let expected = local(2026, 12, 1, hour, minute);
-                        assert_end(&[&text], now, expected);
-                        assert_start(&[&text], now, expected);
+                        assert_end(&[&text], &now, &expected);
+                        assert_start(&[&text], &now, &expected);
                     }
                     None => assert_both_are_refused(&[&text]),
                 }
@@ -474,7 +478,7 @@ fn an_hour_that_no_clock_shows_is_refused_in_each_form() {
 #[test]
 fn a_start_of_this_week_is_refused() {
     for text in ["this week", "This  month"] {
-        refusal(text, sunday_afternoon());
+        refusal(text, &sunday_afternoon());
     }
 }
 
@@ -482,7 +486,7 @@ fn a_start_of_this_week_is_refused() {
 fn assert_end_is_refused(texts: &[&str]) {
     for text in texts {
         assert!(
-            parse_end(text, sunday_afternoon()).is_err(),
+            parse_end(text, &sunday_afternoon()).is_err(),
             "the end `{text}` must be refused"
         );
     }
@@ -501,7 +505,7 @@ fn a_start_with_a_number_that_is_too_large_is_refused() {
         "1 jan.4294967295pm",
         "2026-01-01T12:00:00+4294967295:00",
     ] {
-        let message = refusal(text, sunday_afternoon());
+        let message = refusal(text, &sunday_afternoon());
         assert!(
             message.contains("--start"),
             "the refusal of `{text}` must tell what to write: {message}"
@@ -525,7 +529,7 @@ fn a_number_of_more_than_four_digits_is_refused() {
 fn a_point_with_no_digit_after_it_is_refused() {
     let texts = ["2026-01-01T12:00:00.Z", "2026-01-01 12:00:00. 5"];
     for text in texts {
-        let message = refusal(text, sunday_afternoon());
+        let message = refusal(text, &sunday_afternoon());
         assert!(
             message.contains("--start"),
             "the refusal of `{text}` must tell what to write: {message}"
@@ -549,9 +553,9 @@ fn a_number_at_the_limit_and_a_long_fraction_are_read() {
         sunday_afternoon(),
         local(2026, 12, 13, 17, 39),
     );
-    let end = parse_end("2026-01-31T14:30:00.123456789Z", sunday_afternoon());
+    let end = parse_end("2026-01-31T14:30:00.123456789Z", &sunday_afternoon());
     assert!(end.is_ok(), "the end must be read: {end:?}");
-    let start = parse_start("2026-12-01T12:30:00.123456789", sunday_afternoon());
+    let start = parse_start("2026-12-01T12:30:00.123456789", &sunday_afternoon());
     assert!(start.is_ok(), "the start must be read: {start:?}");
 }
 
@@ -603,8 +607,8 @@ fn no_combination_of_the_words_of_a_date_causes_a_panic() {
             .collect();
         for text in &texts {
             let read = std::panic::catch_unwind(|| {
-                let _ = parse_start(text, now);
-                let _ = parse_end(text, now);
+                let _ = parse_start(text, &now);
+                let _ = parse_end(text, &now);
             });
             if read.is_err() {
                 panicked.push(text.clone());
@@ -698,7 +702,7 @@ fn each_text_that_is_read_has_a_known_form() {
             })
             .collect();
         for (text, kinds) in &texts {
-            let is_read = parse_start(text, now).is_ok() || parse_end(text, now).is_ok();
+            let is_read = parse_start(text, &now).is_ok() || parse_end(text, &now).is_ok();
             if is_read && !known.contains(kinds) {
                 unknown.push(text.clone());
             }
@@ -754,12 +758,16 @@ fn a_day_is_24_hours_when_the_clocks_change() {
             ("2 days ago", 48),
             ("1 week ago", 168),
         ] {
-            assert_end(&[text], now, now - Duration::hours(hours));
+            assert_end(&[text], &now, &now - SignedDuration::from_hours(hours));
         }
-        assert_start(&["2 days ago", "2d"], now, now - Duration::hours(48));
+        assert_start(
+            &["2 days ago", "2d"],
+            &now,
+            &now - SignedDuration::from_hours(48),
+        );
 
-        let second_half_past_one = local(2026, 11, 1, 0, 30) + Duration::hours(2);
-        assert_end(&["now"], second_half_past_one, second_half_past_one);
+        let second_half_past_one = local(2026, 11, 1, 0, 30) + SignedDuration::from_hours(2);
+        assert_end(&["now"], &second_half_past_one, &second_half_past_one);
     });
 }
 
@@ -772,10 +780,10 @@ fn a_clock_time_that_comes_two_times_or_never_is_not_now() {
         "start::a_clock_time_that_comes_two_times_or_never_is_not_now",
         || {
             let now = local(2026, 12, 20, 17, 39);
-            let second_half_past_one = local(2026, 11, 1, 0, 30) + Duration::hours(2);
-            assert_end(&["2026-11-01T01:30:00"], now, second_half_past_one);
+            let second_half_past_one = local(2026, 11, 1, 0, 30) + SignedDuration::from_hours(2);
+            assert_end(&["2026-11-01T01:30:00"], &now, &second_half_past_one);
             assert!(
-                parse_end("2026-03-08T02:30:00", now).is_err(),
+                parse_end("2026-03-08T02:30:00", &now).is_err(),
                 "the clocks of New York never showed this time"
             );
         },
@@ -790,30 +798,30 @@ fn a_start_that_comes_two_times_is_the_first_one() {
         "start::a_start_that_comes_two_times_is_the_first_one",
         || {
             let now = local(2026, 12, 20, 17, 39);
-            let first = local(2026, 11, 1, 0, 30) + Duration::hours(1);
-            let second = first + Duration::hours(1);
+            let first = local(2026, 11, 1, 0, 30) + SignedDuration::from_hours(1);
+            let second = &first + SignedDuration::from_hours(1);
             let texts = [
                 "2026-11-01T01:30:00",
                 "2026-11-01 1:30am",
                 "2026-11-01 1.30",
             ];
-            assert_start(&texts, now, first);
-            assert_end(&texts, now, second);
+            assert_start(&texts, &now, &first);
+            assert_end(&texts, &now, &second);
 
             // The clocks show 2:00 AM one time, one hour after the second 1:00 AM.
-            let two = second + Duration::minutes(30);
-            assert_start(&["2026-11-01T02:00:00"], now, two);
-            assert_end(&["2026-11-01T02:00:00"], now, two);
+            let two = &second + SignedDuration::from_mins(30);
+            assert_start(&["2026-11-01T02:00:00"], &now, &two);
+            assert_end(&["2026-11-01T02:00:00"], &now, &two);
 
             // The offset names one of the two.
             for (texts, instant) in [
-                (["2026-11-01T01:30:00-04:00", "2026-11-01 05:30Z"], first),
-                (["2026-11-01T01:30:00-05:00", "2026-11-01 06:30Z"], second),
+                (["2026-11-01T01:30:00-04:00", "2026-11-01 05:30Z"], &first),
+                (["2026-11-01T01:30:00-05:00", "2026-11-01 06:30Z"], &second),
             ] {
-                assert_start(&texts, now, instant);
-                assert_end(&texts, now, instant);
+                assert_start(&texts, &now, instant);
+                assert_end(&texts, &now, instant);
             }
-            assert_end(&["-30m"], second, second - Duration::minutes(30));
+            assert_end(&["-30m"], &second, &second - SignedDuration::from_mins(30));
         },
     );
 }
@@ -828,8 +836,8 @@ fn a_utc_time_with_digits_that_the_local_clocks_skip_is_read() {
             let now = local(2026, 12, 20, 17, 39);
             let texts = ["2026-03-08T02:30:00Z", "2026-03-08T04:30:00+02:00"];
             let evening = local(2026, 3, 7, 21, 30);
-            assert_start(&texts, now, evening);
-            assert_end(&texts, now, evening);
+            assert_start(&texts, &now, &evening);
+            assert_end(&texts, &now, &evening);
         },
     );
 }
@@ -849,8 +857,8 @@ fn an_offset_is_the_same_in_each_form() {
             "2026-12-01 14:30:00+02:00",
             "2026-12-01 2:30 PM +0200",
         ];
-        assert_start(&east, now, local(2026, 12, 1, 7, 30));
-        assert_end(&east, now, local(2026, 12, 1, 7, 30));
+        assert_start(&east, &now, local(2026, 12, 1, 7, 30));
+        assert_end(&east, &now, local(2026, 12, 1, 7, 30));
         let west = [
             "2026-12-01 14:30:00-05",
             "2026-12-01 14:30:00-0500",
@@ -858,8 +866,8 @@ fn an_offset_is_the_same_in_each_form() {
             "2026-12-01 14:30-05",
             "2026-12-01 2:30 PM -0500",
         ];
-        assert_start(&west, now, local(2026, 12, 1, 14, 30));
-        assert_end(&west, now, local(2026, 12, 1, 14, 30));
+        assert_start(&west, &now, local(2026, 12, 1, 14, 30));
+        assert_end(&west, &now, local(2026, 12, 1, 14, 30));
 
         // The last text has no offset: its `-12-01` comes before no clock time.
         assert_both_are_refused(&[
@@ -880,21 +888,21 @@ fn a_date_with_no_time_is_the_first_moment_of_its_day() {
         "Atlantic/Azores",
         "start::a_date_with_no_time_is_the_first_moment_of_its_day",
         || {
-            let first_midnight = local(2026, 10, 24, 23, 0) + Duration::hours(1);
+            let first_midnight = local(2026, 10, 24, 23, 0) + SignedDuration::from_hours(1);
             let now = local(2026, 10, 25, 12, 0);
-            assert_start(&["2026-10-25", "today", "sunday"], now, first_midnight);
-            assert_end(&["2026-10-25", "25 october"], now, first_midnight);
+            assert_start(&["2026-10-25", "today", "sunday"], &now, &first_midnight);
+            assert_end(&["2026-10-25", "25 october"], &now, &first_midnight);
 
             let march = local(2026, 3, 29, 1, 0);
-            assert_start(&["2026-03-29", "29 march"], now, march);
-            assert_end(&["2026-03-29"], now, march);
+            assert_start(&["2026-03-29", "29 march"], &now, &march);
+            assert_end(&["2026-03-29"], &now, &march);
         },
     );
 }
 
 #[test]
 fn the_refusal_of_an_end_tells_what_to_write() {
-    let message = parse_end("invalid", sunday_afternoon())
+    let message = parse_end("invalid", &sunday_afternoon())
         .expect_err("the text is not a time")
         .to_string();
     assert!(
