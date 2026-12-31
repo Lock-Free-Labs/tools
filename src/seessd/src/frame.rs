@@ -12,13 +12,15 @@
 //!   written  100,606,314,412,544 B    91.50 TiB
 //!   write  (sparkline)   312.4 MiB/s
 //!   read   (sparkline)     3.1 MiB/s
-//!   written  1m    18.24 GiB  5m    88.10 GiB  15m  ≥120.51 GiB  1h  ≥120.51 GiB
-//!   read     1m   180.00 MiB  5m   901.12 MiB  15m    ≥1.21 GiB  1h    ≥1.21 GiB
+//!   written  1m    18.24 GiB  5m    88.10 GiB  15m  ≥120.51 GiB  1h  ≥120.51 GiB  6m 52s    120.51 GiB
+//!   read     1m   180.00 MiB  5m   901.12 MiB  15m    ≥1.21 GiB  1h    ≥1.21 GiB  6m 52s      1.21 GiB
 //!   writes in flight  (sparkline)   76
 //!   reads in flight   (sparkline)    0
 //! ```
 //!
-//! The `≥` marks a span that is longer than the run. A [`Form::Once`] has no span, and it
+//! The `≥` marks a span that is longer than the run. The last field of these two rows is
+//! the time of the run and all of its bytes. In a frame with fewer than 100 columns, that
+//! field is on a line below. A [`Form::Once`] has neither a span nor that field, and it
 //! gives the bytes between its two readings after each rate.
 //!
 //! An error is a sentence with the fact, and then `Run:` with one command. It is above
@@ -30,6 +32,7 @@
 
 use std::time::{Duration, Instant};
 
+use blockdev::Transferred;
 use colored::Colorize;
 use meminfo::Key;
 use sparkline::Scale;
@@ -37,7 +40,7 @@ use textfit::{pad_right, truncate_to_budget};
 use unicode_width::UnicodeWidthStr;
 
 use crate::disks::Controller;
-use crate::history::{DiskHistory, History, Level, Problem, Span};
+use crate::history::{DiskHistory, History, Level, Problem};
 use crate::poll;
 use crate::smart::{DataUnits, Fault, Health, DRIVER_MESSAGES};
 use crate::units::{exact, Units};
@@ -89,6 +92,9 @@ const AT_LEAST: &str = "≥";
 /// before it.
 const SPAN_WIDTH: usize = BYTES_WIDTH + 1;
 
+/// The columns of the longest text of [`durations::elapsed`], for example `12m 03s`.
+const RUN_TIME_WIDTH: usize = 7;
+
 /// One frame names its interval when the measured time differs from the interval by
 /// less than 1 part in this count, which is 1 %. A sleep always takes a little longer
 /// than the interval, and a text such as `1001ms` helps no person.
@@ -116,7 +122,7 @@ pub struct Style {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
     /// A frame of the live view. It has a sparkline for each rate, and the bytes of each
-    /// span.
+    /// span and of the run.
     Live,
     /// One frame that stays. It has no sparkline, because two readings are no history.
     /// Its bytes are those between the two readings.
@@ -194,8 +200,8 @@ impl Layout {
 struct Block {
     /// The lines that stay when the terminal is low.
     lines: Vec<String>,
-    /// The parts below these lines: the rows of the spans, and then those of the requests
-    /// in flight. A low terminal loses the last part first, and it loses each part before
+    /// The parts below these lines: the rows of the spans and of the run, and then those of
+    /// the requests in flight. A low terminal loses the last part first, and it loses each part before
     /// it loses a disk.
     parts: [Vec<String>; 2],
 }
@@ -269,8 +275,8 @@ fn banner_lines(
 /// The lines of a frame in a terminal of the size `size`: the errors, the block of the
 /// host, and the blocks of the disks, with an empty line between two of them.
 ///
-/// A low terminal first loses the requests in flight of each disk, and then the spans of
-/// each disk. Then it loses whole disks from the bottom, and one line gives their count. If
+/// A low terminal first loses the requests in flight of each disk, and then the spans and
+/// the run of each disk. Then it loses whole disks from the bottom, and one line gives their count. If
 /// the first disk does not fit, then the empty lines go away. The banner keeps the lines
 /// that fit above the host and that disk, and at least its first line. An error can thus
 /// lose its end. The disk then loses its last lines.
@@ -329,9 +335,9 @@ fn host(history: &History, layout: Layout) -> [String; 2] {
     })
 }
 
-/// The lines of one disk: its summary, its rates, its spans, and its requests in flight. A
-/// disk with no block device has a text in the place of all but its summary, and
-/// [`Form::Once`] has no spans.
+/// The lines of one disk: its summary, its rates, its spans with its run, and its requests in
+/// flight. A disk with no block device has a text in the place of all but its summary, and
+/// [`Form::Once`] has no spans and no run.
 ///
 /// `disks` holds each disk of the frame, for the command that starts `seessd` as root.
 fn block(disk: &DiskHistory, disks: &[Controller], layout: Layout) -> Block {
@@ -512,24 +518,33 @@ fn rates(disk: &DiskHistory, layout: Layout) -> [String; 2] {
     })
 }
 
-/// The bytes that the disk wrote in each span, and the bytes that it read. A span that does
-/// not fit in the width starts a new line.
+/// The bytes that the disk wrote in each span and in the run, and the bytes that it read. A
+/// field that does not fit in the width starts a new line.
 ///
-/// Each value has the same width, thus the columns of the two agree.
+/// Each time and each value has a fixed width, thus the columns of the two agree, and they
+/// do not move when the run gets longer. The run has no mark, because its bytes are all of
+/// the bytes of its time.
 fn spans(disk: &DiskHistory, layout: Layout) -> Vec<String> {
-    let spans = disk.spans();
-    let row = |label, bytes: fn(&Span) -> u64| {
-        let parts = spans.map(|span| {
-            let mark = if span.is_whole { "" } else { AT_LEAST };
-            let size = layout.style.units.size(u128::from(bytes(&span)));
+    let (spans, run) = (disk.spans(), disk.since_start());
+    let row = |label, bytes: fn(Transferred) -> u64| {
+        let field = |time: &str, mark: &str, moved| {
+            let size = layout.style.units.size(u128::from(bytes(moved)));
             let value = format!("{mark}{size}");
-            format!("{}{value:>SPAN_WIDTH$}", durations::write(span.length))
-        });
+            format!("{time}{value:>SPAN_WIDTH$}")
+        };
+        let time = pad_right(&durations::elapsed(run.time), RUN_TIME_WIDTH);
+        let mut fields = spans
+            .map(|span| {
+                let mark = if span.is_whole { "" } else { AT_LEAST };
+                field(&durations::write(span.length), mark, span.bytes)
+            })
+            .to_vec();
+        fields.push(field(&time, "", run.bytes));
         let label = pad_right(label, TOTAL_LABEL_WIDTH);
-        flow(format!("{INDENT}{label}"), &parts, INDENT, layout.width)
+        flow(format!("{INDENT}{label}"), &fields, INDENT, layout.width)
     };
-    let written = row("written", |span| span.bytes.written);
-    let read = row("read", |span| span.bytes.read);
+    let written = row("written", |bytes| bytes.written);
+    let read = row("read", |bytes| bytes.read);
     [written, read].concat()
 }
 
