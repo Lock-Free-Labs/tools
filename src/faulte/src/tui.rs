@@ -74,6 +74,9 @@ fn ages_moved(last_draw: Option<SystemTime>, now: SystemTime) -> bool {
 /// does not end the view, because the history stays readable after the
 /// sampler stops.
 ///
+/// Each draw calls `zone`, so the clocks of a running view obey a change of the
+/// zone of the machine.
+///
 /// # Errors
 /// Returns [`RunError::Terminal`] when the terminal cannot draw or be read.
 pub fn run<B, E>(
@@ -92,7 +95,6 @@ where
     let mut app = App::new(History::new());
     let mut last_draw: Option<SystemTime> = None;
     let mut changed = false;
-    let tz = zone();
     while !signalled.load(Ordering::SeqCst) {
         while let Ok(update) = updates.try_recv() {
             app.on_update(update);
@@ -100,6 +102,7 @@ where
         }
         let clock = now();
         if changed || ages_moved(last_draw, clock) {
+            let tz = zone();
             let context = ViewContext {
                 now: clock,
                 tz: &tz,
